@@ -1,0 +1,47 @@
+import text
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+// A trait of a module, implemented for a type of this file.
+impl Label for Point {
+    fn label(self: &Point) -> String {
+        let mut out = to_string(&self.x)
+        string_push(&mut out, ':')
+        string_push_int(&mut out, self.y as i64)
+        out
+    }
+}
+
+impl text.Label for i32 {
+    fn label(self: &i32) -> String {
+        to_string(self)
+    }
+}
+
+fn first<T: text.Label>(items: &List<T>) -> String {
+    items[0].label()
+}
+
+fn main() {
+    let mut tags = list_new()
+    list_push(&mut tags, Tag { name: string_from("a") })
+    list_push(&mut tags, Tag { name: string_from("b") })
+    print(&join(&tags))
+    let mut points = list_new()
+    list_push(&mut points, Point { x: 1, y: 2 })
+    list_push(&mut points, Point { x: 3, y: 4 })
+    print(&text.join(&points))
+    print(&first(&points))
+    let mut numbers = list_new()
+    list_push(&mut numbers, 7)
+    print(&join(&numbers))
+    print(&tags[1].label())
+}
+// expect: #a, #b
+// expect: 1:2, 3:4
+// expect: 1:2
+// expect: 7
+// expect: #b

@@ -1,0 +1,13 @@
+trait Show {
+    fn show(self: &Self) -> String
+}
+struct Point { x: i32 }
+
+impl Show for Point {
+    fn show(self: &Point) -> String { string_new() }
+}
+impl Show for Point {
+    fn show(self: &Point) -> String { string_new() }
+}
+fn main() { }
+// error: trait `Show` is implemented for `Point` more than once

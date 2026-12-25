@@ -3,4 +3,4 @@ fn main() {
     let config = shared_new(Config { retries: 3 })
     config.retries = 5
 }
-// error: cannot assign to the value of a `Shared`, because it may have other owners
+// error: cannot assign to `config` because it is not declared with `let mut`

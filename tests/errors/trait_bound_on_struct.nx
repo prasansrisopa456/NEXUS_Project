@@ -1,0 +1,8 @@
+trait Show {
+    fn show(self: &Self) -> String
+}
+struct Point { x: i32 }
+
+struct Box<T: Show> { value: T }
+fn main() { }
+// error: only the type parameters of a function can have bounds

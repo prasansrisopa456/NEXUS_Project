@@ -73,6 +73,13 @@ pub struct Types {
     /// a list of itself.
     behind_list: usize,
     names: Names,
+    /// Every trait, by its name.
+    traits: BTreeMap<String, TraitDecl>,
+    /// The (trait, type) pairs that an `impl` exists for.
+    impls: HashSet<(String, String)>,
+    /// The methods of the `impl`s, as functions named like
+    /// `Show.show<Point>`, with `Self` bound to the type.
+    impl_fns: Vec<(FnDecl, Env)>,
 }
 
 /// Which declarations each module can name.
@@ -143,6 +150,21 @@ impl Names {
     /// True if `name` is how this module refers to an imported module.
     fn is_qualifier(&self, module: usize, name: &str) -> bool {
         self.qualifiers.get(module).is_some_and(|known| known.contains_key(name))
+    }
+
+    /// Replaces the names in the signature and the body of a function.
+    fn function(&self, decl: &mut FnDecl, generics: &[String]) -> Result<()> {
+        let module = decl.module;
+        for bound in &mut decl.bounds {
+            bound.trait_name = self.full(module, &bound.trait_name, bound.span, "trait")?;
+        }
+        for param in &mut decl.params {
+            self.ty(module, &mut param.ty, generics)?;
+        }
+        if let Some(ret) = &mut decl.ret {
+            self.ty(module, ret, generics)?;
+        }
+        self.block(module, &mut decl.body, generics)
     }
 
     fn ty(&self, module: usize, ty: &mut TypeExpr, generics: &[String]) -> Result<()> {
@@ -248,6 +270,8 @@ fn resolve_names(prog: &mut Program) -> Result<Names> {
             Item::Fn(decl) => (&mut decl.name, decl.module, decl.public),
             Item::Struct(decl) => (&mut decl.name, decl.module, decl.public),
             Item::Enum(decl) => (&mut decl.name, decl.module, decl.public),
+            Item::Trait(decl) => (&mut decl.name, decl.module, decl.public),
+            Item::Impl(_) => continue,
         };
         let short = name.clone();
         if module == 0 {
@@ -337,17 +361,27 @@ fn resolve_names(prog: &mut Program) -> Result<Names> {
         }
     }
 
+    // In a trait and in an `impl`, `Self` is the type that implements it.
+    let own_type = ["Self".to_string()];
     for item in &mut prog.items {
         match item {
-            Item::Fn(decl) => {
-                let (module, generics) = (decl.module, decl.generics.clone());
-                for param in &mut decl.params {
-                    names.ty(module, &mut param.ty, &generics)?;
+            Item::Fn(decl) => names.function(decl, &decl.generics.clone())?,
+            Item::Trait(decl) => {
+                for method in &mut decl.methods {
+                    for param in &mut method.params {
+                        names.ty(decl.module, &mut param.ty, &own_type)?;
+                    }
+                    if let Some(ret) = &mut method.ret {
+                        names.ty(decl.module, ret, &own_type)?;
+                    }
                 }
-                if let Some(ret) = &mut decl.ret {
-                    names.ty(module, ret, &generics)?;
+            }
+            Item::Impl(decl) => {
+                decl.trait_name = names.full(decl.module, &decl.trait_name, decl.trait_span, "trait")?;
+                names.ty(decl.module, &mut decl.ty, &[])?;
+                for method in &mut decl.methods {
+                    names.function(method, &own_type)?;
                 }
-                names.block(module, &mut decl.body, &generics)?;
             }
             Item::Struct(decl) => {
                 for field in &mut decl.fields {
@@ -377,8 +411,10 @@ pub const ARENA_FNS: [&str; 6] = ["arena_new", "arena_add", "arena_remove", "are
 
 /// Built-in generic functions on `Shared`. `shared_new` moves a value
 /// to the heap and is its first owner; `clone` gives another owner, and
-/// `shared_count` tells how many there are.
-pub const SHARED_FNS: [&str; 2] = ["shared_new", "shared_count"];
+/// `shared_count` tells how many there are. `shared_unique` makes an
+/// owner the only one, by giving it a copy of the value if there are
+/// others; the compiler calls it before the value is written to.
+pub const SHARED_FNS: [&str; 3] = ["shared_new", "shared_count", "shared_unique"];
 
 /// True for a built-in generic function that has no body in NEXUS.
 pub fn is_builtin_generic(name: &str) -> bool {
@@ -423,6 +459,7 @@ fn list_fns() -> Vec<FnDecl> {
         name_span: span,
         module: 0,
         public: false,
+        bounds: Vec::new(),
         generics: vec!["T".to_string()],
         params,
         ret,
@@ -451,6 +488,7 @@ fn list_fns() -> Vec<FnDecl> {
         decl("list_remove", vec![param("list", list(), Mode::Mut), param("index", int(), Mode::Own)], Some(element())),
         decl("shared_new", vec![param("value", element(), Mode::Own)], Some(named("Shared", vec![element()]))),
         decl("shared_count", vec![param("shared", named("Shared", vec![element()]), Mode::Shared)], Some(int())),
+        decl("shared_unique", vec![param("shared", named("Shared", vec![element()]), Mode::Mut)], None),
         decl("arena_new", vec![], Some(arena())),
         decl("arena_add", vec![param("arena", arena(), Mode::Mut), param("value", element(), Mode::Own)], Some(handle())),
         decl("arena_remove", vec![param("arena", arena(), Mode::Mut), param("handle", handle(), Mode::Own)], Some(element())),
@@ -503,6 +541,22 @@ fn builtin_type(name: &str) -> Option<Ty> {
         "String" => Ty::String,
         _ => return None,
     })
+}
+
+/// A signature as it is written, without parameter names.
+fn describe_sig(name: &str, sig: &FnSig) -> String {
+    let params: Vec<String> = sig
+        .params
+        .iter()
+        .zip(&sig.modes)
+        .map(|(ty, mode)| match mode {
+            Mode::Own => ty.to_string(),
+            Mode::Shared => format!("&{ty}"),
+            Mode::Mut => format!("&mut {ty}"),
+        })
+        .collect();
+    let ret = if sig.ret == Ty::Unit { String::new() } else { format!(" -> {}", sig.ret) };
+    format!("fn {name}({}){ret}", params.join(", "))
 }
 
 fn plural(count: usize) -> &'static str {
@@ -844,7 +898,7 @@ pub fn check(prog: &mut Program, tests: bool) -> std::result::Result<Checked, Ve
         let (name, generics, span) = match item {
             Item::Struct(decl) => (&decl.name, &decl.generics, decl.name_span),
             Item::Enum(decl) => (&decl.name, &decl.generics, decl.name_span),
-            Item::Fn(_) => continue,
+            _ => continue,
         };
         if !generics.is_empty() {
             let args = generics.iter().map(|name| Ty::Param(name.clone())).collect();
@@ -884,6 +938,16 @@ pub fn check(prog: &mut Program, tests: bool) -> std::result::Result<Checked, Ve
             }
         }
     }
+    // The methods of every `impl` are functions of their own.
+    let mut methods = Vec::new();
+    for (mut decl, env) in std::mem::take(&mut types.impl_fns) {
+        match check_fn(&mut types, &mut decl, env) {
+            Ok(()) => methods.push(Item::Fn(decl)),
+            Err(diag) => diags.push(diag),
+        }
+    }
+    prog.items.retain(|item| !matches!(item, Item::Trait(_) | Item::Impl(_)));
+    prog.items.extend(methods);
     if !diags.is_empty() {
         return Err(diags);
     }
@@ -918,6 +982,7 @@ fn check_fn(types: &mut Types, decl: &mut FnDecl, env: Env) -> Result<()> {
     let mut checker = Checker {
         types,
         env,
+        bounds: decl.bounds.clone(),
         module,
         scopes: vec![HashMap::new()],
         ret: sig.ret.clone(),
@@ -937,7 +1002,7 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
         let (name, span, generics, is_struct) = match item {
             Item::Struct(decl) => (&decl.name, decl.name_span, &decl.generics, true),
             Item::Enum(decl) => (&decl.name, decl.name_span, &decl.generics, false),
-            Item::Fn(_) => continue,
+            _ => continue,
         };
         if BUILTIN_TYPES.contains(&name.as_str()) {
             return err(span, format!("`{name}` is a built-in type and cannot be redefined"));
@@ -996,10 +1061,38 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
         types.generic_fns.insert(decl.name.clone(), decl);
     }
 
+    for item in &prog.items {
+        let Item::Trait(decl) = item else { continue };
+        if types.kinds.contains_key(&decl.name) || types.traits.contains_key(&decl.name) {
+            return err(decl.name_span, format!("`{}` is defined more than once", decl.name));
+        }
+        let mut seen = HashSet::new();
+        for method in &decl.methods {
+            if !seen.insert(&method.name) {
+                return err(method.name_span, format!("method `{}` is defined more than once", method.name));
+            }
+            // The value that the method is called on comes first.
+            let own = |ty: &TypeExpr| matches!(ty, TypeExpr::Named(name, args, _) if name == "Self" && args.is_empty());
+            if !method.params.first().is_some_and(|param| param.name == "self" && own(&param.ty)) {
+                let message = format!(
+                    "the first parameter of method `{}` must be `self: Self`, `self: &Self` or `self: &mut Self`",
+                    method.name
+                );
+                return err(method.name_span, message);
+            }
+        }
+        types.traits.insert(decl.name.clone(), decl.clone());
+    }
+
     let mut main_span = None;
     let mut has_test = false;
     for item in &prog.items {
         let Item::Fn(decl) = item else { continue };
+        for bound in &decl.bounds {
+            if !types.traits.contains_key(&bound.trait_name) {
+                return err(bound.span, format!("unknown trait `{}`", bound.trait_name));
+            }
+        }
         if decl.name == "print" || types.fns.contains_key(&decl.name) || types.generic_fns.contains_key(&decl.name) {
             let builtin = decl.name == "print"
                 || is_builtin_generic(&decl.name)
@@ -1035,6 +1128,45 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
         types.fns.insert(decl.name.clone(), sig);
     }
 
+    for item in &prog.items {
+        let Item::Impl(decl) = item else { continue };
+        let Some(wanted) = types.traits.get(&decl.trait_name).cloned() else {
+            return err(decl.trait_span, format!("unknown trait `{}`", decl.trait_name));
+        };
+        let own = types.member(&decl.ty, &no_types)?;
+        if !types.impls.insert((wanted.name.clone(), own.to_string())) {
+            return err(decl.trait_span, format!("trait `{}` is implemented for `{own}` more than once", wanted.name));
+        }
+        let env: Env = [("Self".to_string(), own.clone())].into_iter().collect();
+        let mut seen = HashSet::new();
+        for method in &decl.methods {
+            let Some(declared) = wanted.methods.iter().find(|declared| declared.name == method.name) else {
+                return err(method.name_span, format!("trait `{}` has no method `{}`", wanted.name, method.name));
+            };
+            if !seen.insert(&method.name) {
+                return err(method.name_span, format!("method `{}` is defined more than once", method.name));
+            }
+            let expected = types.fn_sig(&declared.params, &declared.ret, &env)?;
+            let found = types.fn_sig(&method.params, &method.ret, &env)?;
+            if expected.params != found.params || expected.modes != found.modes || expected.ret != found.ret {
+                let message = format!(
+                    "method `{}` does not match trait `{}`, which declares it as `{}`",
+                    method.name,
+                    wanted.name,
+                    describe_sig(&declared.name, &expected)
+                );
+                return err(method.name_span, message);
+            }
+            let name = instance_name(&format!("{}.{}", wanted.name, method.name), std::slice::from_ref(&own));
+            types.fns.insert(name.clone(), found);
+            types.impl_fns.push((FnDecl { name, ..method.clone() }, env.clone()));
+        }
+        if let Some(missing) = wanted.methods.iter().find(|declared| !seen.contains(&declared.name)) {
+            let message = format!("this `impl` of trait `{}` for `{own}` has no method `{}`", wanted.name, missing.name);
+            return err(decl.trait_span, message);
+        }
+    }
+
     if tests && !has_test {
         return err(Span::default(), "no tests found; a test is a function whose name starts with `test_`");
     }
@@ -1065,6 +1197,8 @@ struct Checker<'a> {
     types: &'a mut Types,
     /// The type parameters of the function being checked.
     env: Env,
+    /// The traits that its type parameters implement.
+    bounds: Vec<Bound>,
     /// The module that declares the function being checked.
     module: usize,
     /// Variable name -> (type, declared with `let mut`, how it was passed).
@@ -1344,6 +1478,7 @@ impl<'a> Checker<'a> {
         }
         if wants_mut && matches!(inner.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Deref(_)) {
             self.check_mutable(inner, "mutably borrow")?;
+            self.written_through(inner)?;
         }
         let span = inner.span;
         arg.ty = ty.clone();
@@ -1592,12 +1727,32 @@ impl<'a> Checker<'a> {
                         }
                     }
                     let type_args = self.check_generic_args(&what, &params, &declared, &modes, &mut args, bindings, span)?;
+                    for bound in self.types.generic_fns[&name].bounds.clone() {
+                        let Some(ty) = params.iter().position(|param| *param == bound.param).map(|index| &type_args[index]) else {
+                            continue;
+                        };
+                        if !self.implements(&bound.trait_name, ty) {
+                            let message = format!(
+                                "type `{ty}` does not implement trait `{}`, which type parameter `{}` of {what} needs",
+                                bound.trait_name, bound.param
+                            );
+                            return err(span, message);
+                        }
+                    }
                     let instance = self.types.instantiate_fn(&name, type_args, span)?;
                     let ret = self.types.fns[&instance].ret.clone();
                     expr.kind = ExprKind::FnCall { name: instance, args };
                     return Ok(ret);
                 }
                 let Some(sig) = self.types.fns.get(&name).cloned() else {
+                    // A method of a trait, called as a function.
+                    if let Some(receiver) = args.first() {
+                        if let Some((method, sig)) = self.trait_method(&name, None, receiver, callee.span)? {
+                            self.check_args(&format!("method `{name}`"), &sig.params, &sig.modes, &mut args, span)?;
+                            expr.kind = ExprKind::FnCall { name: method, args };
+                            return Ok(sig.ret);
+                        }
+                    }
                     return err(callee.span, format!("unknown function `{name}`"));
                 };
                 if !type_args.is_empty() {
@@ -1637,6 +1792,24 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
+                // `Trait.method(value, args)` names the trait.
+                if let ExprKind::Ident(short) = &base.kind {
+                    if self.lookup(short).is_none() {
+                        let named = self.types.names.full(self.module, short, base.span, "trait")?;
+                        if self.types.traits.contains_key(&named) {
+                            let found = match args.first() {
+                                Some(receiver) => self.trait_method(&variant, Some(&named), receiver, callee.span)?,
+                                None => None,
+                            };
+                            let Some((method, sig)) = found else {
+                                return err(callee.span, format!("trait `{named}` has no method `{variant}` for this value"));
+                            };
+                            self.check_args(&format!("method `{variant}`"), &sig.params, &sig.modes, &mut args, span)?;
+                            expr.kind = ExprKind::FnCall { name: method, args };
+                            return Ok(sig.ret);
+                        }
+                    }
+                }
                 if let ExprKind::Ident(unknown) = &base.kind {
                     if self.lookup(unknown).is_none() {
                         let message = format!("unknown name `{unknown}`: it is not a variable, an enum, or an imported module");
@@ -1649,7 +1822,23 @@ impl<'a> Checker<'a> {
                 let mode = match (self.types.generic_fns.get(&method), self.types.fns.get(&method)) {
                     (Some(decl), _) => decl.params.first().map(|param| param.mode),
                     (None, Some(sig)) => sig.modes.first().copied(),
-                    (None, None) => return err(callee.span, format!("unknown function `{variant}`")),
+                    (None, None) => {
+                        // A method of a trait that the type of the value implements.
+                        let Some((method, sig)) = self.trait_method(&variant, None, &base, callee.span)? else {
+                            return err(callee.span, format!("unknown function `{variant}`"));
+                        };
+                        let receiver = match sig.modes[0] {
+                            Mode::Own => *base,
+                            mode => {
+                                let span = base.span;
+                                Expr::new(ExprKind::Borrow { mutable: mode == Mode::Mut, expr: base }, span)
+                            }
+                        };
+                        args.insert(0, receiver);
+                        self.check_args(&format!("method `{variant}`"), &sig.params, &sig.modes, &mut args, span)?;
+                        expr.kind = ExprKind::FnCall { name: method, args };
+                        return Ok(sig.ret);
+                    }
                 };
                 let Some(mode) = mode else {
                     return err(callee.span, format!("function `{variant}` takes no arguments, so it cannot be called on a value"));
@@ -1729,6 +1918,104 @@ impl<'a> Checker<'a> {
         match self.types.structs[struct_name].fields.iter().find(|(name, _)| name == field) {
             Some((_, ty)) => Ok(ty.clone()),
             None => err(span, format!("struct `{struct_name}` has no field `{field}`")),
+        }
+    }
+
+    /// True if a type implements a trait: there is an `impl` for it, or it
+    /// is a type parameter of this function with the trait as a bound.
+    fn implements(&self, trait_name: &str, ty: &Ty) -> bool {
+        match ty {
+            // Not decided yet; checked again when it is.
+            Ty::Param(name) if name.starts_with('?') => true,
+            Ty::Param(name) => self.bounds.iter().any(|bound| bound.param == *name && bound.trait_name == trait_name),
+            Ty::Never | Ty::Unknown => true,
+            _ => self.types.impls.contains(&(trait_name.to_string(), ty.to_string())),
+        }
+    }
+
+    /// The function that `method` is for the value `receiver`, if it is a
+    /// method of a trait that the type of the value implements: its name,
+    /// such as `Show.show<Point>`, and its signature. `only` names the
+    /// trait to look in.
+    fn trait_method(&mut self, method: &str, only: Option<&str>, receiver: &Expr, span: Span) -> Result<Option<(String, FnSig)>> {
+        let mut candidates: Vec<String> = self
+            .types
+            .traits
+            .values()
+            .filter(|decl| only.is_none_or(|name| name == decl.name) && decl.methods.iter().any(|declared| declared.name == method))
+            .map(|decl| decl.name.clone())
+            .collect();
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        // The type of the value, found on a copy: the value itself is
+        // checked later, as an argument.
+        let mut probe = match &receiver.kind {
+            ExprKind::Borrow { expr, .. } => (**expr).clone(),
+            _ => receiver.clone(),
+        };
+        let mut ty = self.check_expr(&mut probe, None)?;
+        if matches!(&ty, Ty::Param(name) if name.starts_with('?')) {
+            return Ok(None);
+        }
+        candidates.retain(|name| self.implements(name, &ty));
+        // A method of the value inside a `Shared` is found through it.
+        if let (true, Ty::Shared(inner)) = (candidates.is_empty(), &ty) {
+            let inner = (**inner).clone();
+            candidates = self.types.traits.values().map(|decl| decl.name.clone()).collect();
+            candidates.retain(|name| {
+                only.is_none_or(|wanted| wanted == name)
+                    && self.types.traits[name].methods.iter().any(|declared| declared.name == method)
+                    && self.implements(name, &inner)
+            });
+            ty = inner;
+        }
+        let trait_name = match candidates.as_slice() {
+            [] if only.is_none() => {
+                return err(span, format!("type `{ty}` does not implement a trait with a method `{method}`"));
+            }
+            [] => return Ok(None),
+            [one] => one.clone(),
+            [first, second, ..] => {
+                let message = format!(
+                    "`{method}` is a method of trait `{first}` and of trait `{second}` for `{ty}`; write `{first}.{method}(...)` or `{second}.{method}(...)`"
+                );
+                return err(span, message);
+            }
+        };
+        let name = instance_name(&format!("{trait_name}.{method}"), std::slice::from_ref(&ty));
+        if !self.types.fns.contains_key(&name) {
+            // The type is a type parameter: the trait gives the signature.
+            let declared = self.types.traits[&trait_name].methods.iter().find(|declared| declared.name == method).cloned();
+            let declared = declared.expect("the trait was chosen for this method");
+            let env: Env = [("Self".to_string(), ty)].into_iter().collect();
+            let sig = self.types.fn_sig(&declared.params, &declared.ret, &env)?;
+            self.types.fns.insert(name.clone(), sig);
+        }
+        let sig = self.types.fns[&name].clone();
+        Ok(Some((name, sig)))
+    }
+
+    /// A place that is written to may be inside a `Shared` value. Each
+    /// such value is made the only owner first, by `shared_unique`.
+    fn written_through(&mut self, place: &Expr) -> Result<()> {
+        match &place.kind {
+            ExprKind::Field(base, _) | ExprKind::Index(base, _) => self.written_through(base),
+            ExprKind::Deref(base) => {
+                self.written_through(base)?;
+                self.types.instantiate_fn("shared_unique", vec![place.ty.clone()], place.span)?;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// True for a place inside a `Shared` value.
+    fn through_shared(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Field(base, _) | ExprKind::Index(base, _) => Self::through_shared(base),
+            ExprKind::Deref(_) => true,
+            _ => false,
         }
     }
 
@@ -1981,6 +2268,7 @@ impl<'a> Checker<'a> {
             ExprKind::Assign { op, target, value } => {
                 let target_ty = self.check_expr(target, None)?;
                 self.check_mutable(target, "assign to")?;
+                self.written_through(target)?;
                 let value_ty = self.check_expr(value, Some(&target_ty))?;
                 self.unify(&target_ty, &value_ty, value.span)?;
                 if let Some(op) = op {
@@ -1997,7 +2285,8 @@ impl<'a> Checker<'a> {
                 // borrow of it: `&mut` if the enum can be written to.
                 let in_place = if !self.stays_in_place(scrutinee) {
                     Mode::Own
-                } else if self.check_mutable(scrutinee, "").is_ok() {
+                } else if self.check_mutable(scrutinee, "").is_ok() && !Self::through_shared(scrutinee) {
+                    // A pattern on a shared value only reads it.
                     Mode::Mut
                 } else {
                     Mode::Shared
@@ -2031,7 +2320,9 @@ impl<'a> Checker<'a> {
                 _ => err(target.span, format!("cannot {verb} `{name}` because it is not declared with `let mut`")),
             },
             ExprKind::Field(base, _) | ExprKind::Index(base, _) => self.check_mutable(base, verb),
-            ExprKind::Deref(_) => err(target.span, format!("cannot {verb} the value of a `Shared`, because it may have other owners")),
+            // Writing to a shared value changes this owner only, so the
+            // owner has to be a place that can be written to.
+            ExprKind::Deref(base) => self.check_mutable(base, verb),
             _ => err(target.span, format!("cannot {verb} this expression")),
         }
     }

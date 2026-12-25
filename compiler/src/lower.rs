@@ -331,6 +331,28 @@ impl<'a> Builder<'a> {
 
     /// Lowers call arguments: values for by-value parameters, addresses for
     /// `&` and `&mut` parameters.
+    /// Before a place inside a `Shared` value is written to, the owner is
+    /// made the only one, so that no other owner sees the change.
+    fn make_unique(&mut self, span: Span, expr: &Expr, place: &Place) {
+        fn shared(expr: &Expr, out: &mut Vec<Ty>) {
+            match &expr.kind {
+                ExprKind::Field(base, _) | ExprKind::Index(base, _) => shared(base, out),
+                ExprKind::Deref(base) => {
+                    shared(base, out);
+                    out.push(expr.ty.clone());
+                }
+                _ => {}
+            }
+        }
+        let mut values = Vec::new();
+        shared(expr, &mut values);
+        let at = place.path.iter().enumerate().filter(|(_, proj)| **proj == Proj::Deref).map(|(index, _)| index);
+        for (index, value) in at.zip(values) {
+            let owner = Place { local: place.local, path: place.path[..index].to_vec() };
+            self.push(span, StmtKind::Call(format!("shared_unique<{value}>"), vec![Operand::Borrow(owner, true)]));
+        }
+    }
+
     fn call_args(&mut self, args: &[Expr]) -> Option<Vec<Operand>> {
         let all: Vec<&Expr> = args.iter().collect();
         let borrows_mutably = args.iter().any(|arg| matches!(arg.kind, ExprKind::Borrow { mutable: true, .. }));
@@ -341,6 +363,9 @@ impl<'a> Builder<'a> {
                     let place = self.place(expr)?;
                     if *mutable && !self.check_lock(&place, "mutably borrow", arg.span) {
                         return None;
+                    }
+                    if *mutable {
+                        self.make_unique(arg.span, expr, &place);
                     }
                     Operand::Borrow(place, *mutable)
                 }
@@ -693,6 +718,7 @@ impl<'a> Builder<'a> {
                 if !self.check_lock(&place, "assign to", span) {
                     return None;
                 }
+                self.make_unique(span, target, &place);
                 if types.needs_drop(&target.ty) {
                     // Take the new value first, then destroy the old one.
                     let value = self.materialize(span, value, &target.ty);

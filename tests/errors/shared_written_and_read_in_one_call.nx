@@ -1,0 +1,8 @@
+fn join(target: &mut String, other: &String) {
+    string_append(target, other)
+}
+fn main() {
+    let mut text = shared_new(string_new())
+    join(&mut *text, &*text)
+}
+// error: `text` is borrowed with `&mut` and used by another argument of the same call

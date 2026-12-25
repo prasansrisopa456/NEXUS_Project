@@ -57,11 +57,12 @@ Rules fixed by the v0.2 implementation so far:
 - a function, struct, or enum declares type parameters after its name, as in `fn id<T>(x: T) -> T`, and a type names its arguments, as in `Option<i32>`;
 - type arguments of a call, struct literal, or variant are inferred; a call may also write them, as in `list_new<i32>()`, and a variant without values, such as `Option.None`, takes them from the expected type;
 - when a `let` without a type leaves a type argument open, as in `let mut xs = list_new()`, the argument comes from the statements that use the name later in the block;
-- a value of a type parameter `T` can be moved, passed on, stored, and returned, and the built-in functions `equal`, `hash`, `compare`, `clone`, and `to_string` take a borrow of it; there are no bounds on type parameters, and nothing else can be done with the value;
+- a value of a type parameter `T` can be moved, passed on, stored, and returned, and the built-in functions `equal`, `hash`, `compare`, `clone`, and `to_string` take a borrow of it; the methods of the traits that `T` names as bounds can be called on it, and nothing else can be done with the value;
 - the target of `as` is a plain type name, so `a as i32 < b` is a comparison;
 - `List<T>` is the built-in growable list, and `xs[i]` names its element at index `i`, an `i32` counted from zero;
 - `Arena<T>` is the built-in region: it owns values of type `T`, `arena_add` gives a `Handle<T>` for a value, and `arena[handle]` names the value; a handle is copied freely and compared with `==`, and using a handle whose value was removed stops the program;
-- `Shared<T>` is a value with a count of its owners: `shared_new(value)` makes one, `clone` gives another owner, and `*shared` names the value, which can be read and borrowed with `&` but not changed or moved out;
+- `Shared<T>` is a value with a count of its owners: `shared_new(value)` makes one, `clone` gives another owner, and `*shared` names the value, which can be read and borrowed but not moved out; writing through a `Shared` first gives the writer its own copy of the value if there are other owners, so no owner changes what another sees;
+- a `trait` declares methods, an `impl Trait for Type` gives them for one type, and a type parameter of a function names the traits it needs, as in `fn total<T: Shape>(...)`; a method is called as `value.method(args)`, and the function to call is chosen when the program is compiled;
 - `Option<T>` and `Result<T, E>` are built-in enums, and `value?` unwraps a `Some` or an `Ok` and otherwise returns the `None` or the `Err` from the function;
 - in a `match` on an enum that is borrowed or is an element of a list, a name bound to a payload that owns memory is a borrow of that payload, and the enum cannot be changed or moved until the arm ends; in a `match` on an enum the function owns, the payload is moved out;
 - a character literal such as `'a'` or `'\n'` is an integer, the byte value of one ASCII character;

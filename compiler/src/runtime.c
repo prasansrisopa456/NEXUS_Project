@@ -500,7 +500,7 @@ void nxrt_clone(const NxType *t, void *out, const void *in) {
     case NX_SHARED: {
         // Another owner of the same value.
         NxShared *block = *(NxShared *const *)in;
-        block->count++;
+        __atomic_add_fetch(&block->count, 1, __ATOMIC_SEQ_CST);
         *(NxShared **)out = block;
         break;
     }
@@ -860,8 +860,69 @@ void *nxrt_shared_new(const void *value, int64_t size) {
     return block;
 }
 
-// Releases the block. The value has been destroyed by the caller.
-void nxrt_shared_free(void *block) {
-    free(block);
-    live_blocks--;
+// Called by the last owner. Destroys the value with `drop`, if it owns
+// anything, and releases the block.
+//
+// The value may own other shared values, and destroying them comes back
+// here. Those are put on a list and handled by the call that is already
+// running, so a long chain of shared values does not use up the stack.
+void nxrt_shared_release(NxShared *block, void (*drop)(void *)) {
+    typedef struct {
+        NxShared *block;
+        void (*drop)(void *);
+    } Waiting;
+    static _Thread_local Waiting *waiting = NULL;
+    static _Thread_local int64_t count = 0, cap = 0;
+    static _Thread_local bool running = false;
+    if (running) {
+        if (count == cap) {
+            cap = cap < 16 ? 16 : cap * 2;
+            waiting = realloc(waiting, (size_t)cap * sizeof *waiting);
+            if (waiting == NULL) {
+                nxrt_panic("out of memory", 0);
+            }
+        }
+        waiting[count++] = (Waiting){block, drop};
+        return;
+    }
+    running = true;
+    for (;;) {
+        if (drop != NULL) {
+            drop(block + 1);
+        }
+        free(block);
+        live_blocks--;
+        if (count == 0) {
+            break;
+        }
+        count--;
+        block = waiting[count].block;
+        drop = waiting[count].drop;
+    }
+    running = false;
+    free(waiting);
+    waiting = NULL;
+    cap = 0;
+}
+
+// Makes `*slot` the only owner of its value. If there are other owners,
+// it gets a copy of the value and leaves the old one to them.
+void nxrt_shared_unique(NxShared **slot, const NxType *value, void (*drop)(void *)) {
+    NxShared *old = *slot;
+    if (__atomic_load_n(&old->count, __ATOMIC_SEQ_CST) == 1) {
+        return;
+    }
+    NxShared *block = malloc(sizeof(NxShared) + (size_t)value->size);
+    if (block == NULL) {
+        nxrt_panic("out of memory", 0);
+    }
+    live_blocks++;
+    block->count = 1;
+    nxrt_clone(value, block + 1, old + 1);
+    *slot = block;
+    // The others still own the old value. If the last of them went away
+    // in another thread meanwhile, it is destroyed here.
+    if (__atomic_sub_fetch(&old->count, 1, __ATOMIC_SEQ_CST) == 0) {
+        nxrt_shared_release(old, drop);
+    }
 }

@@ -1,0 +1,11 @@
+import text
+
+impl Label for i32 {
+    fn label(self: &i32) -> String {
+        to_string(self)
+    }
+}
+
+fn main() {
+}
+// error: `Label` is private to module `text`; declare it with `pub` to use it here

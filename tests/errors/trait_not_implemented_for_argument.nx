@@ -1,0 +1,8 @@
+trait Show {
+    fn show(self: &Self) -> String
+}
+struct Point { x: i32 }
+
+fn f<T: Show>(x: &T) -> String { x.show() }
+fn main() { print(&f(&Point { x: 1 })) }
+// error: type `Point` does not implement trait `Show`, which type parameter `T` of function `f` needs

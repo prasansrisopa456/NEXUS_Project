@@ -1,0 +1,9 @@
+trait Show {
+    fn show(self: &Self) -> String
+}
+struct Point { x: i32 }
+
+fn g<T: Show>(x: &T) -> String { x.show() }
+fn f<T>(x: &T) -> String { g(x) }
+fn main() { }
+// error: type `T` does not implement trait `Show`, which type parameter `T` of function `g` needs

@@ -1,0 +1,10 @@
+trait Show {
+    fn show(self: &Self) -> String
+}
+struct Point { x: i32 }
+
+fn main() {
+    let p = Point { x: 1 }
+    print(&p.show())
+}
+// error: type `Point` does not implement a trait with a method `show`

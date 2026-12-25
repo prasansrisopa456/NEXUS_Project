@@ -1,0 +1,10 @@
+trait Show {
+    fn show(self: &Self) -> String
+}
+struct Point { x: i32 }
+
+impl Show for Point {
+    fn show(self: Point) -> i32 { 1 }
+}
+fn main() { }
+// error: method `show` does not match trait `Show`, which declares it as `fn show(&Point) -> String`

@@ -1,0 +1,3 @@
+impl Nothing for i32 { }
+fn main() { }
+// error: unknown trait `Nothing`

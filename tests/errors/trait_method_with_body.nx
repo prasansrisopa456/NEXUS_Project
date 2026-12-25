@@ -1,0 +1,5 @@
+trait Show {
+    fn show(self: &Self) -> String { string_new() }
+}
+fn main() { }
+// error: a method of a trait has no body; the body is written in each `impl`

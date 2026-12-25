@@ -1,0 +1,9 @@
+trait Both {
+    fn one(self: &Self) -> i32
+    fn two(self: &Self) -> i32
+}
+impl Both for i32 {
+    fn one(self: &i32) -> i32 { 1 }
+}
+fn main() { }
+// error: this `impl` of trait `Both` for `i32` has no method `two`

@@ -1,0 +1,8 @@
+trait Show {
+    fn show(self: &Self) -> String
+}
+struct Point { x: i32 }
+
+struct Show { x: i32 }
+fn main() { }
+// error: `Show` is defined more than once

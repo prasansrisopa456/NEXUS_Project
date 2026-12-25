@@ -1,0 +1,85 @@
+// Writing through a shared value: the writer gets its own copy when
+// there are other owners, and writes in place when it is the only one.
+struct Config {
+    name: String,
+    limits: List<i32>,
+    retries: i32,
+}
+
+enum Chain {
+    End,
+    Link(i32, Shared<Chain>),
+}
+
+struct Holder {
+    config: Shared<Config>,
+}
+
+fn rename(name: &mut String) {
+    string_push_str(name, "-changed")
+}
+
+fn bump(config: &mut Shared<Config>) {
+    config.retries += 1
+}
+
+fn main() {
+    let mut first = shared_new(Config { name: string_from("a"), limits: list_new(), retries: 1 })
+    // The only owner writes in place.
+    first.retries = 2
+    list_push(&mut first.limits, 10)
+    print(shared_count(&first))
+    let second = clone(&first)
+    print(shared_count(&first))
+    // With two owners, the writer gets a copy and the other keeps the old value.
+    first.retries = 3
+    rename(&mut first.name)
+    list_push(&mut first.limits, 20)
+    print(shared_count(&first))
+    print(shared_count(&second))
+    print(&first)
+    print(&second)
+    bump(&mut first)
+    print(first.retries)
+
+    let mut holder = Holder { config: clone(&second) }
+    holder.config.retries = 9
+    print(second.retries + holder.config.retries)
+    print(shared_count(&second))
+
+    let mut number = shared_new(1)
+    let before = clone(&number)
+    *number = 5
+    *number += 1
+    print(*number + *before)
+
+    let mut copies = list_new()
+    list_push(&mut copies, clone(&second))
+    list_push(&mut copies, clone(&second))
+    copies[0].retries = 100
+    print(copies[0].retries + copies[1].retries + second.retries)
+    shared_unique(&mut copies[1])
+    print(shared_count(&second))
+
+    // A million links are released without deep recursion.
+    let mut long = shared_new(Chain.End)
+    let mut i = 0
+    while i < 1000000 {
+        long = shared_new(Chain.Link(i, long))
+        i += 1
+    }
+    print(shared_count(&long))
+}
+// expect: 1
+// expect: 2
+// expect: 1
+// expect: 1
+// expect: Shared(Config { name: "a-changed", limits: [10, 20], retries: 3 })
+// expect: Shared(Config { name: "a", limits: [10], retries: 2 })
+// expect: 4
+// expect: 11
+// expect: 1
+// expect: 7
+// expect: 104
+// expect: 1
+// expect: 1

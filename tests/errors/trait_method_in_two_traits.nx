@@ -1,0 +1,9 @@
+trait A { fn id(self: &Self) -> i32 }
+trait B { fn id(self: &Self) -> i32 }
+impl A for i32 { fn id(self: &i32) -> i32 { 1 } }
+impl B for i32 { fn id(self: &i32) -> i32 { 2 } }
+fn main() {
+    print(A.id(&5) + B.id(&5))
+    print(5.id())
+}
+// error: `id` is a method of trait `A` and of trait `B` for `i32`; write `A.id(...)` or `B.id(...)`

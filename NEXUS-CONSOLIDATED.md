@@ -189,11 +189,12 @@ Rules fixed by the v0.2 implementation so far:
 - a function, struct, or enum declares type parameters after its name, as in `fn id<T>(x: T) -> T`, and a type names its arguments, as in `Option<i32>`;
 - type arguments of a call, struct literal, or variant are inferred; a call may also write them, as in `list_new<i32>()`, and a variant without values, such as `Option.None`, takes them from the expected type;
 - when a `let` without a type leaves a type argument open, as in `let mut xs = list_new()`, the argument comes from the statements that use the name later in the block;
-- a value of a type parameter `T` can be moved, passed on, stored, and returned, and the built-in functions `equal`, `hash`, `compare`, `clone`, and `to_string` take a borrow of it; there are no bounds on type parameters, and nothing else can be done with the value;
+- a value of a type parameter `T` can be moved, passed on, stored, and returned, and the built-in functions `equal`, `hash`, `compare`, `clone`, and `to_string` take a borrow of it; the methods of the traits that `T` names as bounds can be called on it, and nothing else can be done with the value;
 - the target of `as` is a plain type name, so `a as i32 < b` is a comparison;
 - `List<T>` is the built-in growable list, and `xs[i]` names its element at index `i`, an `i32` counted from zero;
 - `Arena<T>` is the built-in region: it owns values of type `T`, `arena_add` gives a `Handle<T>` for a value, and `arena[handle]` names the value; a handle is copied freely and compared with `==`, and using a handle whose value was removed stops the program;
-- `Shared<T>` is a value with a count of its owners: `shared_new(value)` makes one, `clone` gives another owner, and `*shared` names the value, which can be read and borrowed with `&` but not changed or moved out;
+- `Shared<T>` is a value with a count of its owners: `shared_new(value)` makes one, `clone` gives another owner, and `*shared` names the value, which can be read and borrowed but not moved out; writing through a `Shared` first gives the writer its own copy of the value if there are other owners, so no owner changes what another sees;
+- a `trait` declares methods, an `impl Trait for Type` gives them for one type, and a type parameter of a function names the traits it needs, as in `fn total<T: Shape>(...)`; a method is called as `value.method(args)`, and the function to call is chosen when the program is compiled;
 - `Option<T>` and `Result<T, E>` are built-in enums, and `value?` unwraps a `Some` or an `Ok` and otherwise returns the `None` or the `Err` from the function;
 - in a `match` on an enum that is borrowed or is an element of a list, a name bound to a payload that owns memory is a borrow of that payload, and the enum cannot be changed or moved until the arm ends; in a `match` on an enum the function owns, the payload is moved out;
 - a character literal such as `'a'` or `'\n'` is an integer, the byte value of one ASCII character;
@@ -320,7 +321,7 @@ Generics should support monomorphization for performance-sensitive code, with op
 
 ## 5. Traits and interfaces
 
-Use a coherent abstraction model for shared behavior. Decide whether traits are nominal, structural, or a carefully bounded combination. Dynamic dispatch should be explicit or inferable only under well-defined rules.
+Use a coherent abstraction model for shared behavior. Traits are nominal, with an explicit `impl` for each type (ADR-002), and the v0.3 compiler dispatches them statically. Dynamic dispatch should be explicit or inferable only under well-defined rules.
 
 ## 6. Algebraic data types
 
@@ -385,7 +386,7 @@ Proposed model (ADR-001): unique ownership with moves, second-class borrows, and
 
 The v0.2 compiler implements the first part of this model: moves, deterministic destruction, and second-class borrows passed as call arguments. Within one call, a `&mut` argument may not overlap another borrowed argument, and a moved argument may not overlap a borrowed one. An argument that is copied is read before the call, so it does not count. Two elements of one list, as in `join(&mut xs[i], &xs[j])`, are allowed together: their indexes are only known when the program runs, so the compiler inserts a comparison, and the program stops with a message if they are the same element. A value is taken out of something borrowed with `exchange(&mut place, value)`, which leaves the new value in its place, so a borrowed value is never left empty. Because a borrow cannot be stored, this per-call check is the whole aliasing analysis. Borrows of two different fields of one struct are allowed together. Ownership is tracked per field: moving one field out of an owned struct leaves the other fields usable, and the compiler destroys exactly the fields that are still held. The one borrow that is not a call argument is a name that a `match` pattern binds to a payload inside a borrowed enum or a list element. It lives only until the end of its arm, and during the arm the compiler rejects every assignment, `&mut` borrow, and move of the enum or of anything that contains it, so the payload cannot be freed or replaced while the name exists. Regions and handles are not implemented yet.
 
-The v0.3 compiler adds the regions: `Arena<T>` owns values and `Handle<T>` names them. A handle is not a borrow. It can be stored and copied, and each use is checked against the generation number of its slot, so a handle to a removed value stops the program instead of reading freed memory. While a value of an arena is borrowed for a call or bound by a pattern, the arena cannot be changed, by the same rules as for list elements. `Shared<T>` is the reference-counted type: its owners share one value that none of them can change, so sharing does not break the aliasing rule, and no cycle of shared values can be built.
+The v0.3 compiler adds the regions: `Arena<T>` owns values and `Handle<T>` names them. A handle is not a borrow. It can be stored and copied, and each use is checked against the generation number of its slot, so a handle to a removed value stops the program instead of reading freed memory. While a value of an arena is borrowed for a call or bound by a pattern, the arena cannot be changed, by the same rules as for list elements. `Shared<T>` is the reference-counted type: its owners share one value, and a write gives the writer its own copy first when there are other owners. No owner changes what another reads, so sharing does not break the aliasing rule, and no cycle of shared values can be built.
 
 This model is validated by the v0.2 and v0.3 milestones in `20-v0.1-scope.md`. If the kill criteria in `00-positioning.md` trigger, the model is revisited.
 
@@ -1200,6 +1201,8 @@ Options: borrow/affine model, region-first model, hybrid ownership and managed h
 ## ADR-002: Type system
 Options: nominal types with traits, structural interfaces, or a constrained hybrid. Define generics, variance, dynamic dispatch, and compile-time evaluation.
 
+**Decided (2026-12-26, project owner):** nominal traits with explicit `impl`. A type implements a trait only where an `impl Trait for Type` says so, and a type parameter names the traits it needs, as in `fn show_all<T: Show>(...)`. Dispatch is static: the compiler makes one copy of a generic function for each type it is used with. Dynamic dispatch is a later, separate step, to be added if the v0.3 HTTP server needs it. Variance and compile-time evaluation remain open.
+
 ## ADR-003: Concurrency model
 Options: structured tasks plus actors, actor-first, or task-only core with actor library. Define cancellation, failure, and scheduling semantics.
 
@@ -1440,7 +1443,7 @@ Each limit that an earlier stage recorded has since been closed:
 - One compiled unit for every file. A build compiles every source file to its own object file and keeps it. After a change to one file, clang compiles only that file again and the objects are linked. A test in the suite builds the JSON example, changes `map.nx`, and checks that exactly one object file is new.
 
 Limits that remain:
-- type parameters still have no bounds. The five built-in functions work on every type, but a program cannot declare its own operation for all types, and the order that `compare` gives cannot be changed for a type;
+- type parameters still have no bounds. The five built-in functions work on every type, but a program cannot declare its own operation for all types, and the order that `compare` gives cannot be changed for a type. v0.3 adds traits and bounds, see section 10;
 - a type argument is taken from later use only for a `let` without a type, not for a field or an argument;
 - in a `match` with patterns inside patterns, an arm that matches a number needs a `_` arm after it at the same level;
 - the compiler still reads and checks every file on every build; only the work of clang is saved. An instance of a generic function is compiled with the file that declares the function, so a new use of `Map<K, V>` with other types compiles `map.nx` again. clang does not inline across files.
@@ -1459,7 +1462,7 @@ v0.3 is in progress. It is done in stages, in this order:
 
 1. arenas with checked handles — done;
 2. a reference-counted shared type — done;
-3. traits or interfaces, after ADR-002 is decided;
+3. traits — done, with static dispatch;
 4. the C FFI;
 5. the HTTP/1.1 server;
 6. Linux x86-64 as a second platform;
@@ -1490,17 +1493,42 @@ Section 5 calls this type a library. A library cannot yet be given the means to 
 Done:
 - `Shared<T>` is a value on the heap with a count of its owners. `shared_new(value)` moves a value there, `clone(&shared)` gives another owner of the same value, and the value is destroyed with its last owner. `shared_count(&shared)` gives the number of owners.
 - `*shared` names the value. A field of a shared struct and an element of a shared list or arena are written directly, as in `config.name` and `numbers[0]`, and `&shared` is accepted where a borrow of the value is wanted, as in `string_len(&text)`.
-- The value cannot be changed: assigning to it and borrowing it with `&mut` are errors, because another owner may be reading it. A value that owns memory cannot be moved out; it is borrowed or cloned. A pattern on `*shared` binds names in place.
-- Because the value cannot be changed after it is shared, it cannot be made to point to itself. A program cannot build a cycle of `Shared` values, so counting never leaks.
+- Reading never copies. Writing through a `Shared`, as in `config.retries = 5`, `*count += 1`, or `&mut config.name`, changes this owner only: if there are other owners, the writer first gets its own copy of the value and the others keep the old one. The only owner writes in place. `shared_unique(&mut shared)` does this step on its own. The owner must be a place that can be written to, so a `let` without `mut` and a `&` borrow stay read-only.
+- A value that owns memory cannot be moved out; it is borrowed or cloned. A pattern on `*shared` binds names in place, and they only read.
+- No owner can change what another owner sees, so a shared value cannot be made to point to itself. A program cannot build a cycle of `Shared` values, and counting never leaks.
+- The count is atomic, so that owners can later be in different threads.
+- The last owner releases a value without recursion through other `Shared` values: a chain of a million links is destroyed in a loop.
 - A type may contain a `Shared` of itself, as in `enum Tree { Leaf, Node(Shared<Tree>, i32, Shared<Tree>) }`. `examples/shared.nx` uses this for a tree whose versions share their unchanged parts.
 - `equal`, `hash`, `compare`, and `to_string` work on the value inside.
-- Tests: 1 compile-and-run test, 1 example, and 10 expected-error tests. The totals are 190 and 274.
+- Tests: 2 compile-and-run tests, 1 example, and 11 expected-error tests. The totals are 191 and 275.
 
 Limits:
-- there is no way to change a shared value, also not when it has one owner. Data that many places change belongs in an `Arena`;
-- the count is not atomic. This must change before values are shared between threads;
-- a long chain of `Shared` values is destroyed by recursion, one call for every link, so a chain of millions can exhaust the stack. The same holds for any deeply nested value;
+- a write to a value with other owners copies the whole value, and the source does not show which writes copy. `shared_count` tells before the write;
+- the atomic count is not tested with threads, because the language has none yet. The count of live heap blocks that the leak check uses is not atomic;
+- a deeply nested value that does not go through `Shared`, such as a tree of `List` inside `List` a million levels deep, is still destroyed by recursion. `clone`, `compare`, and `to_string` are recursive for every type;
 - there is no weak reference. It is not needed to break cycles, since there are none.
+
+### Stage 3: traits
+
+ADR-002 is decided: nominal traits with an explicit `impl`, and static dispatch first.
+
+Done:
+- `trait Name { fn method(self: &Self, ...) -> ... }` declares the methods a type must have. `Self` is the type that implements the trait. The first parameter of every method is `self`, passed as `Self`, `&Self`, or `&mut Self`.
+- `impl Trait for Type { ... }` gives the methods for one type. The type can be a struct, an enum, a built-in type such as `i32`, or an instance such as `List<i32>`. The compiler checks that every method is there, that there are no others, and that each signature is the one the trait declares.
+- A type parameter of a function names the traits it needs: `fn total<T: Shape>(...)`, or several with `+`. Inside the function, a value of type `T` has the methods of those traits and nothing more. A call of the function with a type that has no `impl` is an error at the call, and a generic function is still checked once on its own, before it is used.
+- A method is called as `value.method(args)`, as `method(&value, args)`, or with the trait as `Trait.method(&value, args)`. The last form is needed only when two traits give a type a method of the same name.
+- Dispatch is static. A method of an `impl` is an ordinary function, named like `Shape.area<Circle>`, and a generic function is compiled once for each type it is used with, so a call through a bound costs what a direct call costs.
+- Traits follow the module rules: a `pub trait` can be implemented and used as a bound by the modules that import it, and `module.Trait` names it.
+- `examples/traits.nx` shows shapes with two traits; the tests add a sort that takes its order from a trait, traits on values in lists and arenas, and traits across modules.
+- Tests: 1 compile-and-run test, 1 example, 16 expected-error tests, and 2 programs with modules. The totals are 192, 291, and 46 programs with modules, of which 27 must be rejected.
+
+Limits:
+- no dynamic dispatch: values of different types cannot be put in one list through a trait; an enum does that;
+- an `impl` is for one type. There is no `impl` for all `List<T>` whose `T` implements a trait;
+- a trait method must take `self`, so a trait cannot declare a function such as `fn zero() -> Self`;
+- a trait has no methods with a body of its own, no type parameters, and no trait it builds on;
+- only functions have bounds. A generic struct or enum cannot require a trait of its type parameter;
+- the built-in `equal`, `compare`, `hash`, `clone`, and `to_string` are not traits, so a type cannot replace them with its own.
 
 ### Stage 7: benchmarks
 

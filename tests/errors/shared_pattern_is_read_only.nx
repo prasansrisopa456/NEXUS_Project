@@ -1,0 +1,9 @@
+enum Shape { Named(String), Dot }
+fn main() {
+    let mut shape = shared_new(Shape.Named(string_new()))
+    match *shape {
+        Shape.Named(name) => string_push(&mut name, 'a'),
+        Shape.Dot => {}
+    }
+}
+// error: cannot mutably borrow `name` because the value it was matched in cannot be changed here

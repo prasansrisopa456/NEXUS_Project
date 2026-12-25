@@ -1,0 +1,3 @@
+fn f<T: Missing>(x: &T) { }
+fn main() { }
+// error: unknown trait `Missing`

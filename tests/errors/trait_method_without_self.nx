@@ -1,0 +1,5 @@
+trait Make {
+    fn make() -> Self
+}
+fn main() { }
+// error: the first parameter of method `make` must be `self: Self`, `self: &Self` or `self: &mut Self`

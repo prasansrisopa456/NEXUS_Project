@@ -10,6 +10,8 @@ Options: borrow/affine model, region-first model, hybrid ownership and managed h
 ## ADR-002: Type system
 Options: nominal types with traits, structural interfaces, or a constrained hybrid. Define generics, variance, dynamic dispatch, and compile-time evaluation.
 
+**Decided (2026-12-26, project owner):** nominal traits with explicit `impl`. A type implements a trait only where an `impl Trait for Type` says so, and a type parameter names the traits it needs, as in `fn show_all<T: Show>(...)`. Dispatch is static: the compiler makes one copy of a generic function for each type it is used with. Dynamic dispatch is a later, separate step, to be added if the v0.3 HTTP server needs it. Variance and compile-time evaluation remain open.
+
 ## ADR-003: Concurrency model
 Options: structured tasks plus actors, actor-first, or task-only core with actor library. Define cancellation, failure, and scheduling semantics.
 

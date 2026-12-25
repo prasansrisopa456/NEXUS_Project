@@ -1,0 +1,30 @@
+// A trait, a type that implements it, and a generic function that uses it.
+
+pub trait Label {
+    fn label(self: &Self) -> String
+}
+
+pub struct Tag {
+    name: String,
+}
+
+impl Label for Tag {
+    fn label(self: &Tag) -> String {
+        let mut text = string_from("#")
+        string_append(&mut text, &self.name)
+        text
+    }
+}
+
+pub fn join<T: Label>(items: &List<T>) -> String {
+    let mut text = string_new()
+    let mut i = 0
+    while i < list_len(items) {
+        if i > 0 {
+            string_push_str(&mut text, ", ")
+        }
+        string_append(&mut text, &items[i].label())
+        i += 1
+    }
+    text
+}

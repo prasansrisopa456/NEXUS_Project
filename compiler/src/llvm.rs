@@ -186,7 +186,8 @@ declare void @nxrt_list_free(ptr)
 declare void @nxrt_list_remove(ptr, ptr, i32, i64, i32)
 declare void @nxrt_arena_new(ptr)
 declare ptr @nxrt_shared_new(ptr, i64)
-declare void @nxrt_shared_free(ptr)
+declare void @nxrt_shared_release(ptr, ptr)
+declare void @nxrt_shared_unique(ptr, ptr, ptr)
 declare i64 @nxrt_arena_add(ptr, ptr, i64)
 declare void @nxrt_arena_remove(ptr, ptr, i64, i64, i32)
 declare zeroext i1 @nxrt_arena_has(ptr, i64, i64)
@@ -663,13 +664,12 @@ fn drop_glue(types: &Types) -> String {
     // one destroys the value and releases the block.
     for element in types.shareds.values() {
         writeln!(out, "define internal void @nxdrop.R.{}(ptr %p) {{\nentry:", sym(&element.to_string())).unwrap();
-        out.push_str("  %block = load ptr, ptr %p\n  %count = load i64, ptr %block\n  %left = sub i64 %count, 1\n");
-        out.push_str("  store i64 %left, ptr %block\n  %last = icmp eq i64 %left, 0\n  br i1 %last, label %free, label %done\nfree:\n");
-        if types.needs_drop(element) {
-            out.push_str("  %value = getelementptr inbounds i8, ptr %block, i64 8\n");
-            writeln!(out, "  call void {}(ptr %value)", drop_fn(types, element)).unwrap();
-        }
-        out.push_str("  call void @nxrt_shared_free(ptr %block)\n  br label %done\ndone:\n  ret void\n}\n\n");
+        // The count is atomic, so that owners may be in different threads.
+        out.push_str("  %block = load ptr, ptr %p\n  %count = atomicrmw sub ptr %block, i64 1 seq_cst\n");
+        out.push_str("  %last = icmp eq i64 %count, 1\n  br i1 %last, label %free, label %done\nfree:\n");
+        let drop = if types.needs_drop(element) { drop_fn(types, element) } else { "null".to_string() };
+        writeln!(out, "  call void @nxrt_shared_release(ptr %block, ptr {drop})").unwrap();
+        out.push_str("  br label %done\ndone:\n  ret void\n}\n\n");
     }
     // An arena destroys the values that are still in it.
     for element in types.arenas.values() {
@@ -1049,6 +1049,14 @@ impl<'a> Gen<'a> {
         }
         if let Some((base, _)) = name.split_once('<').filter(|(base, _)| SHARED_FNS.contains(base)) {
             let result = self.tmp();
+            if base == "shared_unique" {
+                let Some(Operand::Borrow(place, _)) = args.first() else { unreachable!("the shared value is borrowed") };
+                let (shared, ty) = self.place(f, place);
+                let Ty::Shared(value) = ty else { unreachable!("`shared_unique` takes a `Shared`") };
+                let drop = if self.types.needs_drop(&value) { drop_fn(self.types, &value) } else { "null".to_string() };
+                self.emit(format!("call void @nxrt_shared_unique(ptr {shared}, ptr @nxty.{}, ptr {drop})", sym(&value.to_string())));
+                return None;
+            }
             if base == "shared_new" {
                 let (Operand::Copy(value) | Operand::Move(value)) = &args[0] else {
                     unreachable!("lowering stores the new value in a local")
@@ -1060,7 +1068,7 @@ impl<'a> Gen<'a> {
                 let (shared, _) = self.place(f, place);
                 let (block, count) = (self.tmp(), self.tmp());
                 self.emit(format!("{block} = load ptr, ptr {shared}"));
-                self.emit(format!("{count} = load i64, ptr {block}"));
+                self.emit(format!("{count} = load atomic i64, ptr {block} seq_cst, align 8"));
                 self.emit(format!("{result} = trunc i64 {count} to i32"));
             }
             return Some(result);

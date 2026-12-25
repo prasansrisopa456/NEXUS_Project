@@ -34,7 +34,7 @@ Generics should support monomorphization for performance-sensitive code, with op
 
 ## 5. Traits and interfaces
 
-Use a coherent abstraction model for shared behavior. Decide whether traits are nominal, structural, or a carefully bounded combination. Dynamic dispatch should be explicit or inferable only under well-defined rules.
+Use a coherent abstraction model for shared behavior. Traits are nominal, with an explicit `impl` for each type (ADR-002), and the v0.3 compiler dispatches them statically. Dynamic dispatch should be explicit or inferable only under well-defined rules.
 
 ## 6. Algebraic data types
 

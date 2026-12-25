@@ -135,6 +135,46 @@ pub enum Item {
     Fn(FnDecl),
     Struct(StructDecl),
     Enum(EnumDecl),
+    Trait(TraitDecl),
+    Impl(ImplDecl),
+}
+
+/// `trait Name { fn method(self: &Self, ...) -> ... }`: the methods that
+/// a type must have to implement the trait. `Self` is that type.
+#[derive(Clone, Debug)]
+pub struct TraitDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub module: usize,
+    pub public: bool,
+    pub methods: Vec<TraitMethod>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TraitMethod {
+    pub name: String,
+    pub name_span: Span,
+    pub params: Vec<Param>,
+    pub ret: Option<TypeExpr>,
+}
+
+/// `impl Trait for Type { ... }`: the methods of a trait for one type.
+#[derive(Clone, Debug)]
+pub struct ImplDecl {
+    pub trait_name: String,
+    pub trait_span: Span,
+    pub ty: TypeExpr,
+    pub module: usize,
+    pub methods: Vec<FnDecl>,
+}
+
+/// `T: Trait` in the type parameters of a function: the function can be
+/// used only with a type that implements the trait.
+#[derive(Clone, Debug)]
+pub struct Bound {
+    pub param: String,
+    pub trait_name: String,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug)]
@@ -147,6 +187,8 @@ pub struct FnDecl {
     pub public: bool,
     /// Type parameters, as in `fn first<T>(...)`.
     pub generics: Vec<String>,
+    /// The traits that the type parameters must implement.
+    pub bounds: Vec<Bound>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub body: Block,

@@ -33,8 +33,12 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program> {
             Tok::Fn => items.push(Item::Fn(FnDecl { public, ..parser.parse_fn()? })),
             Tok::Struct => items.push(Item::Struct(StructDecl { public, ..parser.parse_struct()? })),
             Tok::Enum => items.push(Item::Enum(EnumDecl { public, ..parser.parse_enum()? })),
+            // `trait` and `impl` are words with a meaning only here, so
+            // they can still be used as names.
+            Tok::Ident(word) if word == "trait" => items.push(Item::Trait(TraitDecl { public, ..parser.parse_trait()? })),
+            Tok::Ident(word) if word == "impl" && !public => items.push(Item::Impl(parser.parse_impl()?)),
             other => {
-                return err(parser.span(), format!("expected `fn`, `struct` or `enum`, found {}", other.describe()))
+                return err(parser.span(), format!("expected `fn`, `struct`, `enum`, `trait` or `impl`, found {}", other.describe()))
             }
         }
     }
@@ -160,12 +164,36 @@ impl Parser {
 
     /// Type parameters after the name of a declaration: `<T, U>`.
     fn parse_generics(&mut self) -> Result<Vec<String>> {
+        self.parse_bounded_generics(None)
+    }
+
+    /// Type parameters. Those of a function may name the traits they
+    /// need, as in `<T: Show + Order, U>`.
+    fn parse_bounded_generics(&mut self, mut bounds: Option<&mut Vec<Bound>>) -> Result<Vec<String>> {
         let mut generics = Vec::new();
         if self.eat(&Tok::Lt) {
             loop {
                 let (name, span) = self.ident("a type parameter name")?;
                 if generics.contains(&name) {
                     return err(span, format!("type parameter `{name}` is defined more than once"));
+                }
+                if self.peek() == &Tok::Colon {
+                    let Some(bounds) = bounds.as_deref_mut() else {
+                        return err(self.span(), "only the type parameters of a function can have bounds");
+                    };
+                    self.bump();
+                    loop {
+                        let (mut trait_name, mut span) = self.ident("a trait name")?;
+                        while self.eat(&Tok::Dot) {
+                            let (part, end) = self.ident("a trait name")?;
+                            trait_name = format!("{trait_name}.{part}");
+                            span = span.to(end);
+                        }
+                        bounds.push(Bound { param: name.clone(), trait_name, span });
+                        if !self.eat(&Tok::Plus) {
+                            break;
+                        }
+                    }
                 }
                 generics.push(name);
                 if !self.eat(&Tok::Comma) {
@@ -177,10 +205,72 @@ impl Parser {
         Ok(generics)
     }
 
+    /// `trait Name { fn method(...) -> ... }`: signatures without bodies.
+    fn parse_trait(&mut self) -> Result<TraitDecl> {
+        self.bump();
+        let (name, name_span) = self.ident("a trait name")?;
+        self.expect(Tok::LBrace)?;
+        let mut methods = Vec::new();
+        loop {
+            self.skip_terminators();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            let decl = self.parse_signature()?;
+            if !decl.generics.is_empty() {
+                return err(decl.name_span, "a method of a trait cannot have type parameters");
+            }
+            if self.peek() == &Tok::LBrace {
+                return err(self.span(), "a method of a trait has no body; the body is written in each `impl`");
+            }
+            methods.push(TraitMethod { name: decl.name, name_span: decl.name_span, params: decl.params, ret: decl.ret });
+        }
+        Ok(TraitDecl { name, name_span, module: 0, public: false, methods })
+    }
+
+    /// `impl Trait for Type { fn method(...) { ... } }`.
+    fn parse_impl(&mut self) -> Result<ImplDecl> {
+        self.bump();
+        let (mut trait_name, mut trait_span) = self.ident("a trait name")?;
+        while self.eat(&Tok::Dot) {
+            let (part, span) = self.ident("a trait name")?;
+            trait_name = format!("{trait_name}.{part}");
+            trait_span = trait_span.to(span);
+        }
+        match self.peek() {
+            Tok::Ident(word) if word == "for" => self.bump(),
+            other => return err(self.span(), format!("expected `for` and the type that implements the trait, found {}", other.describe())),
+        };
+        let ty = self.parse_type()?;
+        self.expect(Tok::LBrace)?;
+        let mut methods = Vec::new();
+        loop {
+            self.skip_terminators();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            let decl = self.parse_fn()?;
+            if !decl.generics.is_empty() {
+                return err(decl.name_span, "a method of a trait cannot have type parameters");
+            }
+            methods.push(decl);
+        }
+        Ok(ImplDecl { trait_name, trait_span, ty, module: 0, methods })
+    }
+
     fn parse_fn(&mut self) -> Result<FnDecl> {
+        let mut decl = self.parse_signature()?;
+        decl.body = self.parse_block()?;
+        Ok(decl)
+    }
+
+    /// A function up to its body: name, type parameters with their
+    /// bounds, parameters and result type.
+    fn parse_signature(&mut self) -> Result<FnDecl> {
         self.expect(Tok::Fn)?;
         let (name, name_span) = self.ident("a function name")?;
-        let generics = self.parse_generics()?;
+        let mut bounds = Vec::new();
+        let generics = self.parse_bounded_generics(Some(&mut bounds))?;
         self.expect(Tok::LParen)?;
         let mut params = Vec::new();
         while self.peek() != &Tok::RParen {
@@ -199,8 +289,8 @@ impl Parser {
         }
         self.expect(Tok::RParen)?;
         let ret = if self.eat(&Tok::Arrow) { Some(self.parse_type()?) } else { None };
-        let body = self.parse_block()?;
-        Ok(FnDecl { name, name_span, module: 0, public: false, generics, params, ret, body })
+        let body = Block { stmts: Vec::new(), tail: None, span: name_span };
+        Ok(FnDecl { name, name_span, module: 0, public: false, generics, bounds, params, ret, body })
     }
 
     fn parse_struct(&mut self) -> Result<StructDecl> {

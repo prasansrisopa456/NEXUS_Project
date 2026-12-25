@@ -1,0 +1,131 @@
+// Traits with `Self` in other places, methods that take the value, and
+// methods called through bounds on values of an arena and a list.
+trait Order {
+    fn before(self: &Self, other: &Self) -> bool
+}
+
+trait Take {
+    fn take(self: Self) -> String
+}
+
+trait Counter {
+    fn step(self: &mut Self) -> i32
+}
+
+struct Version {
+    major: i32,
+    minor: i32,
+}
+
+struct Wrapper {
+    text: String,
+}
+
+struct Ticks {
+    count: i32,
+}
+
+impl Order for Version {
+    fn before(self: &Version, other: &Version) -> bool {
+        self.major < other.major || (self.major == other.major && self.minor < other.minor)
+    }
+}
+
+impl Order for i32 {
+    fn before(self: &i32, other: &i32) -> bool {
+        self < other
+    }
+}
+
+impl Take for Wrapper {
+    fn take(self: Wrapper) -> String {
+        self.text
+    }
+}
+
+impl Counter for Ticks {
+    fn step(self: &mut Ticks) -> i32 {
+        self.count += 1
+        self.count
+    }
+}
+
+impl Order for List<i32> {
+    fn before(self: &List<i32>, other: &List<i32>) -> bool {
+        list_len(self) < list_len(other)
+    }
+}
+
+// Sorts with the order that the trait gives.
+fn sort<T: Order>(items: &mut List<T>) {
+    let mut i = 1
+    while i < list_len(items) {
+        let mut j = i
+        while j > 0 && items[j].before(&items[j - 1]) {
+            list_swap(items, j, j - 1)
+            j -= 1
+        }
+        i += 1
+    }
+}
+
+fn smallest<T: Order>(items: &Arena<T>) -> Handle<T> {
+    let handles = arena_handles(items)
+    let mut best = handles[0]
+    let mut i = 1
+    while i < list_len(&handles) {
+        if items[handles[i]].before(&items[best]) {
+            best = handles[i]
+        }
+        i += 1
+    }
+    best
+}
+
+fn unwrap<T: Take>(value: T) -> String {
+    value.take()
+}
+
+fn run<T: Counter>(counter: &mut T, times: i32) -> i32 {
+    let mut last = 0
+    let mut i = 0
+    while i < times {
+        last = counter.step()
+        i += 1
+    }
+    last
+}
+
+fn main() {
+    let mut versions = list_new()
+    list_push(&mut versions, Version { major: 2, minor: 1 })
+    list_push(&mut versions, Version { major: 1, minor: 9 })
+    list_push(&mut versions, Version { major: 2, minor: 0 })
+    sort(&mut versions)
+    print(&versions)
+    let mut numbers = list_new()
+    list_push(&mut numbers, 3)
+    list_push(&mut numbers, 1)
+    list_push(&mut numbers, 2)
+    sort(&mut numbers)
+    print(&numbers)
+    let mut pool = arena_new()
+    arena_add(&mut pool, 30)
+    let low = arena_add(&mut pool, 10)
+    arena_add(&mut pool, 20)
+    print(smallest(&pool) == low)
+    print(&unwrap(Wrapper { text: string_from("inside") }))
+    let mut ticks = Ticks { count: 0 }
+    print(run(&mut ticks, 5))
+    print(ticks.step())
+    print(numbers.before(&list_new()))
+    print(before(&1, &2))
+}
+// expect: [Version { major: 1, minor: 9 }, Version { major: 2, minor: 0 }, Version { major: 2, minor: 1 }]
+// expect: [1, 2, 3]
+// expect: true
+// expect: inside
+// expect: 5
+// expect: 6
+// expect: false
+// expect: true

@@ -1,0 +1,9 @@
+struct Config { retries: i32 }
+fn bump(config: &Shared<Config>) {
+    config.retries += 1
+}
+fn main() {
+    let config = shared_new(Config { retries: 3 })
+    bump(&config)
+}
+// error: cannot assign to `config` because it is a `&` borrow; the parameter must be `&mut`

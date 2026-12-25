@@ -1,0 +1,113 @@
+// Traits: the methods a type must have, written for each type in an
+// `impl`, and used by generic functions through a bound.
+
+trait Shape {
+    fn area(self: &Self) -> f64
+    fn name(self: &Self) -> String
+}
+
+trait Scale {
+    fn scale(self: &mut Self, factor: f64)
+}
+
+struct Circle {
+    radius: f64,
+}
+
+struct Rect {
+    width: f64,
+    height: f64,
+}
+
+impl Shape for Circle {
+    fn area(self: &Circle) -> f64 {
+        3.0 * self.radius * self.radius
+    }
+
+    fn name(self: &Self) -> String {
+        string_from("circle")
+    }
+}
+
+impl Shape for Rect {
+    fn area(self: &Rect) -> f64 {
+        self.width * self.height
+    }
+
+    fn name(self: &Rect) -> String {
+        string_from("rect")
+    }
+}
+
+impl Scale for Rect {
+    fn scale(self: &mut Rect, factor: f64) {
+        self.width = self.width * factor
+        self.height = self.height * factor
+    }
+}
+
+impl Shape for i32 {
+    fn area(self: &i32) -> f64 {
+        self as f64
+    }
+
+    fn name(self: &i32) -> String {
+        to_string(self)
+    }
+}
+
+fn describe<T: Shape>(shape: &T) -> String {
+    let mut text = shape.name()
+    string_push_str(&mut text, " ")
+    string_push_float(&mut text, shape.area())
+    text
+}
+
+fn total<T: Shape>(shapes: &List<T>) -> f64 {
+    let mut sum = 0.0
+    let mut i = 0
+    while i < list_len(shapes) {
+        sum = sum + shapes[i].area()
+        i += 1
+    }
+    sum
+}
+
+fn grow<T: Shape + Scale>(shape: &mut T) -> f64 {
+    shape.scale(2.0)
+    area(shape)
+}
+
+fn twice<T: Shape>(shape: &T) -> String {
+    describe(shape)
+}
+
+fn main() {
+    let circle = Circle { radius: 2.0 }
+    let mut rect = Rect { width: 2.0, height: 5.0 }
+    print(circle.area())
+    print(&describe(&circle))
+    print(&describe(&rect))
+    print(&twice(&7))
+    print(grow(&mut rect))
+    print(&rect.name())
+    print(Shape.area(&rect))
+    let mut rects = list_new()
+    list_push(&mut rects, Rect { width: 1.0, height: 1.0 })
+    list_push(&mut rects, rect)
+    print(total(&rects))
+    rects[0].scale(3.0)
+    print(total(&rects))
+    let shared = shared_new(Circle { radius: 1.0 })
+    print(shared.area())
+}
+// expect: 12
+// expect: circle 12
+// expect: rect 10
+// expect: 7 7
+// expect: 40
+// expect: rect
+// expect: 40
+// expect: 41
+// expect: 49
+// expect: 3
