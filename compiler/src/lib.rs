@@ -34,7 +34,21 @@ pub fn compile(file: &str, src: &str, tests: bool) -> Result<Output, String> {
 
     let tokens = lexer::lex(src).map_err(|d| render(&[d]))?;
     let mut program = parser::parse(tokens).map_err(|d| render(&[d]))?;
-    let types = check::check(&mut program, tests).map_err(|diags| render(&diags))?;
+    let checked = check::check(&mut program, tests).map_err(|diags| render(&diags))?;
+    let types = checked.types;
+
+    // Generic functions are analysed once with their type parameters left
+    // open, where a parameter counts as a type that owns memory. A generic
+    // function that passes is safe for every type it is used with.
+    let (generic_program, generic_types) = checked.generic;
+    let (mut generic_module, diags) = lower::lower(&generic_program, &generic_types, src);
+    if !diags.is_empty() {
+        return Err(render(&diags));
+    }
+    let diags = own::analyze(&mut generic_module, &generic_types, src);
+    if !diags.is_empty() {
+        return Err(render(&diags));
+    }
 
     let internal_error = |problems: Vec<String>| {
         format!("internal compiler error: the generated IR is invalid. Please report this.\n  {}\n", problems.join("\n  "))

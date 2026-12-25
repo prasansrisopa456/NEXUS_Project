@@ -1,0 +1,13 @@
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+fn twice<T>(x: T) -> Pair<T, T> {
+    Pair { first: x, second: x }
+}
+
+fn main() {
+    let p = twice(1)
+}
+// error: `x` is moved twice by this expression

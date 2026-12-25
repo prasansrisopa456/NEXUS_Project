@@ -1,0 +1,13 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+
+fn take(o: Option<i32>) {
+}
+
+fn main() {
+    let o = Option.Some(true)
+    take(o)
+}
+// error: expected `Option<i32>`, found `Option<bool>`

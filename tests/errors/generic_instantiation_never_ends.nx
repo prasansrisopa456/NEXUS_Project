@@ -1,0 +1,13 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+
+fn grow<T>(x: T) {
+    grow(Option.Some(x))
+}
+
+fn main() {
+    grow(1)
+}
+// error: is used with type arguments that are nested too deeply

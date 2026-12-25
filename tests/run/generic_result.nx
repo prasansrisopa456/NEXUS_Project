@@ -1,0 +1,40 @@
+enum Result<T, E> {
+    Ok(T),
+    Err(E),
+}
+
+fn divide(a: i32, b: i32) -> Result<i32, String> {
+    if b == 0 {
+        return Result.Err(string_from("division by zero"))
+    }
+    Result.Ok(a / b)
+}
+
+fn show(r: Result<i32, String>) {
+    match r {
+        Result.Ok(v) => print(v),
+        Result.Err(message) => print(&message),
+    }
+}
+
+fn is_ok<T, E>(r: &Result<T, E>) -> bool {
+    match r {
+        Result.Ok(_) => true,
+        Result.Err(_) => false,
+    }
+}
+
+fn main() {
+    show(divide(9, 3))
+    show(divide(1, 0))
+    let r = divide(4, 2)
+    print(is_ok(&r))
+    print(is_ok(&divide(4, 0)))
+    let plain: Result<bool, i32> = Result.Err(404)
+    print(is_ok(&plain))
+}
+// expect: 3
+// expect: division by zero
+// expect: true
+// expect: false
+// expect: false

@@ -52,7 +52,11 @@ Rules fixed by the v0.2 implementation so far:
 - a value that owns heap memory is moved, not copied, and cannot be used after the move;
 - a parameter type may be written `&T` or `&mut T`; the caller must write `&x` or `&mut x` for it, and `&mut` requires a `let mut` variable or a `&mut` parameter;
 - `&` and `&mut` are allowed only directly as a call argument;
-- inside a function, a borrowed parameter is used like a plain value, and assigning to a `&mut` parameter writes to the caller's value.
+- inside a function, a borrowed parameter is used like a plain value, and assigning to a `&mut` parameter writes to the caller's value;
+- a function, struct, or enum declares type parameters after its name, as in `fn id<T>(x: T) -> T`, and a type names its arguments, as in `Option<i32>`;
+- type arguments of a call, struct literal, or variant are inferred and are not written; a variant without values, such as `Option.None`, takes them from the expected type;
+- a type parameter has no operations of its own: a value of type `T` can be moved, passed on, stored, and returned;
+- the target of `as` is a plain type name, so `a as i32 < b` is a comparison.
 
 ## 4. Mutability
 

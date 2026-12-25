@@ -142,9 +142,7 @@ impl<'a> Analysis<'a> {
                     if let (Rvalue::Call(..), Some(plan)) = (rvalue, plan.as_deref_mut()) {
                         self.check_aliasing(&operands, span, plan);
                     }
-                    for operand in operands {
-                        self.operand(operand, span, state, &mut plan);
-                    }
+                    self.operands(&operands, span, state, &mut plan);
                     if place.path.is_empty() {
                         state[place.local] = State::Init;
                     } else {
@@ -155,9 +153,7 @@ impl<'a> Analysis<'a> {
                     if let Some(plan) = plan.as_deref_mut() {
                         self.check_aliasing(&args.iter().collect::<Vec<_>>(), span, plan);
                     }
-                    for arg in args {
-                        self.operand(arg, span, state, &mut plan);
-                    }
+                    self.operands(&args.iter().collect::<Vec<_>>(), span, state, &mut plan);
                 }
                 StmtKind::Print(operand) => self.operand(operand, span, state, &mut plan),
                 StmtKind::Drop(place) => {
@@ -176,6 +172,26 @@ impl<'a> Analysis<'a> {
         }
         if let Some(operand) = data.term.operand() {
             self.operand(operand, data.term_span, state, &mut plan);
+        }
+    }
+
+    /// The operands of one statement, in evaluation order.
+    fn operands(&self, operands: &[&Operand], span: Span, state: &mut [State], plan: &mut Option<&mut Plan>) {
+        let mut moved: Vec<LocalId> = Vec::new();
+        for operand in operands {
+            if let Operand::Move(place) = operand {
+                if place.path.is_empty() && self.tracked[place.local] {
+                    if moved.contains(&place.local) {
+                        if let Some(plan) = plan.as_deref_mut() {
+                            let msg = format!("{} is moved twice by this expression", self.name(place.local));
+                            plan.diags.push(Diag { msg, span });
+                        }
+                        continue;
+                    }
+                    moved.push(place.local);
+                }
+            }
+            self.operand(operand, span, state, plan);
         }
     }
 

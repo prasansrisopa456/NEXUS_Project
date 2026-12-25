@@ -1,0 +1,17 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+enum Result<T, E> {
+    Ok(T),
+    Err(E),
+}
+
+fn main() {
+    let o = Option.Some(1)
+    match o {
+        Result.Ok(v) => print(v),
+        _ => print("other"),
+    }
+}
+// error: pattern `Result.Ok` cannot match a value of type `Option<i32>`

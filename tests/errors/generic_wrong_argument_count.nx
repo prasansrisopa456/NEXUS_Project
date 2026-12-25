@@ -1,0 +1,8 @@
+fn id<T>(x: T) -> T {
+    x
+}
+
+fn main() {
+    id(1, 2)
+}
+// error: function `id` takes 1 argument, but 2 were given

@@ -1,0 +1,11 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+
+fn take<T>(x: T<i32>) {
+}
+
+fn main() {
+}
+// error: type `T` does not take type arguments

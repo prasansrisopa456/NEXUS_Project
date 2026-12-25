@@ -1,0 +1,7 @@
+fn show<T>(x: T) {
+    print(x)
+}
+
+fn main() {
+}
+// error: `print` cannot display a value of type `T`

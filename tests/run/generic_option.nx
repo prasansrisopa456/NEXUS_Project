@@ -1,0 +1,34 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+
+fn unwrap_or<T>(o: Option<T>, fallback: T) -> T {
+    match o {
+        Option.Some(v) => v,
+        Option.None => fallback,
+    }
+}
+
+fn find(limit: i32) -> Option<i32> {
+    let mut i = 0
+    while i < limit {
+        if i * i > 20 {
+            return Option.Some(i)
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+fn main() {
+    print(unwrap_or(find(10), -1))
+    print(unwrap_or(find(3), -1))
+    let none: Option<f64> = Option.None
+    print(unwrap_or(none, 0.5))
+    print(unwrap_or(Option.Some("yes"), "no"))
+}
+// expect: 5
+// expect: -1
+// expect: 0.5
+// expect: yes

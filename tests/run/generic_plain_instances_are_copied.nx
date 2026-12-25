@@ -1,0 +1,26 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+fn value(o: Option<i32>) -> i32 {
+    match o {
+        Option.Some(n) => n,
+        Option.None => 0,
+    }
+}
+
+fn main() {
+    let a = Option.Some(4)
+    let b = a
+    print(value(a) + value(b) + value(a))
+    let p = Pair { first: 1, second: 2 }
+    let q = p
+    print(p.first + q.second)
+}
+// expect: 12
+// expect: 3

@@ -1,0 +1,11 @@
+fn id<T>(x: T) -> T {
+    x
+}
+
+fn id(x: i32) -> i32 {
+    x
+}
+
+fn main() {
+}
+// error: function `id` is defined more than once

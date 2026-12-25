@@ -1,0 +1,13 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+
+struct Node<T> {
+    value: T,
+    next: Option<Node<T>>,
+}
+
+fn main() {
+}
+// error: contains itself, so it has no finite size

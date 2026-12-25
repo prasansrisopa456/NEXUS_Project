@@ -1,0 +1,40 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+fn discard<T>(x: T) {
+}
+
+fn keep_first<A, B>(a: A, b: B) -> A {
+    a
+}
+
+fn main() {
+    discard(string_from("dropped inside"))
+    discard(Option.Some(string_from("dropped inside")))
+    let unused = Option.Some(Pair { first: string_from("a"), second: string_from("b") })
+    let kept = keep_first(string_from("kept"), string_from("dropped"))
+    print(&kept)
+    let mut slot: Option<String> = Option.None
+    slot = Option.Some(string_from("first"))
+    slot = Option.Some(string_from("second"))
+    match slot {
+        Option.Some(s) => print(&s),
+        Option.None => print("none"),
+    }
+    let mut i = 0
+    while i < 50 {
+        let o = Option.Some(string_from("loop"))
+        if i % 2 == 0 {
+            discard(o)
+        }
+        i = i + 1
+    }
+}
+// expect: kept
+// expect: second

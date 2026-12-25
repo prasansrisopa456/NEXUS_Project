@@ -1,0 +1,7 @@
+fn first<T, T>(x: T) -> T {
+    x
+}
+
+fn main() {
+}
+// error: type parameter `T` is defined more than once

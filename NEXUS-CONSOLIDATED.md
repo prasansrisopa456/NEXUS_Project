@@ -184,7 +184,11 @@ Rules fixed by the v0.2 implementation so far:
 - a value that owns heap memory is moved, not copied, and cannot be used after the move;
 - a parameter type may be written `&T` or `&mut T`; the caller must write `&x` or `&mut x` for it, and `&mut` requires a `let mut` variable or a `&mut` parameter;
 - `&` and `&mut` are allowed only directly as a call argument;
-- inside a function, a borrowed parameter is used like a plain value, and assigning to a `&mut` parameter writes to the caller's value.
+- inside a function, a borrowed parameter is used like a plain value, and assigning to a `&mut` parameter writes to the caller's value;
+- a function, struct, or enum declares type parameters after its name, as in `fn id<T>(x: T) -> T`, and a type names its arguments, as in `Option<i32>`;
+- type arguments of a call, struct literal, or variant are inferred and are not written; a variant without values, such as `Option.None`, takes them from the expected type;
+- a type parameter has no operations of its own: a value of type `T` can be moved, passed on, stored, and returned;
+- the target of `as` is a plain type name, so `a as i32 < b` is a comparison.
 
 ## 4. Mutability
 
@@ -1370,7 +1374,7 @@ Known limits, to be addressed by later milestones:
 
 ## 9. Status of v0.2
 
-v0.2 is in progress. The first stage, the ownership core, is implemented and covered by `cargo test`.
+v0.2 is in progress. Two stages are implemented and covered by `cargo test`: the ownership core and generics.
 
 Done:
 - `String`, an owned, growable byte string on the heap. `str` remains the type of a literal.
@@ -1381,14 +1385,19 @@ Done:
 - The ownership analysis runs on NIR (`compiler/src/own.rs`), after the first verifier pass and before LLVM generation. The verifier runs again on its output.
 - The runtime is now C (`compiler/src/runtime.c`), embedded in the compiler and compiled with each program. With the environment variable `NEXUS_LEAK_CHECK=1`, a program exits with code 102 if it ends with heap memory still allocated. The test suite sets it for every program.
 - Built-in functions: `string_new`, `string_from`, `string_clone`, `string_len`, `string_byte`, `string_eq`, `string_push`, `string_push_str`, `string_append`; `print(&s)` prints a `String`.
-- Tests: 106 compile-and-run tests and 120 expected-error tests in total, of which 35 and 33 cover ownership.
+- Generics by monomorphization. Functions, structs, and enums take type parameters, as in `fn id<T>(x: T) -> T` and `enum Option<T> { Some(T), None }`. The compiler creates one instance for each set of type arguments that the program uses, named like `Option<i32>`.
+- Type arguments are inferred. At a call, a struct literal, or a variant, they come from the argument types and from the type the context expects, as in `let x: Option<i32> = Option.None`. They are written out only in type positions.
+- A generic function is checked once where it is declared, with its type parameters left open. There a type parameter supports no operations and counts as a type that owns memory, so a generic function that compiles is type-correct and memory-safe for every type it is used with. The ownership analysis runs on this open form as well as on the instances.
+- Tests: 118 compile-and-run tests and 153 expected-error tests in total. Ownership accounts for 35 and 34 of them, generics for 12 and 32.
 
-Limits of this stage:
-- a value cannot be moved out of a struct field, and a `match` on a field or on a borrowed value cannot bind an owned payload;
+Limits of these stages:
+- a value cannot be moved out of a struct field, and a `match` on a field or on a borrowed value cannot bind an owned payload. Generic code feels this most: a function cannot take a `Pair<A, B>` apart and return its parts;
 - a borrowed parameter is passed on by writing `&` again, as in `string_len(&s)`;
-- there are no methods, so string operations are free functions.
+- there are no methods, so string operations are free functions;
+- type arguments cannot be written at a call (`id<i32>(x)` is not accepted), and there are no bounds on type parameters, so a generic function cannot compare, print, or copy a value of type `T`;
+- `Option` and `Result` are not built in yet; a program declares them itself.
 
-Still to do for v0.2: generics by monomorphization, a growable list, `Option`, `Result`, and `?`, modules and multi-file builds, then the JSON parser and hash map of the exit criteria.
+Still to do for v0.2: moves out of fields, a growable list, built-in `Option` and `Result` with `?`, modules and multi-file builds, then the JSON parser and hash map of the exit criteria.
 
 ---
 

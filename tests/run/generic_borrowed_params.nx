@@ -1,0 +1,47 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+fn is_some<T>(o: &Option<T>) -> bool {
+    match o {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+}
+
+fn clear<T>(o: &mut Option<T>) {
+    o = Option.None
+}
+
+fn set_second<A, B>(p: &mut Pair<A, B>, value: B) {
+    p.second = value
+}
+
+fn replace<T>(slot: &mut T, value: T) {
+    slot = value
+}
+
+fn main() {
+    let mut o = Option.Some(string_from("text"))
+    print(is_some(&o))
+    clear(&mut o)
+    print(is_some(&o))
+    let mut p = Pair { first: 1, second: string_from("old") }
+    set_second(&mut p, string_from("new"))
+    print(&p.second)
+    replace(&mut p.second, string_from("newer"))
+    print(&p.second)
+    let mut n = 1
+    replace(&mut n, 2)
+    print(n)
+}
+// expect: true
+// expect: false
+// expect: new
+// expect: newer
+// expect: 2

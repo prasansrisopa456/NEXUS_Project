@@ -1,0 +1,10 @@
+struct Point {
+    x: i32,
+}
+
+fn take(p: Point<i32>) {
+}
+
+fn main() {
+}
+// error: type `Point` does not take type arguments

@@ -1,0 +1,7 @@
+fn name<T>(x: &T) -> i32 {
+    x.len
+}
+
+fn main() {
+}
+// error: type `T` has no field `len`

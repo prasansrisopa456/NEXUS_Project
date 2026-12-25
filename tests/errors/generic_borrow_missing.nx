@@ -1,0 +1,14 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+
+fn is_some<T>(o: &Option<T>) -> bool {
+    true
+}
+
+fn main() {
+    let o = Option.Some(1)
+    print(is_some(o))
+}
+// error: this parameter is a borrow; write `&` before the argument

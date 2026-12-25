@@ -117,12 +117,43 @@ impl Parser {
             return Ok(TypeExpr::Unit(start.to(end)));
         }
         let (name, span) = self.ident("a type")?;
-        Ok(TypeExpr::Named(name, span))
+        let mut args = Vec::new();
+        let mut end = span;
+        if self.eat(&Tok::Lt) {
+            loop {
+                args.push(self.parse_type()?);
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            end = self.expect(Tok::Gt)?;
+        }
+        Ok(TypeExpr::Named(name, args, span.to(end)))
+    }
+
+    /// Type parameters after the name of a declaration: `<T, U>`.
+    fn parse_generics(&mut self) -> Result<Vec<String>> {
+        let mut generics = Vec::new();
+        if self.eat(&Tok::Lt) {
+            loop {
+                let (name, span) = self.ident("a type parameter name")?;
+                if generics.contains(&name) {
+                    return err(span, format!("type parameter `{name}` is defined more than once"));
+                }
+                generics.push(name);
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::Gt)?;
+        }
+        Ok(generics)
     }
 
     fn parse_fn(&mut self) -> Result<FnDecl> {
         self.expect(Tok::Fn)?;
         let (name, name_span) = self.ident("a function name")?;
+        let generics = self.parse_generics()?;
         self.expect(Tok::LParen)?;
         let mut params = Vec::new();
         while self.peek() != &Tok::RParen {
@@ -142,12 +173,13 @@ impl Parser {
         self.expect(Tok::RParen)?;
         let ret = if self.eat(&Tok::Arrow) { Some(self.parse_type()?) } else { None };
         let body = self.parse_block()?;
-        Ok(FnDecl { name, name_span, params, ret, body })
+        Ok(FnDecl { name, name_span, generics, params, ret, body })
     }
 
     fn parse_struct(&mut self) -> Result<StructDecl> {
         self.expect(Tok::Struct)?;
         let (name, name_span) = self.ident("a struct name")?;
+        let generics = self.parse_generics()?;
         self.expect(Tok::LBrace)?;
         let mut fields = Vec::new();
         loop {
@@ -161,12 +193,13 @@ impl Parser {
             fields.push(FieldDecl { name: fname, ty, span });
             self.list_separator()?;
         }
-        Ok(StructDecl { name, name_span, fields })
+        Ok(StructDecl { name, name_span, generics, fields })
     }
 
     fn parse_enum(&mut self) -> Result<EnumDecl> {
         self.expect(Tok::Enum)?;
         let (name, name_span) = self.ident("an enum name")?;
+        let generics = self.parse_generics()?;
         self.expect(Tok::LBrace)?;
         let mut variants = Vec::new();
         loop {
@@ -188,7 +221,7 @@ impl Parser {
             variants.push(VariantDecl { name: vname, payload, span });
             self.list_separator()?;
         }
-        Ok(EnumDecl { name, name_span, variants })
+        Ok(EnumDecl { name, name_span, generics, variants })
     }
 
     // ---- statements ----
@@ -322,7 +355,9 @@ impl Parser {
     fn parse_cast(&mut self) -> Result<Expr> {
         let mut expr = self.parse_unary()?;
         while self.eat(&Tok::As) {
-            let ty = self.parse_type()?;
+            // A cast target is a plain type name, so that `a as i32 < b` stays a comparison.
+            let (name, name_span) = self.ident("a type")?;
+            let ty = TypeExpr::Named(name, Vec::new(), name_span);
             let span = expr.span.to(ty.span());
             expr = Expr::new(ExprKind::Cast(Box::new(expr), ty), span);
         }

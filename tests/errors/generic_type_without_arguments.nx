@@ -1,0 +1,11 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+
+fn take(o: Option) {
+}
+
+fn main() {
+}
+// error: type `Option` needs 1 type argument, but 0 were given

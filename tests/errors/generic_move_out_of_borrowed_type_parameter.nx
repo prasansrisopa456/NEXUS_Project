@@ -1,0 +1,7 @@
+fn take<T>(x: &T) -> T {
+    x
+}
+
+fn main() {
+}
+// error: cannot move out of `x` because it is borrowed

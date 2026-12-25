@@ -1,0 +1,11 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+
+fn take(o: Option<()>) {
+}
+
+fn main() {
+}
+// error: `()` cannot be used as a type argument

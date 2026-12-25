@@ -1,0 +1,7 @@
+fn broken<T>(x: T) -> i32 {
+    true
+}
+
+fn main() {
+}
+// error: expected `i32`, found `bool`

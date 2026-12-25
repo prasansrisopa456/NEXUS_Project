@@ -1,0 +1,7 @@
+fn first<T>(x: T, y: U) -> T {
+    x
+}
+
+fn main() {
+}
+// error: unknown type `U`

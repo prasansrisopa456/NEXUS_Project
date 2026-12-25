@@ -1,0 +1,13 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+
+fn none<T>() -> Option<T> {
+    Option.None
+}
+
+fn main() {
+    none()
+}
+// error: cannot infer the type parameter `T` of function `none`

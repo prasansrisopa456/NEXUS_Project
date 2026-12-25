@@ -1,0 +1,42 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+
+fn id<T>(x: T) -> T {
+    x
+}
+
+fn wrap<T>(x: T) -> Option<T> {
+    Option.Some(id(x))
+}
+
+fn unwrap<T>(o: Option<T>, fallback: T) -> T {
+    match o {
+        Option.Some(v) => id(v),
+        Option.None => fallback,
+    }
+}
+
+fn round_trip<T>(x: T, fallback: T) -> T {
+    unwrap(wrap(x), fallback)
+}
+
+fn countdown<T>(x: &T, n: i32) -> i32 {
+    if n == 0 {
+        0
+    } else {
+        1 + countdown(&x, n - 1)
+    }
+}
+
+fn main() {
+    print(round_trip(1, 2))
+    print(&round_trip(string_from("kept"), string_from("dropped")))
+    print(countdown(&string_from("x"), 4))
+    print(countdown(&1.5, 2))
+}
+// expect: 1
+// expect: kept
+// expect: 4
+// expect: 2

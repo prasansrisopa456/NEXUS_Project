@@ -1,0 +1,8 @@
+struct Tagged<T> {
+    id: i32,
+}
+
+fn main() {
+    let t = Tagged { id: 1 }
+}
+// error: cannot infer the type parameter `T` of struct `Tagged`

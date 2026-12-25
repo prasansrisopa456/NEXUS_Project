@@ -1,0 +1,9 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+
+fn main() {
+    let x = Option.None
+}
+// error: cannot infer the type parameter `T` of `Option.None`

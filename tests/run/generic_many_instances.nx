@@ -1,0 +1,18 @@
+fn second<A, B>(a: A, b: B) -> B {
+    b
+}
+
+fn main() {
+    print(second(1, 2))
+    print(second(3, 4))
+    print(second(true, 2.5))
+    print(second(2.5, true))
+    print(second("a", second(1, "nested")))
+    print(&second(string_from("dropped"), string_from("kept")))
+}
+// expect: 2
+// expect: 4
+// expect: 2.5
+// expect: true
+// expect: nested
+// expect: kept

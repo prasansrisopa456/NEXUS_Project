@@ -1,0 +1,7 @@
+fn double<T>(x: T) -> T {
+    x + x
+}
+
+fn main() {
+}
+// error: operator `+` cannot be used with `T`

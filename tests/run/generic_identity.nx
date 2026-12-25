@@ -1,0 +1,26 @@
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn id<T>(x: T) -> T {
+    x
+}
+
+fn main() {
+    print(id(1))
+    print(id(2.5))
+    print(id(true))
+    print(id("literal"))
+    print(&id(string_from("owned")))
+    let p = id(Point { x: 3, y: 4 })
+    print(p.x + p.y)
+    print(id(id(id(9))))
+}
+// expect: 1
+// expect: 2.5
+// expect: true
+// expect: literal
+// expect: owned
+// expect: 7
+// expect: 9

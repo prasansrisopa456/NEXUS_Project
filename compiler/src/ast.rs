@@ -18,6 +18,9 @@ pub enum Ty {
     Never,
     Struct(String),
     Enum(String),
+    /// A type parameter of a generic function that is checked on its own,
+    /// before any type is substituted for it.
+    Param(String),
     /// Not yet checked.
     Unknown,
 }
@@ -48,7 +51,7 @@ impl fmt::Display for Ty {
             Ty::String => write!(f, "String"),
             Ty::Unit => write!(f, "()"),
             Ty::Never => write!(f, "!"),
-            Ty::Struct(name) | Ty::Enum(name) => write!(f, "{name}"),
+            Ty::Struct(name) | Ty::Enum(name) | Ty::Param(name) => write!(f, "{name}"),
             Ty::Unknown => write!(f, "?"),
         }
     }
@@ -56,34 +59,37 @@ impl fmt::Display for Ty {
 
 #[derive(Clone, Debug)]
 pub enum TypeExpr {
-    Named(String, Span),
+    /// A type name with its type arguments, as in `Option<i32>`.
+    Named(String, Vec<TypeExpr>, Span),
     Unit(Span),
 }
 
 impl TypeExpr {
     pub fn span(&self) -> Span {
         match self {
-            TypeExpr::Named(_, span) | TypeExpr::Unit(span) => *span,
+            TypeExpr::Named(_, _, span) | TypeExpr::Unit(span) => *span,
         }
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Program {
     pub items: Vec<Item>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Item {
     Fn(FnDecl),
     Struct(StructDecl),
     Enum(EnumDecl),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct FnDecl {
     pub name: String,
     pub name_span: Span,
+    /// Type parameters, as in `fn first<T>(...)`.
+    pub generics: Vec<String>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub body: Block,
@@ -100,7 +106,7 @@ pub enum Mode {
     Mut,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Param {
     pub name: String,
     pub ty: TypeExpr,
@@ -108,35 +114,37 @@ pub struct Param {
     pub span: Span,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct StructDecl {
     pub name: String,
     pub name_span: Span,
+    pub generics: Vec<String>,
     pub fields: Vec<FieldDecl>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct FieldDecl {
     pub name: String,
     pub ty: TypeExpr,
     pub span: Span,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct EnumDecl {
     pub name: String,
     pub name_span: Span,
+    pub generics: Vec<String>,
     pub variants: Vec<VariantDecl>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct VariantDecl {
     pub name: String,
     pub payload: Vec<TypeExpr>,
     pub span: Span,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Block {
     pub stmts: Vec<Stmt>,
     /// Final expression without a `;`; it is the value of the block.
@@ -144,13 +152,13 @@ pub struct Block {
     pub span: Span,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Stmt {
     Let { name: String, mutable: bool, ty: Option<TypeExpr>, init: Expr, span: Span, var_ty: Ty },
     Expr(Expr),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Expr {
     pub kind: ExprKind,
     pub span: Span,
@@ -210,7 +218,7 @@ impl BinOp {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum ExprKind {
     Int(i128),
     Float(f64),
@@ -243,14 +251,14 @@ pub enum ExprKind {
     EnumCtor { enum_name: String, variant: usize, args: Vec<Expr> },
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Arm {
     pub pat: Pattern,
     pub body: Expr,
     pub span: Span,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Pattern {
     Wildcard,
     Binding(String),

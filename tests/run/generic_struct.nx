@@ -1,0 +1,34 @@
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+fn pair<A, B>(first: A, second: B) -> Pair<A, B> {
+    Pair { first: first, second: second }
+}
+
+fn first_len<B>(p: &Pair<String, B>) -> i32 {
+    string_len(&p.first)
+}
+
+fn main() {
+    let a = Pair { first: 1, second: 2.5 }
+    print(a.first)
+    print(a.second)
+    let b = pair(string_from("left"), true)
+    print(first_len(&b))
+    print(b.second)
+    let mut c: Pair<i64, i32> = Pair { first: 1, second: 2 }
+    c.first = 5000000000
+    print(c.first)
+    let d = pair(pair(1, 2), pair(string_from("deep"), 4))
+    print(d.first.second + d.second.second)
+    print(&d.second.first)
+}
+// expect: 1
+// expect: 2.5
+// expect: 4
+// expect: true
+// expect: 5000000000
+// expect: 6
+// expect: deep

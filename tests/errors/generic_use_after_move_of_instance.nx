@@ -1,0 +1,14 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+
+fn take(o: Option<String>) {
+}
+
+fn main() {
+    let o = Option.Some(string_from("a"))
+    take(o)
+    take(o)
+}
+// error: `o` was moved on line 11 and cannot be used here

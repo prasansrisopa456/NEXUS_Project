@@ -1,0 +1,4 @@
+fn main() {
+    let x: i32<bool> = 1
+}
+// error: type `i32` does not take type arguments

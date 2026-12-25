@@ -1,0 +1,8 @@
+struct Broken<T> {
+    value: T,
+    other: Missing,
+}
+
+fn main() {
+}
+// error: unknown type `Missing`

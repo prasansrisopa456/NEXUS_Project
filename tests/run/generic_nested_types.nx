@@ -1,0 +1,38 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+enum Result<T, E> {
+    Ok(T),
+    Err(E),
+}
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+fn describe(v: Option<Option<i32>>) -> i32 {
+    match v {
+        Option.Some(inner) => match inner {
+            Option.Some(n) => n,
+            Option.None => -1,
+        },
+        Option.None => -2,
+    }
+}
+
+fn main() {
+    print(describe(Option.Some(Option.Some(5))))
+    print(describe(Option.Some(Option.None)))
+    print(describe(Option.None))
+    let mixed: Pair<Option<String>, Result<i32, String>> =
+        Pair { first: Option.Some(string_from("a")), second: Result.Err(string_from("b")) }
+    match mixed.second {
+        Result.Ok(n) => print(n),
+        Result.Err(_) => print("err"),
+    }
+}
+// expect: 5
+// expect: -1
+// expect: -2
+// expect: err

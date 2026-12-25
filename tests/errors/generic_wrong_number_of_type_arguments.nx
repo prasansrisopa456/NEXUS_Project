@@ -1,0 +1,9 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+
+fn main() {
+    let x: Option<i32, bool> = Option.None
+}
+// error: type `Option` needs 1 type argument, but 2 were given

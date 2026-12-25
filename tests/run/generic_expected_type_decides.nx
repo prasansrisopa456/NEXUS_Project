@@ -1,0 +1,44 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+
+fn id<T>(x: T) -> T {
+    x
+}
+
+fn none<T>() -> Option<T> {
+    Option.None
+}
+
+fn count(o: Option<i64>) -> i64 {
+    match o {
+        Option.Some(n) => n,
+        Option.None => 0,
+    }
+}
+
+struct Holder {
+    slot: Option<i32>,
+}
+
+fn main() {
+    let big: i64 = id(5000000000)
+    print(big)
+    print(count(Option.Some(7000000000)))
+    print(count(Option.None))
+    print(count(none()))
+    let mut h = Holder { slot: Option.None }
+    h.slot = Option.Some(3)
+    h.slot = none()
+    let chosen: Option<i32> = if big > 0 { Option.None } else { Option.Some(1) }
+    match chosen {
+        Option.Some(n) => print(n),
+        Option.None => print("none"),
+    }
+}
+// expect: 5000000000
+// expect: 7000000000
+// expect: 0
+// expect: 0
+// expect: none
