@@ -282,7 +282,7 @@ impl<'a> Builder<'a> {
         }
         let root = &self.locals[place.local];
         if place.path.iter().any(|proj| matches!(proj, Proj::Index(_))) {
-            self.error(span, "cannot move a value out of a list; take it out with `list_pop`, or pass it with `&`");
+            self.error(span, "cannot move a value out of a list or an arena; take it out with `list_pop`, `list_remove` or `arena_remove`, or pass it with `&`");
             return None;
         }
         if root.by_ref {
@@ -388,7 +388,7 @@ impl<'a> Builder<'a> {
                 let mut place = self.place(base)?;
                 // The index is fixed here; the bounds check happens when the place is used.
                 let value = self.expr(index)?;
-                let slot = self.raw_local("", Ty::I32, false);
+                let slot = self.raw_local("", index.ty.clone(), false);
                 self.assign(index.span, Place::local(slot), Rvalue::Use(value));
                 place.path.push(Proj::Index(slot));
                 Some(place)
@@ -557,7 +557,7 @@ impl<'a> Builder<'a> {
             }
             ExprKind::FnCall { name, args } => {
                 let mut args = self.call_args(args)?;
-                if name.starts_with("list_push<") && !matches!(args[1], Operand::Copy(_) | Operand::Move(_)) {
+                if (name.starts_with("list_push<") || name.starts_with("arena_add<")) && !matches!(args[1], Operand::Copy(_) | Operand::Move(_)) {
                     // The runtime copies the new element from memory.
                     let ty = types.fns[name].params[1].clone();
                     args[1] = self.materialize(span, args[1].clone(), &ty);

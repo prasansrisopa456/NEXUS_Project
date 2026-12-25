@@ -1,0 +1,9 @@
+fn main() {
+    let mut numbers: Arena<i32> = arena_new()
+    let one = numbers.arena_add(1)
+    print(arena_len(&numbers))
+    numbers[one] += 41
+    print(numbers[one])
+}
+// expect: 1
+// expect: 42

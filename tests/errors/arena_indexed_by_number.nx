@@ -1,0 +1,6 @@
+fn main() {
+    let mut names: Arena<String> = arena_new()
+    let first = arena_add(&mut names, string_new())
+    print(&names[0])
+}
+// error: expected `Handle<String>`, found `i32`

@@ -1,0 +1,8 @@
+fn main() {
+    let mut numbers: Arena<i32> = arena_new()
+    let a = arena_add(&mut numbers, 1)
+    let b = arena_add(&mut numbers, 2)
+    print(a == b)
+    print(a + 1)
+}
+// error: operator `+` needs both sides to have the same type, found `Handle<i32>` and `i32`

@@ -2,4 +2,4 @@ fn main() {
     let n = 5
     print(n[0])
 }
-// error: only a `List` can be indexed, found `i32`
+// error: only a `List` or an `Arena` can be indexed, found `i32`

@@ -1,0 +1,14 @@
+fn main() {
+    let mut numbers: Arena<i32> = arena_new()
+    let a = arena_add(&mut numbers, 1)
+    let b = arena_add(&mut numbers, 2)
+    let again = a
+    print(a == b)
+    print(a == again)
+    print(a != b)
+    print(equal(&a, &again))
+}
+// expect: false
+// expect: true
+// expect: true
+// expect: true

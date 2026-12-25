@@ -1,0 +1,5 @@
+fn main() {
+    let names: Arena<String> = arena_new()
+    arena_add(&mut names, string_new())
+}
+// error: cannot mutably borrow `names` because it is not declared with `let mut`

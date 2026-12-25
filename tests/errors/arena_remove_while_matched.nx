@@ -1,0 +1,13 @@
+enum Shape { Named(String), Dot }
+fn main() {
+    let mut shapes = arena_new()
+    let first = arena_add(&mut shapes, Shape.Named(string_new()))
+    match shapes[first] {
+        Shape.Named(name) => {
+            let gone = arena_remove(&mut shapes, first)
+            print(&name)
+        }
+        Shape.Dot => {}
+    }
+}
+// error: cannot mutably borrow `shapes` here, because a pattern of this `match` arm refers to a value inside it

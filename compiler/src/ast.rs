@@ -20,6 +20,13 @@ pub enum Ty {
     Enum(String),
     /// Growable sequence of values on the heap, written `List<T>`.
     List(Box<Ty>),
+    /// A region that owns values of one type, written `Arena<T>`. A value
+    /// in it is named by a handle, not by a borrow.
+    Arena(Box<Ty>),
+    /// The name of a value in an `Arena<T>`, written `Handle<T>`. It is
+    /// copied freely and owns nothing; using it is checked when the
+    /// program runs.
+    Handle(Box<Ty>),
     /// A type parameter of a generic function that is checked on its own,
     /// before any type is substituted for it.
     Param(String),
@@ -55,6 +62,8 @@ impl fmt::Display for Ty {
             Ty::Never => write!(f, "!"),
             Ty::Struct(name) | Ty::Enum(name) | Ty::Param(name) => write!(f, "{name}"),
             Ty::List(element) => write!(f, "List<{element}>"),
+            Ty::Arena(element) => write!(f, "Arena<{element}>"),
+            Ty::Handle(element) => write!(f, "Handle<{element}>"),
             Ty::Unknown => write!(f, "?"),
         }
     }

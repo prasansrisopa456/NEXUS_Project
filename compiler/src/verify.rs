@@ -151,7 +151,7 @@ impl<'a> Verifier<'a> {
                 }
                 let valid = match op {
                     BinOp::And | BinOp::Or => return Err("logical operators must be lowered to branches".into()),
-                    BinOp::Eq | BinOp::Ne => left.is_numeric() || left == Ty::Bool,
+                    BinOp::Eq | BinOp::Ne => left.is_numeric() || left == Ty::Bool || matches!(left, Ty::Handle(_)),
                     _ => left.is_numeric(),
                 };
                 if !valid {
@@ -201,6 +201,17 @@ impl<'a> Verifier<'a> {
                 let target = self.function.place_ty(self.types, place)?;
                 expect("assigned value", &target, &self.rvalue(rvalue)?)
             }
+            // Two indexes of a list, or two handles of an arena.
+            StmtKind::Call(name, args) if name == crate::check::DISTINCT => match args.as_slice() {
+                [Operand::Copy(a), Operand::Copy(b)] => {
+                    let ty = self.function.place_ty(self.types, a)?;
+                    if ty != Ty::I32 && !matches!(ty, Ty::Handle(_)) {
+                        return Err(format!("`{name}` compares indexes or handles, found `{ty}`"));
+                    }
+                    expect("second operand", &ty, &self.function.place_ty(self.types, b)?)
+                }
+                _ => Err(format!("`{name}` takes two copied operands")),
+            },
             StmtKind::Call(name, args) => {
                 let sig = self.types.fns.get(name).ok_or_else(|| format!("unknown function `{name}`"))?;
                 self.args(&format!("function `{name}`"), &sig.params, Some(&sig.modes), args)?;

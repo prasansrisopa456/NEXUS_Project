@@ -200,6 +200,9 @@ impl Function {
                 (Proj::Index(index), Ty::List(element)) => {
                     self.locals.get(*index).filter(|local| local.ty == Ty::I32).map(|_| (**element).clone())
                 }
+                (Proj::Index(index), Ty::Arena(element)) => {
+                    self.locals.get(*index).filter(|local| local.ty == Ty::Handle(element.clone())).map(|_| (**element).clone())
+                }
                 _ => None,
             };
             ty = next.ok_or_else(|| format!("projection in `{place}` does not apply to `{ty}`"))?;

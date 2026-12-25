@@ -1,0 +1,94 @@
+// Arenas in generic code, enums matched in place, and trees.
+enum Expr {
+    Number(i64),
+    Add(Handle<Expr>, Handle<Expr>),
+    Named(String),
+}
+
+struct Tree {
+    label: String,
+    children: Arena<Tree>,
+}
+
+struct Pool<T> {
+    values: Arena<T>,
+    newest: Option<Handle<T>>,
+}
+
+fn keep<T>(pool: &mut Pool<T>, value: T) -> Handle<T> {
+    let handle = arena_add(&mut pool.values, value)
+    pool.newest = Option.Some(handle)
+    handle
+}
+
+fn largest<T>(values: &Arena<T>) -> T {
+    let handles = arena_handles(values)
+    let mut best = handles[0]
+    let mut i = 1
+    while i < list_len(&handles) {
+        if compare(&values[handles[i]], &values[best]) > 0 {
+            best = handles[i]
+        }
+        i += 1
+    }
+    clone(&values[best])
+}
+
+fn eval(exprs: &Arena<Expr>, at: Handle<Expr>) -> i64 {
+    match exprs[at] {
+        Expr.Number(n) => n,
+        Expr.Add(a, b) => eval(exprs, a) + eval(exprs, b),
+        Expr.Named(name) => string_len(name) as i64,
+    }
+}
+
+fn shout(exprs: &mut Arena<Expr>, at: Handle<Expr>) {
+    match exprs[at] {
+        Expr.Named(name) => string_push(&mut name, '!'),
+        _ => {}
+    }
+}
+
+fn join(target: &mut String, other: &String) {
+    string_append(target, other)
+}
+
+fn main() {
+    let mut exprs = arena_new()
+    let two = arena_add(&mut exprs, Expr.Number(2))
+    let name = arena_add(&mut exprs, Expr.Named(string_from("abc")))
+    let sum = arena_add(&mut exprs, Expr.Add(two, name))
+    let twice = arena_add(&mut exprs, Expr.Add(sum, sum))
+    print(eval(&exprs, twice))
+    shout(&mut exprs, name)
+    print(eval(&exprs, twice))
+    print(&exprs[name])
+
+    let mut pool = Pool { values: arena_new(), newest: Option.None }
+    let a = keep(&mut pool, string_from("pear"))
+    let b = keep(&mut pool, string_from("zebra"))
+    keep(&mut pool, string_from("apple"))
+    print(&largest(&pool.values))
+    join(&mut pool.values[a], &pool.values[b])
+    print(&pool.values[a])
+    print(equal(&pool.newest, &Option.Some(b)))
+    print(hash(&a) == hash(&a))
+
+    let mut root = Tree { label: string_from("root"), children: arena_new() }
+    let child = arena_add(&mut root.children, Tree { label: string_from("child"), children: arena_new() })
+    arena_add(&mut root.children[child].children, Tree { label: string_from("leaf"), children: arena_new() })
+    print(&root)
+    let empty: Arena<String> = arena_new()
+    print(arena_len(&empty))
+    print(&arena_handles(&empty))
+}
+// expect: 10
+// expect: 12
+// expect: Expr.Named("abc!")
+// expect: zebra
+// expect: pearzebra
+// expect: false
+// expect: true
+// expect: Tree { label: "root", children: Arena[Tree { label: "child", children: Arena[Tree { label: "leaf", children: Arena[] }] }] }
+// expect: 0
+// expect: []

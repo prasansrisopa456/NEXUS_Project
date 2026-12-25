@@ -313,7 +313,49 @@ struct NxType {
     const NxType *element;
 };
 
-enum { NX_I32, NX_I64, NX_F64, NX_BOOL, NX_STR, NX_STRING, NX_LIST, NX_STRUCT, NX_ENUM };
+enum { NX_I32, NX_I64, NX_F64, NX_BOOL, NX_STR, NX_STRING, NX_LIST, NX_STRUCT, NX_ENUM, NX_ARENA, NX_HANDLE };
+
+// An arena keeps its values in slots of one heap block. A slot starts
+// with a header, and the value follows it. A handle is the index of a
+// slot together with the generation the slot had when the value was
+// added. Removing a value raises the generation of its slot, so a handle
+// to a removed value never matches again, even when the slot is reused.
+// The layout must match `%Arena` in the generated LLVM IR.
+typedef struct {
+    char *data;
+    int32_t len;   // slots in use or on the free list
+    int32_t cap;   // slots allocated
+    int32_t free;  // first free slot, or -1
+    int32_t count; // values in the arena
+} NxArena;
+
+typedef struct {
+    uint32_t generation;
+    int32_t next; // NX_FULL, or the next free slot, or -1
+} NxSlot;
+
+enum { NX_FULL = -2 };
+
+static int64_t stride(int64_t size) {
+    return (int64_t)sizeof(NxSlot) + ((size + 7) & ~(int64_t)7);
+}
+
+static NxSlot *slot_at(const NxArena *arena, int64_t index, int64_t size) {
+    return (NxSlot *)(arena->data + index * stride(size));
+}
+
+// The slot a handle names, or NULL if its value is gone.
+static NxSlot *find_slot(const NxArena *arena, int64_t handle, int64_t size) {
+    uint32_t index = (uint32_t)handle, generation = (uint32_t)((uint64_t)handle >> 32);
+    if (index >= (uint32_t)arena->len) {
+        return NULL;
+    }
+    NxSlot *slot = slot_at(arena, index, size);
+    return slot->next == NX_FULL && slot->generation == generation ? slot : NULL;
+}
+
+void nxrt_arena_new(NxArena *out);
+int64_t nxrt_arena_add(NxArena *arena, const void *value, int64_t size);
 
 void nxrt_list_new(NxList *out);
 void nxrt_list_push(NxList *list, const void *value, int64_t size);
@@ -364,6 +406,30 @@ int32_t nxrt_compare(const NxType *t, const void *a, const void *b) {
     }
     case NX_STRUCT:
         return compare_fields(t->parts, t->count, a, b);
+    case NX_HANDLE: {
+        uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+        // By slot first, then by generation.
+        uint64_t p = x << 32 | x >> 32, q = y << 32 | y >> 32;
+        return p < q ? -1 : p > q ? 1 : 0;
+    }
+    case NX_ARENA: {
+        // Slot by slot: an empty slot comes before a value.
+        const NxArena *x = a, *y = b;
+        int64_t size = t->element->size;
+        int32_t shared = x->len < y->len ? x->len : y->len;
+        for (int32_t i = 0; i < shared; i++) {
+            const NxSlot *p = slot_at(x, i, size), *q = slot_at(y, i, size);
+            bool full = p->next == NX_FULL;
+            if (full != (q->next == NX_FULL)) {
+                return full ? 1 : -1;
+            }
+            int32_t order = full ? nxrt_compare(t->element, p + 1, q + 1) : 0;
+            if (order != 0) {
+                return order;
+            }
+        }
+        return sign((int64_t)x->len - y->len);
+    }
     default: {
         int32_t x = *(const int32_t *)a, y = *(const int32_t *)b;
         if (x != y) {
@@ -415,6 +481,31 @@ void nxrt_clone(const NxType *t, void *out, const void *in) {
         memcpy(out, in, (size_t)t->size);
         clone_fields(t->parts, t->count, out, in);
         break;
+    case NX_ARENA: {
+        // The copy has the same slots and generations, so a handle to a
+        // value of the arena names the copy of that value in the copy.
+        const NxArena *arena = in;
+        NxArena *copy = out;
+        int64_t size = t->element->size;
+        *copy = *arena;
+        if (arena->data == NULL) {
+            break;
+        }
+        copy->data = malloc((size_t)(arena->cap * stride(size)));
+        if (copy->data == NULL) {
+            nxrt_panic("out of memory", 0);
+        }
+        live_blocks++;
+        for (int32_t i = 0; i < arena->len; i++) {
+            const NxSlot *from = slot_at(arena, i, size);
+            NxSlot *to = slot_at(copy, i, size);
+            *to = *from;
+            if (from->next == NX_FULL) {
+                nxrt_clone(t->element, to + 1, from + 1);
+            }
+        }
+        break;
+    }
     case NX_ENUM: {
         memcpy(out, in, (size_t)t->size);
         const NxVariant *variant = (const NxVariant *)t->parts + *(const int32_t *)in;
@@ -484,6 +575,29 @@ static void show(const NxType *t, NxString *out, const void *p, bool nested) {
                 append_bytes(out, ", ", 2);
             }
             show(t->element, out, list->data + i * t->element->size, true);
+        }
+        append_bytes(out, "]", 1);
+        break;
+    }
+    case NX_HANDLE:
+        nxrt_string_push_str(out, "Handle(");
+        nxrt_string_push_int(out, (int64_t)(uint32_t) * (const uint64_t *)p);
+        append_bytes(out, ")", 1);
+        break;
+    case NX_ARENA: {
+        const NxArena *arena = p;
+        bool first = true;
+        nxrt_string_push_str(out, "Arena[");
+        for (int32_t i = 0; i < arena->len; i++) {
+            const NxSlot *slot = slot_at(arena, i, t->element->size);
+            if (slot->next != NX_FULL) {
+                continue;
+            }
+            if (!first) {
+                append_bytes(out, ", ", 2);
+            }
+            first = false;
+            show(t->element, out, slot + 1, true);
         }
         append_bytes(out, "]", 1);
         break;
@@ -607,4 +721,99 @@ void nxrt_list_free(NxList *list) {
         free(list->data);
         live_blocks--;
     }
+}
+
+// ---- arenas ----
+
+void nxrt_arena_new(NxArena *out) {
+    out->data = NULL;
+    out->len = 0;
+    out->cap = 0;
+    out->free = -1;
+    out->count = 0;
+}
+
+int64_t nxrt_arena_add(NxArena *arena, const void *value, int64_t size) {
+    int32_t index = arena->free;
+    NxSlot *slot;
+    if (index >= 0) {
+        slot = slot_at(arena, index, size);
+        arena->free = slot->next;
+    } else {
+        if (arena->len == arena->cap) {
+            if (arena->cap > INT32_MAX / 2) {
+                nxrt_panic("arena is full", 0);
+            }
+            int32_t cap = arena->cap < 4 ? 4 : arena->cap * 2;
+            char *data = realloc(arena->data, (size_t)(cap * stride(size)));
+            if (data == NULL) {
+                nxrt_panic("out of memory", 0);
+            }
+            if (arena->data == NULL) {
+                live_blocks++;
+            }
+            arena->data = data;
+            arena->cap = cap;
+        }
+        index = arena->len++;
+        slot = slot_at(arena, index, size);
+        slot->generation = 1;
+    }
+    slot->next = NX_FULL;
+    memcpy(slot + 1, value, (size_t)size);
+    arena->count++;
+    return (int64_t)((uint64_t)slot->generation << 32 | (uint32_t)index);
+}
+
+bool nxrt_arena_has(const NxArena *arena, int64_t handle, int64_t size) {
+    return find_slot(arena, handle, size) != NULL;
+}
+
+void *nxrt_arena_at(const NxArena *arena, int64_t handle, int64_t size, int32_t line) {
+    NxSlot *slot = find_slot(arena, handle, size);
+    if (slot == NULL) {
+        nxrt_panic("the value of this handle is not in the arena", line);
+    }
+    return slot + 1;
+}
+
+void nxrt_arena_remove(NxArena *arena, void *out, int64_t handle, int64_t size, int32_t line) {
+    NxSlot *slot = (NxSlot *)nxrt_arena_at(arena, handle, size, line) - 1;
+    memcpy(out, slot + 1, (size_t)size);
+    slot->generation++;
+    slot->next = arena->free;
+    arena->free = (int32_t)(uint32_t)handle;
+    arena->count--;
+}
+
+int32_t nxrt_arena_len(const NxArena *arena) {
+    return arena->count;
+}
+
+// The handles of all values, in the order of their slots.
+void nxrt_arena_handles(NxList *out, const NxArena *arena, int64_t size) {
+    nxrt_list_new(out);
+    for (int32_t i = 0; i < arena->len; i++) {
+        const NxSlot *slot = slot_at(arena, i, size);
+        if (slot->next == NX_FULL) {
+            int64_t handle = (int64_t)((uint64_t)slot->generation << 32 | (uint32_t)i);
+            nxrt_list_push(out, &handle, (int64_t)sizeof handle);
+        }
+    }
+}
+
+// Destroys the values that are left with `drop`, if they own anything,
+// and releases the block.
+void nxrt_arena_free(NxArena *arena, int64_t size, void (*drop)(void *)) {
+    if (arena->data == NULL) {
+        return;
+    }
+    for (int32_t i = 0; drop != NULL && i < arena->len; i++) {
+        NxSlot *slot = slot_at(arena, i, size);
+        if (slot->next == NX_FULL) {
+            drop(slot + 1);
+        }
+    }
+    free(arena->data);
+    live_blocks--;
 }

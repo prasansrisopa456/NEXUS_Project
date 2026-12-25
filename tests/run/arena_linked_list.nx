@@ -1,0 +1,103 @@
+// A doubly linked list: every item names its neighbours by handle.
+struct Item {
+    text: String,
+    before: Option<Handle<Item>>,
+    after: Option<Handle<Item>>,
+}
+
+struct Chain {
+    items: Arena<Item>,
+    first: Option<Handle<Item>>,
+    last: Option<Handle<Item>>,
+}
+
+fn chain_new() -> Chain {
+    Chain { items: arena_new(), first: Option.None, last: Option.None }
+}
+
+fn append(chain: &mut Chain, text: str) -> Handle<Item> {
+    let item = arena_add(&mut chain.items, Item { text: string_from(text), before: chain.last, after: Option.None })
+    match chain.last {
+        Option.Some(last) => chain.items[last].after = Option.Some(item),
+        Option.None => chain.first = Option.Some(item),
+    }
+    chain.last = Option.Some(item)
+    item
+}
+
+fn unlink(chain: &mut Chain, item: Handle<Item>) -> String {
+    let removed = arena_remove(&mut chain.items, item)
+    match removed.before {
+        Option.Some(before) => chain.items[before].after = removed.after,
+        Option.None => chain.first = removed.after,
+    }
+    match removed.after {
+        Option.Some(after) => chain.items[after].before = removed.before,
+        Option.None => chain.last = removed.before,
+    }
+    removed.text
+}
+
+fn show(chain: &Chain) {
+    let mut line = string_new()
+    let mut at = chain.first
+    loop {
+        match at {
+            Option.Some(item) => {
+                string_append(&mut line, &chain.items[item].text)
+                string_push(&mut line, ' ')
+                at = chain.items[item].after
+            }
+            Option.None => break,
+        }
+    }
+    print(&line)
+}
+
+fn show_back(chain: &Chain) {
+    let mut line = string_new()
+    let mut at = chain.last
+    loop {
+        match at {
+            Option.Some(item) => {
+                string_append(&mut line, &chain.items[item].text)
+                string_push(&mut line, ' ')
+                at = chain.items[item].before
+            }
+            Option.None => break,
+        }
+    }
+    print(&line)
+}
+
+fn main() {
+    let mut chain = chain_new()
+    let one = append(&mut chain, "one")
+    let two = append(&mut chain, "two")
+    let three = append(&mut chain, "three")
+    show(&chain)
+    print(&unlink(&mut chain, two))
+    show(&chain)
+    show_back(&chain)
+    let four = append(&mut chain, "four")
+    print(arena_has(&chain.items, two))
+    print(arena_has(&chain.items, four))
+    print(&unlink(&mut chain, one))
+    print(&unlink(&mut chain, four))
+    show(&chain)
+    print(&unlink(&mut chain, three))
+    show(&chain)
+    print(arena_len(&chain.items))
+}
+// expect: one two three 
+// expect: two
+// expect: one three 
+// expect: three one 
+// expect: false
+// expect: true
+// expect: one
+// expect: four
+// expect: three 
+// expect: three
+// expect: 
+// expect: 0

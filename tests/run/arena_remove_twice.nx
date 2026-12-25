@@ -1,0 +1,7 @@
+fn main() {
+    let mut names: Arena<String> = arena_new()
+    let first = arena_add(&mut names, string_new())
+    let gone = arena_remove(&mut names, first)
+    arena_remove(&mut names, first)
+}
+// panic: the value of this handle is not in the arena (line 5)

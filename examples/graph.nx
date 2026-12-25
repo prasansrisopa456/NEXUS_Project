@@ -1,0 +1,86 @@
+// A directed graph with cycles. The nodes live in an arena and name one
+// another by handle, so no node borrows another and nothing is counted.
+
+struct Node {
+    name: String,
+    edges: List<Handle<Node>>,
+    seen: bool,
+}
+
+fn add_node(graph: &mut Arena<Node>, name: str) -> Handle<Node> {
+    arena_add(graph, Node { name: string_from(name), edges: list_new(), seen: false })
+}
+
+fn connect(graph: &mut Arena<Node>, from: Handle<Node>, to: Handle<Node>) {
+    list_push(&mut graph[from].edges, to)
+}
+
+// The names of the nodes that can be reached from `start`, nearest first.
+fn reachable(graph: &mut Arena<Node>, start: Handle<Node>) -> String {
+    let all = arena_handles(graph)
+    let mut i = 0
+    while i < list_len(&all) {
+        graph[all[i]].seen = false
+        i += 1
+    }
+    let mut names = string_new()
+    let mut queue = list_new()
+    list_push(&mut queue, start)
+    graph[start].seen = true
+    let mut next = 0
+    while next < list_len(&queue) {
+        let at = queue[next]
+        next += 1
+        string_append(&mut names, &graph[at].name)
+        string_push(&mut names, ' ')
+        let mut e = 0
+        while e < list_len(&graph[at].edges) {
+            let to = graph[at].edges[e]
+            // An edge to a node that was removed is skipped.
+            if arena_has(graph, to) && !graph[to].seen {
+                graph[to].seen = true
+                list_push(&mut queue, to)
+            }
+            e += 1
+        }
+    }
+    names
+}
+
+fn main() {
+    let mut graph = arena_new()
+    let a = add_node(&mut graph, "a")
+    let b = add_node(&mut graph, "b")
+    let c = add_node(&mut graph, "c")
+    let d = add_node(&mut graph, "d")
+    connect(&mut graph, a, b)
+    connect(&mut graph, b, c)
+    connect(&mut graph, c, a)
+    connect(&mut graph, c, d)
+    connect(&mut graph, d, d)
+    print(&reachable(&mut graph, a))
+    print(&reachable(&mut graph, d))
+
+    // Removing a node makes every handle to it stale. The edge from `b`
+    // is still in the list, and `arena_has` tells that its node is gone.
+    let removed = arena_remove(&mut graph, c)
+    print(&removed.name)
+    print(&reachable(&mut graph, a))
+    print(arena_has(&graph, c))
+
+    // A new node may take the place of the removed one in memory. The
+    // old handle still does not name it.
+    let e = add_node(&mut graph, "e")
+    connect(&mut graph, b, e)
+    print(arena_has(&graph, c))
+    print(&reachable(&mut graph, a))
+    print(arena_len(&graph))
+}
+// expect: a b c d 
+// expect: d 
+// expect: c
+// expect: a b 
+// expect: false
+// expect: false
+// expect: a b e 
+// expect: 4

@@ -62,6 +62,10 @@ pub struct Types {
     pending: Vec<(String, String, Vec<Ty>)>,
     /// Element type of every `List` type the program names, by its name.
     pub lists: BTreeMap<String, Ty>,
+    /// Element type of every `Arena` type and of every `Handle` type the
+    /// program names, by its name.
+    pub arenas: BTreeMap<String, Ty>,
+    pub handles: BTreeMap<String, Ty>,
     /// Number of `List<...>` types being resolved around the current
     /// type. A list holds its elements on the heap, so a type may contain
     /// a list of itself.
@@ -360,6 +364,18 @@ fn resolve_names(prog: &mut Program) -> Result<Names> {
 /// `list_push<i32>`, is implemented by the runtime.
 pub const LIST_FNS: [&str; 6] = ["list_new", "list_push", "list_pop", "list_len", "list_swap", "list_remove"];
 
+/// Built-in generic functions on `Arena`, implemented by the runtime.
+/// `arena_add` moves a value into the arena and gives its handle;
+/// `arena_remove` moves it out again, after which the handle, and every
+/// copy of it, is stale. `arena[handle]` names the value, and stops the
+/// program if the handle is stale.
+pub const ARENA_FNS: [&str; 6] = ["arena_new", "arena_add", "arena_remove", "arena_has", "arena_len", "arena_handles"];
+
+/// True for a built-in generic function that has no body in NEXUS.
+pub fn is_builtin_generic(name: &str) -> bool {
+    LIST_FNS.contains(&name) || ARENA_FNS.contains(&name) || VALUE_FNS.contains(&name) || EXPANDED_FNS.contains(&name)
+}
+
 /// Built-in generic functions that work on a value of any type: `equal`
 /// compares two values part by part, and `hash` gives a number that is
 /// the same for equal values and is never negative. The compiler
@@ -389,6 +405,8 @@ fn list_fns() -> Vec<FnDecl> {
     let named = |name: &str, args: Vec<TypeExpr>| TypeExpr::Named(name.to_string(), args, span);
     let element = || named("T", Vec::new());
     let list = || named("List", vec![element()]);
+    let arena = || named("Arena", vec![element()]);
+    let handle = || named("Handle", vec![element()]);
     let int = || named("i32", Vec::new());
     let param = |name: &str, ty: TypeExpr, mode: Mode| Param { name: name.to_string(), ty, mode, span };
     let decl = |name: &str, params: Vec<Param>, ret: Option<TypeExpr>| FnDecl {
@@ -422,6 +440,16 @@ fn list_fns() -> Vec<FnDecl> {
         decl("clone", vec![param("value", element(), Mode::Shared)], Some(element())),
         decl("to_string", vec![param("value", element(), Mode::Shared)], Some(named("String", Vec::new()))),
         decl("list_remove", vec![param("list", list(), Mode::Mut), param("index", int(), Mode::Own)], Some(element())),
+        decl("arena_new", vec![], Some(arena())),
+        decl("arena_add", vec![param("arena", arena(), Mode::Mut), param("value", element(), Mode::Own)], Some(handle())),
+        decl("arena_remove", vec![param("arena", arena(), Mode::Mut), param("handle", handle(), Mode::Own)], Some(element())),
+        decl(
+            "arena_has",
+            vec![param("arena", arena(), Mode::Shared), param("handle", handle(), Mode::Own)],
+            Some(named("bool", Vec::new())),
+        ),
+        decl("arena_len", vec![param("arena", arena(), Mode::Shared)], Some(int())),
+        decl("arena_handles", vec![param("arena", arena(), Mode::Shared)], Some(named("List", vec![handle()]))),
         decl("list_try_pop", vec![param("list", list(), Mode::Mut)], Some(named("Option", vec![element()]))),
         FnDecl {
             generics: vec!["T".to_string(), "E".to_string()],
@@ -485,7 +513,8 @@ impl Types {
         match ty {
             Ty::I32 => (4, 4),
             Ty::I64 | Ty::F64 | Ty::Str => (8, 8),
-            Ty::String | Ty::List(_) => (24, 8),
+            Ty::String | Ty::List(_) | Ty::Arena(_) => (24, 8),
+            Ty::Handle(_) => (8, 8),
             Ty::Bool => (1, 1),
             Ty::Struct(name) => {
                 let fields: Vec<&Ty> = self.structs[name].fields.iter().map(|(_, ty)| ty).collect();
@@ -524,7 +553,7 @@ impl Types {
     pub fn needs_drop(&self, ty: &Ty) -> bool {
         match ty {
             // A type parameter may stand for a type that owns memory.
-            Ty::String | Ty::List(_) | Ty::Param(_) => true,
+            Ty::String | Ty::List(_) | Ty::Arena(_) | Ty::Param(_) => true,
             Ty::Struct(name) => self.structs[name].fields.iter().any(|(_, ty)| self.needs_drop(ty)),
             Ty::Enum(name) => self.enums[name].variants.iter().any(|(_, payload)| payload.iter().any(|ty| self.needs_drop(ty))),
             _ => false,
@@ -553,9 +582,9 @@ impl Types {
             return if args.is_empty() { Ok(builtin) } else { no_arguments() };
         }
         let unit_argument = |span: Span| err(span, "`()` cannot be used as a type argument");
-        if name == "List" {
+        if name == "List" || name == "Arena" || name == "Handle" {
             let [element] = args.as_slice() else {
-                return err(span, format!("type `List` needs 1 type argument, but {} were given", args.len()));
+                return err(span, format!("type `{name}` needs 1 type argument, but {} were given", args.len()));
             };
             if let TypeExpr::Unit(span) = element {
                 return unit_argument(*span);
@@ -564,8 +593,21 @@ impl Types {
             let element = self.resolve(element, env);
             self.behind_list -= 1;
             let element = element?;
-            self.lists.insert(element.to_string(), element.clone());
-            return Ok(Ty::List(Box::new(element)));
+            let (key, boxed) = (element.to_string(), Box::new(element.clone()));
+            return Ok(match name.as_str() {
+                "List" => {
+                    self.lists.insert(key, element);
+                    Ty::List(boxed)
+                }
+                "Arena" => {
+                    self.arenas.insert(key, element);
+                    Ty::Arena(boxed)
+                }
+                _ => {
+                    self.handles.insert(key, element);
+                    Ty::Handle(boxed)
+                }
+            });
         }
         let Some(&(is_struct, arity)) = self.kinds.get(name) else {
             return err(span, format!("unknown type `{name}`"));
@@ -649,7 +691,7 @@ impl Types {
             self.instantiate_fn("list_len", args.clone(), span)?;
             self.instantiate_fn("list_pop", args.clone(), span)?;
         }
-        if !LIST_FNS.contains(&name) && !VALUE_FNS.contains(&name) && !EXPANDED_FNS.contains(&name) {
+        if !is_builtin_generic(name) {
             self.pending.push((instance.clone(), name.to_string(), args));
         }
         Ok(instance)
@@ -706,7 +748,7 @@ impl Types {
     }
 }
 
-const BUILTIN_TYPES: [&str; 7] = ["i32", "i64", "f64", "bool", "str", "String", "List"];
+const BUILTIN_TYPES: [&str; 9] = ["i32", "i64", "f64", "bool", "str", "String", "List", "Arena", "Handle"];
 
 /// Built-in functions other than `print`, with their signatures.
 ///
@@ -945,9 +987,7 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
         let Item::Fn(decl) = item else { continue };
         if decl.name == "print" || types.fns.contains_key(&decl.name) || types.generic_fns.contains_key(&decl.name) {
             let builtin = decl.name == "print"
-                || LIST_FNS.contains(&decl.name.as_str())
-                || VALUE_FNS.contains(&decl.name.as_str())
-                || EXPANDED_FNS.contains(&decl.name.as_str())
+                || is_builtin_generic(&decl.name)
                 || builtins(Ty::Unit, Ty::Unit).iter().any(|(name, _)| *name == decl.name);
             let reason = if builtin { "is a built-in function" } else { "is defined more than once" };
             return err(decl.name_span, format!("function `{}` {reason}", decl.name));
@@ -1077,7 +1117,9 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                (Ty::List(x), Ty::List(y)) => go(types, solutions, x, y),
+                (Ty::List(x), Ty::List(y)) | (Ty::Arena(x), Ty::Arena(y)) | (Ty::Handle(x), Ty::Handle(y)) => {
+                    go(types, solutions, x, y)
+                }
                 (Ty::Struct(x), Ty::Struct(y)) | (Ty::Enum(x), Ty::Enum(y)) => {
                     match (types.instances.get(x), types.instances.get(y)) {
                         (Some((first, xs)), Some((second, ys))) if first == second && xs.len() == ys.len() => {
@@ -1100,9 +1142,14 @@ impl<'a> Checker<'a> {
         let mut args = Vec::new();
         let name = match ty {
             Ty::Param(name) if name.starts_with('?') => return self.written(solutions.get(name)?, instances, solutions),
-            Ty::List(element) => {
+            Ty::List(element) | Ty::Arena(element) | Ty::Handle(element) => {
                 args.push(self.written(element, instances, solutions)?);
-                "List".to_string()
+                match ty {
+                    Ty::List(_) => "List",
+                    Ty::Arena(_) => "Arena",
+                    _ => "Handle",
+                }
+                .to_string()
             }
             Ty::Struct(name) | Ty::Enum(name) => match instances.get(name) {
                 Some((generic, actual)) => {
@@ -1297,7 +1344,10 @@ impl<'a> Checker<'a> {
             }
             return;
         }
-        if let (Ty::List(element), "List", [declared]) = (actual, name.as_str(), args.as_slice()) {
+        if let (Ty::List(element), "List", [declared])
+        | (Ty::Arena(element), "Arena", [declared])
+        | (Ty::Handle(element), "Handle", [declared]) = (actual, name.as_str(), args.as_slice())
+        {
             return self.bind(declared, element, params, bindings);
         }
         let (Ty::Struct(instance) | Ty::Enum(instance)) = actual else { return };
@@ -1707,7 +1757,8 @@ impl<'a> Checker<'a> {
                 }
                 let operand = if lt == Ty::Never { rt } else { lt };
                 let allowed = match op {
-                    BinOp::Eq | BinOp::Ne => operand.is_numeric() || operand == Ty::Bool,
+                    // Two handles are the same if they name the same value.
+                    BinOp::Eq | BinOp::Ne => operand.is_numeric() || operand == Ty::Bool || matches!(operand, Ty::Handle(_)),
                     _ => operand.is_numeric(),
                 };
                 if !allowed && operand != Ty::Never {
@@ -1748,11 +1799,14 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Index(base, index) => {
                 let base_ty = self.check_expr(base, None)?;
-                let Ty::List(element) = base_ty else {
-                    return err(base.span, format!("only a `List` can be indexed, found `{base_ty}`"));
+                // A list is indexed by a number, an arena by a handle.
+                let (element, wanted) = match base_ty {
+                    Ty::List(element) => (element, Ty::I32),
+                    Ty::Arena(element) => (element.clone(), Ty::Handle(element)),
+                    _ => return err(base.span, format!("only a `List` or an `Arena` can be indexed, found `{base_ty}`")),
                 };
-                let index_ty = self.check_expr(index, Some(&Ty::I32))?;
-                self.unify(&Ty::I32, &index_ty, index.span)?;
+                let index_ty = self.check_expr(index, Some(&wanted))?;
+                self.unify(&wanted, &index_ty, index.span)?;
                 Ok(*element)
             }
             ExprKind::Cast(operand, target) => {

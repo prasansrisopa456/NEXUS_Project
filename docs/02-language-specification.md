@@ -60,6 +60,7 @@ Rules fixed by the v0.2 implementation so far:
 - a value of a type parameter `T` can be moved, passed on, stored, and returned, and the built-in functions `equal`, `hash`, `compare`, `clone`, and `to_string` take a borrow of it; there are no bounds on type parameters, and nothing else can be done with the value;
 - the target of `as` is a plain type name, so `a as i32 < b` is a comparison;
 - `List<T>` is the built-in growable list, and `xs[i]` names its element at index `i`, an `i32` counted from zero;
+- `Arena<T>` is the built-in region: it owns values of type `T`, `arena_add` gives a `Handle<T>` for a value, and `arena[handle]` names the value; a handle is copied freely and compared with `==`, and using a handle whose value was removed stops the program;
 - `Option<T>` and `Result<T, E>` are built-in enums, and `value?` unwraps a `Some` or an `Ok` and otherwise returns the `None` or the `Err` from the function;
 - in a `match` on an enum that is borrowed or is an element of a list, a name bound to a payload that owns memory is a borrow of that payload, and the enum cannot be changed or moved until the arm ends; in a `match` on an enum the function owns, the payload is moved out;
 - a character literal such as `'a'` or `'\n'` is an integer, the byte value of one ASCII character;

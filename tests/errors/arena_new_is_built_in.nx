@@ -1,0 +1,3 @@
+fn arena_new() -> i32 { 1 }
+fn main() { print(arena_new()) }
+// error: function `arena_new` is a built-in function

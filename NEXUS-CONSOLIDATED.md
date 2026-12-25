@@ -192,6 +192,7 @@ Rules fixed by the v0.2 implementation so far:
 - a value of a type parameter `T` can be moved, passed on, stored, and returned, and the built-in functions `equal`, `hash`, `compare`, `clone`, and `to_string` take a borrow of it; there are no bounds on type parameters, and nothing else can be done with the value;
 - the target of `as` is a plain type name, so `a as i32 < b` is a comparison;
 - `List<T>` is the built-in growable list, and `xs[i]` names its element at index `i`, an `i32` counted from zero;
+- `Arena<T>` is the built-in region: it owns values of type `T`, `arena_add` gives a `Handle<T>` for a value, and `arena[handle]` names the value; a handle is copied freely and compared with `==`, and using a handle whose value was removed stops the program;
 - `Option<T>` and `Result<T, E>` are built-in enums, and `value?` unwraps a `Some` or an `Ok` and otherwise returns the `None` or the `Err` from the function;
 - in a `match` on an enum that is borrowed or is an element of a list, a name bound to a payload that owns memory is a borrow of that payload, and the enum cannot be changed or moved until the arm ends; in a `match` on an enum the function owns, the payload is moved out;
 - a character literal such as `'a'` or `'\n'` is an integer, the byte value of one ASCII character;
@@ -382,6 +383,8 @@ The core invariant should be equivalent to: multiple readers may coexist, or one
 Proposed model (ADR-001): unique ownership with moves, second-class borrows, and regions with checked handles. A borrow may be passed into a call, but it may not be stored in a field, returned beyond its source, or held across a suspension point. Source code therefore carries no lifetime annotations.
 
 The v0.2 compiler implements the first part of this model: moves, deterministic destruction, and second-class borrows passed as call arguments. Within one call, a `&mut` argument may not overlap another borrowed argument, and a moved argument may not overlap a borrowed one. An argument that is copied is read before the call, so it does not count. Two elements of one list, as in `join(&mut xs[i], &xs[j])`, are allowed together: their indexes are only known when the program runs, so the compiler inserts a comparison, and the program stops with a message if they are the same element. A value is taken out of something borrowed with `exchange(&mut place, value)`, which leaves the new value in its place, so a borrowed value is never left empty. Because a borrow cannot be stored, this per-call check is the whole aliasing analysis. Borrows of two different fields of one struct are allowed together. Ownership is tracked per field: moving one field out of an owned struct leaves the other fields usable, and the compiler destroys exactly the fields that are still held. The one borrow that is not a call argument is a name that a `match` pattern binds to a payload inside a borrowed enum or a list element. It lives only until the end of its arm, and during the arm the compiler rejects every assignment, `&mut` borrow, and move of the enum or of anything that contains it, so the payload cannot be freed or replaced while the name exists. Regions and handles are not implemented yet.
+
+The v0.3 compiler adds the regions: `Arena<T>` owns values and `Handle<T>` names them. A handle is not a borrow. It can be stored and copied, and each use is checked against the generation number of its slot, so a handle to a removed value stops the program instead of reading freed memory. While a value of an arena is borrowed for a call or bound by a pattern, the arena cannot be changed, by the same rules as for list elements.
 
 This model is validated by the v0.2 and v0.3 milestones in `20-v0.1-scope.md`. If the kill criteria in `00-positioning.md` trigger, the model is revisited.
 
@@ -1448,6 +1451,36 @@ What writing the JSON parser and the hash map showed:
 - Four smaller gaps showed up and are now closed. A copied argument, as in `unlink(&mut m, m.entries[i].hash, i)`, is read before the call, so it may come from a place that another argument borrows with `&mut`. Keys can be of any type, through `equal` and `hash`. Bytes are written as character literals instead of numbers. Numbers are converted by `string_to_float` and `string_push_float`, and a string can be sliced.
 
 Next is v0.3, the test of the thesis, described in section 5.
+
+## 10. Status of v0.3
+
+v0.3 is in progress. It is done in stages, in this order:
+
+1. arenas with checked handles — done;
+2. a reference-counted shared type;
+3. traits or interfaces, after ADR-002 is decided;
+4. the C FFI;
+5. the HTTP/1.1 server;
+6. Linux x86-64 as a second platform;
+7. the benchmarks against Rust and Go;
+8. the written evaluation against the kill criteria.
+
+### Stage 1: arenas with checked handles
+
+Done:
+- `Arena<T>` is a built-in type that owns values of type `T`. `Handle<T>` names one of them. A handle is a plain value: it is copied, stored in fields and lists, and compared with `==`, and it owns nothing. A struct can therefore hold handles to values of its own type, which is how lists with links in both directions, trees with links to the parent, and graphs with cycles are written.
+- `arena_new()`, `arena_add(&mut arena, value)`, which gives the handle, `arena_remove(&mut arena, handle)`, which gives the value back, `arena_has(&arena, handle)`, `arena_len(&arena)`, and `arena_handles(&arena)`, which gives a list of the handles of all values.
+- `arena[handle]` names the value, like `list[index]`. It can be read, assigned, borrowed for a call, and matched in place. The ownership rules for list elements apply unchanged: a value is not moved out, a pattern that refers to a value locks the arena for the arm, and two values of one arena can be borrowed in one call, with a run-time check that the handles differ.
+- Every use of a handle is checked. A slot of the arena has a generation number, and a handle holds the number its slot had when the value was added. `arena_remove` raises the number, so a handle to a removed value stops the program with `the value of this handle is not in the arena`, even after the slot holds a new value. No use of a handle reads freed memory.
+- `equal`, `hash`, `compare`, `clone`, `to_string`, and `print` work on arenas and handles. A clone of an arena keeps the slots and generations, so a handle to a value names the copy of that value in the clone.
+- `examples/graph.nx` is a graph with cycles and a breadth-first search. The tests add a doubly linked list, an expression graph, a tree whose nodes own arenas of children, and arenas in generic code.
+- Tests: 7 compile-and-run tests, of which 3 must stop with a stale or repeated handle, and 9 expected-error tests. The totals are 189 and 264.
+
+Limits:
+- a handle does not record which arena it came from. Used with another arena of the same type, it names whatever value has the same slot and generation there, or stops the program. This is a wrong result, not unsafe memory;
+- a generation is 32 bits. A slot that is filled and emptied 2^32 times can match an old handle again;
+- an arena does not give memory back until it is destroyed; empty slots are reused;
+- every `arena[handle]` costs a bounds check and a comparison. The benchmarks of stage 7 measure this against the 10–15% limit of the kill criteria.
 
 ---
 

@@ -1,0 +1,11 @@
+fn join(target: &mut String, other: &String) {
+    string_append(target, other)
+}
+
+fn main() {
+    let mut names = arena_new()
+    let first = arena_add(&mut names, string_from("a"))
+    let again = first
+    join(&mut names[first], &names[again])
+}
+// panic: two arguments of a call are the same value of an arena (line 9)

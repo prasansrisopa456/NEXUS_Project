@@ -9,4 +9,4 @@ fn main() {
     let xs = names()
     let first = xs[0]
 }
-// error: cannot move a value out of a list; take it out with `list_pop`, or pass it with `&`
+// error: cannot move a value out of a list or an arena; take it out with `list_pop`, `list_remove` or `arena_remove`, or pass it with `&`

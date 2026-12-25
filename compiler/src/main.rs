@@ -64,7 +64,13 @@ fn main() {
             let status = Command::new(&exe).status();
             let _ = std::fs::remove_file(&exe);
             match status {
-                Ok(status) => exit(status.code().unwrap_or(1)),
+                Ok(status) => match status.code() {
+                    Some(code) => exit(code),
+                    None => {
+                        eprintln!("error: the program was stopped by the system ({status}); this is a compiler bug");
+                        exit(1);
+                    }
+                },
                 Err(error) => {
                     eprintln!("error: cannot run the compiled program: {error}");
                     exit(1);

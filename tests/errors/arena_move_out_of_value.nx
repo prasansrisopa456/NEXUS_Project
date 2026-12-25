@@ -1,0 +1,7 @@
+fn main() {
+    let mut names: Arena<String> = arena_new()
+    let first = arena_add(&mut names, string_new())
+    let taken = names[first]
+    print(&taken)
+}
+// error: cannot move a value out of a list or an arena; take it out with `list_pop`, `list_remove` or `arena_remove`, or pass it with `&`

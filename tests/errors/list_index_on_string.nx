@@ -2,4 +2,4 @@ fn main() {
     let s = string_from("abc")
     print(s[0])
 }
-// error: only a `List` can be indexed, found `String`
+// error: only a `List` or an `Arena` can be indexed, found `String`
