@@ -1,0 +1,40 @@
+pub struct Stack<T> {
+    items: List<T>,
+    label: i32,
+}
+
+pub enum State {
+    Empty,
+    Holding(i32),
+}
+
+pub fn stack<T>() -> Stack<T> {
+    Stack { items: list_new(), label: 0 }
+}
+
+pub fn push<T>(s: &mut Stack<T>, value: T) {
+    list_push(&mut s.items, value)
+}
+
+pub fn pop<T>(s: &mut Stack<T>) -> Option<T> {
+    if is_empty(&s) {
+        return Option.None
+    }
+    Option.Some(list_pop(&mut s.items))
+}
+
+pub fn size<T>(s: &Stack<T>) -> i32 {
+    list_len(&s.items)
+}
+
+pub fn top_state<T>(s: &Stack<T>) -> State {
+    if is_empty(&s) {
+        State.Empty
+    } else {
+        State.Holding(size(&s))
+    }
+}
+
+fn is_empty<T>(s: &Stack<T>) -> bool {
+    list_len(&s.items) == 0
+}

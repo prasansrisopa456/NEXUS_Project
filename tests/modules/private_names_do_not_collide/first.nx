@@ -1,0 +1,11 @@
+struct State {
+    value: i32,
+}
+
+fn helper() -> State {
+    State { value: 300 }
+}
+
+pub fn from_first() -> i32 {
+    helper().value
+}

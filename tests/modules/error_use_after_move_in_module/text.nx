@@ -1,0 +1,8 @@
+fn consume(s: String) {
+}
+
+pub fn length() -> i32 {
+    let s = string_from("abc")
+    consume(s)
+    string_len(&s)
+}

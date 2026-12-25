@@ -1,0 +1,7 @@
+struct Secret {
+    code: i32,
+}
+
+pub fn code(s: &Secret) -> i32 {
+    s.code
+}

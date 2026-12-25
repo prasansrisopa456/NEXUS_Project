@@ -13,6 +13,8 @@ pub enum Tok {
     Float(f64),
     Str(String),
     Fn,
+    Import,
+    Pub,
     Let,
     Mut,
     If,
@@ -82,6 +84,8 @@ impl Tok {
     fn text(&self) -> &'static str {
         match self {
             Tok::Fn => "fn",
+            Tok::Import => "import",
+            Tok::Pub => "pub",
             Tok::Let => "let",
             Tok::Mut => "mut",
             Tok::If => "if",
@@ -164,6 +168,8 @@ fn ends_statement(tok: &Tok) -> bool {
 fn keyword(word: &str) -> Option<Tok> {
     Some(match word {
         "fn" => Tok::Fn,
+        "import" => Tok::Import,
+        "pub" => Tok::Pub,
         "let" => Tok::Let,
         "mut" => Tok::Mut,
         "if" => Tok::If,

@@ -1,0 +1,7 @@
+import wrong
+
+fn main() {
+    print(open())
+}
+// error: expected `i32`, found `bool`
+// error: wrong.nx:2:5

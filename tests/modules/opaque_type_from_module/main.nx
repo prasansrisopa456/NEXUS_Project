@@ -1,0 +1,9 @@
+import counter
+
+fn main() {
+    let mut c = start()
+    bump(&mut c)
+    bump(&mut c)
+    print(value(&c))
+}
+// expect: 2

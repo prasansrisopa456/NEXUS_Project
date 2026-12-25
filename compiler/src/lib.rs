@@ -15,6 +15,8 @@ pub mod own;
 pub mod parser;
 pub mod verify;
 
+use std::path::Path;
+
 pub struct Output {
     /// NEXUS IR in text form.
     pub nir: String,
@@ -27,13 +29,85 @@ pub struct Output {
 /// C source of the runtime library, compiled together with every program.
 pub const RUNTIME_C: &str = include_str!("runtime.c");
 
-/// Compiles NEXUS source, or returns rendered diagnostics. With `tests`
+/// The main file and every module it imports, parsed into one program.
+struct Sources {
+    program: ast::Program,
+    /// File names, main file first.
+    files: Vec<String>,
+    /// The text of every file, joined by `diag::FILE_SEPARATOR`. Spans
+    /// are offsets into it.
+    text: String,
+}
+
+/// Parses the main file and loads its imports. `import a.b` names the
+/// file `a/b.nx` in the directory of the main file.
+fn load(file: &str, src: &str) -> Result<Sources, String> {
+    let dir = Path::new(file).parent().unwrap_or(Path::new("")).to_path_buf();
+    let canonical = |path: &Path| std::fs::canonicalize(path).unwrap_or(path.to_path_buf());
+    let mut sources = Sources { program: ast::Program::default(), files: vec![file.to_string()], text: src.to_string() };
+    let mut paths = vec![canonical(Path::new(file))];
+    sources.program.modules.push(ast::Module::default());
+
+    let mut index = 0;
+    let mut start = 0;
+    while index < sources.files.len() {
+        let end = sources.text[start..].find(diag::FILE_SEPARATOR).map_or(sources.text.len(), |i| start + i);
+        let shift = |d: diag::Diag| diag::Diag { msg: d.msg, span: diag::Span::new(d.span.start + start, d.span.end + start) };
+        let parsed = lexer::lex(&sources.text[start..end]).map_err(shift).and_then(|mut tokens| {
+            for token in &mut tokens {
+                token.span = diag::Span::new(token.span.start + start, token.span.end + start);
+            }
+            parser::parse(tokens)
+        });
+        let mut parsed = parsed.map_err(|d| diag::render(&d, &sources.files, &sources.text))?;
+
+        for import in &parsed.imports {
+            let path = dir.join(format!("{}.nx", import.path.replace('.', "/")));
+            let position = match paths.iter().position(|known| *known == canonical(&path)) {
+                Some(position) => position,
+                None => {
+                    let fail = |msg: String| diag::render(&diag::Diag { msg, span: import.span }, &sources.files, &sources.text);
+                    let text = std::fs::read_to_string(&path)
+                        .map_err(|_| fail(format!("cannot find module `{}`: there is no file `{}`", import.path, path.display())))?;
+                    if text.contains(diag::FILE_SEPARATOR) {
+                        return Err(fail(format!("module `{}` is not a text file", import.path)));
+                    }
+                    sources.text.push(diag::FILE_SEPARATOR);
+                    sources.text.push_str(&text);
+                    sources.files.push(path.display().to_string());
+                    sources.program.modules.push(ast::Module { name: import.path.clone(), imports: Vec::new() });
+                    paths.push(canonical(&path));
+                    paths.len() - 1
+                }
+            };
+            if position == 0 {
+                let msg = format!("`{}` is the program's main file and cannot be imported", import.path);
+                return Err(diag::render(&diag::Diag { msg, span: import.span }, &sources.files, &sources.text));
+            }
+            sources.program.modules[index].imports.push((position, import.span));
+        }
+        for item in &mut parsed.items {
+            match item {
+                ast::Item::Fn(decl) => decl.module = index,
+                ast::Item::Struct(decl) => decl.module = index,
+                ast::Item::Enum(decl) => decl.module = index,
+            }
+        }
+        sources.program.items.append(&mut parsed.items);
+        start = end + 1;
+        index += 1;
+    }
+    Ok(sources)
+}
+
+/// Compiles the NEXUS program whose main file is `file`, with the text
+/// `src`, or returns rendered diagnostics. Imported modules are read from disk. With `tests`
 /// set, the result runs the `test_` functions instead of `main`.
 pub fn compile(file: &str, src: &str, tests: bool) -> Result<Output, String> {
-    let render = |diags: &[diag::Diag]| diags.iter().map(|d| diag::render(d, file, src)).collect::<Vec<_>>().join("\n");
+    let Sources { mut program, files, text } = load(file, src)?;
+    let src = text.as_str();
+    let render = |diags: &[diag::Diag]| diags.iter().map(|d| diag::render(d, &files, src)).collect::<Vec<_>>().join("\n");
 
-    let tokens = lexer::lex(src).map_err(|d| render(&[d]))?;
-    let mut program = parser::parse(tokens).map_err(|d| render(&[d]))?;
     let checked = check::check(&mut program, tests).map_err(|diags| render(&diags))?;
     let types = checked.types;
 
@@ -78,6 +152,6 @@ pub fn compile(file: &str, src: &str, tests: bool) -> Result<Output, String> {
         Vec::new()
     };
     let entry = if tests { llvm::Entry::Tests(&test_names) } else { llvm::Entry::Program };
-    let llvm = llvm::generate(&module, &types, entry);
+    let llvm = llvm::generate(&module, &types, entry, &files);
     Ok(Output { nir: module.to_string(), llvm, tests: test_names })
 }

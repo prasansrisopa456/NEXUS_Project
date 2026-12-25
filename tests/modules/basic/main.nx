@@ -1,0 +1,12 @@
+import shapes
+
+fn main() {
+    let r = Rect { width: 3, height: 4 }
+    print(area(&r))
+    let area = area(&square(5))
+    print(area)
+    print(&describe(&r))
+}
+// expect: 12
+// expect: 25
+// expect: 3x4

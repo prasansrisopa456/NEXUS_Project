@@ -1,0 +1,15 @@
+enum State {
+    On(i32),
+    Off,
+}
+
+fn helper() -> State {
+    State.On(18)
+}
+
+pub fn from_second() -> i32 {
+    match helper() {
+        State.On(n) => n,
+        State.Off => 0,
+    }
+}

@@ -1,0 +1,7 @@
+struct Secret {
+    code: i32,
+}
+
+pub fn make() -> Secret {
+    Secret { code: 1 }
+}

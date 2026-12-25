@@ -112,6 +112,25 @@ fn examples_run_with_expected_output() {
     report("example", files.len(), 3, run_all(&files, check_run));
 }
 
+/// A program made of several files: `tests/modules/<case>/main.nx` and
+/// the modules it imports. A main file with `// error:` directives must
+/// be rejected; any other is run.
+fn check_module_program(dir: &Path) -> Option<String> {
+    let main = dir.join("main.nx");
+    let src = std::fs::read_to_string(&main).unwrap_or_else(|e| panic!("cannot read {}: {e}", main.display()));
+    let result = if directives(&src, "error").is_empty() { check_run(&main) } else { check_error(&main) };
+    result.map(|failure| format!("{}/{failure}", dir.file_name().unwrap().to_string_lossy()))
+}
+
+#[test]
+fn programs_with_modules_behave() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("tests/modules");
+    let mut dirs: Vec<PathBuf> =
+        std::fs::read_dir(&root).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.is_dir()).collect();
+    dirs.sort();
+    report("module", dirs.len(), 20, run_all(&dirs, check_module_program));
+}
+
 /// `nexus test`: every `// expect:` line must appear in the output, and
 /// the exit code must match `// exit:` (default 0).
 fn check_test_command(file: &Path) -> Option<String> {

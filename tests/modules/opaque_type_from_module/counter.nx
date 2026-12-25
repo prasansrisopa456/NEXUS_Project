@@ -1,0 +1,15 @@
+struct Counter {
+    count: i32,
+}
+
+pub fn start() -> Counter {
+    Counter { count: 0 }
+}
+
+pub fn bump(c: &mut Counter) {
+    c.count += 1
+}
+
+pub fn value(c: &Counter) -> i32 {
+    c.count
+}

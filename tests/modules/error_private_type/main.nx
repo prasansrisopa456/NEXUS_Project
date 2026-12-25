@@ -1,0 +1,8 @@
+import util
+
+fn take(s: Secret) {
+}
+
+fn main() {
+}
+// error: `Secret` is private to module `util`; declare it with `pub` to use it here

@@ -1,0 +1,28 @@
+pub struct Rect {
+    width: i32,
+    height: i32,
+}
+
+pub fn square(side: i32) -> Rect {
+    Rect { width: side, height: side }
+}
+
+pub fn area(r: &Rect) -> i32 {
+    multiply(r.width, r.height)
+}
+
+pub fn describe(r: &Rect) -> String {
+    let mut out = string_new()
+    string_push(&mut out, digit(r.width))
+    string_push_str(&mut out, "x")
+    string_push(&mut out, digit(r.height))
+    out
+}
+
+fn multiply(a: i32, b: i32) -> i32 {
+    a * b
+}
+
+fn digit(n: i32) -> i32 {
+    48 + n % 10
+}

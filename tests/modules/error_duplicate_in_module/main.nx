@@ -1,0 +1,5 @@
+import twice
+
+fn main() {
+}
+// error: function `twice.run` is defined more than once

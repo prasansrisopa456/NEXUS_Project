@@ -7,7 +7,7 @@
 
 use crate::ast::*;
 use crate::check::Types;
-use crate::diag::{line_col, Diag, Span};
+use crate::diag::{file_index, line_col, Diag, Span};
 use crate::nir::{self, BlockId, LocalId, Operand, Place, Proj, Rvalue, StmtKind, Terminator};
 use std::collections::HashMap;
 
@@ -191,7 +191,8 @@ impl<'a> Builder<'a> {
     }
 
     fn push(&mut self, span: Span, kind: StmtKind) {
-        let line = line_col(self.src, span.start).0;
+        // A line in an imported module also carries the index of its file.
+        let line = file_index(self.src, span.start) * nir::LINES_PER_FILE + line_col(self.src, span.start).0;
         self.blocks[self.current].0.push(nir::Stmt { kind, line, span });
     }
 

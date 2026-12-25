@@ -1,0 +1,8 @@
+enum Mode {
+    Fast,
+    Slow,
+}
+
+pub fn fast() -> Mode {
+    Mode.Fast
+}

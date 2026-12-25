@@ -1,0 +1,9 @@
+import util.text
+import util.numbers.small
+
+fn main() {
+    print(&shout("hey"))
+    print(double(21))
+}
+// expect: hey!
+// expect: 42

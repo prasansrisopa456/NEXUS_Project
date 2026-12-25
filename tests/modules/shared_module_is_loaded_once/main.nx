@@ -1,0 +1,8 @@
+import left
+import right
+import base
+
+fn main() {
+    print(left_value() + right_value() + unit())
+}
+// expect: 31

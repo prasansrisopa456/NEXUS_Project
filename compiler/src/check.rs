@@ -66,6 +66,197 @@ pub struct Types {
     /// type. A list holds its elements on the heap, so a type may contain
     /// a list of itself.
     behind_list: usize,
+    names: Names,
+}
+
+/// Which declarations each module can name.
+///
+/// A declaration of the main file keeps its name. One in a module is
+/// known to the compiler as `module.name`, so two modules can use the
+/// same name. A module sees its own declarations and the `pub`
+/// declarations of the modules it imports, all by their short names.
+#[derive(Clone, Default)]
+struct Names {
+    /// Per module: short name -> full name.
+    visible: Vec<HashMap<String, String>>,
+    /// Per module: short name of a declaration without `pub` in an
+    /// imported module -> that module's name.
+    private: Vec<HashMap<String, String>>,
+    /// Names declared by the main file, which no module can see.
+    main: HashSet<String>,
+}
+
+impl Names {
+    /// The full name of a function or type (`kind`) used in a module. A
+    /// name that is not declared by the program, such as a built-in or a
+    /// misspelling, is returned as it is.
+    fn full(&self, module: usize, name: &str, span: Span, kind: &str) -> Result<String> {
+        if let Some(full) = self.visible.get(module).and_then(|names| names.get(name)) {
+            return Ok(full.clone());
+        }
+        if let Some(owner) = self.private.get(module).and_then(|names| names.get(name)) {
+            return err(span, format!("`{name}` is private to module `{owner}`; declare it with `pub` to use it here"));
+        }
+        if module != 0 && self.main.contains(name) {
+            return err(span, format!("unknown {kind} `{name}`"));
+        }
+        Ok(name.to_string())
+    }
+
+    fn ty(&self, module: usize, ty: &mut TypeExpr, generics: &[String]) -> Result<()> {
+        if let TypeExpr::Named(name, args, span) = ty {
+            if !generics.contains(name) {
+                *name = self.full(module, name, *span, "type")?;
+            }
+            for arg in args {
+                self.ty(module, arg, generics)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn block(&self, module: usize, block: &mut Block, generics: &[String]) -> Result<()> {
+        for stmt in &mut block.stmts {
+            match stmt {
+                Stmt::Let { ty, init, .. } => {
+                    if let Some(ty) = ty {
+                        self.ty(module, ty, generics)?;
+                    }
+                    self.expr(module, init, generics)?;
+                }
+                Stmt::Expr(expr) => self.expr(module, expr, generics)?,
+            }
+        }
+        match &mut block.tail {
+            Some(tail) => self.expr(module, tail, generics),
+            None => Ok(()),
+        }
+    }
+
+    /// Replaces the type names written in an expression by full names.
+    /// Names of functions and of enums in `Enum.Variant` are left for the
+    /// checker, which knows whether a variable hides them.
+    fn expr(&self, module: usize, expr: &mut Expr, generics: &[String]) -> Result<()> {
+        let span = expr.span;
+        let each = |exprs: &mut [&mut Expr]| exprs.iter_mut().try_for_each(|expr| self.expr(module, expr, generics));
+        match &mut expr.kind {
+            ExprKind::Unary(_, a) | ExprKind::Borrow { expr: a, .. } | ExprKind::Field(a, _) | ExprKind::Try(a) => each(&mut [a]),
+            ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::Assign { target: a, value: b, .. } => each(&mut [a, b]),
+            ExprKind::Cast(a, ty) => {
+                self.ty(module, ty, generics)?;
+                self.expr(module, a, generics)
+            }
+            ExprKind::Call { callee, args } => {
+                self.expr(module, callee, generics)?;
+                args.iter_mut().try_for_each(|arg| self.expr(module, arg, generics))
+            }
+            ExprKind::StructLit { name, fields } => {
+                *name = self.full(module, name, span, "struct")?;
+                fields.iter_mut().try_for_each(|(_, value, _)| self.expr(module, value, generics))
+            }
+            ExprKind::If { cond, then, els } => {
+                self.expr(module, cond, generics)?;
+                self.block(module, then, generics)?;
+                match els {
+                    Some(els) => self.expr(module, els, generics),
+                    None => Ok(()),
+                }
+            }
+            ExprKind::While { cond, body } => {
+                self.expr(module, cond, generics)?;
+                self.block(module, body, generics)
+            }
+            ExprKind::Loop { body } | ExprKind::Block(body) => self.block(module, body, generics),
+            ExprKind::Return(Some(value)) => self.expr(module, value, generics),
+            ExprKind::Match { scrutinee, arms } => {
+                self.expr(module, scrutinee, generics)?;
+                for arm in arms {
+                    if let Pattern::Variant { enum_name, .. } = &mut arm.pat {
+                        *enum_name = self.full(module, enum_name, arm.span, "type")?;
+                    }
+                    self.expr(module, &mut arm.body, generics)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Gives every declaration of a module its full name and replaces the
+/// type names written in the program by full names.
+fn resolve_names(prog: &mut Program) -> Result<Names> {
+    let count = prog.modules.len().max(1);
+    let mut names = Names { visible: vec![HashMap::new(); count], private: vec![HashMap::new(); count], main: HashSet::new() };
+    // Per module: (short name, full name) of its `pub` and of its other declarations.
+    let mut public: Vec<Vec<(String, String)>> = vec![Vec::new(); count];
+    let mut hidden: Vec<Vec<String>> = vec![Vec::new(); count];
+
+    for item in &mut prog.items {
+        let (name, module, is_public) = match item {
+            Item::Fn(decl) => (&mut decl.name, decl.module, decl.public),
+            Item::Struct(decl) => (&mut decl.name, decl.module, decl.public),
+            Item::Enum(decl) => (&mut decl.name, decl.module, decl.public),
+        };
+        let short = name.clone();
+        if module == 0 {
+            names.main.insert(short.clone());
+        } else {
+            *name = format!("{}.{short}", prog.modules[module].name);
+        }
+        names.visible[module].insert(short.clone(), name.clone());
+        if is_public {
+            public[module].push((short, name.clone()));
+        } else {
+            hidden[module].push(short);
+        }
+    }
+
+    for (module, info) in prog.modules.iter().enumerate() {
+        for (imported, span) in &info.imports {
+            if *imported == module {
+                continue;
+            }
+            let owner = &prog.modules[*imported].name;
+            for (short, full) in &public[*imported] {
+                if let Some(existing) = names.visible[module].insert(short.clone(), full.clone()) {
+                    if &existing != full {
+                        let message = format!("module `{owner}` exports `{short}`, but that name is already used here by `{existing}`");
+                        return err(*span, message);
+                    }
+                }
+            }
+            for short in &hidden[*imported] {
+                names.private[module].insert(short.clone(), owner.clone());
+            }
+        }
+    }
+
+    for item in &mut prog.items {
+        match item {
+            Item::Fn(decl) => {
+                let (module, generics) = (decl.module, decl.generics.clone());
+                for param in &mut decl.params {
+                    names.ty(module, &mut param.ty, &generics)?;
+                }
+                if let Some(ret) = &mut decl.ret {
+                    names.ty(module, ret, &generics)?;
+                }
+                names.block(module, &mut decl.body, &generics)?;
+            }
+            Item::Struct(decl) => {
+                for field in &mut decl.fields {
+                    names.ty(decl.module, &mut field.ty, &decl.generics)?;
+                }
+            }
+            Item::Enum(decl) => {
+                for ty in decl.variants.iter_mut().flat_map(|variant| variant.payload.iter_mut()) {
+                    names.ty(decl.module, ty, &decl.generics)?;
+                }
+            }
+        }
+    }
+    Ok(names)
 }
 
 /// Built-in generic functions on `List`. An instance, such as
@@ -83,6 +274,8 @@ fn list_fns() -> Vec<FnDecl> {
     let decl = |name: &str, params: Vec<Param>, ret: Option<TypeExpr>| FnDecl {
         name: name.to_string(),
         name_span: span,
+        module: 0,
+        public: false,
         generics: vec!["T".to_string()],
         params,
         ret,
@@ -382,7 +575,7 @@ fn prelude() -> Vec<Item> {
     let variant = |name: &str, payload: Vec<TypeExpr>| VariantDecl { name: name.to_string(), payload, span };
     let decl = |name: &str, generics: &[&str], variants: Vec<VariantDecl>| {
         let generics = generics.iter().map(|name| name.to_string()).collect();
-        Item::Enum(EnumDecl { name: name.to_string(), name_span: span, generics, variants })
+        Item::Enum(EnumDecl { name: name.to_string(), name_span: span, module: 0, public: false, generics, variants })
     };
     vec![
         decl("Option", &["T"], vec![variant("Some", vec![named("T")]), variant("None", vec![])]),
@@ -398,11 +591,16 @@ fn prelude() -> Vec<Item> {
 /// replaced by its instances.
 pub fn check(prog: &mut Program, tests: bool) -> std::result::Result<Checked, Vec<Diag>> {
     let mut diags = Vec::new();
+    let names = match resolve_names(prog) {
+        Ok(names) => names,
+        Err(diag) => return Err(vec![diag]),
+    };
     prog.items.splice(0..0, prelude());
     let mut types = match collect(prog, tests) {
         Ok(types) => types,
         Err(diag) => return Err(vec![diag]),
     };
+    types.names = names;
 
     // Generic declarations are checked once with their type parameters
     // left open, on a copy of the tables, so that a mistake is reported
@@ -436,7 +634,7 @@ pub fn check(prog: &mut Program, tests: bool) -> std::result::Result<Checked, Ve
             Err(diag) => diags.push(diag),
         }
     }
-    let mut open_prog = Program { items: Vec::new() };
+    let mut open_prog = Program::default();
     for (mut decl, env) in open_fns {
         match check_fn(&mut open, &mut decl, env) {
             Ok(()) => open_prog.items.push(Item::Fn(decl)),
@@ -483,7 +681,8 @@ pub fn check(prog: &mut Program, tests: bool) -> std::result::Result<Checked, Ve
 
 fn check_fn(types: &mut Types, decl: &mut FnDecl, env: Env) -> Result<()> {
     let sig = types.fns[&decl.name].clone();
-    let mut checker = Checker { types, env, scopes: vec![HashMap::new()], ret: sig.ret.clone(), loops: Vec::new() };
+    let module = decl.module;
+    let mut checker = Checker { types, env, module, scopes: vec![HashMap::new()], ret: sig.ret.clone(), loops: Vec::new() };
     checker.check_fn(decl, &sig)
 }
 
@@ -621,6 +820,8 @@ struct Checker<'a> {
     types: &'a mut Types,
     /// The type parameters of the function being checked.
     env: Env,
+    /// The module that declares the function being checked.
+    module: usize,
     /// Variable name -> (type, declared with `let mut`, how it was passed).
     scopes: Vec<HashMap<String, (Ty, bool, Mode)>>,
     ret: Ty,
@@ -917,6 +1118,7 @@ impl<'a> Checker<'a> {
                     expr.kind = ExprKind::Print(Box::new(arg));
                     return Ok(Ty::Unit);
                 }
+                let name = self.types.names.full(self.module, &name, callee.span, "function")?;
                 let what = format!("function `{name}`");
                 if let Some(decl) = self.types.generic_fns.get(&name) {
                     let params = decl.generics.clone();
@@ -944,8 +1146,9 @@ impl<'a> Checker<'a> {
                 Ok(sig.ret)
             }
             ExprKind::Field(base, variant) => {
-                if let ExprKind::Ident(enum_name) = &base.kind {
-                    if self.lookup(enum_name).is_none() {
+                if let ExprKind::Ident(short) = &base.kind {
+                    if self.lookup(short).is_none() {
+                        let enum_name = &self.types.names.full(self.module, short, base.span, "type")?;
                         let what = format!("variant `{enum_name}.{variant}`");
                         let no_variant = || err(callee.span, format!("enum `{enum_name}` has no variant `{variant}`"));
                         if let Some(decl) = self.types.generic_enums.get(enum_name) {
@@ -982,8 +1185,9 @@ impl<'a> Checker<'a> {
         let span = expr.span;
         let ExprKind::Field(base, field) = &mut expr.kind else { unreachable!() };
 
-        if let ExprKind::Ident(enum_name) = &base.kind {
-            if self.lookup(enum_name).is_none() {
+        if let ExprKind::Ident(short) = &base.kind {
+            if self.lookup(short).is_none() {
+                let enum_name = &self.types.names.full(self.module, short, base.span, "type")?;
                 // `Enum.Variant` without arguments. `found` is the variant's
                 // index and the number of values it needs.
                 let generic = self.types.generic_enums.get(enum_name);

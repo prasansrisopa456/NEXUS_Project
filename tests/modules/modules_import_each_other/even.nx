@@ -1,0 +1,9 @@
+import odd
+
+pub fn is_even(n: i32) -> bool {
+    if n == 0 {
+        true
+    } else {
+        is_odd(n - 1)
+    }
+}

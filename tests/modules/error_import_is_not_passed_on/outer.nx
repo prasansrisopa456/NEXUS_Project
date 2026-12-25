@@ -1,0 +1,5 @@
+import inner
+
+pub fn shallow() -> i32 {
+    deep()
+}

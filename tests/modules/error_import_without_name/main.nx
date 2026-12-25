@@ -1,0 +1,5 @@
+import
+
+fn main() {
+}
+// error: expected a module name

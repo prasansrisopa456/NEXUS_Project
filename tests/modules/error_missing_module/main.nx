@@ -1,0 +1,5 @@
+import nowhere
+
+fn main() {
+}
+// error: cannot find module `nowhere`: there is no file

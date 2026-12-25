@@ -1,0 +1,9 @@
+import calc
+
+fn main() {
+    print(ratio(10, 2))
+    print(ratio(1, 0))
+}
+// expect: 5
+// panic: division by zero (
+// panic: calc.nx, line 2)

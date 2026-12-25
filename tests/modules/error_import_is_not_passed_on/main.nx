@@ -1,0 +1,6 @@
+import outer
+
+fn main() {
+    print(deep())
+}
+// error: unknown function `deep`

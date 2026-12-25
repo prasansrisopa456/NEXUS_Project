@@ -1,0 +1,20 @@
+import people
+
+fn main() {
+    let mut all = everyone()
+    print(list_len(&all))
+    let last = list_pop(&mut all)
+    print(&last.name)
+    let moved = rename(last, "zed")
+    print(&moved.name)
+    print(&all[0].name)
+    match find(&all, 9) {
+        Result.Ok(index) => print(index),
+        Result.Err(message) => print(&message),
+    }
+}
+// expect: 2
+// expect: bob
+// expect: zed
+// expect: ann
+// expect: nobody is 9

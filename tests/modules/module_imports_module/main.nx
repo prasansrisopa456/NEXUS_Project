@@ -1,0 +1,6 @@
+import report
+
+fn main() {
+    print(&summary(3, 4))
+}
+// expect: 3+4=7

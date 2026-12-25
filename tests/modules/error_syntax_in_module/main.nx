@@ -1,0 +1,6 @@
+import broken
+
+fn main() {
+}
+// error: expected
+// error: broken.nx:2:

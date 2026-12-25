@@ -1,0 +1,5 @@
+import util.missing
+
+fn main() {
+}
+// error: cannot find module `util.missing`: there is no file

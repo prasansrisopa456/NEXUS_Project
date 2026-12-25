@@ -1,0 +1,16 @@
+import first
+import second
+
+struct State {
+    value: i32,
+}
+
+fn helper() -> i32 {
+    3
+}
+
+fn main() {
+    let s = State { value: helper() }
+    print(s.value + from_first() + from_second())
+}
+// expect: 321

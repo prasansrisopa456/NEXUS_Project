@@ -18,7 +18,8 @@ pub enum Entry<'a> {
     Tests(&'a [String]),
 }
 
-pub fn generate(module: &Module, types: &Types, entry: Entry) -> String {
+/// `files` are the names of the program's source files, main file first.
+pub fn generate(module: &Module, types: &Types, entry: Entry, files: &[String]) -> String {
     let mut gen = Gen { types, globals: String::new(), strings: HashMap::new(), body: String::new(), counter: 0, line: 0 };
 
     let mut functions = String::new();
@@ -34,7 +35,9 @@ pub fn generate(module: &Module, types: &Types, entry: Entry) -> String {
     for (name, info) in &types.enums {
         writeln!(out, "%E.{} = type {{ i32, [{} x i64] }}", sym(name), types.payload_words(info)).unwrap();
     }
+    let names: Vec<String> = files.iter().map(|file| format!("ptr {}", gen.cstr(file))).collect();
     out.push_str(&gen.globals);
+    writeln!(out, "@nxrt_files = constant [{} x ptr] [{}]", names.len(), names.join(", ")).unwrap();
     out.push_str(RUNTIME);
     for name in RUNTIME_FNS {
         let sig = &types.fns[name];

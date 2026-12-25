@@ -105,6 +105,8 @@ fn main() {
 }
 ```
 
+A program can be split into modules. `import shapes` loads `shapes.nx` from the directory of the main file and makes its `pub` declarations usable.
+
 See `docs/20-v0.1-scope.md` for what the compiler supports today and what is still missing.
 
 ## Recommended reading order
@@ -124,4 +126,4 @@ Keep the language core small and stable. Put domain-specific capabilities—game
 
 ## Current maturity
 
-The architecture documents are a proposal. Implementation has started: the v0.1 milestone in `docs/20-v0.1-scope.md` is complete and most of v0.2 works: owned strings, moves, automatic destruction, borrows without lifetime annotations, generics, lists, and `Option` and `Result` with `?`. The thesis in `docs/00-positioning.md` is not tested until v0.2 is finished and v0.3 is done. The four questions that block v0.1 have proposed answers in `docs/19-open-questions.md`; the remaining open questions are resolved through ADRs as each milestone needs them.
+The architecture documents are a proposal. Implementation has started: the v0.1 milestone in `docs/20-v0.1-scope.md` is complete and most of v0.2 works: owned strings, moves, automatic destruction, borrows without lifetime annotations, generics, lists, `Option` and `Result` with `?`, and modules. The thesis in `docs/00-positioning.md` is not tested until v0.2 is finished and v0.3 is done. The four questions that block v0.1 have proposed answers in `docs/19-open-questions.md`; the remaining open questions are resolved through ADRs as each milestone needs them.

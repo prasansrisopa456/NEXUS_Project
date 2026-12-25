@@ -17,9 +17,18 @@ typedef struct {
 // Number of heap blocks currently owned by the program.
 static int64_t live_blocks = 0;
 
+// Names of the program's source files, written by the compiler. A line
+// number in imported module `n` is passed as `n * 1000000 + line`.
+extern const char *const nxrt_files[];
+
 _Noreturn void nxrt_panic(const char *message, int32_t line) {
     fflush(NULL);
-    dprintf(2, "panic: %s (line %d)\n", message, line);
+    int32_t file = line / 1000000;
+    if (file > 0) {
+        dprintf(2, "panic: %s (%s, line %d)\n", message, nxrt_files[file], line % 1000000);
+    } else {
+        dprintf(2, "panic: %s (line %d)\n", message, line);
+    }
     exit(101);
 }
 

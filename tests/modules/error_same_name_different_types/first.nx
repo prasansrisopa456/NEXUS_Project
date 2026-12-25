@@ -1,0 +1,7 @@
+struct Point {
+    x: i32,
+}
+
+pub fn make() -> Point {
+    Point { x: 1 }
+}

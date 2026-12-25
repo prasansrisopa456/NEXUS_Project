@@ -1,0 +1,11 @@
+import util
+
+fn local() -> i32 {
+    1
+}
+
+fn main() {
+    print(open())
+}
+// error: unknown function `local`
+// error: util.nx:2:5

@@ -7,19 +7,32 @@ use crate::lexer::{Tok, Token};
 pub fn parse(tokens: Vec<Token>) -> Result<Program> {
     let mut parser = Parser { toks: tokens, pos: 0, no_struct: false };
     let mut items = Vec::new();
+    let mut imports = Vec::new();
     loop {
         parser.skip_terminators();
+        if parser.peek() == &Tok::Import {
+            let start = parser.bump().span;
+            let (mut path, mut end) = parser.ident("a module name")?;
+            while parser.eat(&Tok::Dot) {
+                let (part, span) = parser.ident("a module name")?;
+                path = format!("{path}.{part}");
+                end = span;
+            }
+            imports.push(Import { path, span: start.to(end) });
+            continue;
+        }
+        let public = parser.eat(&Tok::Pub);
         match parser.peek() {
-            Tok::Eof => break,
-            Tok::Fn => items.push(Item::Fn(parser.parse_fn()?)),
-            Tok::Struct => items.push(Item::Struct(parser.parse_struct()?)),
-            Tok::Enum => items.push(Item::Enum(parser.parse_enum()?)),
+            Tok::Eof if !public => break,
+            Tok::Fn => items.push(Item::Fn(FnDecl { public, ..parser.parse_fn()? })),
+            Tok::Struct => items.push(Item::Struct(StructDecl { public, ..parser.parse_struct()? })),
+            Tok::Enum => items.push(Item::Enum(EnumDecl { public, ..parser.parse_enum()? })),
             other => {
                 return err(parser.span(), format!("expected `fn`, `struct` or `enum`, found {}", other.describe()))
             }
         }
     }
-    Ok(Program { items })
+    Ok(Program { items, imports, modules: Vec::new() })
 }
 
 struct Parser {
@@ -173,7 +186,7 @@ impl Parser {
         self.expect(Tok::RParen)?;
         let ret = if self.eat(&Tok::Arrow) { Some(self.parse_type()?) } else { None };
         let body = self.parse_block()?;
-        Ok(FnDecl { name, name_span, generics, params, ret, body })
+        Ok(FnDecl { name, name_span, module: 0, public: false, generics, params, ret, body })
     }
 
     fn parse_struct(&mut self) -> Result<StructDecl> {
@@ -193,7 +206,7 @@ impl Parser {
             fields.push(FieldDecl { name: fname, ty, span });
             self.list_separator()?;
         }
-        Ok(StructDecl { name, name_span, generics, fields })
+        Ok(StructDecl { name, name_span, module: 0, public: false, generics, fields })
     }
 
     fn parse_enum(&mut self) -> Result<EnumDecl> {
@@ -221,7 +234,7 @@ impl Parser {
             variants.push(VariantDecl { name: vname, payload, span });
             self.list_separator()?;
         }
-        Ok(EnumDecl { name, name_span, generics, variants })
+        Ok(EnumDecl { name, name_span, module: 0, public: false, generics, variants })
     }
 
     // ---- statements ----

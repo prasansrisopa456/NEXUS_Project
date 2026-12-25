@@ -1,0 +1,30 @@
+import containers
+
+fn main() {
+    let mut s: Stack<String> = stack()
+    push(&mut s, string_from("a"))
+    push(&mut s, string_from("b"))
+    print(size(&s))
+    match pop(&mut s) {
+        Option.Some(text) => print(&text),
+        Option.None => print("empty"),
+    }
+    let mut numbers: Stack<i32> = stack()
+    push(&mut numbers, 7)
+    match top_state(&numbers) {
+        State.Empty => print("empty"),
+        State.Holding(count) => print(count),
+    }
+    let state = State.Empty
+    match state {
+        State.Empty => print("made here"),
+        State.Holding(_) => print("holding"),
+    }
+    let wrapped: Stack<bool> = Stack { items: list_new(), label: 5 }
+    print(wrapped.label + size(&wrapped))
+}
+// expect: 2
+// expect: b
+// expect: 1
+// expect: made here
+// expect: 5

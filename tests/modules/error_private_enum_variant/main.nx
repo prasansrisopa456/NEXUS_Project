@@ -1,0 +1,6 @@
+import util
+
+fn main() {
+    let m = Mode.Fast
+}
+// error: `Mode` is private to module `util`; declare it with `pub` to use it here

@@ -1,0 +1,34 @@
+pub struct Person {
+    name: String,
+    age: i32,
+}
+
+pub fn everyone() -> List<Person> {
+    let mut all: List<Person> = list_new()
+    list_push(&mut all, person("ann", 30))
+    list_push(&mut all, person("bob", 40))
+    all
+}
+
+pub fn rename(p: Person, name: str) -> Person {
+    let mut out = p
+    out.name = string_from(name)
+    out
+}
+
+pub fn find(all: &List<Person>, age: i32) -> Result<i32, String> {
+    let mut i = 0
+    while i < list_len(&all) {
+        if all[i].age == age {
+            return Result.Ok(i)
+        }
+        i = i + 1
+    }
+    let mut message = string_from("nobody is ")
+    string_push(&mut message, 48 + age)
+    Result.Err(message)
+}
+
+fn person(name: str, age: i32) -> Person {
+    Person { name: string_from(name), age: age }
+}

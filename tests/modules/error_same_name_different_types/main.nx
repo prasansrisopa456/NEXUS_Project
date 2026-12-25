@@ -1,0 +1,7 @@
+import first
+import second
+
+fn main() {
+    take(make())
+}
+// error: expected `second.Point`, found `first.Point`

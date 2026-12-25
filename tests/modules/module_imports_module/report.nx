@@ -1,0 +1,11 @@
+import arithmetic
+
+pub fn summary(a: i32, b: i32) -> String {
+    let mut out = string_new()
+    string_push(&mut out, 48 + a)
+    string_push_str(&mut out, "+")
+    string_push(&mut out, 48 + b)
+    string_push_str(&mut out, "=")
+    string_push(&mut out, 48 + add(a, b))
+    out
+}

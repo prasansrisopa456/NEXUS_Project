@@ -111,6 +111,10 @@ pub enum StmtKind {
     MarkMoved(Place),
 }
 
+/// A statement in file `n` of the program has the line number
+/// `n * LINES_PER_FILE + line`, so that a run-time error can name the file.
+pub const LINES_PER_FILE: usize = 1_000_000;
+
 pub struct Stmt {
     pub kind: StmtKind,
     /// Source line, reported when the statement traps.

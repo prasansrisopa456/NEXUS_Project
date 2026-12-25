@@ -1,0 +1,6 @@
+import util
+
+fn main() {
+    print(helper())
+}
+// error: `helper` is private to module `util`; declare it with `pub` to use it here

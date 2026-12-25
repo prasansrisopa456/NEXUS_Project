@@ -1,0 +1,5 @@
+pub fn shout(text: str) -> String {
+    let mut out = string_from(text)
+    string_push(&mut out, 33)
+    out
+}

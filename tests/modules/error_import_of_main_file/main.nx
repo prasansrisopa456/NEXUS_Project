@@ -1,0 +1,5 @@
+import util
+
+fn main() {
+}
+// error: `main` is the program's main file and cannot be imported

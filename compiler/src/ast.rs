@@ -75,9 +75,30 @@ impl TypeExpr {
     }
 }
 
-#[derive(Clone, Debug)]
+/// A whole program: the items of the main file and of every module it
+/// imports, directly or not.
+#[derive(Clone, Debug, Default)]
 pub struct Program {
     pub items: Vec<Item>,
+    /// The `import` lines of one file, as parsed.
+    pub imports: Vec<Import>,
+    /// One entry per source file; the main file is first.
+    pub modules: Vec<Module>,
+}
+
+/// `import a.b`: the module in the file `a/b.nx`.
+#[derive(Clone, Debug)]
+pub struct Import {
+    pub path: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Module {
+    /// Dotted name, as written in `import`; empty for the main file.
+    pub name: String,
+    /// The modules this one imports, by index, with the import's span.
+    pub imports: Vec<(usize, Span)>,
 }
 
 #[derive(Clone, Debug)]
@@ -91,6 +112,10 @@ pub enum Item {
 pub struct FnDecl {
     pub name: String,
     pub name_span: Span,
+    /// Index of the module that declares it.
+    pub module: usize,
+    /// Declared with `pub`: usable by modules that import this one.
+    pub public: bool,
     /// Type parameters, as in `fn first<T>(...)`.
     pub generics: Vec<String>,
     pub params: Vec<Param>,
@@ -121,6 +146,8 @@ pub struct Param {
 pub struct StructDecl {
     pub name: String,
     pub name_span: Span,
+    pub module: usize,
+    pub public: bool,
     pub generics: Vec<String>,
     pub fields: Vec<FieldDecl>,
 }
@@ -136,6 +163,8 @@ pub struct FieldDecl {
 pub struct EnumDecl {
     pub name: String,
     pub name_span: Span,
+    pub module: usize,
+    pub public: bool,
     pub generics: Vec<String>,
     pub variants: Vec<VariantDecl>,
 }

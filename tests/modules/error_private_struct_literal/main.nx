@@ -1,0 +1,6 @@
+import util
+
+fn main() {
+    let s = Secret { code: 2 }
+}
+// error: `Secret` is private to module `util`; declare it with `pub` to use it here

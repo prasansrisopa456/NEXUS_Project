@@ -1,0 +1,7 @@
+import text
+
+fn main() {
+    print(length())
+}
+// error: `s` was moved on line 6 and cannot be used here
+// error: text.nx:7:
