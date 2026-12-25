@@ -17,7 +17,19 @@ pub struct EnumInfo {
 
 pub struct FnSig {
     pub params: Vec<Ty>,
+    /// How each parameter is passed; same length as `params`.
+    pub modes: Vec<Mode>,
     pub ret: Ty,
+}
+
+impl FnSig {
+    fn builtin(params: &[(Ty, Mode)], ret: Ty) -> FnSig {
+        FnSig {
+            params: params.iter().map(|(ty, _)| ty.clone()).collect(),
+            modes: params.iter().map(|(_, mode)| *mode).collect(),
+            ret,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -38,6 +50,7 @@ impl Types {
         match ty {
             Ty::I32 => (4, 4),
             Ty::I64 | Ty::F64 | Ty::Str => (8, 8),
+            Ty::String => (24, 8),
             Ty::Bool => (1, 1),
             Ty::Struct(name) => {
                 let fields: Vec<&Ty> = self.structs[name].fields.iter().map(|(_, ty)| ty).collect();
@@ -58,6 +71,17 @@ impl Types {
         (round_up(offset, align), align)
     }
 
+    /// True if a value of this type owns heap memory. Such values are
+    /// moved, not copied, and are destroyed when their owner goes away.
+    pub fn needs_drop(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::String => true,
+            Ty::Struct(name) => self.structs[name].fields.iter().any(|(_, ty)| self.needs_drop(ty)),
+            Ty::Enum(name) => self.enums[name].variants.iter().any(|(_, payload)| payload.iter().any(|ty| self.needs_drop(ty))),
+            _ => false,
+        }
+    }
+
     /// Number of 8-byte words reserved for the largest variant payload.
     pub fn payload_words(&self, info: &EnumInfo) -> u64 {
         info.variants
@@ -68,7 +92,27 @@ impl Types {
     }
 }
 
-const BUILTIN_TYPES: [&str; 5] = ["i32", "i64", "f64", "bool", "str"];
+const BUILTIN_TYPES: [&str; 6] = ["i32", "i64", "f64", "bool", "str", "String"];
+
+/// Built-in functions other than `print`, with their signatures.
+fn builtins() -> Vec<(&'static str, FnSig)> {
+    use Mode::{Mut, Own, Shared};
+    let string = || Ty::String;
+    vec![
+        ("assert", FnSig::builtin(&[(Ty::Bool, Own)], Ty::Unit)),
+        ("str_len", FnSig::builtin(&[(Ty::Str, Own)], Ty::I32)),
+        ("str_byte", FnSig::builtin(&[(Ty::Str, Own), (Ty::I32, Own)], Ty::I32)),
+        ("string_new", FnSig::builtin(&[], string())),
+        ("string_from", FnSig::builtin(&[(Ty::Str, Own)], string())),
+        ("string_clone", FnSig::builtin(&[(string(), Shared)], string())),
+        ("string_len", FnSig::builtin(&[(string(), Shared)], Ty::I32)),
+        ("string_byte", FnSig::builtin(&[(string(), Shared), (Ty::I32, Own)], Ty::I32)),
+        ("string_eq", FnSig::builtin(&[(string(), Shared), (string(), Shared)], Ty::Bool)),
+        ("string_push", FnSig::builtin(&[(string(), Mut), (Ty::I32, Own)], Ty::Unit)),
+        ("string_push_str", FnSig::builtin(&[(string(), Mut), (Ty::Str, Own)], Ty::Unit)),
+        ("string_append", FnSig::builtin(&[(string(), Mut), (string(), Shared)], Ty::Unit)),
+    ]
+}
 
 /// Checks a program. With `tests` set, the program is checked as a test
 /// file: `main` is optional and every `test_` function must be callable
@@ -125,6 +169,7 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
                 "f64" => Ok(Ty::F64),
                 "bool" => Ok(Ty::Bool),
                 "str" => Ok(Ty::Str),
+                "String" => Ok(Ty::String),
                 other => match kinds.get(other) {
                     Some(true) => Ok(Ty::Struct(name.clone())),
                     Some(false) => Ok(Ty::Enum(name.clone())),
@@ -178,16 +223,16 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
         }
     }
 
-    types.fns.insert("str_len".into(), FnSig { params: vec![Ty::Str], ret: Ty::I32 });
-    types.fns.insert("str_byte".into(), FnSig { params: vec![Ty::Str, Ty::I32], ret: Ty::I32 });
-    types.fns.insert("assert".into(), FnSig { params: vec![Ty::Bool], ret: Ty::Unit });
+    for (name, sig) in builtins() {
+        types.fns.insert(name.into(), sig);
+    }
 
     let mut main_span = None;
     let mut has_test = false;
     for item in &prog.items {
         let Item::Fn(decl) = item else { continue };
         if decl.name == "print" || types.fns.contains_key(&decl.name) {
-            let builtin = matches!(decl.name.as_str(), "print" | "str_len" | "str_byte" | "assert");
+            let builtin = decl.name == "print" || builtins().iter().any(|(name, _)| *name == decl.name);
             let reason = if builtin { "is a built-in function" } else { "is defined more than once" };
             return err(decl.name_span, format!("function `{}` {reason}", decl.name));
         }
@@ -219,7 +264,8 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
                 return err(decl.name_span, message);
             }
         }
-        types.fns.insert(decl.name.clone(), FnSig { params, ret });
+        let modes = decl.params.iter().map(|param| param.mode).collect();
+        types.fns.insert(decl.name.clone(), FnSig { params, modes, ret });
     }
 
     if tests && !has_test {
@@ -250,8 +296,8 @@ fn contains_itself(types: &Types, target: &str, current: &str, path: &mut HashSe
 
 struct Checker<'a> {
     types: &'a Types,
-    /// Variable name -> (type, mutable).
-    scopes: Vec<HashMap<String, (Ty, bool)>>,
+    /// Variable name -> (type, declared with `let mut`, how it was passed).
+    scopes: Vec<HashMap<String, (Ty, bool, Mode)>>,
     ret: Ty,
     /// One entry per enclosing loop; true once a `break` targets it.
     loops: Vec<bool>,
@@ -266,12 +312,12 @@ fn is_untyped_int(expr: &Expr) -> bool {
 }
 
 impl<'a> Checker<'a> {
-    fn lookup(&self, name: &str) -> Option<&(Ty, bool)> {
+    fn lookup(&self, name: &str) -> Option<&(Ty, bool, Mode)> {
         self.scopes.iter().rev().find_map(|scope| scope.get(name))
     }
 
     fn declare(&mut self, name: &str, ty: Ty, mutable: bool) {
-        self.scopes.last_mut().unwrap().insert(name.to_string(), (ty, mutable));
+        self.scopes.last_mut().unwrap().insert(name.to_string(), (ty, mutable, Mode::Own));
     }
 
     fn resolve(&self, ty: &TypeExpr) -> Result<Ty> {
@@ -283,6 +329,7 @@ impl<'a> Checker<'a> {
                 "f64" => Ok(Ty::F64),
                 "bool" => Ok(Ty::Bool),
                 "str" => Ok(Ty::Str),
+                "String" => Ok(Ty::String),
                 other if self.types.structs.contains_key(other) => Ok(Ty::Struct(name.clone())),
                 other if self.types.enums.contains_key(other) => Ok(Ty::Enum(name.clone())),
                 _ => err(*span, format!("unknown type `{name}`")),
@@ -300,7 +347,7 @@ impl<'a> Checker<'a> {
 
     fn check_fn(&mut self, decl: &mut FnDecl, sig: &FnSig) -> Result<()> {
         for (param, ty) in decl.params.iter().zip(&sig.params) {
-            self.declare(&param.name, ty.clone(), false);
+            self.scopes.last_mut().unwrap().insert(param.name.clone(), (ty.clone(), false, param.mode));
         }
         let body_ty = self.check_block(&mut decl.body, Some(&sig.ret))?;
         if sig.ret == Ty::Unit || body_ty == Ty::Never {
@@ -369,14 +416,35 @@ impl<'a> Checker<'a> {
         Ok(ty)
     }
 
-    fn check_args(&mut self, what: &str, params: &[Ty], args: &mut [Expr], span: Span) -> Result<()> {
+    fn check_args(&mut self, what: &str, params: &[Ty], modes: &[Mode], args: &mut [Expr], span: Span) -> Result<()> {
         if params.len() != args.len() {
             let plural = if params.len() == 1 { "" } else { "s" };
             return err(span, format!("{what} takes {} argument{plural}, but {} were given", params.len(), args.len()));
         }
-        for (param, arg) in params.iter().zip(args.iter_mut()) {
-            let ty = self.check_expr(arg, Some(param))?;
-            self.unify(param, &ty, arg.span)?;
+        let sigil = |mutable: bool| if mutable { "&mut" } else { "&" };
+        for ((param, mode), arg) in params.iter().zip(modes).zip(args.iter_mut()) {
+            let arg_span = arg.span;
+            let wants_mut = *mode == Mode::Mut;
+            if *mode == Mode::Own {
+                if matches!(arg.kind, ExprKind::Borrow { .. }) {
+                    return err(arg_span, "this parameter takes a value, not a borrow; remove the `&`");
+                }
+                let ty = self.check_expr(arg, Some(param))?;
+                self.unify(param, &ty, arg_span)?;
+                continue;
+            }
+            let ExprKind::Borrow { mutable, expr: inner } = &mut arg.kind else {
+                return err(arg_span, format!("this parameter is a borrow; write `{}` before the argument", sigil(wants_mut)));
+            };
+            if *mutable != wants_mut {
+                return err(arg_span, format!("this parameter needs `{}`, found `{}`", sigil(wants_mut), sigil(*mutable)));
+            }
+            let ty = self.check_expr(inner, Some(param))?;
+            self.unify(param, &ty, inner.span)?;
+            if wants_mut && matches!(inner.kind, ExprKind::Ident(_) | ExprKind::Field(..)) {
+                self.check_mutable(inner, "mutably borrow")?;
+            }
+            arg.ty = ty;
         }
         Ok(())
     }
@@ -397,7 +465,19 @@ impl<'a> Checker<'a> {
                         return err(span, format!("`print` takes 1 argument, but {} were given", args.len()));
                     }
                     let mut arg = args.pop().unwrap();
+                    if let ExprKind::Borrow { mutable, expr: inner } = &mut arg.kind {
+                        let ty = self.check_expr(inner, None)?;
+                        if *mutable || ty != Ty::String {
+                            return err(arg.span, "`print` takes a value, or `&` followed by a `String`");
+                        }
+                        arg.ty = ty;
+                        expr.kind = ExprKind::Print(Box::new(arg));
+                        return Ok(Ty::Unit);
+                    }
                     let ty = self.check_expr(&mut arg, None)?;
+                    if ty == Ty::String {
+                        return err(arg.span, "`print` would consume this `String`; write `print(&...)` to borrow it");
+                    }
                     if !matches!(ty, Ty::I32 | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::Never) {
                         return err(arg.span, format!("`print` cannot display a value of type `{ty}`"));
                     }
@@ -407,7 +487,7 @@ impl<'a> Checker<'a> {
                 let Some(sig) = types.fns.get(&name) else {
                     return err(callee.span, format!("unknown function `{name}`"));
                 };
-                self.check_args(&format!("function `{name}`"), &sig.params, &mut args, span)?;
+                self.check_args(&format!("function `{name}`"), &sig.params, &sig.modes, &mut args, span)?;
                 expr.kind = ExprKind::FnCall { name, args };
                 Ok(sig.ret.clone())
             }
@@ -419,7 +499,8 @@ impl<'a> Checker<'a> {
                                 return err(callee.span, format!("enum `{enum_name}` has no variant `{variant}`"));
                             };
                             let what = format!("variant `{enum_name}.{variant}`");
-                            self.check_args(&what, &info.variants[index].1, &mut args, span)?;
+                            let payload = &info.variants[index].1;
+                            self.check_args(&what, payload, &vec![Mode::Own; payload.len()], &mut args, span)?;
                             expr.kind = ExprKind::EnumCtor { enum_name: enum_name.clone(), variant: index, args };
                             return Ok(Ty::Enum(enum_name.clone()));
                         }
@@ -480,7 +561,7 @@ impl<'a> Checker<'a> {
             ExprKind::Bool(_) => Ok(Ty::Bool),
             ExprKind::Str(_) => Ok(Ty::Str),
             ExprKind::Ident(name) => match self.lookup(name) {
-                Some((ty, _)) => Ok(ty.clone()),
+                Some((ty, _, _)) => Ok(ty.clone()),
                 None if types.fns.contains_key(name.as_str()) || name == "print" => {
                     err(span, format!("`{name}` is a function; call it with `{name}(...)`"))
                 }
@@ -535,6 +616,7 @@ impl<'a> Checker<'a> {
                 }
                 Ok(if op.is_arith() { operand } else { Ty::Bool })
             }
+            ExprKind::Borrow { .. } => err(span, "a borrow (`&`) can only be written as a function argument"),
             ExprKind::Cast(operand, target) => {
                 let target = self.resolve(target)?;
                 let from = self.check_expr(operand, Some(&target))?;
@@ -622,7 +704,7 @@ impl<'a> Checker<'a> {
             ExprKind::Block(block) => self.check_block(block, expected),
             ExprKind::Assign { op, target, value } => {
                 let target_ty = self.check_expr(target, None)?;
-                self.check_assignable(target)?;
+                self.check_mutable(target, "assign to")?;
                 let value_ty = self.check_expr(value, Some(&target_ty))?;
                 self.unify(&target_ty, &value_ty, value.span)?;
                 if let Some(op) = op {
@@ -644,18 +726,20 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The target of an assignment must be a `mut` variable or a field of one.
-    fn check_assignable(&self, target: &Expr) -> Result<()> {
+    /// A place can be written to if it is a `let mut` variable, a `&mut`
+    /// parameter, or a field of one. `verb` is "assign to" or "mutably borrow".
+    fn check_mutable(&self, target: &Expr, verb: &str) -> Result<()> {
         match &target.kind {
             ExprKind::Ident(name) => match self.lookup(name) {
-                Some((_, true)) => Ok(()),
-                _ => err(
+                Some((_, true, _)) | Some((_, _, Mode::Mut)) => Ok(()),
+                Some((_, _, Mode::Shared)) => err(
                     target.span,
-                    format!("cannot assign to `{name}` because it is not declared with `let mut`"),
+                    format!("cannot {verb} `{name}` because it is a `&` borrow; the parameter must be `&mut`"),
                 ),
+                _ => err(target.span, format!("cannot {verb} `{name}` because it is not declared with `let mut`")),
             },
-            ExprKind::Field(base, _) => self.check_assignable(base),
-            _ => err(target.span, "cannot assign to this expression"),
+            ExprKind::Field(base, _) => self.check_mutable(base, verb),
+            _ => err(target.span, format!("cannot {verb} this expression")),
         }
     }
 

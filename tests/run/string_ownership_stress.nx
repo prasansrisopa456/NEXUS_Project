@@ -1,0 +1,82 @@
+enum Tok {
+    Word(String),
+    End,
+}
+
+struct Box {
+    tok: Tok,
+    label: String,
+}
+
+fn join(a: String, b: &String) -> String {
+    let mut out = a
+    string_append(&mut out, &b)
+    out
+}
+
+fn next(i: i32) -> Tok {
+    if i < 3 {
+        let mut s = string_from("w")
+        string_push(&mut s, 48 + i)
+        Tok.Word(s)
+    } else {
+        Tok.End
+    }
+}
+
+fn first_long(limit: i32) -> String {
+    let mut i = 0
+    while true {
+        match next(i) {
+            Tok.Word(w) => {
+                if string_len(&w) >= limit {
+                    return w
+                }
+            }
+            Tok.End => break,
+        }
+        i = i + 1
+    }
+    string_from("none")
+}
+
+fn main() {
+    let mut acc = string_new()
+    let sep = string_from(",")
+    let mut i = 0
+    while true {
+        match next(i) {
+            Tok.Word(w) => {
+                acc = join(acc, &w)
+                acc = join(acc, &sep)
+            }
+            Tok.End => break,
+        }
+        i = i + 1
+    }
+    print(&acc)
+    print(&first_long(2))
+    print(&first_long(5))
+    let mut b = Box { tok: next(0), label: string_from("box") }
+    b.tok = next(5)
+    b.tok = next(1)
+    b = Box { tok: Tok.End, label: join(string_from("x"), &sep) }
+    print(&b.label)
+    let mut j = 0
+    while j < 3 {
+        let mut k = 0
+        while k < 3 {
+            let t = string_from("t")
+            if k == 1 {
+                let u = t
+                break
+            }
+            k = k + 1
+        }
+        j = j + 1
+    }
+}
+// expect: w0,w1,w2,
+// expect: w0
+// expect: none
+// expect: x,

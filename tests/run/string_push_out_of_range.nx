@@ -1,0 +1,8 @@
+fn main() {
+    let mut s = string_new()
+    string_push(&mut s, 255)
+    print(string_len(&s))
+    string_push(&mut s, 256)
+}
+// expect: 1
+// panic: byte value out of range (line 5)

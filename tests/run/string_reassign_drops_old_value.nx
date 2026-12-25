@@ -1,0 +1,7 @@
+fn main() {
+    let mut s = string_from("first")
+    s = string_from("second")
+    s = string_from("third")
+    print(&s)
+}
+// expect: third

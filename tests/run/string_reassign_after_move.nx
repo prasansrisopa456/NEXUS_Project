@@ -1,0 +1,18 @@
+fn consume(s: String) {
+    print(&s)
+}
+
+fn main() {
+    let mut s = string_from("first")
+    consume(s)
+    s = string_from("second")
+    print(&s)
+    let t = s
+    s = string_from("third")
+    print(&t)
+    print(&s)
+}
+// expect: first
+// expect: second
+// expect: second
+// expect: third

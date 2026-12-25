@@ -1,0 +1,12 @@
+fn consume(s: String) {
+}
+
+fn main() {
+    let s = string_from("a")
+    let mut i = 0
+    while i < 2 {
+        consume(s)
+        i = i + 1
+    }
+}
+// error: `s` is moved here in a loop, so it has no value on the next iteration

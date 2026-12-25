@@ -1,0 +1,19 @@
+fn make(n: i32) -> String {
+    let mut s = string_new()
+    let mut i = 0
+    while i < n {
+        string_push_str(&mut s, "ab")
+        i = i + 1
+    }
+    s
+}
+
+fn pass_through(s: String) -> String {
+    s
+}
+
+fn main() {
+    let s = pass_through(make(3))
+    print(&s)
+}
+// expect: ababab

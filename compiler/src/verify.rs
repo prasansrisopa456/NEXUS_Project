@@ -4,7 +4,7 @@
 //! exist, every statement is well typed, and terminators agree with the
 //! function signature. A failure here is a compiler bug, not a user error.
 
-use crate::ast::{BinOp, Ty, UnOp};
+use crate::ast::{BinOp, Mode, Ty, UnOp};
 use crate::check::Types;
 use crate::nir::*;
 
@@ -54,8 +54,13 @@ impl<'a> Verifier<'a> {
             None => errors.push("is not a declared function".to_string()),
             Some(sig) => {
                 let params: Vec<&Ty> = f.locals.iter().take(f.params).map(|local| &local.ty).collect();
-                if sig.ret != f.ret || params != sig.params.iter().collect::<Vec<_>>() {
+                let by_ref: Vec<bool> = f.locals.iter().take(f.params).map(|local| local.by_ref).collect();
+                let expected_by_ref: Vec<bool> = sig.modes.iter().map(|mode| *mode != Mode::Own).collect();
+                if sig.ret != f.ret || params != sig.params.iter().collect::<Vec<_>>() || by_ref != expected_by_ref {
                     errors.push("does not match its declared signature".to_string());
+                }
+                if f.locals.iter().skip(f.params).any(|local| local.by_ref) {
+                    errors.push("has a by-reference local that is not a parameter".to_string());
                 }
             }
         }
@@ -73,7 +78,23 @@ impl<'a> Verifier<'a> {
         errors
     }
 
+    /// Type of a by-value operand.
     fn operand(&self, operand: &Operand) -> Check<Ty> {
+        match operand {
+            Operand::Borrow(..) => return Err("a borrow can only be a call or print operand".into()),
+            Operand::Copy(place) => {
+                let ty = self.function.place_ty(self.types, place)?;
+                if self.types.needs_drop(&ty) {
+                    return Err(format!("`{place}` has type `{ty}`, which must be moved, not copied"));
+                }
+            }
+            Operand::Move(place) => {
+                if self.function.locals.get(place.local).is_some_and(|local| local.by_ref) {
+                    return Err(format!("`{place}` is moved out of a borrowed value"));
+                }
+            }
+            _ => {}
+        }
         if let Operand::Int(value, ty) = operand {
             let (min, max) = match ty {
                 Ty::I32 => (i32::MIN as i128, i32::MAX as i128),
@@ -87,12 +108,23 @@ impl<'a> Verifier<'a> {
         self.function.operand_ty(self.types, operand)
     }
 
-    fn args(&self, what: &str, params: &[Ty], args: &[Operand]) -> Check<()> {
+    /// Checks operands against parameter types. `modes` is given for
+    /// function calls, where a parameter may take a borrow.
+    fn args(&self, what: &str, params: &[Ty], modes: Option<&[Mode]>, args: &[Operand]) -> Check<()> {
         if params.len() != args.len() {
             return Err(format!("{what} takes {} operands, found {}", params.len(), args.len()));
         }
         for (i, (param, arg)) in params.iter().zip(args).enumerate() {
-            expect(&format!("operand {i} of {what}"), param, &self.operand(arg)?)?;
+            let what = format!("operand {i} of {what}");
+            let mode = modes.map_or(Mode::Own, |modes| modes[i]);
+            let found = match (mode, arg) {
+                (Mode::Own, _) => self.operand(arg)?,
+                (_, Operand::Borrow(place, mutable)) if *mutable == (mode == Mode::Mut) => {
+                    self.function.place_ty(self.types, place)?
+                }
+                _ => return Err(format!("{what} must be a borrow of the right kind")),
+            };
+            expect(&what, param, &found)?;
         }
         Ok(())
     }
@@ -138,14 +170,14 @@ impl<'a> Verifier<'a> {
             Rvalue::Struct(name, fields) => {
                 let info = self.types.structs.get(name).ok_or_else(|| format!("unknown struct `{name}`"))?;
                 let field_tys: Vec<Ty> = info.fields.iter().map(|(_, ty)| ty.clone()).collect();
-                self.args(&format!("struct `{name}`"), &field_tys, fields)?;
+                self.args(&format!("struct `{name}`"), &field_tys, None, fields)?;
                 Ok(Ty::Struct(name.clone()))
             }
             Rvalue::Enum { name, variant, args } => {
                 let info = self.types.enums.get(name).ok_or_else(|| format!("unknown enum `{name}`"))?;
                 let (_, payload) =
                     info.variants.get(*variant).ok_or_else(|| format!("enum `{name}` has no variant {variant}"))?;
-                self.args(&format!("variant {variant} of `{name}`"), payload, args)?;
+                self.args(&format!("variant {variant} of `{name}`"), payload, None, args)?;
                 Ok(Ty::Enum(name.clone()))
             }
             Rvalue::Tag(place) => match self.function.place_ty(self.types, place)? {
@@ -154,7 +186,7 @@ impl<'a> Verifier<'a> {
             },
             Rvalue::Call(name, args) => {
                 let sig = self.types.fns.get(name).ok_or_else(|| format!("unknown function `{name}`"))?;
-                self.args(&format!("function `{name}`"), &sig.params, args)?;
+                self.args(&format!("function `{name}`"), &sig.params, Some(&sig.modes), args)?;
                 if !sig.ret.has_value() {
                     return Err(format!("function `{name}` returns no value"));
                 }
@@ -171,16 +203,34 @@ impl<'a> Verifier<'a> {
             }
             StmtKind::Call(name, args) => {
                 let sig = self.types.fns.get(name).ok_or_else(|| format!("unknown function `{name}`"))?;
-                self.args(&format!("function `{name}`"), &sig.params, args)?;
+                self.args(&format!("function `{name}`"), &sig.params, Some(&sig.modes), args)?;
                 if sig.ret.has_value() {
                     return Err(format!("result of function `{name}` is not stored"));
                 }
                 Ok(())
             }
+            StmtKind::Print(Operand::Borrow(place, false)) => {
+                expect("printed borrow", &Ty::String, &self.function.place_ty(self.types, place)?)
+            }
             StmtKind::Print(operand) => match self.operand(operand)? {
                 Ty::I32 | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str => Ok(()),
                 other => Err(format!("cannot print `{other}`")),
             },
+            StmtKind::Drop(place) => {
+                let ty = self.function.place_ty(self.types, place)?;
+                if self.types.needs_drop(&ty) {
+                    Ok(())
+                } else {
+                    Err(format!("drop of `{place}`, whose type `{ty}` owns nothing"))
+                }
+            }
+            StmtKind::MarkMoved(local) => {
+                if *local < self.function.locals.len() {
+                    Ok(())
+                } else {
+                    Err(format!("unknown local _{local}"))
+                }
+            }
         }
     }
 
@@ -240,18 +290,20 @@ mod tests {
 
     fn types() -> Types {
         let mut types = Types::default();
-        types.fns.insert("f".into(), FnSig { params: vec![Ty::I32], ret: Ty::I32 });
+        types.fns.insert("f".into(), FnSig { params: vec![Ty::I32], modes: vec![Mode::Own], ret: Ty::I32 });
         types
     }
 
-    /// `fn f(_0: i32) -> i32` with one extra `bool` local and the given blocks.
+    /// `fn f(_0: i32) -> i32` with a `bool` local, a `String` local and the given blocks.
     fn function(blocks: Vec<Block>) -> Module {
-        let locals = vec![Local { name: "n".into(), ty: Ty::I32 }, Local { name: String::new(), ty: Ty::Bool }];
+        let local = |name: &str, ty| Local { name: name.into(), ty, by_ref: false };
+        let locals = vec![local("n", Ty::I32), local("", Ty::Bool), local("s", Ty::String)];
         Module { functions: vec![Function { name: "f".into(), params: 1, ret: Ty::I32, locals, blocks }] }
     }
 
     fn block(stmts: Vec<StmtKind>, term: Terminator) -> Block {
-        Block { stmts: stmts.into_iter().map(|kind| Stmt { kind, line: 1 }).collect(), term }
+        let span = crate::diag::Span::default();
+        Block { stmts: stmts.into_iter().map(|kind| Stmt { kind, line: 1, span }).collect(), term, term_span: span }
     }
 
     fn param() -> Operand {
@@ -324,6 +376,22 @@ mod tests {
         assert!(found.contains("operand 0 of function `f` has type `bool`, expected `i32`"), "{found}");
         let big = Operand::Int(1 << 40, Ty::I32);
         assert!(errors(vec![block(vec![], Terminator::Return(Some(big)))]).contains("does not fit in `i32`"));
+    }
+
+    #[test]
+    fn rejects_copy_of_owned_value_and_stray_borrow() {
+        let copy = Rvalue::Use(Operand::Copy(Place::local(2)));
+        let found = errors(vec![block(vec![StmtKind::Assign(Place::local(2), copy)], Terminator::Unreachable)]);
+        assert!(found.contains("must be moved, not copied"), "{found}");
+        let borrow = Rvalue::Use(Operand::Borrow(Place::local(2), false));
+        let found = errors(vec![block(vec![StmtKind::Assign(Place::local(2), borrow)], Terminator::Unreachable)]);
+        assert!(found.contains("a borrow can only be a call or print operand"), "{found}");
+    }
+
+    #[test]
+    fn rejects_drop_of_plain_value() {
+        let found = errors(vec![block(vec![StmtKind::Drop(Place::local(0))], Terminator::Unreachable)]);
+        assert!(found.contains("owns nothing"), "{found}");
     }
 
     #[test]

@@ -1,0 +1,18 @@
+struct Pair {
+    left: String,
+    right: String,
+}
+
+fn append(to: &mut String, from: &String) {
+    string_append(&mut to, &from)
+}
+
+fn main() {
+    let mut p = Pair { left: string_from("ab"), right: string_from("cd") }
+    append(&mut p.left, &p.right)
+    string_append(&mut p.right, &p.left)
+    print(&p.left)
+    print(&p.right)
+}
+// expect: abcd
+// expect: cdabcd

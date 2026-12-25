@@ -1,0 +1,9 @@
+struct Holder {
+    text: String,
+}
+
+fn main() {
+    let s = string_from("a")
+    let h = Holder { text: &s }
+}
+// error: a borrow (`&`) can only be written as a function argument

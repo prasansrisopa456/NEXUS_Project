@@ -1,0 +1,9 @@
+fn steal(s: &String) -> String {
+    s
+}
+
+fn main() {
+    let s = string_from("a")
+    steal(&s)
+}
+// error: cannot move out of `s` because it is borrowed; pass it on with `&`, or copy the data you need

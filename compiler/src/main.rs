@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
 const USAGE: &str = "\
-NEXUS bootstrap compiler 0.1
+NEXUS bootstrap compiler 0.2-dev
 
 Usage:
   nexus build <file.nx> [-o <output>]   compile to a native executable
@@ -117,13 +117,20 @@ fn link(ir: &str, output: &Path) {
         eprintln!("error: cannot write `{}`: {error}", ir_path.display());
         exit(1);
     }
+    let runtime_path = std::env::temp_dir().join(format!("nexus-runtime-{}.c", std::process::id()));
+    if let Err(error) = std::fs::write(&runtime_path, nexus::RUNTIME_C) {
+        eprintln!("error: cannot write `{}`: {error}", runtime_path.display());
+        exit(1);
+    }
     let result = Command::new("clang")
-        .args(["-O1", "-Wno-override-module", "-x", "ir"])
+        .args(["-O1", "-Wno-override-module"])
         .arg(&ir_path)
+        .arg(&runtime_path)
         .arg("-o")
         .arg(output)
         .status();
     let _ = std::fs::remove_file(&ir_path);
+    let _ = std::fs::remove_file(&runtime_path);
     match result {
         Ok(status) if status.success() => {}
         Ok(_) => {

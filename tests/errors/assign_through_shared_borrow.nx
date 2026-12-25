@@ -1,0 +1,9 @@
+fn replace(s: &String) {
+    s = string_from("b")
+}
+
+fn main() {
+    let s = string_from("a")
+    replace(&s)
+}
+// error: cannot assign to `s` because it is a `&` borrow; the parameter must be `&mut`

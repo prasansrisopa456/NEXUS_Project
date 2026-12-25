@@ -51,6 +51,7 @@ pub enum Tok {
     Slash,
     Percent,
     Bang,
+    Amp,
     AndAnd,
     OrOr,
     PlusEq,
@@ -116,6 +117,7 @@ impl Tok {
             Tok::Slash => "/",
             Tok::Percent => "%",
             Tok::Bang => "!",
+            Tok::Amp => "&",
             Tok::AndAnd => "&&",
             Tok::OrOr => "||",
             Tok::PlusEq => "+=",
@@ -301,6 +303,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                             b'/' => Tok::Slash,
                             b'%' => Tok::Percent,
                             b'!' => Tok::Bang,
+                            b'&' => Tok::Amp,
                             _ => {
                                 let ch = src[i..].chars().next().unwrap();
                                 return err(Span::new(i, i + ch.len_utf8()), format!("unexpected character `{ch}`"));

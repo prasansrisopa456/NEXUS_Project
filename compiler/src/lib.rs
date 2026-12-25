@@ -1,7 +1,8 @@
 //! NEXUS bootstrap compiler.
 //!
 //! Pipeline: source text -> tokens -> syntax tree -> checked syntax tree
-//! -> NIR (verified) -> LLVM IR.
+//! -> NIR -> ownership analysis -> LLVM IR. The NIR is verified before and
+//! after the ownership analysis.
 
 pub mod ast;
 pub mod check;
@@ -10,6 +11,7 @@ pub mod lexer;
 pub mod llvm;
 pub mod lower;
 pub mod nir;
+pub mod own;
 pub mod parser;
 pub mod verify;
 
@@ -22,6 +24,9 @@ pub struct Output {
     pub tests: Vec<String>,
 }
 
+/// C source of the runtime library, compiled together with every program.
+pub const RUNTIME_C: &str = include_str!("runtime.c");
+
 /// Compiles NEXUS source, or returns rendered diagnostics. With `tests`
 /// set, the result runs the `test_` functions instead of `main`.
 pub fn compile(file: &str, src: &str, tests: bool) -> Result<Output, String> {
@@ -31,13 +36,26 @@ pub fn compile(file: &str, src: &str, tests: bool) -> Result<Output, String> {
     let mut program = parser::parse(tokens).map_err(|d| render(&[d]))?;
     let types = check::check(&mut program, tests).map_err(|diags| render(&diags))?;
 
-    let module = lower::lower(&program, &types, src);
+    let internal_error = |problems: Vec<String>| {
+        format!("internal compiler error: the generated IR is invalid. Please report this.\n  {}\n", problems.join("\n  "))
+    };
+
+    let (mut module, diags) = lower::lower(&program, &types, src);
+    if !diags.is_empty() {
+        return Err(render(&diags));
+    }
     let problems = verify::verify(&module, &types);
     if !problems.is_empty() {
-        return Err(format!(
-            "internal compiler error: the generated IR is invalid. Please report this.\n  {}\n",
-            problems.join("\n  ")
-        ));
+        return Err(internal_error(problems));
+    }
+
+    let diags = own::analyze(&mut module, &types, src);
+    if !diags.is_empty() {
+        return Err(render(&diags));
+    }
+    let problems = verify::verify(&module, &types);
+    if !problems.is_empty() {
+        return Err(internal_error(problems));
     }
 
     let test_names: Vec<String> = if tests {

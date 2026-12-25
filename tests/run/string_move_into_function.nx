@@ -1,0 +1,11 @@
+fn consume(s: String) -> i32 {
+    string_len(&s)
+}
+
+fn main() {
+    let s = string_from("moved away")
+    print(consume(s))
+    print(consume(string_from("temp")))
+}
+// expect: 10
+// expect: 4

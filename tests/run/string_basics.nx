@@ -1,0 +1,22 @@
+fn main() {
+    let empty = string_new()
+    print(string_len(&empty))
+    let mut s = string_from("abc")
+    print(&s)
+    print(string_len(&s))
+    print(string_byte(&s, 1))
+    string_push(&mut s, 100)
+    string_push_str(&mut s, "ef")
+    print(&s)
+    let other = string_from("!?")
+    string_append(&mut s, &other)
+    print(&s)
+    print(string_len(&s))
+}
+// expect: 0
+// expect: abc
+// expect: 3
+// expect: 98
+// expect: abcdef
+// expect: abcdef!?
+// expect: 8

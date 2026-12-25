@@ -1,0 +1,29 @@
+fn main() {
+    let outer = string_from("outer")
+    let mut i = 0
+    while true {
+        let a = string_from("a")
+        i = i + 1
+        if i == 2 {
+            continue
+        }
+        let b = string_from("b")
+        if i == 4 {
+            let c = string_from("c")
+            print(&c)
+            break
+        }
+        print(i)
+        print(&a)
+        print(&b)
+    }
+    print(&outer)
+}
+// expect: 1
+// expect: a
+// expect: b
+// expect: 3
+// expect: a
+// expect: b
+// expect: c
+// expect: outer

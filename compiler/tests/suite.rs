@@ -29,7 +29,9 @@ fn directives(src: &str, key: &str) -> Vec<String> {
 }
 
 fn nexus(command: &str, file: &Path) -> (String, String, i32) {
-    let output = Command::new(env!("CARGO_BIN_EXE_nexus")).arg(command).arg(file).output().unwrap();
+    // The leak check makes a program fail if it exits with heap memory still allocated.
+    let output =
+        Command::new(env!("CARGO_BIN_EXE_nexus")).arg(command).arg(file).env("NEXUS_LEAK_CHECK", "1").output().unwrap();
     (
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),

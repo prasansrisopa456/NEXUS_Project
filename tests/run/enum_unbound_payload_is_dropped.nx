@@ -1,0 +1,31 @@
+enum Message {
+    Text(String),
+    Pair(String, String),
+    Quit,
+}
+
+fn kind(m: Message) -> i32 {
+    match m {
+        Message.Text(_) => 1,
+        Message.Pair(a, _) => string_len(&a),
+        _ => 0,
+    }
+}
+
+fn ignore(m: Message) {
+    match m {
+        _ => print("ignored"),
+    }
+}
+
+fn main() {
+    print(kind(Message.Text(string_from("dropped"))))
+    print(kind(Message.Pair(string_from("kept"), string_from("dropped"))))
+    print(kind(Message.Quit))
+    ignore(Message.Text(string_from("dropped")))
+    let never_used = Message.Pair(string_from("x"), string_from("y"))
+}
+// expect: 1
+// expect: 4
+// expect: 0
+// expect: ignored

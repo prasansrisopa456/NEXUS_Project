@@ -1,0 +1,7 @@
+fn main() {
+    let a = string_from("one")
+    let b = a
+    let c = b
+    print(&c)
+}
+// expect: one

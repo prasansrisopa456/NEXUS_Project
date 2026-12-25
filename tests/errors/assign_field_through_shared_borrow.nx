@@ -1,0 +1,12 @@
+struct Point {
+    x: i32,
+}
+
+fn reset(p: &Point) {
+    p.x = 0
+}
+
+fn main() {
+    reset(&Point { x: 1 })
+}
+// error: because it is a `&` borrow; the parameter must be `&mut`

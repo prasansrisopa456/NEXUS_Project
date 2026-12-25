@@ -1,0 +1,15 @@
+fn main() {
+    let s = string_from("first")
+    print(&s)
+    let s = string_from("second")
+    print(&s)
+    {
+        let s = string_from("third")
+        print(&s)
+    }
+    print(&s)
+}
+// expect: first
+// expect: second
+// expect: third
+// expect: second

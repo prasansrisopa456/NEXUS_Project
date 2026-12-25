@@ -1,0 +1,17 @@
+fn tag(s: String, n: i32) -> String {
+    print(n)
+    s
+}
+
+fn join(a: String, b: String) -> String {
+    let mut out = a
+    string_append(&mut out, &b)
+    out
+}
+
+fn main() {
+    print(&join(tag(string_from("x"), 1), tag(string_from("y"), 2)))
+}
+// expect: 1
+// expect: 2
+// expect: xy

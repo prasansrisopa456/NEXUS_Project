@@ -1,0 +1,36 @@
+struct Name {
+    first: String,
+    last: String,
+}
+
+struct User {
+    name: Name,
+    id: i32,
+}
+
+enum Slot {
+    Full(User),
+    Empty,
+}
+
+fn show(s: Slot) {
+    match s {
+        Slot.Full(u) => {
+            print(&u.name.first)
+            print(&u.name.last)
+            print(u.id)
+        }
+        Slot.Empty => print("empty"),
+    }
+}
+
+fn main() {
+    let u = User { name: Name { first: string_from("ada"), last: string_from("l") }, id: 7 }
+    show(Slot.Full(u))
+    show(Slot.Empty)
+    let unused = Slot.Full(User { name: Name { first: string_new(), last: string_from("x") }, id: 1 })
+}
+// expect: ada
+// expect: l
+// expect: 7
+// expect: empty

@@ -1,0 +1,8 @@
+fn both(a: String, b: &String) {
+}
+
+fn main() {
+    let s = string_from("a")
+    both(s, &s)
+}
+// error: `s` is moved into this call and borrowed by it at the same time

@@ -1,0 +1,20 @@
+fn find(limit: i32) -> String {
+    let prefix = string_from("n=")
+    let mut i = 0
+    while i < 10 {
+        let mut s = string_clone(&prefix)
+        string_push(&mut s, 48 + i)
+        if i == limit {
+            return s
+        }
+        i = i + 1
+    }
+    string_from("none")
+}
+
+fn main() {
+    print(&find(3))
+    print(&find(20))
+}
+// expect: n=3
+// expect: none

@@ -1,0 +1,22 @@
+struct User {
+    name: String,
+    age: i32,
+}
+
+fn rename(u: &mut User) {
+    u.name = string_from("bob")
+    string_push(&mut u.name, 33)
+    u.age = u.age + 1
+}
+
+fn main() {
+    let mut u = User { name: string_from("ann"), age: 1 }
+    u.name = string_from("amy")
+    print(&u.name)
+    rename(&mut u)
+    print(&u.name)
+    print(u.age)
+}
+// expect: amy
+// expect: bob!
+// expect: 2

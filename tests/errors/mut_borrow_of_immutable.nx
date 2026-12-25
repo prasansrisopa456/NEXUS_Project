@@ -1,0 +1,5 @@
+fn main() {
+    let s = string_from("a")
+    string_push(&mut s, 33)
+}
+// error: because it is not declared with `let mut`

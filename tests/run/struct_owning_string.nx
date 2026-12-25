@@ -1,0 +1,27 @@
+struct User {
+    name: String,
+    age: i32,
+}
+
+fn make(age: i32) -> User {
+    User { name: string_from("ann"), age: age }
+}
+
+fn describe(u: &User) {
+    print(&u.name)
+    print(u.age)
+}
+
+fn consume(u: User) -> i32 {
+    string_len(&u.name)
+}
+
+fn main() {
+    let u = make(30)
+    describe(&u)
+    let moved = u
+    print(consume(moved))
+}
+// expect: ann
+// expect: 30
+// expect: 3

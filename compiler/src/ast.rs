@@ -11,6 +11,8 @@ pub enum Ty {
     F64,
     Bool,
     Str,
+    /// Owned, growable, heap-allocated text.
+    String,
     Unit,
     /// Type of an expression that never produces a value (`return`, `break`).
     Never,
@@ -43,6 +45,7 @@ impl fmt::Display for Ty {
             Ty::F64 => write!(f, "f64"),
             Ty::Bool => write!(f, "bool"),
             Ty::Str => write!(f, "str"),
+            Ty::String => write!(f, "String"),
             Ty::Unit => write!(f, "()"),
             Ty::Never => write!(f, "!"),
             Ty::Struct(name) | Ty::Enum(name) => write!(f, "{name}"),
@@ -86,10 +89,22 @@ pub struct FnDecl {
     pub body: Block,
 }
 
+/// How an argument is passed to a parameter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode {
+    /// By value: copied, or moved for types that own memory.
+    Own,
+    /// `&T`: read-only access for the duration of the call.
+    Shared,
+    /// `&mut T`: exclusive, writable access for the duration of the call.
+    Mut,
+}
+
 #[derive(Debug)]
 pub struct Param {
     pub name: String,
     pub ty: TypeExpr,
+    pub mode: Mode,
     pub span: Span,
 }
 
@@ -205,6 +220,8 @@ pub enum ExprKind {
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Cast(Box<Expr>, TypeExpr),
+    /// `&place` or `&mut place`; valid only as a call argument.
+    Borrow { mutable: bool, expr: Box<Expr> },
     /// Unresolved call; the checker replaces it with `FnCall`, `Print` or `EnumCtor`.
     Call { callee: Box<Expr>, args: Vec<Expr> },
     /// Struct field access, or an unresolved `Enum.Variant` path.

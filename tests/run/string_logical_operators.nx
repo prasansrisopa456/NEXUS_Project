@@ -1,0 +1,15 @@
+fn empty(s: String) -> bool {
+    string_len(&s) == 0
+}
+
+fn main() {
+    print(empty(string_new()) && empty(string_from("x")))
+    print(empty(string_from("x")) || empty(string_new()))
+    let s = string_from("abc")
+    if string_len(&s) > 2 && string_byte(&s, 2) == 99 {
+        print("ends with c")
+    }
+}
+// expect: false
+// expect: true
+// expect: ends with c

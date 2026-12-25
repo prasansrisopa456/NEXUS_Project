@@ -1,0 +1,24 @@
+fn consume(s: String) {
+    print(&s)
+}
+
+fn run(n: i32) {
+    let s = string_from("kept or moved")
+    match n {
+        0 => consume(s),
+        1 => print("one"),
+        _ => {
+            let t = s
+            print(string_len(&t))
+        }
+    }
+}
+
+fn main() {
+    run(0)
+    run(1)
+    run(2)
+}
+// expect: kept or moved
+// expect: one
+// expect: 13

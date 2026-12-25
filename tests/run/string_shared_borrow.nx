@@ -1,0 +1,17 @@
+fn length_twice(s: &String) -> i32 {
+    string_len(&s) + string_len(&s)
+}
+
+fn same(a: &String, b: &String) -> bool {
+    string_eq(&a, &b)
+}
+
+fn main() {
+    let s = string_from("abc")
+    print(length_twice(&s))
+    print(same(&s, &s))
+    print(&s)
+}
+// expect: 6
+// expect: true
+// expect: abc

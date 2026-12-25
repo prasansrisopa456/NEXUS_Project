@@ -1,0 +1,12 @@
+struct User {
+    name: String,
+}
+
+fn update(u: &mut User, n: &String) {
+}
+
+fn main() {
+    let mut u = User { name: string_from("a") }
+    update(&mut u, &u.name)
+}
+// error: `u` is borrowed with `&mut` and used by another argument of the same call

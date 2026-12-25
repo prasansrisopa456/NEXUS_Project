@@ -1,0 +1,7 @@
+fn main() {
+    let s = string_from("a")
+    let t = s
+    print(&s)
+    print(&t)
+}
+// error: `s` was moved on line 3 and cannot be used here

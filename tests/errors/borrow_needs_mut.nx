@@ -1,0 +1,5 @@
+fn main() {
+    let mut s = string_from("a")
+    string_push(&s, 33)
+}
+// error: this parameter needs `&mut`, found `&`

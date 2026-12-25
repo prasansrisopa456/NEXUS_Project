@@ -1,0 +1,5 @@
+fn main() {
+    let s = string_from("a")
+    print(string_len(s))
+}
+// error: this parameter is a borrow; write `&` before the argument

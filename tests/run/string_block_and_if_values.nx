@@ -1,0 +1,24 @@
+fn pick(flag: bool) -> String {
+    let s = if flag {
+        string_from("yes")
+    } else {
+        let mut n = string_from("n")
+        string_push(&mut n, 111)
+        n
+    }
+    s
+}
+
+fn main() {
+    let a = {
+        let inner = string_from("inner")
+        let other = string_from("dropped")
+        inner
+    }
+    print(&a)
+    print(&pick(true))
+    print(&pick(false))
+}
+// expect: inner
+// expect: yes
+// expect: no

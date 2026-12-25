@@ -1,0 +1,15 @@
+fn main() {
+    let a = string_from("same")
+    let mut b = string_clone(&a)
+    print(string_eq(&a, &b))
+    string_push(&mut b, 33)
+    print(string_eq(&a, &b))
+    print(&a)
+    print(&b)
+    print(string_eq(&string_new(), &string_from("")))
+}
+// expect: true
+// expect: false
+// expect: same
+// expect: same!
+// expect: true

@@ -1,0 +1,9 @@
+fn exclaim(s: &String) {
+    string_push(&mut s, 33)
+}
+
+fn main() {
+    let s = string_from("a")
+    exclaim(&s)
+}
+// error: because it is a `&` borrow; the parameter must be `&mut`

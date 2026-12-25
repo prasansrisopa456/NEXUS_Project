@@ -1,0 +1,24 @@
+fn consume(s: String) {
+    print(&s)
+}
+
+fn run(flag: bool) -> i32 {
+    let a = string_from("a")
+    let b = string_from("b")
+    consume(a)
+    if flag {
+        return 1
+    }
+    consume(b)
+    2
+}
+
+fn main() {
+    print(run(true))
+    print(run(false))
+}
+// expect: a
+// expect: 1
+// expect: a
+// expect: b
+// expect: 2

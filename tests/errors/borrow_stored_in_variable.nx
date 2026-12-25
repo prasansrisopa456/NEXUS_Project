@@ -1,0 +1,5 @@
+fn main() {
+    let s = string_from("a")
+    let r = &s
+}
+// error: a borrow (`&`) can only be written as a function argument

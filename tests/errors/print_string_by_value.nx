@@ -1,0 +1,5 @@
+fn main() {
+    let s = string_from("a")
+    print(s)
+}
+// error: `print` would consume this `String`; write `print(&...)` to borrow it

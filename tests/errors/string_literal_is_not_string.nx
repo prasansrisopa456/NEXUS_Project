@@ -1,0 +1,4 @@
+fn main() {
+    let s: String = "literal"
+}
+// error: expected `String`, found `str`

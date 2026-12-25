@@ -1,0 +1,22 @@
+fn exclaim(s: &mut String) {
+    string_push(&mut s, 33)
+}
+
+fn twice(s: &mut String) {
+    exclaim(&mut s)
+    exclaim(&mut s)
+}
+
+fn replace(s: &mut String) {
+    s = string_from("replaced")
+}
+
+fn main() {
+    let mut s = string_from("hey")
+    twice(&mut s)
+    print(&s)
+    replace(&mut s)
+    print(&s)
+}
+// expect: hey!!
+// expect: replaced

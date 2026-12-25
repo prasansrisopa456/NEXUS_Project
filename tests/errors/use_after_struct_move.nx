@@ -1,0 +1,10 @@
+struct User {
+    name: String,
+}
+
+fn main() {
+    let u = User { name: string_from("a") }
+    let v = u
+    print(&u.name)
+}
+// error: `u` was moved on line 7 and cannot be used here

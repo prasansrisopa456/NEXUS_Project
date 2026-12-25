@@ -47,6 +47,13 @@ Rules fixed by the v0.1 implementation:
 - enum variants are written with their enum name, as in `Shape.Circle(2.0)`, both when constructing and in `match` patterns;
 - in the head of `if`, `while`, and `match`, a struct literal must be wrapped in parentheses.
 
+Rules fixed by the v0.2 implementation so far:
+- `String` is an owned heap string; a literal has type `str` and becomes a `String` through `string_from("...")`;
+- a value that owns heap memory is moved, not copied, and cannot be used after the move;
+- a parameter type may be written `&T` or `&mut T`; the caller must write `&x` or `&mut x` for it, and `&mut` requires a `let mut` variable or a `&mut` parameter;
+- `&` and `&mut` are allowed only directly as a call argument;
+- inside a function, a borrowed parameter is used like a plain value, and assigning to a `&mut` parameter writes to the caller's value.
+
 ## 4. Mutability
 
 Prefer immutable bindings by default:

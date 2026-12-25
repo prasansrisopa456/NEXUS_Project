@@ -1,0 +1,12 @@
+fn make() -> String {
+    string_from("unused")
+}
+
+fn main() {
+    make()
+    string_from("also unused")
+    string_clone(&make())
+    let _ = make()
+    print("done")
+}
+// expect: done

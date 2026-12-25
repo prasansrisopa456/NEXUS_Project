@@ -128,8 +128,13 @@ impl Parser {
         while self.peek() != &Tok::RParen {
             let (pname, span) = self.ident("a parameter name")?;
             self.expect(Tok::Colon)?;
+            let mode = match (self.eat(&Tok::Amp), self.eat(&Tok::Mut)) {
+                (true, true) => Mode::Mut,
+                (true, false) => Mode::Shared,
+                (false, _) => Mode::Own,
+            };
             let ty = self.parse_type()?;
-            params.push(Param { name: pname, ty, span });
+            params.push(Param { name: pname, ty, mode, span });
             if !self.eat(&Tok::Comma) {
                 break;
             }
@@ -345,6 +350,13 @@ impl Parser {
                 let operand = self.parse_unary()?;
                 let span = start.to(operand.span);
                 Ok(Expr::new(ExprKind::Unary(UnOp::Not, Box::new(operand)), span))
+            }
+            Tok::Amp => {
+                self.bump();
+                let mutable = self.eat(&Tok::Mut);
+                let operand = self.parse_unary()?;
+                let span = start.to(operand.span);
+                Ok(Expr::new(ExprKind::Borrow { mutable, expr: Box::new(operand) }, span))
             }
             _ => self.parse_postfix(),
         }

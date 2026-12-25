@@ -1,0 +1,35 @@
+enum Message {
+    Text(String),
+    Pair(String, i32, String),
+    Code(i32),
+    Quit,
+}
+
+fn describe(m: Message) -> String {
+    match m {
+        Message.Text(t) => t,
+        Message.Pair(a, n, b) => {
+            let mut out = a
+            string_push(&mut out, 48 + n)
+            string_append(&mut out, &b)
+            out
+        }
+        Message.Code(n) => {
+            let mut s = string_from("code ")
+            string_push(&mut s, 48 + n)
+            s
+        }
+        Message.Quit => string_from("quit"),
+    }
+}
+
+fn main() {
+    print(&describe(Message.Text(string_from("text"))))
+    print(&describe(Message.Pair(string_from("a"), 1, string_from("b"))))
+    print(&describe(Message.Code(7)))
+    print(&describe(Message.Quit))
+}
+// expect: text
+// expect: a1b
+// expect: code 7
+// expect: quit

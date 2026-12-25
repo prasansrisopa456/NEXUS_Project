@@ -1,0 +1,19 @@
+fn consume(s: String) {
+    print(&s)
+}
+
+fn maybe(flag: bool) {
+    let s = string_from("value")
+    if flag {
+        consume(s)
+    }
+    print(flag)
+}
+
+fn main() {
+    maybe(true)
+    maybe(false)
+}
+// expect: value
+// expect: true
+// expect: false

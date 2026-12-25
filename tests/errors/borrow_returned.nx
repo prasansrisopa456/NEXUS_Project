@@ -1,0 +1,7 @@
+fn first(s: &String) -> i32 {
+    return &s
+}
+
+fn main() {
+}
+// error: a borrow (`&`) can only be written as a function argument

@@ -1,0 +1,17 @@
+enum Message {
+    Text(String),
+    Quit,
+}
+
+fn show(m: &Message) {
+}
+
+fn main() {
+    let m = Message.Text(string_from("a"))
+    match m {
+        Message.Text(t) => print(&t),
+        Message.Quit => print("quit"),
+    }
+    show(&m)
+}
+// error: `m` was moved on line 12 and cannot be used here

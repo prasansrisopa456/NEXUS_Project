@@ -1,0 +1,12 @@
+fn main() {
+    let mut s = string_new()
+    let mut i = 0
+    while i < 5000 {
+        string_push(&mut s, 97 + i % 26)
+        i = i + 1
+    }
+    print(string_len(&s))
+    print(string_byte(&s, 4999))
+}
+// expect: 5000
+// expect: 104

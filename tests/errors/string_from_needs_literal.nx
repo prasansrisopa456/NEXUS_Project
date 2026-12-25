@@ -1,0 +1,4 @@
+fn main() {
+    let s = string_from(1)
+}
+// error: expected `str`, found `i32`

@@ -1,19 +1,35 @@
 //! Lowers the checked syntax tree to NIR.
+//!
+//! Ownership is made explicit here. A value whose type owns memory is read
+//! with `move`, and every local of such a type gets a `drop` at each exit of
+//! the scope that created it. The ownership pass later removes the drops of
+//! locals that were moved away and rejects uses of moved values.
 
 use crate::ast::*;
 use crate::check::Types;
-use crate::diag::{line_col, Span};
+use crate::diag::{line_col, Diag, Span};
 use crate::nir::{self, BlockId, LocalId, Operand, Place, Proj, Rvalue, StmtKind, Terminator};
 use std::collections::HashMap;
 
-pub fn lower(prog: &Program, types: &Types, src: &str) -> nir::Module {
+pub fn lower(prog: &Program, types: &Types, src: &str) -> (nir::Module, Vec<Diag>) {
     let mut functions = Vec::new();
+    let mut diags = Vec::new();
     for item in &prog.items {
         if let Item::Fn(decl) = item {
-            functions.push(Builder::new(types, src, decl).build(decl));
+            let (function, mut found) = Builder::new(types, src, decl).build(decl);
+            functions.push(function);
+            diags.append(&mut found);
         }
     }
-    nir::Module { functions }
+    (nir::Module { functions }, diags)
+}
+
+#[derive(Default)]
+struct Scope {
+    /// Variable name -> local; `None` for variables without storage.
+    names: HashMap<String, Option<LocalId>>,
+    /// Locals created in this scope whose type needs a drop.
+    owned: Vec<LocalId>,
 }
 
 struct Builder<'a> {
@@ -21,21 +37,26 @@ struct Builder<'a> {
     src: &'a str,
     ret: Ty,
     locals: Vec<nir::Local>,
-    blocks: Vec<(Vec<nir::Stmt>, Option<Terminator>)>,
+    blocks: Vec<(Vec<nir::Stmt>, Option<(Terminator, Span)>)>,
     current: BlockId,
-    /// Variable name -> local; `None` for variables without storage.
-    scopes: Vec<HashMap<String, Option<LocalId>>>,
-    /// (continue target, break target) for each enclosing loop.
-    loops: Vec<(BlockId, BlockId)>,
+    scopes: Vec<Scope>,
+    /// (continue target, break target, scope depth at loop entry).
+    loops: Vec<(BlockId, BlockId, usize)>,
+    diags: Vec<Diag>,
 }
 
 /// True if evaluating the expression cannot change any variable.
 fn is_simple(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Ident(_) => true,
-        ExprKind::Field(base, _) => is_simple(base),
+        ExprKind::Field(base, _) | ExprKind::Borrow { expr: base, .. } => is_simple(base),
         _ => false,
     }
+}
+
+/// The closing brace of a block, where its scope ends.
+fn end_of(span: Span) -> Span {
+    Span::new(span.end.saturating_sub(1), span.end)
 }
 
 impl<'a> Builder<'a> {
@@ -47,49 +68,70 @@ impl<'a> Builder<'a> {
             locals: Vec::new(),
             blocks: vec![(Vec::new(), None)],
             current: 0,
-            scopes: vec![HashMap::new()],
+            scopes: vec![Scope::default()],
             loops: Vec::new(),
+            diags: Vec::new(),
         }
     }
 
-    fn build(mut self, decl: &FnDecl) -> nir::Function {
-        let types = self.types;
-        for (param, ty) in decl.params.iter().zip(&types.fns[&decl.name].params) {
-            let local = self.new_local(&param.name, ty.clone());
+    fn build(mut self, decl: &FnDecl) -> (nir::Function, Vec<Diag>) {
+        let sig = &self.types.fns[&decl.name];
+        for ((param, ty), mode) in decl.params.iter().zip(&sig.params).zip(&sig.modes) {
+            let local = match mode {
+                Mode::Own => self.new_local(&param.name, ty.clone()),
+                Mode::Shared | Mode::Mut => self.raw_local(&param.name, ty.clone(), true),
+            };
             self.declare(&param.name, Some(local));
         }
 
-        let value = self.block(&decl.body);
-        let term = match value {
-            _ if !self.ret.has_value() => Terminator::Return(None),
-            Some(value) => Terminator::Return(Some(value)),
-            None => Terminator::Unreachable,
-        };
-        self.terminate(term);
+        let end = end_of(decl.body.span);
+        match self.block(&decl.body) {
+            Some(value) if self.ret.has_value() => self.return_value(end, value),
+            _ if !self.ret.has_value() => {
+                self.drop_scopes(0, end);
+                self.terminate(end, Terminator::Return(None));
+            }
+            _ => self.terminate(end, Terminator::Unreachable),
+        }
 
         let blocks = self
             .blocks
             .into_iter()
-            .map(|(stmts, term)| nir::Block { stmts, term: term.unwrap_or(Terminator::Unreachable) })
+            .map(|(stmts, term)| {
+                let (term, term_span) = term.unwrap_or((Terminator::Unreachable, end));
+                nir::Block { stmts, term, term_span }
+            })
             .collect();
-        nir::Function {
+        let function = nir::Function {
             name: decl.name.clone(),
             params: decl.params.len(),
             ret: self.ret,
             locals: self.locals,
             blocks: prune(blocks),
-        }
+        };
+        (function, self.diags)
     }
 
-    // ---- helpers ----
+    // ---- locals and scopes ----
 
-    fn line(&self, span: Span) -> usize {
-        line_col(self.src, span.start).0
+    /// Creates a local that no scope drops.
+    fn raw_local(&mut self, name: &str, ty: Ty, by_ref: bool) -> LocalId {
+        self.locals.push(nir::Local { name: name.to_string(), ty, by_ref });
+        self.locals.len() - 1
+    }
+
+    /// Creates a local owned by the given scope.
+    fn local_in(&mut self, scope: usize, name: &str, ty: Ty) -> LocalId {
+        let needs_drop = self.types.needs_drop(&ty);
+        let local = self.raw_local(name, ty, false);
+        if needs_drop {
+            self.scopes[scope].owned.push(local);
+        }
+        local
     }
 
     fn new_local(&mut self, name: &str, ty: Ty) -> LocalId {
-        self.locals.push(nir::Local { name: name.to_string(), ty });
-        self.locals.len() - 1
+        self.local_in(self.scopes.len() - 1, name, ty)
     }
 
     fn temp(&mut self, ty: &Ty) -> Place {
@@ -97,11 +139,50 @@ impl<'a> Builder<'a> {
     }
 
     fn declare(&mut self, name: &str, local: Option<LocalId>) {
-        self.scopes.last_mut().unwrap().insert(name.to_string(), local);
+        self.scopes.last_mut().unwrap().names.insert(name.to_string(), local);
     }
 
     fn lookup(&self, name: &str) -> Option<LocalId> {
-        self.scopes.iter().rev().find_map(|scope| scope.get(name)).copied().flatten()
+        self.scopes.iter().rev().find_map(|scope| scope.names.get(name)).copied().flatten()
+    }
+
+    /// Emits drops for every scope from `from` outwards-in, without closing them.
+    fn drop_scopes(&mut self, from: usize, span: Span) {
+        let locals: Vec<LocalId> =
+            self.scopes[from..].iter().rev().flat_map(|scope| scope.owned.iter().rev().copied()).collect();
+        for local in locals {
+            self.push(span, StmtKind::Drop(Place::local(local)));
+        }
+    }
+
+    /// Closes the innermost scope. A value that refers to something the
+    /// scope owns is first moved to a temporary of the enclosing scope.
+    fn close_scope(&mut self, value: Option<Operand>, ty: &Ty, span: Span) -> Option<Operand> {
+        let refers_inside = match &value {
+            Some(Operand::Move(_)) => true,
+            Some(Operand::Copy(place)) => {
+                let root = &self.locals[place.local];
+                self.types.needs_drop(&root.ty) && !root.by_ref
+            }
+            _ => false,
+        };
+        let value = match value {
+            Some(operand) if refers_inside => {
+                let outer = self.local_in(self.scopes.len() - 2, "", ty.clone());
+                self.assign(span, Place::local(outer), Rvalue::Use(operand));
+                Some(self.read(Place::local(outer), ty))
+            }
+            other => other,
+        };
+        self.drop_scopes(self.scopes.len() - 1, span);
+        self.scopes.pop();
+        value
+    }
+
+    // ---- blocks and statements ----
+
+    fn error(&mut self, span: Span, msg: impl Into<String>) {
+        self.diags.push(Diag { msg: msg.into(), span });
     }
 
     fn new_block(&mut self) -> BlockId {
@@ -109,41 +190,105 @@ impl<'a> Builder<'a> {
         self.blocks.len() - 1
     }
 
-    fn push(&mut self, line: usize, kind: StmtKind) {
-        self.blocks[self.current].0.push(nir::Stmt { kind, line });
+    fn push(&mut self, span: Span, kind: StmtKind) {
+        let line = line_col(self.src, span.start).0;
+        self.blocks[self.current].0.push(nir::Stmt { kind, line, span });
     }
 
-    fn assign(&mut self, line: usize, place: Place, rvalue: Rvalue) {
-        self.push(line, StmtKind::Assign(place, rvalue));
+    fn assign(&mut self, span: Span, place: Place, rvalue: Rvalue) {
+        self.push(span, StmtKind::Assign(place, rvalue));
     }
 
     /// Ends the current block. Code lowered afterwards goes into a fresh
     /// block that nothing jumps to; it is removed by `prune`.
-    fn terminate(&mut self, term: Terminator) {
-        self.blocks[self.current].1 = Some(term);
+    fn terminate(&mut self, span: Span, term: Terminator) {
+        self.blocks[self.current].1 = Some((term, span));
         self.current = self.new_block();
     }
 
-    fn goto(&mut self, target: BlockId) {
-        self.terminate(Terminator::Goto(target));
+    fn goto(&mut self, span: Span, target: BlockId) {
+        self.terminate(span, Terminator::Goto(target));
     }
 
-    /// Copies a value into a temporary so that later code cannot change it.
-    fn materialize(&mut self, line: usize, operand: Operand, ty: &Ty) -> Operand {
+    fn return_value(&mut self, span: Span, value: Operand) {
+        // Take the value out before the locals it may come from are dropped.
+        let ret = self.ret.clone();
+        let slot = Place::local(self.raw_local("", ret.clone(), false));
+        self.assign(span, slot.clone(), Rvalue::Use(value));
+        self.drop_scopes(0, span);
+        let value = self.read(slot, &ret);
+        self.terminate(span, Terminator::Return(Some(value)));
+    }
+
+    // ---- values ----
+
+    /// Reads a compiler temporary: a move if the type owns memory.
+    fn read(&self, place: Place, ty: &Ty) -> Operand {
+        if self.types.needs_drop(ty) {
+            Operand::Move(place)
+        } else {
+            Operand::Copy(place)
+        }
+    }
+
+    /// Reads a place written by the user. Moving is only allowed for a
+    /// whole variable that the function owns.
+    fn value_of(&mut self, place: Place, ty: &Ty, span: Span) -> Option<Operand> {
+        if !self.types.needs_drop(ty) {
+            return Some(Operand::Copy(place));
+        }
+        let root = &self.locals[place.local];
+        if root.by_ref {
+            let message = format!(
+                "cannot move out of `{}` because it is borrowed; pass it on with `&`, or copy the data you need",
+                root.name
+            );
+            self.error(span, message);
+            return None;
+        }
+        if !place.path.is_empty() {
+            self.error(span, "cannot move a value out of a field; move the whole value, or pass the field with `&`");
+            return None;
+        }
+        Some(Operand::Move(place))
+    }
+
+    /// Stores a value in a temporary so that later code cannot change it.
+    fn materialize(&mut self, span: Span, operand: Operand, ty: &Ty) -> Operand {
         let temp = self.temp(ty);
-        self.assign(line, temp.clone(), Rvalue::Use(operand));
-        Operand::Copy(temp)
+        self.assign(span, temp.clone(), Rvalue::Use(operand));
+        self.read(temp, ty)
     }
 
-    /// Lowers operands left to right. A variable read is copied first if a
-    /// later operand could modify the variable.
+    /// Lowers by-value operands left to right. A variable read is stored in
+    /// a temporary first if a later operand could modify the variable.
     fn operands(&mut self, exprs: &[&Expr]) -> Option<Vec<Operand>> {
         let mut out = Vec::new();
         for (i, expr) in exprs.iter().enumerate() {
-            let mut operand = self.expr(expr)?;
-            if matches!(operand, Operand::Copy(_)) && exprs[i + 1..].iter().any(|later| !is_simple(later)) {
-                operand = self.materialize(self.line(expr.span), operand, &expr.ty);
-            }
+            out.push(self.operand_before(expr, &exprs[i + 1..])?);
+        }
+        Some(out)
+    }
+
+    fn operand_before(&mut self, expr: &Expr, later: &[&Expr]) -> Option<Operand> {
+        let operand = self.expr(expr)?;
+        let reads_place = matches!(operand, Operand::Copy(_) | Operand::Move(_));
+        if reads_place && later.iter().any(|other| !is_simple(other)) {
+            return Some(self.materialize(expr.span, operand, &expr.ty));
+        }
+        Some(operand)
+    }
+
+    /// Lowers call arguments: values for by-value parameters, addresses for
+    /// `&` and `&mut` parameters.
+    fn call_args(&mut self, args: &[Expr]) -> Option<Vec<Operand>> {
+        let all: Vec<&Expr> = args.iter().collect();
+        let mut out = Vec::new();
+        for (i, arg) in args.iter().enumerate() {
+            let operand = match &arg.kind {
+                ExprKind::Borrow { mutable, expr } => Operand::Borrow(self.place(expr)?, *mutable),
+                _ => self.operand_before(arg, &all[i + 1..])?,
+            };
             out.push(operand);
         }
         Some(out)
@@ -163,18 +308,16 @@ impl<'a> Builder<'a> {
             }
             _ => {
                 let operand = self.expr(expr)?;
-                match self.materialize(self.line(expr.span), operand, &expr.ty) {
-                    Operand::Copy(place) => Some(place),
+                match self.materialize(expr.span, operand, &expr.ty) {
+                    Operand::Copy(place) | Operand::Move(place) => Some(place),
                     _ => unreachable!(),
                 }
             }
         }
     }
 
-    // ---- statements and expressions ----
-
     fn block(&mut self, block: &Block) -> Option<Operand> {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(Scope::default());
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Let { name, init, var_ty, span, .. } => {
@@ -182,7 +325,7 @@ impl<'a> Builder<'a> {
                     let local = if var_ty.has_value() {
                         let local = self.new_local(name, var_ty.clone());
                         if let Some(value) = value {
-                            self.assign(self.line(*span), Place::local(local), Rvalue::Use(value));
+                            self.assign(*span, Place::local(local), Rvalue::Use(value));
                         }
                         Some(local)
                     } else {
@@ -195,16 +338,18 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        let value = block.tail.as_ref().and_then(|tail| self.expr(tail));
-        self.scopes.pop();
-        value
+        let (value, ty) = match &block.tail {
+            Some(tail) => (self.expr(tail), tail.ty.clone()),
+            None => (None, Ty::Unit),
+        };
+        self.close_scope(value, &ty, end_of(block.span))
     }
 
     /// Lowers an expression. Returns `None` when the expression has no
     /// value: its type is `()`, or control never continues past it.
     fn expr(&mut self, expr: &Expr) -> Option<Operand> {
         let ty = &expr.ty;
-        let line = self.line(expr.span);
+        let span = expr.span;
         let types = self.types;
         match &expr.kind {
             ExprKind::Int(value) => Some(Operand::Int(*value, ty.clone())),
@@ -212,16 +357,16 @@ impl<'a> Builder<'a> {
             ExprKind::Bool(value) => Some(Operand::Bool(*value)),
             ExprKind::Str(text) => Some(Operand::Str(text.clone())),
             ExprKind::Ident(_) | ExprKind::Field(..) => {
-                if ty.has_value() {
-                    self.place(expr).map(Operand::Copy)
-                } else {
-                    None
+                if !ty.has_value() {
+                    return None;
                 }
+                let place = self.place(expr)?;
+                self.value_of(place, ty, span)
             }
             ExprKind::Unary(op, operand) => {
                 let value = self.expr(operand)?;
                 let temp = self.temp(ty);
-                self.assign(line, temp.clone(), Rvalue::Unary(*op, value));
+                self.assign(span, temp.clone(), Rvalue::Unary(*op, value));
                 Some(Operand::Copy(temp))
             }
             ExprKind::Binary(op, lhs, rhs) => {
@@ -229,15 +374,15 @@ impl<'a> Builder<'a> {
                     // Short circuit: evaluate the right side only when needed.
                     let result = self.temp(&Ty::Bool);
                     let left = self.expr(lhs)?;
-                    self.assign(line, result.clone(), Rvalue::Use(left));
+                    self.assign(span, result.clone(), Rvalue::Use(left));
                     let (more, end) = (self.new_block(), self.new_block());
                     let (then, els) = if *op == BinOp::And { (more, end) } else { (end, more) };
-                    self.terminate(Terminator::Branch { cond: Operand::Copy(result.clone()), then, els });
+                    self.terminate(span, Terminator::Branch { cond: Operand::Copy(result.clone()), then, els });
                     self.current = more;
                     if let Some(right) = self.expr(rhs) {
-                        self.assign(line, result.clone(), Rvalue::Use(right));
+                        self.assign(span, result.clone(), Rvalue::Use(right));
                     }
-                    self.goto(end);
+                    self.goto(span, end);
                     self.current = end;
                     return Some(Operand::Copy(result));
                 }
@@ -245,7 +390,7 @@ impl<'a> Builder<'a> {
                 let right = operands.pop().unwrap();
                 let left = operands.pop().unwrap();
                 let temp = self.temp(ty);
-                self.assign(line, temp.clone(), Rvalue::Binary(*op, left, right));
+                self.assign(span, temp.clone(), Rvalue::Binary(*op, left, right));
                 Some(Operand::Copy(temp))
             }
             ExprKind::Cast(operand, _) => {
@@ -254,30 +399,33 @@ impl<'a> Builder<'a> {
                     return Some(value);
                 }
                 let temp = self.temp(ty);
-                self.assign(line, temp.clone(), Rvalue::Cast(value, ty.clone()));
+                self.assign(span, temp.clone(), Rvalue::Cast(value, ty.clone()));
                 Some(Operand::Copy(temp))
             }
             ExprKind::FnCall { name, args } => {
-                let args = self.operands(&args.iter().collect::<Vec<_>>())?;
+                let args = self.call_args(args)?;
                 if types.fns[name].ret.has_value() {
                     let temp = self.temp(ty);
-                    self.assign(line, temp.clone(), Rvalue::Call(name.clone(), args));
-                    Some(Operand::Copy(temp))
+                    self.assign(span, temp.clone(), Rvalue::Call(name.clone(), args));
+                    Some(self.read(temp, ty))
                 } else {
-                    self.push(line, StmtKind::Call(name.clone(), args));
+                    self.push(span, StmtKind::Call(name.clone(), args));
                     None
                 }
             }
             ExprKind::Print(arg) => {
-                let value = self.expr(arg)?;
-                self.push(line, StmtKind::Print(value));
+                let value = match &arg.kind {
+                    ExprKind::Borrow { expr, .. } => Operand::Borrow(self.place(expr)?, false),
+                    _ => self.expr(arg)?,
+                };
+                self.push(span, StmtKind::Print(value));
                 None
             }
             ExprKind::EnumCtor { enum_name, variant, args } => {
                 let args = self.operands(&args.iter().collect::<Vec<_>>())?;
                 let temp = self.temp(ty);
-                self.assign(line, temp.clone(), Rvalue::Enum { name: enum_name.clone(), variant: *variant, args });
-                Some(Operand::Copy(temp))
+                self.assign(span, temp.clone(), Rvalue::Enum { name: enum_name.clone(), variant: *variant, args });
+                Some(self.read(temp, ty))
             }
             ExprKind::StructLit { name, fields } => {
                 // Evaluate in source order, then arrange in declaration order.
@@ -291,118 +439,124 @@ impl<'a> Builder<'a> {
                     })
                     .collect();
                 let temp = self.temp(ty);
-                self.assign(line, temp.clone(), Rvalue::Struct(name.clone(), ordered));
-                Some(Operand::Copy(temp))
+                self.assign(span, temp.clone(), Rvalue::Struct(name.clone(), ordered));
+                Some(self.read(temp, ty))
             }
             ExprKind::If { cond, then, els } => {
                 let cond = self.expr(cond)?;
                 let result = if ty.has_value() { Some(self.temp(ty)) } else { None };
                 let (then_block, end) = (self.new_block(), self.new_block());
                 let else_block = if els.is_some() { self.new_block() } else { end };
-                self.terminate(Terminator::Branch { cond, then: then_block, els: else_block });
+                self.terminate(span, Terminator::Branch { cond, then: then_block, els: else_block });
 
                 self.current = then_block;
                 let value = self.block(then);
-                self.finish_branch(line, &result, value, end);
+                self.finish_branch(span, &result, value, end);
                 if let Some(els) = els {
                     self.current = else_block;
                     let value = self.expr(els);
-                    self.finish_branch(line, &result, value, end);
+                    self.finish_branch(span, &result, value, end);
                 }
                 self.current = end;
-                result.map(Operand::Copy)
+                result.map(|place| self.read(place, ty))
             }
             ExprKind::While { cond, body } => {
                 let (head, body_block, end) = (self.new_block(), self.new_block(), self.new_block());
-                self.goto(head);
+                self.goto(span, head);
                 self.current = head;
-                if let Some(cond) = self.expr(cond) {
-                    self.terminate(Terminator::Branch { cond, then: body_block, els: end });
+                // Temporaries made by the condition are dropped every iteration.
+                self.scopes.push(Scope::default());
+                let value = self.expr(cond).map(|value| self.materialize(cond.span, value, &Ty::Bool));
+                self.close_scope(None, &Ty::Unit, cond.span);
+                if let Some(value) = value {
+                    self.terminate(cond.span, Terminator::Branch { cond: value, then: body_block, els: end });
                 }
                 self.current = body_block;
-                self.loops.push((head, end));
+                self.loops.push((head, end, self.scopes.len()));
                 self.block(body);
                 self.loops.pop();
-                self.goto(head);
+                self.goto(span, head);
                 self.current = end;
                 None
             }
             ExprKind::Loop { body } => {
                 let (head, end) = (self.new_block(), self.new_block());
-                self.goto(head);
+                self.goto(span, head);
                 self.current = head;
-                self.loops.push((head, end));
+                self.loops.push((head, end, self.scopes.len()));
                 self.block(body);
                 self.loops.pop();
-                self.goto(head);
+                self.goto(span, head);
                 self.current = end;
                 None
             }
-            ExprKind::Break => {
-                let target = self.loops.last().unwrap().1;
-                self.goto(target);
-                None
-            }
-            ExprKind::Continue => {
-                let target = self.loops.last().unwrap().0;
-                self.goto(target);
+            ExprKind::Break | ExprKind::Continue => {
+                let (head, end, depth) = *self.loops.last().unwrap();
+                self.drop_scopes(depth, span);
+                self.goto(span, if matches!(expr.kind, ExprKind::Break) { end } else { head });
                 None
             }
             ExprKind::Return(value) => {
                 let value = match value {
-                    Some(value) => {
-                        let operand = self.expr(value);
-                        if self.ret.has_value() {
-                            Some(operand?)
-                        } else {
-                            None
-                        }
-                    }
+                    Some(value) => self.expr(value),
                     None => None,
                 };
-                self.terminate(Terminator::Return(value));
+                if self.ret.has_value() {
+                    self.return_value(span, value?);
+                } else {
+                    self.drop_scopes(0, span);
+                    self.terminate(span, Terminator::Return(None));
+                }
                 None
             }
             ExprKind::Block(block) => self.block(block),
             ExprKind::Assign { op, target, value } => {
                 let value = self.expr(value)?;
                 let place = self.place(target)?;
+                if types.needs_drop(&target.ty) {
+                    // Take the new value first, then destroy the old one.
+                    let value = self.materialize(span, value, &target.ty);
+                    self.push(span, StmtKind::Drop(place.clone()));
+                    self.assign(span, place, Rvalue::Use(value));
+                    return None;
+                }
                 let rvalue = match op {
                     None => Rvalue::Use(value),
                     Some(op) => Rvalue::Binary(*op, Operand::Copy(place.clone()), value),
                 };
-                self.assign(line, place, rvalue);
+                self.assign(span, place, rvalue);
                 None
             }
-            ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, ty, line),
-            ExprKind::Call { .. } => unreachable!("calls are resolved by the checker"),
+            ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, ty, span),
+            ExprKind::Call { .. } | ExprKind::Borrow { .. } => unreachable!("resolved by the checker"),
         }
     }
 
-    fn finish_branch(&mut self, line: usize, result: &Option<Place>, value: Option<Operand>, end: BlockId) {
+    fn finish_branch(&mut self, span: Span, result: &Option<Place>, value: Option<Operand>, end: BlockId) {
         if let (Some(result), Some(value)) = (result, value) {
-            self.assign(line, result.clone(), Rvalue::Use(value));
+            self.assign(span, result.clone(), Rvalue::Use(value));
         }
-        self.goto(end);
+        self.goto(span, end);
     }
 
-    fn match_expr(&mut self, scrutinee: &Expr, arms: &[Arm], ty: &Ty, line: usize) -> Option<Operand> {
+    fn match_expr(&mut self, scrutinee: &Expr, arms: &[Arm], ty: &Ty, span: Span) -> Option<Operand> {
         let types = self.types;
         let scrutinee_ty = &scrutinee.ty;
 
         // An enum is matched in place so that payload values can be read.
-        let (subject, switch_on) = match scrutinee_ty {
+        // `value` is the scrutinee as an operand, for other types.
+        let (enum_place, value, switch_on) = match scrutinee_ty {
             Ty::Enum(_) => {
                 let place = self.place(scrutinee)?;
                 let tag = self.temp(&Ty::I32);
-                self.assign(line, tag.clone(), Rvalue::Tag(place.clone()));
-                (Some(Operand::Copy(place)), Some(Operand::Copy(tag)))
+                self.assign(span, tag.clone(), Rvalue::Tag(place.clone()));
+                (Some(place), None, Some(Operand::Copy(tag)))
             }
             Ty::I32 | Ty::I64 | Ty::Bool => {
                 let value = self.expr(scrutinee)?;
-                (Some(value.clone()), Some(value))
+                (None, Some(value.clone()), Some(value))
             }
-            _ => (self.expr(scrutinee), None),
+            _ => (None, self.expr(scrutinee), None),
         };
 
         let result = if ty.has_value() { Some(self.temp(ty)) } else { None };
@@ -424,24 +578,28 @@ impl<'a> Builder<'a> {
             None => {
                 // The checker proved the arms cover every value.
                 let block = self.new_block();
-                self.blocks[block].1 = Some(Terminator::Unreachable);
+                self.blocks[block].1 = Some((Terminator::Unreachable, span));
                 block
             }
         };
         match switch_on {
-            Some(value) => self.terminate(Terminator::Switch { value, cases, default }),
-            None => self.goto(default),
+            Some(value) => self.terminate(span, Terminator::Switch { value, cases, default }),
+            None => self.goto(span, default),
         }
 
         for (arm, block) in arms.iter().zip(&arm_blocks) {
             self.current = *block;
-            self.scopes.push(HashMap::new());
+            self.scopes.push(Scope::default());
             match &arm.pat {
                 Pattern::Binding(name) => {
-                    let local = match &subject {
+                    let subject = match &enum_place {
+                        Some(place) => self.value_of(place.clone(), scrutinee_ty, arm.span),
+                        None => value.clone(),
+                    };
+                    let local = match subject {
                         Some(subject) if scrutinee_ty.has_value() => {
                             let local = self.new_local(name, scrutinee_ty.clone());
-                            self.assign(line, Place::local(local), Rvalue::Use(subject.clone()));
+                            self.assign(arm.span, Place::local(local), Rvalue::Use(subject));
                             Some(local)
                         }
                         _ => None,
@@ -450,25 +608,42 @@ impl<'a> Builder<'a> {
                 }
                 Pattern::Variant { enum_name, index, bindings, .. } => {
                     let payload = &types.enums[enum_name].variants[*index].1;
-                    let Some(Operand::Copy(base)) = &subject else { unreachable!("enum scrutinee has a place") };
+                    let base = enum_place.clone().expect("enum scrutinee has a place");
+                    // Binding a value that owns memory takes the enum apart.
+                    let moves = bindings.iter().zip(payload).any(|(name, ty)| name.is_some() && types.needs_drop(ty));
+                    if moves && (!base.path.is_empty() || self.locals[base.local].by_ref) {
+                        self.error(
+                            arm.span,
+                            "this pattern would move a value out of a field or a borrowed value; match on a variable you own, or bind only copyable values",
+                        );
+                    }
                     for (i, (binding, field_ty)) in bindings.iter().zip(payload).enumerate() {
-                        let Some(name) = binding else { continue };
                         let mut source = base.clone();
                         source.path.push(Proj::Payload { variant: *index, index: i });
-                        let local = self.new_local(name, field_ty.clone());
-                        self.assign(line, Place::local(local), Rvalue::Use(Operand::Copy(source)));
-                        self.declare(name, Some(local));
+                        match binding {
+                            Some(name) => {
+                                let local = self.new_local(name, field_ty.clone());
+                                let part = self.read(source, field_ty);
+                                self.assign(arm.span, Place::local(local), Rvalue::Use(part));
+                                self.declare(name, Some(local));
+                            }
+                            None if moves && types.needs_drop(field_ty) => self.push(arm.span, StmtKind::Drop(source)),
+                            None => {}
+                        }
+                    }
+                    if moves {
+                        self.push(arm.span, StmtKind::MarkMoved(base.local));
                     }
                 }
                 _ => {}
             }
-            let value = self.expr(&arm.body);
-            self.scopes.pop();
-            self.finish_branch(line, &result, value, end);
+            let body = self.expr(&arm.body);
+            let body = self.close_scope(body, &arm.body.ty, arm.body.span);
+            self.finish_branch(span, &result, body, end);
         }
 
         self.current = end;
-        result.map(Operand::Copy)
+        result.map(|place| self.read(place, ty))
     }
 }
 
@@ -494,20 +669,7 @@ fn prune(blocks: Vec<nir::Block>) -> Vec<nir::Block> {
     let mut kept: Vec<nir::Block> =
         blocks.into_iter().zip(&reachable).filter(|(_, keep)| **keep).map(|(block, _)| block).collect();
     for block in &mut kept {
-        match &mut block.term {
-            Terminator::Goto(target) => *target = new_index[*target],
-            Terminator::Branch { then, els, .. } => {
-                *then = new_index[*then];
-                *els = new_index[*els];
-            }
-            Terminator::Switch { cases, default, .. } => {
-                for (_, target) in cases.iter_mut() {
-                    *target = new_index[*target];
-                }
-                *default = new_index[*default];
-            }
-            Terminator::Return(_) | Terminator::Unreachable => {}
-        }
+        block.term.retarget(|target| new_index[target]);
     }
     kept
 }

@@ -1,0 +1,12 @@
+fn consume(s: String) {
+}
+
+fn main() {
+    let s = string_from("a")
+    while true {
+        consume(s)
+        break
+    }
+    print(&s)
+}
+// error: `s` was moved on line 7 and cannot be used here

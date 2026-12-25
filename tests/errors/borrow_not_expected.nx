@@ -1,0 +1,8 @@
+fn consume(s: String) {
+}
+
+fn main() {
+    let s = string_from("a")
+    consume(&s)
+}
+// error: this parameter takes a value, not a borrow; remove the `&`

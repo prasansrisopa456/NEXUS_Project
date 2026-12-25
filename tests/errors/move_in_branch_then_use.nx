@@ -1,0 +1,11 @@
+fn consume(s: String) {
+}
+
+fn main() {
+    let s = string_from("a")
+    if string_len(&s) > 0 {
+        consume(s)
+    }
+    print(&s)
+}
+// error: `s` was moved on line 7 and cannot be used here

@@ -1,0 +1,12 @@
+fn main() {
+    let mut i = 0
+    let mut total = 0
+    while i < 100 {
+        let s = string_from("iteration")
+        let t = string_clone(&s)
+        total = total + string_len(&s) + string_len(&t)
+        i = i + 1
+    }
+    print(total)
+}
+// expect: 1800

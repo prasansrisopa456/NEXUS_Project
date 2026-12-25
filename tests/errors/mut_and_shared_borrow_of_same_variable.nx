@@ -1,0 +1,5 @@
+fn main() {
+    let mut s = string_from("a")
+    string_append(&mut s, &s)
+}
+// error: `s` is borrowed with `&mut` and used by another argument of the same call

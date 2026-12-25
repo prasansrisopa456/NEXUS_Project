@@ -1,0 +1,16 @@
+enum Message {
+    Text(String),
+    Quit,
+}
+
+fn text(m: &Message) -> i32 {
+    match m {
+        Message.Text(t) => string_len(&t),
+        Message.Quit => 0,
+    }
+}
+
+fn main() {
+    print(text(&Message.Quit))
+}
+// error: this pattern would move a value out of a field or a borrowed value

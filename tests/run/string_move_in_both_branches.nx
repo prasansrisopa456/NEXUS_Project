@@ -1,0 +1,19 @@
+fn consume(s: String) -> i32 {
+    string_len(&s)
+}
+
+fn pick(flag: bool) -> i32 {
+    let s = string_from("abcd")
+    if flag {
+        consume(s)
+    } else {
+        consume(s) * 2
+    }
+}
+
+fn main() {
+    print(pick(true))
+    print(pick(false))
+}
+// expect: 4
+// expect: 8

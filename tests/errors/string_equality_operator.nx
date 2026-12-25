@@ -1,0 +1,6 @@
+fn main() {
+    let a = string_from("a")
+    let b = string_from("a")
+    print(a == b)
+}
+// error: string_eq

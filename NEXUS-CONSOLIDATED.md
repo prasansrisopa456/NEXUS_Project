@@ -179,6 +179,13 @@ Rules fixed by the v0.1 implementation:
 - enum variants are written with their enum name, as in `Shape.Circle(2.0)`, both when constructing and in `match` patterns;
 - in the head of `if`, `while`, and `match`, a struct literal must be wrapped in parentheses.
 
+Rules fixed by the v0.2 implementation so far:
+- `String` is an owned heap string; a literal has type `str` and becomes a `String` through `string_from("...")`;
+- a value that owns heap memory is moved, not copied, and cannot be used after the move;
+- a parameter type may be written `&T` or `&mut T`; the caller must write `&x` or `&mut x` for it, and `&mut` requires a `let mut` variable or a `&mut` parameter;
+- `&` and `&mut` are allowed only directly as a call argument;
+- inside a function, a borrowed parameter is used like a plain value, and assigning to a `&mut` parameter writes to the caller's value.
+
 ## 4. Mutability
 
 Prefer immutable bindings by default:
@@ -355,6 +362,8 @@ The compiler may infer moves, borrows, and destruction when the result is unambi
 The core invariant should be equivalent to: multiple readers may coexist, or one writer may have exclusive access, but conflicting access cannot occur without synchronization.
 
 Proposed model (ADR-001): unique ownership with moves, second-class borrows, and regions with checked handles. A borrow may be passed into a call, but it may not be stored in a field, returned beyond its source, or held across a suspension point. Source code therefore carries no lifetime annotations.
+
+The v0.2 compiler implements the first part of this model: moves, deterministic destruction, and second-class borrows passed as call arguments. Within one call, a `&mut` argument may not overlap any other argument, and a moved argument may not overlap a borrowed one. Because a borrow cannot be stored, this per-call check is the whole aliasing analysis. Borrows of two different fields of one struct are allowed together. Regions and handles are not implemented yet.
 
 This model is validated by the v0.2 and v0.3 milestones in `20-v0.1-scope.md`. If the kill criteria in `00-positioning.md` trigger, the model is revisited.
 
@@ -1352,13 +1361,34 @@ Implemented in `compiler/` and covered by `cargo test`:
 - CI on GitHub Actions (`.github/workflows/ci.yml`), which runs `cargo test` on macOS.
 
 Known limits, to be addressed by later milestones:
-- structs and enums are copied on assignment, because ownership and moves arrive in v0.2;
-- a type cannot contain itself, because there is no heap allocation yet;
-- strings are immutable literals and cannot be sliced, concatenated, or compared;
+- a type cannot contain itself, because there is no boxed or list type yet;
+- `str` literals are immutable and cannot be sliced or compared; the owned `String` type from v0.2 covers building and comparing text;
 - `print` takes one value and prints `f64` with six significant digits;
 - patterns bind enum payloads by name only; nested patterns are not supported;
 - there are no methods, generics, modules, or closures;
 - only macOS Apple Silicon has been tested.
+
+## 9. Status of v0.2
+
+v0.2 is in progress. The first stage, the ownership core, is implemented and covered by `cargo test`.
+
+Done:
+- `String`, an owned, growable byte string on the heap. `str` remains the type of a literal.
+- Unique ownership with moves. A type that owns heap memory (`String`, or a struct or enum that contains one) is moved by assignment, by passing it to a function, and by returning it. Every other type is still copied.
+- Deterministic destruction. A value is freed when its owner goes out of scope, when it is overwritten, and on every early `return`, `break`, and `continue`. The compiler decides this statically; there are no run-time drop flags.
+- Second-class borrows. A parameter is declared `&T` (read) or `&mut T` (read and write), and the caller writes `&x` or `&mut x`. A borrow can only be written as a call argument, so it cannot be stored, returned, or outlive the call. No lifetime annotations exist.
+- Compile-time rejection of use after move, a move inside a loop, a move out of a field or out of a borrowed value, writing through a `&` borrow, and two arguments of one call that alias when one of them is `&mut` or a move.
+- The ownership analysis runs on NIR (`compiler/src/own.rs`), after the first verifier pass and before LLVM generation. The verifier runs again on its output.
+- The runtime is now C (`compiler/src/runtime.c`), embedded in the compiler and compiled with each program. With the environment variable `NEXUS_LEAK_CHECK=1`, a program exits with code 102 if it ends with heap memory still allocated. The test suite sets it for every program.
+- Built-in functions: `string_new`, `string_from`, `string_clone`, `string_len`, `string_byte`, `string_eq`, `string_push`, `string_push_str`, `string_append`; `print(&s)` prints a `String`.
+- Tests: 106 compile-and-run tests and 120 expected-error tests in total, of which 35 and 33 cover ownership.
+
+Limits of this stage:
+- a value cannot be moved out of a struct field, and a `match` on a field or on a borrowed value cannot bind an owned payload;
+- a borrowed parameter is passed on by writing `&` again, as in `string_len(&s)`;
+- there are no methods, so string operations are free functions.
+
+Still to do for v0.2: generics by monomorphization, a growable list, `Option`, `Result`, and `?`, modules and multi-file builds, then the JSON parser and hash map of the exit criteria.
 
 ---
 

@@ -3,10 +3,16 @@
 //! Each function is a list of typed locals and basic blocks. Expressions
 //! are flattened into assignments to places, and control flow is explicit.
 //! Integer `add`, `sub`, `mul`, `div`, `rem`, `neg` and narrowing casts trap
-//! on overflow. Later milestones run ownership analysis on this form.
+//! on overflow.
+//!
+//! Values that own memory are used with `move`, and lowering places a
+//! `drop` for every such local where its scope ends. The ownership pass
+//! (`own.rs`) then checks every use and removes the drops of values that
+//! have been moved away.
 
 use crate::ast::{BinOp, Ty, UnOp};
 use crate::check::Types;
+use crate::diag::Span;
 use std::fmt;
 
 pub type LocalId = usize;
@@ -20,6 +26,9 @@ pub struct Local {
     /// Source name; empty for compiler temporaries.
     pub name: String,
     pub ty: Ty,
+    /// True for a `&` or `&mut` parameter: the local holds the address of a
+    /// value owned by the caller, and places rooted at it refer to that value.
+    pub by_ref: bool,
 }
 
 pub struct Function {
@@ -35,6 +44,7 @@ pub struct Function {
 pub struct Block {
     pub stmts: Vec<Stmt>,
     pub term: Terminator,
+    pub term_span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,7 +71,12 @@ impl Place {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Operand {
+    /// Reads a value whose type needs no drop.
     Copy(Place),
+    /// Takes a value that owns memory; the source may not be used again.
+    Move(Place),
+    /// Address of a place, passed to a `&` or `&mut` parameter.
+    Borrow(Place, bool),
     Int(i128, Ty),
     Float(f64),
     Bool(bool),
@@ -86,12 +101,18 @@ pub enum StmtKind {
     /// Call to a function that returns nothing.
     Call(String, Vec<Operand>),
     Print(Operand),
+    /// Destroys the value in a place, releasing the memory it owns.
+    Drop(Place),
+    /// Records that a local has been taken apart by a pattern and no longer
+    /// holds a value. Generates no code.
+    MarkMoved(LocalId),
 }
 
 pub struct Stmt {
     pub kind: StmtKind,
     /// Source line, reported when the statement traps.
     pub line: usize,
+    pub span: Span,
 }
 
 pub enum Terminator {
@@ -111,6 +132,45 @@ impl Terminator {
                 cases.iter().map(|(_, target)| *target).chain([*default]).collect()
             }
             Terminator::Return(_) | Terminator::Unreachable => Vec::new(),
+        }
+    }
+}
+
+impl Terminator {
+    /// Rewrites every jump target.
+    pub fn retarget(&mut self, map: impl Fn(BlockId) -> BlockId) {
+        match self {
+            Terminator::Goto(target) => *target = map(*target),
+            Terminator::Branch { then, els, .. } => {
+                *then = map(*then);
+                *els = map(*els);
+            }
+            Terminator::Switch { cases, default, .. } => {
+                for (_, target) in cases.iter_mut() {
+                    *target = map(*target);
+                }
+                *default = map(*default);
+            }
+            Terminator::Return(_) | Terminator::Unreachable => {}
+        }
+    }
+
+    pub fn operand(&self) -> Option<&Operand> {
+        match self {
+            Terminator::Branch { cond: operand, .. } | Terminator::Switch { value: operand, .. } => Some(operand),
+            Terminator::Return(operand) => operand.as_ref(),
+            Terminator::Goto(_) | Terminator::Unreachable => None,
+        }
+    }
+}
+
+impl Rvalue {
+    pub fn operands(&self) -> Vec<&Operand> {
+        match self {
+            Rvalue::Use(a) | Rvalue::Unary(_, a) | Rvalue::Cast(a, _) => vec![a],
+            Rvalue::Binary(_, a, b) => vec![a, b],
+            Rvalue::Struct(_, args) | Rvalue::Enum { args, .. } | Rvalue::Call(_, args) => args.iter().collect(),
+            Rvalue::Tag(_) => Vec::new(),
         }
     }
 }
@@ -139,7 +199,7 @@ impl Function {
 
     pub fn operand_ty(&self, types: &Types, operand: &Operand) -> Result<Ty, String> {
         match operand {
-            Operand::Copy(place) => self.place_ty(types, place),
+            Operand::Copy(place) | Operand::Move(place) | Operand::Borrow(place, _) => self.place_ty(types, place),
             Operand::Int(_, ty) => Ok(ty.clone()),
             Operand::Float(_) => Ok(Ty::F64),
             Operand::Bool(_) => Ok(Ty::Bool),
@@ -171,6 +231,9 @@ impl fmt::Display for Operand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Operand::Copy(place) => write!(f, "{place}"),
+            Operand::Move(place) => write!(f, "move {place}"),
+            Operand::Borrow(place, false) => write!(f, "&{place}"),
+            Operand::Borrow(place, true) => write!(f, "&mut {place}"),
             Operand::Int(value, ty) => write!(f, "{value}_{ty}"),
             Operand::Float(value) => write!(f, "{value:?}"),
             Operand::Bool(value) => write!(f, "{value}"),
@@ -234,11 +297,12 @@ impl fmt::Display for Terminator {
 
 impl fmt::Display for Function {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let params: Vec<String> = (0..self.params).map(|i| format!("_{i}: {}", self.locals[i].ty)).collect();
+        let shown = |local: &Local| format!("{}{}", if local.by_ref { "&" } else { "" }, local.ty);
+        let params: Vec<String> = (0..self.params).map(|i| format!("_{i}: {}", shown(&self.locals[i]))).collect();
         writeln!(f, "fn {}({}) -> {} {{", self.name, params.join(", "), self.ret)?;
         for (i, local) in self.locals.iter().enumerate() {
             let note = if local.name.is_empty() { String::new() } else { format!("  // {}", local.name) };
-            writeln!(f, "    let _{i}: {}{note}", local.ty)?;
+            writeln!(f, "    let _{i}: {}{note}", shown(local))?;
         }
         for (i, block) in self.blocks.iter().enumerate() {
             writeln!(f, "  bb{i}:")?;
@@ -247,6 +311,8 @@ impl fmt::Display for Function {
                     StmtKind::Assign(place, rvalue) => writeln!(f, "    {place} = {rvalue}")?,
                     StmtKind::Call(name, args) => writeln!(f, "    call {name}({})", list(args))?,
                     StmtKind::Print(operand) => writeln!(f, "    print {operand}")?,
+                    StmtKind::Drop(place) => writeln!(f, "    drop {place}")?,
+                    StmtKind::MarkMoved(local) => writeln!(f, "    moved _{local}")?,
                 }
             }
             writeln!(f, "    {}", block.term)?;

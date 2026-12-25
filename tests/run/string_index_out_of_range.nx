@@ -1,0 +1,7 @@
+fn main() {
+    let s = string_from("abc")
+    print(string_byte(&s, 2))
+    print(string_byte(&s, 3))
+}
+// expect: 99
+// panic: string index out of range (line 4)
