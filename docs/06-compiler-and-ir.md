@@ -1,0 +1,63 @@
+# 06 — Compiler and Intermediate Representation
+
+## 1. Compiler ownership
+
+NEXUS owns its lexer, parser, semantic analysis, type checker, safety analysis, IR, and optimization policy. A backend such as LLVM may be used to emit machine code, but it does not define NEXUS language semantics.
+
+## 2. Pipeline
+
+1. source loading and module graph;
+2. lexing;
+3. parsing to AST;
+4. name and visibility resolution;
+5. type and effect checking;
+6. ownership and safety analysis;
+7. lowering to typed NEXUS IR;
+8. optimization passes;
+9. lowering to target/backend IR;
+10. code generation, linking, and debug metadata.
+
+## 3. NEXUS IR requirements
+
+The custom IR should represent:
+- typed values and control flow;
+- explicit memory operations and ownership transfers;
+- function calls and closures;
+- task creation, await, cancellation, and joins;
+- actor send/receive operations;
+- effect and capability information;
+- source locations and debug scopes;
+- target-independent operations.
+
+Do not encode every high-level concept permanently into one monolithic IR. Use well-defined lowering stages and verifiable IR invariants.
+
+## 4. Optimization
+
+Initial passes:
+- constant folding;
+- dead-code elimination;
+- common subexpression elimination;
+- inlining with size controls;
+- escape and allocation analysis;
+- loop transformations;
+- bounds-check elimination when proven safe;
+- vectorization;
+- link-time optimization;
+- profile-guided optimization.
+
+## 5. Backends
+
+Start with one reliable native backend. Add targets only when ABI, debugging, runtime, and CI are ready. LLVM is a practical bootstrap backend; a direct backend is a later strategic option, not a prerequisite for a useful language.
+
+## 6. Compiler quality
+
+Required:
+- deterministic builds;
+- incremental compilation;
+- readable diagnostics;
+- source maps/debug info;
+- compiler crash minimization;
+- IR verifier;
+- fuzz testing;
+- compile-time resource limits;
+- clear separation between compiler bugs and undefined/unsafe user behavior.

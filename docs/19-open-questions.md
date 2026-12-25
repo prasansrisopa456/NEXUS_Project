@@ -1,0 +1,41 @@
+# 19 — Open Questions Before Implementation
+
+## Language semantics
+1. Is mutation opt-in (`let mut`)?
+2. Are integers checked by default, wrapping, or profile-configurable?
+3. What is the exact evaluation order?
+4. Are exceptions excluded from the core?
+5. How are closures and captures represented?
+6. How are modules initialized?
+
+## Memory
+7. Is the safe core affine/borrow-checked, region-based, or hybrid?
+8. Which objects can use managed memory?
+9. How do async tasks hold references across suspension?
+10. What are destructor and cancellation guarantees?
+
+## Concurrency
+11. Are tasks scheduled on a work-stealing pool by default?
+12. Are actors core syntax or standard-library abstractions?
+13. How are task failures propagated?
+14. What mailbox and queue backpressure defaults apply?
+
+## Compiler
+15. What are the IR levels and invariants?
+16. Which backend is used for the first native release?
+17. What is the bootstrap implementation language?
+18. What is the cross-compilation strategy?
+
+## GPU and games
+19. Which GPU backend is first: Vulkan, Metal, Direct3D 12, or WebGPU?
+20. Is shader code written in NEXUS or a dedicated shader subset?
+21. Which ECS storage model is selected?
+22. Which physics/audio libraries are integrated first?
+23. Is the initial game target desktop only?
+
+## Product and governance
+24. What license governs the language and standard library?
+25. Who approves language changes?
+26. What compatibility guarantees are offered?
+27. What is the initial supported platform matrix?
+28. What is the 1.0 scope boundary?

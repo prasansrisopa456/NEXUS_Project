@@ -1,0 +1,101 @@
+# 02 — Language Specification (Initial Proposal)
+
+## 1. Status
+
+This is a provisional specification outline. The grammar, evaluation order, integer overflow behavior, module rules, and ABI must be formally specified before 0.1 is declared stable.
+
+## 2. Surface-language goals
+
+- readable declarations and control flow;
+- static types with local type inference;
+- explicit mutability;
+- expression-oriented constructs where they improve clarity;
+- consistent error propagation;
+- no hidden unbounded task creation;
+- explicit unsafe and foreign boundaries.
+
+## 3. Illustrative syntax
+
+```nexus
+fn main() {
+    let message = "Hello, NEXUS"
+    print(message)
+}
+
+fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+struct Player {
+    id: u64,
+    name: String,
+    health: f32,
+}
+
+enum LoadResult<T> {
+    Ready(T),
+    Failed(Error),
+}
+```
+
+These examples are illustrative only. Final punctuation, block rules, mutability, and return semantics are open specification items.
+
+## 4. Mutability
+
+Prefer immutable bindings by default:
+
+```nexus
+let title = "World"
+let mut score: i32 = 0
+score += 1
+```
+
+Mutation should be visible in source. The compiler must define whether interior mutability exists and which synchronization primitive protects it.
+
+## 5. Functions and modules
+
+Functions are first-class values. Modules define visibility and dependency boundaries. Imports should be explicit and deterministic. Cyclic module dependencies should either be prohibited or given precise initialization semantics.
+
+## 6. Control flow
+
+Required constructs:
+- `if` / `else`;
+- `loop`, `while`, `for`;
+- `break` / `continue`;
+- `match` with exhaustive pattern checking;
+- `return`;
+- `defer` or an equivalent deterministic cleanup construct, subject to semantic review.
+
+## 7. Error handling
+
+Use typed results rather than unchecked exceptions as the default:
+
+```nexus
+fn read_config(path: Path) -> Result<Config, IoError> {
+    let bytes = fs.read(path)?
+    parse_config(bytes)
+}
+```
+
+The `?` operator is illustrative. The specification must define error conversion, cleanup, cancellation, and panic behavior.
+
+## 8. Unsafe code
+
+Unsafe operations must be lexically visible and isolated:
+
+```nexus
+unsafe {
+    // Explicit low-level operation.
+}
+```
+
+Safe code must not be able to trigger undefined behavior through operations that the language claims to validate. FFI and raw-pointer operations require explicit contracts.
+
+## 9. Compatibility
+
+The language needs:
+- semantic versioning for compiler and standard library;
+- edition or language-version policy;
+- stable ABI policy only after ABI design matures;
+- migration tools for breaking changes;
+- reproducible package lockfiles.

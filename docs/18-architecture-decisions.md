@@ -1,0 +1,33 @@
+# 18 — Architecture Decision Records (Initial Register)
+
+These are decision topics, not final decisions. Each must be resolved through an ADR with alternatives, evidence, and consequences.
+
+## ADR-001: Memory model
+Options: borrow/affine model, region-first model, hybrid ownership and managed heap. Evaluate usability, soundness, compile time, runtime overhead, and async interaction.
+
+## ADR-002: Type system
+Options: nominal types with traits, structural interfaces, or a constrained hybrid. Define generics, variance, dynamic dispatch, and compile-time evaluation.
+
+## ADR-003: Concurrency model
+Options: structured tasks plus actors, actor-first, or task-only core with actor library. Define cancellation, failure, and scheduling semantics.
+
+## ADR-004: IR design
+Define number of IR levels, ownership representation, effects, task operations, debug information, and verification invariants.
+
+## ADR-005: Backend strategy
+Bootstrap with LLVM or another established backend; decide when a direct backend is justified.
+
+## ADR-006: Runtime linkage
+Choose static/minimal runtime, optional full runtime, and ABI boundaries.
+
+## ADR-007: GPU strategy
+Choose portable abstraction, native backends, shader language, and kernel compilation pipeline.
+
+## ADR-008: Game architecture
+Choose ECS storage model, render graph design, asset format strategy, and physics/audio integration policy.
+
+## ADR-009: Package trust
+Choose registry signing, provenance, sandboxing, dependency resolution, and offline behavior.
+
+## ADR-010: ABI and compatibility
+Define when ABI stability is promised and how language editions and standard-library compatibility work.

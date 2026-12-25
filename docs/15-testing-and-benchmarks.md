@@ -1,0 +1,56 @@
+# 15 — Testing and Benchmark Strategy
+
+## 1. Test layers
+
+- lexer and parser unit tests;
+- AST and semantic tests;
+- type-system positive and negative tests;
+- IR verifier tests;
+- optimizer correctness tests;
+- codegen conformance tests;
+- runtime and memory tests;
+- concurrency stress tests;
+- FFI integration tests;
+- cross-platform CI;
+- fuzzing and property-based tests;
+- end-to-end sample applications.
+
+## 2. Benchmark languages
+
+Compare with Go, Rust, and Elixir using equivalent algorithms and carefully documented configurations. Include established libraries where relevant and disclose when comparisons are not apples-to-apples.
+
+## 3. Workloads
+
+- CPU arithmetic and branch-heavy work;
+- JSON and binary parsing;
+- HTTP throughput and latency;
+- database client workload;
+- file processing;
+- task scheduling;
+- actor messaging;
+- memory allocation and retention;
+- game frame time and simulation;
+- GPU kernel throughput;
+- distributed message delivery.
+
+## 4. Metrics
+
+- compile time;
+- executable size;
+- throughput;
+- p50/p95/p99 latency;
+- peak RSS;
+- allocations per operation;
+- CPU utilization;
+- task scheduling overhead;
+- frame time and frame-time variance;
+- GPU utilization and transfer overhead;
+- energy per completed operation where measurable.
+
+## 5. Fairness rules
+
+Pin compiler versions, runtime settings, hardware, operating system, workload size, warm-up, repetitions, and statistical method. Publish source code and raw results. Never use one microbenchmark as proof of general superiority.
+
+## 6. Release gates
+
+A release candidate must pass correctness, memory safety, concurrency, fuzz, platform, and regression suites. Performance regressions need budgets and documented exceptions.
