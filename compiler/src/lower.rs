@@ -711,7 +711,7 @@ impl<'a> Builder<'a> {
                 }
                 None
             }
-            ExprKind::Block(block) => self.block(block),
+            ExprKind::Block(block) | ExprKind::Unsafe(block) => self.block(block),
             ExprKind::Assign { op, target, value } => {
                 let value = self.expr(value)?;
                 let place = self.place(target)?;

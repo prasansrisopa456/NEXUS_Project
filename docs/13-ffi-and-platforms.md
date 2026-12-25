@@ -18,6 +18,36 @@ Prioritize C ABI:
 
 C++ interoperability can be layered through generated bindings or C-compatible wrappers. Do not promise unrestricted C++ ABI compatibility in the first release.
 
+## 2.1 What the bootstrap compiler has (v0.3)
+
+A first part of this is implemented; `docs/20-v0.1-scope.md` section 10, stage 4, has the details and the limits.
+
+```nexus
+extern "stdlib.h" fn getenv(name: str) -> Ptr                        // the C library, checked against its header
+extern "z" "zlib.h" fn crc32(crc: i64, data: Ptr, len: i32) -> i64   // a library, linked with -lz
+extern fn snprintf(out: Ptr, room: i64, format: str, ...) -> i32     // any number of further arguments
+extern fn qsort(base: Ptr, count: i64, size: i64, order: Ptr)        // calls a function back
+
+struct Summary { least: f64, most: f64, mean: f64 }
+extern "ffi.c" fn summarize(values: Ptr, count: i32) -> Summary      // a C file; a struct by value
+
+fn checksum(text: &String) -> i64 {
+    unsafe { crc32(0, string_ptr(text), string_len(text)) }
+}
+
+fn by_size(a: Ptr, b: Ptr) -> i32 {
+    let x: f64 = unsafe { ptr_get(a) }
+    let y: f64 = unsafe { ptr_get(b) }
+    if x < y { 0 - 1 } else if x > y { 1 } else { 0 }
+}
+
+fn sort(values: &mut List<f64>) {
+    unsafe { qsort(list_ptr(values), list_len(values) as i64, 8, fn_ptr(by_size)) }
+}
+```
+
+From the list above: calling conventions and struct layout are left to the C compiler, which compiles a small function for each call that needs it; callbacks are functions of plain values, named with `fn_ptr`; an opaque handle is a `Ptr`, which NEXUS code can hold and compare, and read only in `unsafe`. Ownership transfer, error mapping, and thread-safety contracts are not expressed: the safe function that wraps a call is where they are kept by hand.
+
 ## 3. Safety boundary
 
 Foreign pointers and callbacks are unsafe unless wrapped by a verified safe interface. Document lifetime, aliasing, thread affinity, and error behavior.

@@ -1,0 +1,6 @@
+extern fn printf(format: str, ...) -> i32
+fn main() {
+    let text = string_new()
+    unsafe { printf("%s", text) }
+}
+// error: a C function cannot take a `String` for `...`; the types it can take there are `i32`, `i64`, `f64`, `bool`, `str` and `Ptr`

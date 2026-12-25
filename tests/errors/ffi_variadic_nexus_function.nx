@@ -1,0 +1,6 @@
+fn sum(first: i32, ...) -> i32 {
+    first
+}
+fn main() {
+}
+// error: only a C function, declared with `extern fn`, can take `...`

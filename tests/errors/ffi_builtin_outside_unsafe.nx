@@ -1,0 +1,5 @@
+fn main() {
+    let text = string_from_ptr(ptr_null())
+    print(&text)
+}
+// error: `string_from_ptr` trusts what C code did; call it inside `unsafe { ... }`

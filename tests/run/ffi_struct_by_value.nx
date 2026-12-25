@@ -1,0 +1,17 @@
+// Structs passed to C and returned from it, with and without a header.
+struct Div { quot: i32, rem: i32 }
+struct LongDiv { quot: i64, rem: i64 }
+
+extern fn div(a: i32, b: i32) -> Div
+extern "stdlib.h" fn ldiv(a: i64, b: i64) -> LongDiv
+
+fn main() {
+    let small = unsafe { div(17, 5) }
+    print(&small)
+    let large = unsafe { ldiv(50000000000, 7) }
+    print(&large)
+    print(large.quot * 7 + large.rem)
+}
+// expect: Div { quot: 3, rem: 2 }
+// expect: LongDiv { quot: 7142857142, rem: 6 }
+// expect: 50000000000

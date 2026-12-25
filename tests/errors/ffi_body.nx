@@ -1,0 +1,5 @@
+extern fn f(value: i32) {
+}
+fn main() {
+}
+// error: a C function has no body here; it is written in C

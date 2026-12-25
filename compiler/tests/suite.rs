@@ -202,3 +202,66 @@ fn changed_file_is_the_only_one_compiled_again() {
     assert!(output.status.success(), "the program built after the change failed");
     let _ = std::fs::remove_dir_all(&work);
 }
+
+/// A library can be found in four ways: by a directory given with `-L`,
+/// by the path of its file, by `pkg-config`, and, for its header, by a
+/// directory given with `-I`.
+#[test]
+fn libraries_are_found() {
+    use std::os::unix::fs::PermissionsExt;
+    let work = std::env::temp_dir().join(format!("nexus-libraries-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    let (sources, native, tools) = (work.join("src"), work.join("src/native"), work.join("tools"));
+    std::fs::create_dir_all(&native).unwrap();
+    std::fs::create_dir_all(&tools).unwrap();
+
+    // A library `libthing.a` with one function, and its header.
+    std::fs::write(native.join("thing.c"), "#include \"thing.h\"\nlong thing_double(short value) { return value * 2L; }\n").unwrap();
+    std::fs::write(native.join("thing.h"), "long thing_double(short value);\n").unwrap();
+    let run = |program: &str, args: &[&str]| {
+        let status = Command::new(program).args(args).current_dir(&native).status().unwrap();
+        assert!(status.success(), "`{program}` failed");
+    };
+    run("clang", &["-c", "thing.c", "-o", "thing.o"]);
+    run("ar", &["rcs", "libthing.a", "thing.o"]);
+
+    // A `pkg-config` that knows one package, `thing`.
+    let script = format!(
+        "#!/bin/sh\ncase \"$1 $2\" in\n  \"--cflags thing\") echo \"-I{0}\" ;;\n  \"--libs thing\") echo \"-L{0} -lthing\" ;;\n  *) exit 1 ;;\nesac\n",
+        native.display()
+    );
+    let pkg_config = tools.join("pkg-config");
+    std::fs::write(&pkg_config, script).unwrap();
+    std::fs::set_permissions(&pkg_config, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap_or_default());
+
+    let program = |declaration: &str| format!("{declaration} fn thing_double(value: i32) -> i64\n\nfn main() {{\n    print(unsafe {{ thing_double(21) }})\n}}\n");
+    let build = |name: &str, declaration: &str, options: &[&str]| {
+        let file = format!("{name}.nx");
+        std::fs::write(sources.join(&file), program(declaration)).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_nexus"))
+            .arg("run")
+            .arg(&file)
+            .args(options)
+            .current_dir(&sources)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        (String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+
+    let native_dir = native.display().to_string();
+    assert_eq!(build("by_directory", "extern \"thing\"", &["-L", &native_dir]).0, "42\n");
+    assert_eq!(build("by_file", "extern \"native/libthing.a\"", &[]).0, "42\n");
+    assert_eq!(build("by_package", "extern \"pkg:thing\" \"thing.h\"", &[]).0, "42\n");
+    assert_eq!(build("by_header", "extern \"native/libthing.a\" \"thing.h\"", &[&format!("-I{native_dir}")]).0, "42\n");
+
+    // Without the directory, the library is not found, and the build says so.
+    let (stdout, stderr) = build("not_found", "extern \"thing\"", &[]);
+    assert_eq!(stdout, "");
+    assert!(stderr.contains("the program could not be linked"), "unexpected message:\n{stderr}");
+    // A package that `pkg-config` does not know.
+    let (_, stderr) = build("no_package", "extern \"pkg:nothing\"", &[]);
+    assert!(stderr.contains("`pkg-config` does not know the package `nothing`"), "unexpected message:\n{stderr}");
+    let _ = std::fs::remove_dir_all(&work);
+}

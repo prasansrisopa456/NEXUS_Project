@@ -1,0 +1,108 @@
+// Calling C: the C library, zlib, and a C file next to this one.
+//
+// A C function is declared with `extern fn`, and can only be called in
+// an `unsafe` block, because the compiler cannot check what C code does.
+// The functions below wrap each call, so that the rest of the program
+// is ordinary checked code.
+
+// Declared by a header: the C compiler checks each call against it and
+// converts the values, so `size_t` and `unsigned long` are `i64` here.
+extern "stdlib.h" fn getenv(name: str) -> Ptr
+extern "string.h" fn strlen(text: Ptr) -> i64
+extern "z" "zlib.h" fn crc32(crc: i64, data: Ptr, len: i32) -> i64
+
+// Any number of arguments after the declared ones.
+extern fn snprintf(out: Ptr, room: i64, format: str, ...) -> i32
+
+// A function that calls back: `order` is the address of a function.
+extern fn qsort(base: Ptr, count: i64, size: i64, order: Ptr)
+
+// In `ffi.c`, which is compiled with the program. `Summary` has the
+// same layout as the C struct, and is returned by value.
+struct Summary { least: f64, most: f64, mean: f64 }
+extern "ffi.c" fn summarize(values: Ptr, count: i32) -> Summary
+extern "ffi.c" fn upper_case(text: Ptr, len: i32)
+
+/// The value of an environment variable, if it is set.
+fn variable(name: str) -> Option<String> {
+    let found = unsafe { getenv(name) }
+    if ptr_is_null(found) {
+        Option.None
+    } else {
+        // `getenv` gives a C string, which is copied into a `String`.
+        Option.Some(unsafe { string_from_ptr(found) })
+    }
+}
+
+/// The CRC-32 checksum of the bytes of `text`.
+fn checksum(text: &String) -> i64 {
+    unsafe { crc32(0, string_ptr(text), string_len(text)) }
+}
+
+/// Adds `value` to `text` with `digits` digits after the point.
+fn push_fixed(text: &mut String, value: f64, digits: i32) {
+    unsafe {
+        // Room for 64 more bytes; C writes there, and reports how many.
+        let wrote = snprintf(string_spare(text, 64), 64, "%.*f", digits, value)
+        string_added(text, wrote)
+    }
+}
+
+/// What `qsort` calls to compare two elements: it gives their addresses.
+fn by_size(a: Ptr, b: Ptr) -> i32 {
+    let x: f64 = unsafe { ptr_get(a) }
+    let y: f64 = unsafe { ptr_get(b) }
+    if x < y { 0 - 1 } else if x > y { 1 } else { 0 }
+}
+
+fn sort(values: &mut List<f64>) {
+    unsafe { qsort(list_ptr(values), list_len(values) as i64, 8, fn_ptr(by_size)) }
+}
+
+/// Changes the ASCII letters of `text` to capitals, in place.
+fn make_upper(text: &mut String) {
+    unsafe { upper_case(string_ptr(text), string_len(text)) }
+}
+
+fn main() {
+    match variable("NEXUS_NO_SUCH_VARIABLE") {
+        Option.Some(value) => print(&value),
+        Option.None => print("not set"),
+    }
+    match variable("PATH") {
+        Option.Some(value) => print(string_len(&value) > 0),
+        Option.None => print("not set"),
+    }
+
+    let mut text = string_new()
+    string_push_str(&mut text, "hello, C")
+    print(checksum(&text))
+    print(unsafe { strlen(string_cstr(&text)) })
+    make_upper(&mut text)
+    print(&text)
+
+    let mut values = list_new()
+    list_push(&mut values, 2.5)
+    list_push(&mut values, 0.0 - 1.0)
+    list_push(&mut values, 8.0)
+    list_push(&mut values, 0.5)
+    sort(&mut values)
+    print(&values)
+
+    let summary = unsafe { summarize(list_ptr(&values), list_len(&values)) }
+    let mut line = string_new()
+    string_push_str(&mut line, "least ")
+    push_fixed(&mut line, summary.least, 1)
+    string_push_str(&mut line, ", most ")
+    push_fixed(&mut line, summary.most, 1)
+    string_push_str(&mut line, ", mean ")
+    push_fixed(&mut line, summary.mean, 3)
+    print(&line)
+}
+// expect: not set
+// expect: true
+// expect: 3021291025
+// expect: 8
+// expect: HELLO, C
+// expect: [-1, 0.5, 2.5, 8]
+// expect: least -1.0, most 8.0, mean 2.500

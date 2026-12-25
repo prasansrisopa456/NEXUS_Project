@@ -1,0 +1,6 @@
+fn main() {
+    let mut list = list_new()
+    list_push(&mut list, string_new())
+    print(ptr_is_null(list_ptr(&list)))
+}
+// error: `list_ptr` works on the types that C has too: `i32`, `i64`, `f64`, `bool`, `Ptr`, and structs of these; found `String`

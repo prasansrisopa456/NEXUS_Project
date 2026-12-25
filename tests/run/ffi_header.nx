@@ -1,0 +1,38 @@
+// Functions that a header declares. The C compiler converts each value
+// to the type the header gives, so a `size_t`, a `float` and a `char`
+// are declared with the types NEXUS has.
+extern "string.h" fn strlen(text: Ptr) -> i64
+extern "string.h" fn strnlen(text: Ptr, most: i32) -> i32
+extern "math.h" fn sqrtf(value: f64) -> f64
+extern "math.h" fn powf(base: f64, exponent: i32) -> f64
+extern "ctype.h" fn toupper(byte: i32) -> i32
+extern "stdlib.h" fn abs(value: i32) -> i32
+extern "stdlib.h" fn malloc(size: i32) -> Ptr
+extern "stdlib.h" fn free(block: Ptr)
+extern "stdlib.h" fn getenv(name: str) -> Ptr
+
+fn main() {
+    let mut text = string_new()
+    string_push_str(&mut text, "hello, C")
+    print(unsafe { strlen(string_cstr(&text)) })
+    print(unsafe { strnlen(string_cstr(&text), 5) })
+    print(unsafe { sqrtf(2.0) })
+    print(unsafe { powf(2.0, 10) })
+    print(unsafe { toupper('a') })
+    print(unsafe { abs(0 - 3) })
+    let block = unsafe { malloc(8) }
+    print(ptr_is_null(block))
+    unsafe { free(block) }
+    print(ptr_is_null(unsafe { getenv("NEXUS_NO_SUCH_VARIABLE") }))
+    // A function that is called through its header still has an address.
+    print(ptr_is_null(fn_ptr(free)))
+}
+// expect: 8
+// expect: 5
+// expect: 1.41421
+// expect: 1024
+// expect: 65
+// expect: 3
+// expect: false
+// expect: true
+// expect: false

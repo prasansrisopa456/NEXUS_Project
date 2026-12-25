@@ -1,0 +1,4 @@
+extern fn printf(format: str) -> i32
+fn main() {
+}
+// error: `printf` is declared as `extern fn printf(format: str, ...) -> i32`

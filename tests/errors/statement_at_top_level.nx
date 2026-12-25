@@ -2,4 +2,4 @@ let x = 1
 
 fn main() {
 }
-// error: expected `fn`, `struct`, `enum`, `trait` or `impl`, found `let`
+// error: expected `fn`, `struct`, `enum`, `trait`, `impl` or `extern`, found `let`

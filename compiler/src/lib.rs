@@ -6,6 +6,7 @@
 
 pub mod ast;
 pub mod check;
+pub mod cshim;
 pub mod diag;
 pub mod lexer;
 pub mod llvm;
@@ -27,6 +28,22 @@ pub struct Output {
     pub units: Vec<String>,
     /// Names of the test functions, when compiled as a test file.
     pub tests: Vec<String>,
+    /// Paths of the C files that `extern "file.c" fn` declarations name;
+    /// they are compiled with the program.
+    pub c_sources: Vec<String>,
+    /// What the linker is given for the libraries that `extern`
+    /// declarations name: `-lname`, the path of a library file, or
+    /// `-framework` and a name.
+    pub link_args: Vec<String>,
+    /// The packages named as `extern "pkg:name" fn`, which `pkg-config`
+    /// knows the options for.
+    pub packages: Vec<String>,
+    /// The directories of the source files that name a header.
+    pub include_dirs: Vec<String>,
+    /// C code that the compiler wrote to call some of the C functions.
+    pub shim: Option<String>,
+    /// Whether the program declares any function written in C.
+    pub foreign: bool,
 }
 
 /// C source of the runtime library, compiled together with every program.
@@ -98,6 +115,7 @@ fn load(file: &str, src: &str) -> Result<Sources, String> {
                 ast::Item::Struct(decl) => decl.module = index,
                 ast::Item::Enum(decl) => decl.module = index,
                 ast::Item::Trait(decl) => decl.module = index,
+                ast::Item::Extern(decl) => decl.module = index,
                 ast::Item::Impl(decl) => {
                     decl.module = index;
                     decl.methods.iter_mut().for_each(|method| method.module = index);
@@ -167,5 +185,40 @@ pub fn compile(file: &str, src: &str, tests: bool) -> Result<Output, String> {
     let llvm = llvm::generate(&module, &types, entry, &files);
     let entry = if tests { llvm::Entry::Tests(&test_names) } else { llvm::Entry::Program };
     let units = llvm::generate_units(&module, &types, entry, &files, &module_names);
-    Ok(Output { nir: module.to_string(), llvm, units, tests: test_names })
+    // A C file, a header and a library file are found next to the
+    // source file that names them.
+    let (mut c_sources, mut link_args, mut packages, mut include_dirs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let add = |list: &mut Vec<String>, text: String| {
+        if !list.contains(&text) {
+            list.push(text);
+        }
+    };
+    for (module, link, span) in types.links() {
+        let dir = Path::new(&files[module]).parent().unwrap_or(Path::new(""));
+        let is_file = link.contains('/') || [".c", ".a", ".o", ".so", ".dylib"].iter().any(|end| link.ends_with(end));
+        if link.ends_with(".h") {
+            let dir = if dir.as_os_str().is_empty() { ".".to_string() } else { dir.display().to_string() };
+            add(&mut include_dirs, dir);
+        } else if let Some(package) = link.strip_prefix("pkg:") {
+            add(&mut packages, package.to_string());
+        } else if let Some(framework) = link.strip_prefix("framework:") {
+            if !link_args.contains(&framework.to_string()) {
+                link_args.extend(["-framework".to_string(), framework.to_string()]);
+            }
+        } else if is_file {
+            let path = dir.join(&link);
+            if !path.is_file() {
+                let what = if link.ends_with(".c") { "C file" } else { "library file" };
+                let msg = format!("cannot find the {what} `{link}`; it is looked for next to this source file");
+                return Err(render(&[diag::Diag { msg, span }]));
+            }
+            let list = if link.ends_with(".c") { &mut c_sources } else { &mut link_args };
+            add(list, path.display().to_string());
+        } else {
+            add(&mut link_args, format!("-l{link}"));
+        }
+    }
+    let shim = cshim::generate(&types, &files, src);
+    let foreign = !types.externs.is_empty();
+    Ok(Output { nir: module.to_string(), llvm, units, tests: test_names, c_sources, link_args, packages, include_dirs, shim, foreign })
 }

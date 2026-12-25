@@ -1,0 +1,7 @@
+import text
+
+extern fn strlen(start: Ptr) -> i32
+
+fn main() {
+}
+// error: C function `strlen` is declared in another module as `fn strlen(Ptr) -> i32`

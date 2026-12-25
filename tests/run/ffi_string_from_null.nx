@@ -1,0 +1,5 @@
+fn main() {
+    let text = unsafe { string_from_ptr(ptr_null()) }
+    print(&text)
+}
+// panic: the pointer is null (line 2)

@@ -80,6 +80,10 @@ pub struct Types {
     /// The methods of the `impl`s, as functions named like
     /// `Show.show<Point>`, with `Self` bound to the type.
     impl_fns: Vec<(FnDecl, Env)>,
+    /// The functions written in C, by their NEXUS name.
+    pub externs: BTreeMap<String, ExternDecl>,
+    /// The NEXUS functions whose address is given to C with `fn_ptr`.
+    pub callbacks: std::collections::BTreeSet<String>,
 }
 
 /// Which declarations each module can name.
@@ -233,7 +237,7 @@ impl Names {
                 self.expr(module, cond, generics)?;
                 self.block(module, body, generics)
             }
-            ExprKind::Loop { body } | ExprKind::Block(body) => self.block(module, body, generics),
+            ExprKind::Loop { body } | ExprKind::Block(body) | ExprKind::Unsafe(body) => self.block(module, body, generics),
             ExprKind::Return(Some(value)) => self.expr(module, value, generics),
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(module, scrutinee, generics)?;
@@ -271,6 +275,7 @@ fn resolve_names(prog: &mut Program) -> Result<Names> {
             Item::Struct(decl) => (&mut decl.name, decl.module, decl.public),
             Item::Enum(decl) => (&mut decl.name, decl.module, decl.public),
             Item::Trait(decl) => (&mut decl.name, decl.module, decl.public),
+            Item::Extern(decl) => (&mut decl.name, decl.module, decl.public),
             Item::Impl(_) => continue,
         };
         let short = name.clone();
@@ -376,6 +381,14 @@ fn resolve_names(prog: &mut Program) -> Result<Names> {
                     }
                 }
             }
+            Item::Extern(decl) => {
+                for param in &mut decl.params {
+                    names.ty(decl.module, &mut param.ty, &[])?;
+                }
+                if let Some(ret) = &mut decl.ret {
+                    names.ty(decl.module, ret, &[])?;
+                }
+            }
             Item::Impl(decl) => {
                 decl.trait_name = names.full(decl.module, &decl.trait_name, decl.trait_span, "trait")?;
                 names.ty(decl.module, &mut decl.ty, &[])?;
@@ -418,7 +431,7 @@ pub const SHARED_FNS: [&str; 3] = ["shared_new", "shared_count", "shared_unique"
 
 /// True for a built-in generic function that has no body in NEXUS.
 pub fn is_builtin_generic(name: &str) -> bool {
-    SHARED_FNS.contains(&name) || LIST_FNS.contains(&name) || ARENA_FNS.contains(&name) || VALUE_FNS.contains(&name) || EXPANDED_FNS.contains(&name)
+    SHARED_FNS.contains(&name) || PTR_FNS.contains(&name) || LIST_FNS.contains(&name) || ARENA_FNS.contains(&name) || VALUE_FNS.contains(&name) || EXPANDED_FNS.contains(&name)
 }
 
 /// Built-in generic functions that work on a value of any type: `equal`
@@ -487,6 +500,11 @@ fn list_fns() -> Vec<FnDecl> {
         decl("to_string", vec![param("value", element(), Mode::Shared)], Some(named("String", Vec::new()))),
         decl("list_remove", vec![param("list", list(), Mode::Mut), param("index", int(), Mode::Own)], Some(element())),
         decl("shared_new", vec![param("value", element(), Mode::Own)], Some(named("Shared", vec![element()]))),
+        decl("ptr_get", vec![param("from", named("Ptr", Vec::new()), Mode::Own)], Some(element())),
+        decl("ptr_set", vec![param("to", named("Ptr", Vec::new()), Mode::Own), param("value", element(), Mode::Own)], None),
+        decl("ptr_to", vec![param("value", element(), Mode::Shared)], Some(named("Ptr", Vec::new()))),
+        decl("ptr_to_mut", vec![param("value", element(), Mode::Mut)], Some(named("Ptr", Vec::new()))),
+        decl("list_ptr", vec![param("list", list(), Mode::Shared)], Some(named("Ptr", Vec::new()))),
         decl("shared_count", vec![param("shared", named("Shared", vec![element()]), Mode::Shared)], Some(int())),
         decl("shared_unique", vec![param("shared", named("Shared", vec![element()]), Mode::Mut)], None),
         decl("arena_new", vec![], Some(arena())),
@@ -539,6 +557,7 @@ fn builtin_type(name: &str) -> Option<Ty> {
         "bool" => Ty::Bool,
         "str" => Ty::Str,
         "String" => Ty::String,
+        "Ptr" => Ty::Ptr,
         _ => return None,
     })
 }
@@ -572,6 +591,33 @@ fn round_up(value: u64, align: u64) -> u64 {
 }
 
 impl Types {
+    /// The headers, C files and libraries that the program names, each
+    /// with the module that names it and the place of the declaration.
+    pub fn links(&self) -> Vec<(usize, String, Span)> {
+        self.externs.values().flat_map(|decl| decl.links.iter().map(|link| (decl.module, link.clone(), decl.name_span))).collect()
+    }
+
+    /// True for a type that has the same layout in C: a number, a
+    /// `bool`, a `Ptr`, or a struct of these.
+    pub fn c_layout(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::I32 | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Ptr => true,
+            Ty::Struct(name) => self.structs[name].fields.iter().all(|(_, ty)| self.c_layout(ty)),
+            _ => false,
+        }
+    }
+
+    /// True for a C function that is called through a small C function
+    /// which the compiler writes: one that a header declares, so that
+    /// the C compiler converts the values and checks the call, or one
+    /// that takes or returns a struct, which only the C compiler knows
+    /// how to pass.
+    pub fn wrapped(&self, decl: &ExternDecl) -> bool {
+        let sig = &self.fns[&decl.name];
+        let by_struct = sig.params.iter().chain([&sig.ret]).any(|ty| matches!(ty, Ty::Struct(_)));
+        !decl.variadic && (by_struct || decl.links.iter().any(|link| link.ends_with(".h")))
+    }
+
     /// Size and alignment in bytes, matching the layout LLVM gives the
     /// types emitted by the code generator.
     pub fn size_align(&self, ty: &Ty) -> (u64, u64) {
@@ -579,7 +625,7 @@ impl Types {
             Ty::I32 => (4, 4),
             Ty::I64 | Ty::F64 | Ty::Str => (8, 8),
             Ty::String | Ty::List(_) | Ty::Arena(_) => (24, 8),
-            Ty::Handle(_) | Ty::Shared(_) => (8, 8),
+            Ty::Handle(_) | Ty::Shared(_) | Ty::Ptr => (8, 8),
             Ty::Bool => (1, 1),
             Ty::Struct(name) => {
                 let fields: Vec<&Ty> = self.structs[name].fields.iter().map(|(_, ty)| ty).collect();
@@ -750,6 +796,13 @@ impl Types {
         if instance.len() > MAX_INSTANCE_NAME {
             return err(span, format!("function `{name}` is used with type arguments that are nested too deeply"));
         }
+        if PTR_FNS.contains(&name) && !self.c_layout(&args[0]) {
+            let message = format!(
+                "`{name}` works on the types that C has too: `i32`, `i64`, `f64`, `bool`, `Ptr`, and structs of these; found `{}`",
+                args[0]
+            );
+            return err(span, message);
+        }
         let decl = &self.generic_fns[name];
         let (params, ret) = (decl.params.clone(), decl.ret.clone());
         let env: Env = decl.generics.iter().cloned().zip(args.iter().cloned()).collect();
@@ -817,7 +870,36 @@ impl Types {
     }
 }
 
-const BUILTIN_TYPES: [&str; 10] = ["i32", "i64", "f64", "bool", "str", "String", "List", "Arena", "Handle", "Shared"];
+const BUILTIN_TYPES: [&str; 11] = ["i32", "i64", "f64", "bool", "str", "String", "Ptr", "List", "Arena", "Handle", "Shared"];
+
+/// Built-in functions that trust what C code did, and so can only be
+/// called in an `unsafe` block: `string_added` says that C code wrote
+/// bytes after the end of a string, and the others read or write the
+/// memory at an address.
+pub const UNSAFE_FNS: [&str; 15] = [
+    "string_added",
+    "string_from_ptr",
+    "string_from_bytes",
+    "ptr_get",
+    "ptr_set",
+    "ptr_read_i8",
+    "ptr_read_u8",
+    "ptr_read_i16",
+    "ptr_read_u16",
+    "ptr_read_u32",
+    "ptr_read_f32",
+    "ptr_write_i8",
+    "ptr_write_i16",
+    "ptr_write_u32",
+    "ptr_write_f32",
+];
+
+/// Built-in generic functions on addresses. `ptr_to` and `ptr_to_mut`
+/// give the address of a value, and `list_ptr` the address of the first
+/// element of a list, for C code to use. `ptr_get` reads a value from
+/// an address and `ptr_set` writes one. They work on the types that have
+/// the same layout in C.
+pub const PTR_FNS: [&str; 5] = ["ptr_get", "ptr_set", "ptr_to", "ptr_to_mut", "list_ptr"];
 
 /// Built-in functions other than `print`, with their signatures.
 ///
@@ -844,6 +926,27 @@ fn builtins(option_float: Ty, option_int: Ty) -> Vec<(&'static str, FnSig)> {
         ("string_push_float", FnSig::builtin(&[(string(), Mut), (Ty::F64, Own)], Ty::Unit)),
         ("string_to_float", FnSig::builtin(&[(string(), Shared)], option_float)),
         ("string_to_int", FnSig::builtin(&[(string(), Shared)], option_int)),
+        ("ptr_null", FnSig::builtin(&[], Ty::Ptr)),
+        ("ptr_is_null", FnSig::builtin(&[(Ty::Ptr, Own)], Ty::Bool)),
+        ("string_ptr", FnSig::builtin(&[(string(), Shared)], Ty::Ptr)),
+        ("string_spare", FnSig::builtin(&[(string(), Mut), (Ty::I32, Own)], Ty::Ptr)),
+        ("string_added", FnSig::builtin(&[(string(), Mut), (Ty::I32, Own)], Ty::Unit)),
+        ("string_from_ptr", FnSig::builtin(&[(Ty::Ptr, Own)], string())),
+        ("string_from_bytes", FnSig::builtin(&[(Ty::Ptr, Own), (Ty::I32, Own)], string())),
+        ("string_cstr", FnSig::builtin(&[(string(), Shared)], Ty::Ptr)),
+        ("ptr_offset", FnSig::builtin(&[(Ty::Ptr, Own), (Ty::I64, Own)], Ty::Ptr)),
+        ("ptr_read_i8", FnSig::builtin(&[(Ty::Ptr, Own)], Ty::I32)),
+        ("ptr_read_u8", FnSig::builtin(&[(Ty::Ptr, Own)], Ty::I32)),
+        ("ptr_read_i16", FnSig::builtin(&[(Ty::Ptr, Own)], Ty::I32)),
+        ("ptr_read_u16", FnSig::builtin(&[(Ty::Ptr, Own)], Ty::I32)),
+        ("ptr_read_u32", FnSig::builtin(&[(Ty::Ptr, Own)], Ty::I64)),
+        ("ptr_read_f32", FnSig::builtin(&[(Ty::Ptr, Own)], Ty::F64)),
+        ("ptr_write_i8", FnSig::builtin(&[(Ty::Ptr, Own), (Ty::I32, Own)], Ty::Unit)),
+        ("ptr_write_i16", FnSig::builtin(&[(Ty::Ptr, Own), (Ty::I32, Own)], Ty::Unit)),
+        ("ptr_write_u32", FnSig::builtin(&[(Ty::Ptr, Own), (Ty::I64, Own)], Ty::Unit)),
+        ("ptr_write_f32", FnSig::builtin(&[(Ty::Ptr, Own), (Ty::F64, Own)], Ty::Unit)),
+        // The argument is the name of a function; see the check of calls.
+        ("fn_ptr", FnSig::builtin(&[(Ty::Str, Own)], Ty::Ptr)),
         (DISTINCT, FnSig::builtin(&[(Ty::I32, Own), (Ty::I32, Own)], Ty::Unit)),
     ]
 }
@@ -983,6 +1086,7 @@ fn check_fn(types: &mut Types, decl: &mut FnDecl, env: Env) -> Result<()> {
         types,
         env,
         bounds: decl.bounds.clone(),
+        unsafe_depth: 0,
         module,
         scopes: vec![HashMap::new()],
         ret: sig.ret.clone(),
@@ -1128,6 +1232,64 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
         types.fns.insert(decl.name.clone(), sig);
     }
 
+    // Functions written in C. Values cross to C as they are, so only the
+    // types that C has too are allowed.
+    for item in &prog.items {
+        let Item::Extern(decl) = item else { continue };
+        if decl.name == "print" || types.fns.contains_key(&decl.name) || types.generic_fns.contains_key(&decl.name) {
+            return err(decl.name_span, format!("function `{}` is defined more than once", decl.name));
+        }
+        // Names that the program itself is built from.
+        let symbol = decl.symbol.as_str();
+        if symbol == "main" || symbol.starts_with("nxrt_") || symbol.starts_with("nxin_") || symbol.starts_with("nxffi_") {
+            let message = format!("`{symbol}` cannot be declared as a C function, because the compiled program uses this name itself");
+            return err(decl.name_span, message);
+        }
+        let sig = types.fn_sig(&decl.params, &decl.ret, &no_types)?;
+        for (param, ty) in decl.params.iter().zip(&sig.params) {
+            if param.mode != Mode::Own {
+                return err(param.span, "a C function cannot take a borrow; pass a `Ptr`, as `string_ptr` gives");
+            }
+            if *ty != Ty::Str && !types.c_layout(ty) {
+                let message = format!(
+                    "a C function cannot take a `{ty}`; the types it can take are `i32`, `i64`, `f64`, `bool`, `str`, `Ptr`, and structs of these"
+                );
+                return err(param.span, message);
+            }
+            if decl.variadic && matches!(ty, Ty::Struct(_)) {
+                return err(param.span, "a C function that takes `...` cannot take a struct by value; pass its address with `ptr_to`");
+            }
+        }
+        if sig.ret != Ty::Unit && !types.c_layout(&sig.ret) {
+            let message = format!(
+                "a C function cannot return a `{}`; the types it can return are `i32`, `i64`, `f64`, `bool`, `Ptr`, and structs of these",
+                sig.ret
+            );
+            return err(decl.name_span, message);
+        }
+        if decl.variadic && matches!(sig.ret, Ty::Struct(_)) {
+            return err(decl.name_span, "a C function that takes `...` cannot return a struct");
+        }
+        // The compiled program calls `printf` itself, in one way.
+        if symbol == "printf" && !(decl.variadic && sig.params == [Ty::Str] && sig.ret == Ty::I32) {
+            return err(decl.name_span, "`printf` is declared as `extern fn printf(format: str, ...) -> i32`");
+        }
+        // Two declarations of one C function must agree.
+        if let Some(other) = types.externs.values().find(|other| other.symbol == decl.symbol) {
+            let first = &types.fns[&other.name];
+            if first.params != sig.params || first.ret != sig.ret || other.variadic != decl.variadic {
+                let message = format!(
+                    "C function `{}` is declared in another module as `{}`",
+                    decl.symbol,
+                    describe_sig(&other.symbol, first)
+                );
+                return err(decl.name_span, message);
+            }
+        }
+        types.fns.insert(decl.name.clone(), sig);
+        types.externs.insert(decl.name.clone(), decl.clone());
+    }
+
     for item in &prog.items {
         let Item::Impl(decl) = item else { continue };
         let Some(wanted) = types.traits.get(&decl.trait_name).cloned() else {
@@ -1199,6 +1361,8 @@ struct Checker<'a> {
     env: Env,
     /// The traits that its type parameters implement.
     bounds: Vec<Bound>,
+    /// How many `unsafe` blocks are open around the current expression.
+    unsafe_depth: usize,
     /// The module that declares the function being checked.
     module: usize,
     /// Variable name -> (type, declared with `let mut`, how it was passed).
@@ -1424,6 +1588,45 @@ impl<'a> Checker<'a> {
         };
         expr.ty = ty.clone();
         Ok(ty)
+    }
+
+    /// The function that `fn_ptr(name)` names. C code calls it with
+    /// values that C has, so it can take and return only those.
+    fn callback(&mut self, args: &[Expr], span: Span) -> Result<String> {
+        let no_name = || err(span, "`fn_ptr` takes the name of a function, as in `fn_ptr(compare)`");
+        let target = match args {
+            [Expr { kind: ExprKind::Ident(target), span, .. }] if self.lookup(target).is_none() => {
+                self.types.names.full(self.module, target, *span, "function")?
+            }
+            // `module.function`.
+            [Expr { kind: ExprKind::Field(base, target), span, .. }] => match &base.kind {
+                ExprKind::Ident(module) if self.lookup(module).is_none() && self.types.names.is_qualifier(self.module, module) => {
+                    self.types.names.full(self.module, &format!("{module}.{target}"), *span, "function")?
+                }
+                _ => return no_name(),
+            },
+            _ => return no_name(),
+        };
+        if self.types.generic_fns.contains_key(&target) || builtins(Ty::Unit, Ty::Unit).iter().any(|(name, _)| *name == target) {
+            return err(span, format!("`{target}` is not a function of the program whose address C code can call"));
+        }
+        let Some(sig) = self.types.fns.get(&target) else {
+            return err(span, format!("unknown function `{target}`"));
+        };
+        if self.types.externs.contains_key(&target) {
+            // The address of a C function is the function itself.
+            return Ok(target);
+        }
+        let plain = |ty: &Ty| matches!(ty, Ty::I32 | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Ptr);
+        if sig.modes.iter().any(|mode| *mode != Mode::Own) || !sig.params.iter().all(plain) || !(sig.ret == Ty::Unit || plain(&sig.ret)) {
+            let message = format!(
+                "C code cannot call `{}`; a function for C takes and returns only `i32`, `i64`, `f64`, `bool` and `Ptr`",
+                describe_sig(&target, sig)
+            );
+            return err(span, message);
+        }
+        self.types.callbacks.insert(target.clone());
+        Ok(target)
     }
 
     fn arg_count(&self, what: &str, expected: usize, given: usize, span: Span) -> Result<()> {
@@ -1695,6 +1898,23 @@ impl<'a> Checker<'a> {
                 }
                 let name = self.types.names.full(self.module, &name, callee.span, "function")?;
                 let what = format!("function `{name}`");
+                if self.unsafe_depth == 0 {
+                    if self.types.externs.contains_key(&name) {
+                        let message = format!("`{name}` is a C function, which the compiler cannot check; call it inside `unsafe {{ ... }}`");
+                        return err(callee.span, message);
+                    }
+                    if UNSAFE_FNS.contains(&name.as_str()) {
+                        let message = format!("`{name}` trusts what C code did; call it inside `unsafe {{ ... }}`");
+                        return err(callee.span, message);
+                    }
+                }
+                if name == "fn_ptr" {
+                    let target = self.callback(&args, span)?;
+                    let mut arg = Expr::new(ExprKind::Str(target), span);
+                    arg.ty = Ty::Str;
+                    expr.kind = ExprKind::FnCall { name, args: vec![arg] };
+                    return Ok(Ty::Ptr);
+                }
                 if let Some(decl) = self.types.generic_fns.get(&name) {
                     let params = decl.generics.clone();
                     let declared: Vec<TypeExpr> = decl.params.iter().map(|param| param.ty.clone()).collect();
@@ -1757,6 +1977,36 @@ impl<'a> Checker<'a> {
                 };
                 if !type_args.is_empty() {
                     return err(callee.span, format!("{what} has no type parameters"));
+                }
+                if let Some(decl) = self.types.externs.get(&name).filter(|decl| decl.variadic).cloned() {
+                    // Each call of a function with `...` is a function of
+                    // its own, with the arguments of that call.
+                    let fixed = sig.params.len();
+                    if args.len() < fixed {
+                        let message = format!("{what} takes at least {fixed} argument{}, but {} were given", plural(fixed), args.len());
+                        return err(span, message);
+                    }
+                    let (first, rest) = args.split_at_mut(fixed);
+                    self.check_args(&what, &sig.params, &sig.modes, first, span)?;
+                    let mut sig = sig;
+                    for arg in rest {
+                        let (ty, arg_span) = self.check_arg(arg, Mode::Own, None)?;
+                        if !matches!(ty, Ty::I32 | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::Ptr) {
+                            let message = format!(
+                                "a C function cannot take a `{ty}` for `...`; the types it can take there are `i32`, `i64`, `f64`, `bool`, `str` and `Ptr`"
+                            );
+                            return err(arg_span, message);
+                        }
+                        sig.params.push(ty);
+                        sig.modes.push(Mode::Own);
+                    }
+                    let extra: Vec<String> = sig.params[fixed..].iter().map(|ty| ty.to_string()).collect();
+                    let instance = format!("{name}(... {})", extra.join(" "));
+                    let ret = sig.ret.clone();
+                    self.types.fns.insert(instance.clone(), sig);
+                    self.types.externs.insert(instance.clone(), decl);
+                    expr.kind = ExprKind::FnCall { name: instance, args };
+                    return Ok(ret);
                 }
                 self.check_args(&what, &sig.params, &sig.modes, &mut args, span)?;
                 expr.kind = ExprKind::FnCall { name, args };
@@ -2099,7 +2349,7 @@ impl<'a> Checker<'a> {
                 let operand = if lt == Ty::Never { rt } else { lt };
                 let allowed = match op {
                     // Two handles are the same if they name the same value.
-                    BinOp::Eq | BinOp::Ne => operand.is_numeric() || operand == Ty::Bool || matches!(operand, Ty::Handle(_)),
+                    BinOp::Eq | BinOp::Ne => operand.is_numeric() || operand == Ty::Bool || matches!(operand, Ty::Handle(_) | Ty::Ptr),
                     _ => operand.is_numeric(),
                 };
                 if !allowed && operand != Ty::Never {
@@ -2265,6 +2515,15 @@ impl<'a> Checker<'a> {
                 Ok(Ty::Never)
             }
             ExprKind::Block(block) => self.check_block(block, expected),
+            ExprKind::Unsafe(block) => {
+                self.unsafe_depth += 1;
+                let ty = self.check_block(block, expected);
+                self.unsafe_depth -= 1;
+                // From here on it is an ordinary block.
+                let block = std::mem::replace(block, Block { stmts: Vec::new(), tail: None, span });
+                expr.kind = ExprKind::Block(block);
+                ty
+            }
             ExprKind::Assign { op, target, value } => {
                 let target_ty = self.check_expr(target, None)?;
                 self.check_mutable(target, "assign to")?;

@@ -151,7 +151,7 @@ impl<'a> Verifier<'a> {
                 }
                 let valid = match op {
                     BinOp::And | BinOp::Or => return Err("logical operators must be lowered to branches".into()),
-                    BinOp::Eq | BinOp::Ne => left.is_numeric() || left == Ty::Bool || matches!(left, Ty::Handle(_)),
+                    BinOp::Eq | BinOp::Ne => left.is_numeric() || left == Ty::Bool || matches!(left, Ty::Handle(_) | Ty::Ptr),
                     _ => left.is_numeric(),
                 };
                 if !valid {

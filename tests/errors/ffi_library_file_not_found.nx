@@ -1,0 +1,4 @@
+extern "native/libnothing.a" fn f()
+fn main() {
+}
+// error: cannot find the library file `native/libnothing.a`; it is looked for next to this source file

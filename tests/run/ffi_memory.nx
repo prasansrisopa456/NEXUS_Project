@@ -1,0 +1,60 @@
+// Memory that C gives out, read and written from NEXUS.
+extern fn malloc(size: i64) -> Ptr
+extern fn free(block: Ptr)
+extern fn memset(block: Ptr, byte: i32, count: i64) -> Ptr
+
+struct Point { x: i32, y: i32 }
+
+fn main() {
+    let block = unsafe { malloc(32) }
+    unsafe {
+        memset(block, 0, 32)
+        // The C types that NEXUS has no type for.
+        ptr_write_i8(block, 0 - 1)
+        ptr_write_i16(ptr_offset(block, 2), 40000)
+        ptr_write_u32(ptr_offset(block, 4), 4000000000)
+        ptr_write_f32(ptr_offset(block, 8), 1.5)
+        print(ptr_read_i8(block))
+        print(ptr_read_u8(block))
+        print(ptr_read_i16(ptr_offset(block, 2)))
+        print(ptr_read_u16(ptr_offset(block, 2)))
+        print(ptr_read_u32(ptr_offset(block, 4)))
+        print(ptr_read_f32(ptr_offset(block, 8)))
+        // The types that NEXUS has: any address, aligned or not.
+        ptr_set(ptr_offset(block, 13), 123456789)
+        let number: i32 = ptr_get(ptr_offset(block, 13))
+        print(number)
+        ptr_set(ptr_offset(block, 24), Point { x: 3, y: 4 })
+        let point: Point = ptr_get(ptr_offset(block, 24))
+        print(&point)
+        let y: i32 = ptr_get(ptr_offset(block, 28))
+        print(y)
+        // Bytes with a 0 among them, copied into a string.
+        let bytes = string_from_bytes(block, 4)
+        print(string_len(&bytes))
+        print(string_byte(&bytes, 0))
+        print(string_byte(&bytes, 1))
+        free(block)
+    }
+    // The address of a value of the program.
+    let mut point = Point { x: 1, y: 2 }
+    let address = ptr_to_mut(&mut point)
+    unsafe { ptr_set(ptr_offset(address, 4), 20) }
+    print(&point)
+    let copy: Point = unsafe { ptr_get(ptr_to(&point)) }
+    print(copy.x + copy.y)
+}
+// expect: -1
+// expect: 255
+// expect: -25536
+// expect: 40000
+// expect: 4000000000
+// expect: 1.5
+// expect: 123456789
+// expect: Point { x: 3, y: 4 }
+// expect: 4
+// expect: 4
+// expect: 255
+// expect: 0
+// expect: Point { x: 1, y: 20 }
+// expect: 21

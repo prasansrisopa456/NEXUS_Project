@@ -1,0 +1,5 @@
+struct Point { x: i32, y: i32 }
+extern fn show(point: Point, ...)
+fn main() {
+}
+// error: a C function that takes `...` cannot take a struct by value; pass its address with `ptr_to`

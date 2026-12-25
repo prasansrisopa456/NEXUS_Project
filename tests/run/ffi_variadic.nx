@@ -1,0 +1,22 @@
+// C functions that take any number of arguments.
+extern fn printf(format: str, ...) -> i32
+extern fn snprintf(out: Ptr, room: i64, format: str, ...) -> i32
+
+fn main() {
+    let big: i64 = 5000000000
+    unsafe {
+        printf("%d %s %.2f %lld %d\n", 7, "seven", 7.5, big, true)
+        printf("no more arguments\n")
+    }
+    let mut text = string_new()
+    unsafe {
+        let wrote = snprintf(string_spare(&mut text, 32), 32, "%05d|%s|%g", 42, "x", 0.5)
+        string_added(&mut text, wrote)
+    }
+    print(&text)
+    print(string_len(&text))
+}
+// expect: 7 seven 7.50 5000000000 1
+// expect: no more arguments
+// expect: 00042|x|0.5
+// expect: 11

@@ -72,7 +72,10 @@ static void reserve(NxString *s, int64_t extra) {
     if (cap < needed) {
         cap = needed;
     }
-    char *data = realloc(s->data, (size_t)cap);
+    // One byte more than the capacity, so that there is always room
+    // for the 0 byte that `nxrt_string_ptr` puts after the bytes when C
+    // code asks for them.
+    char *data = realloc(s->data, (size_t)cap + 1);
     if (data == NULL) {
         nxrt_panic("out of memory", 0);
     }
@@ -91,6 +94,82 @@ static void append_bytes(NxString *s, const char *bytes, int64_t count) {
     }
 }
 
+// ---- pointers for C code ----
+
+void *nxrt_ptr_null(void) {
+    return NULL;
+}
+
+bool nxrt_ptr_is_null(const void *pointer) {
+    return pointer == NULL;
+}
+
+// The bytes of a string, followed by a 0 byte. The pointer is good
+// until the string is changed or destroyed. The 0 is written now, in
+// the byte that every string keeps free after its last one, so that a
+// program that never gives a string to C does not pay for it.
+const char *nxrt_string_ptr(const NxString *s) {
+    if (s->data == NULL) {
+        return "";
+    }
+    s->data[s->len] = 0;
+    return s->data;
+}
+
+// The same, for C code that reads up to the first 0 byte: a string
+// with a 0 byte in it would be read only in part, so it is refused.
+const char *nxrt_string_cstr(const NxString *s, int32_t line) {
+    if (s->len > 0 && memchr(s->data, 0, (size_t)s->len) != NULL) {
+        nxrt_panic("the string has a 0 byte in it, so C code would read only a part of it", line);
+    }
+    return nxrt_string_ptr(s);
+}
+
+void *nxrt_ptr_offset(char *pointer, int64_t bytes) {
+    return pointer + bytes;
+}
+
+// Reads and writes of the C types that NEXUS has no type for. They are
+// done with `memcpy`, so the address does not have to be aligned.
+#define NX_READ(name, ctype, result) \
+    result nxrt_ptr_read_##name(const void *pointer) { \
+        ctype value; \
+        memcpy(&value, pointer, sizeof value); \
+        return (result)value; \
+    }
+#define NX_WRITE(name, ctype, from) \
+    void nxrt_ptr_write_##name(void *pointer, from wide) { \
+        ctype value = (ctype)wide; \
+        memcpy(pointer, &value, sizeof value); \
+    }
+NX_READ(i8, int8_t, int32_t)
+NX_READ(u8, uint8_t, int32_t)
+NX_READ(i16, int16_t, int32_t)
+NX_READ(u16, uint16_t, int32_t)
+NX_READ(u32, uint32_t, int64_t)
+NX_READ(f32, float, double)
+NX_WRITE(i8, uint8_t, int32_t)
+NX_WRITE(i16, uint16_t, int32_t)
+NX_WRITE(u32, uint32_t, int64_t)
+NX_WRITE(f32, float, double)
+
+// Makes room for `count` more bytes and returns where they go. C code
+// writes there, and `nxrt_string_added` then says how many it wrote.
+char *nxrt_string_spare(NxString *s, int32_t count, int32_t line) {
+    if (count < 0) {
+        nxrt_panic("negative number of bytes", line);
+    }
+    reserve(s, count > 0 ? count : 1);
+    return s->data + s->len;
+}
+
+void nxrt_string_added(NxString *s, int32_t count, int32_t line) {
+    if (count < 0 || count > s->cap - s->len) {
+        nxrt_panic("more bytes were added than the string has room for", line);
+    }
+    s->len += count;
+}
+
 void nxrt_string_new(NxString *out) {
     out->data = NULL;
     out->len = 0;
@@ -100,6 +179,26 @@ void nxrt_string_new(NxString *out) {
 void nxrt_string_from(NxString *out, const char *text) {
     nxrt_string_new(out);
     append_bytes(out, text, (int64_t)strlen(text));
+}
+
+// A copy of a C string as a `String`.
+void nxrt_string_from_ptr(NxString *out, const char *text, int32_t line) {
+    if (text == NULL) {
+        nxrt_panic("the pointer is null", line);
+    }
+    nxrt_string_from(out, text);
+}
+
+// A copy of `count` bytes as a `String`, whatever the bytes are.
+void nxrt_string_from_bytes(NxString *out, const char *bytes, int32_t count, int32_t line) {
+    if (count < 0) {
+        nxrt_panic("negative number of bytes", line);
+    }
+    if (bytes == NULL && count > 0) {
+        nxrt_panic("the pointer is null", line);
+    }
+    nxrt_string_new(out);
+    append_bytes(out, bytes, count);
 }
 
 void nxrt_string_clone(NxString *out, const NxString *s) {
@@ -322,7 +421,7 @@ struct NxType {
     const NxType *element;
 };
 
-enum { NX_I32, NX_I64, NX_F64, NX_BOOL, NX_STR, NX_STRING, NX_LIST, NX_STRUCT, NX_ENUM, NX_ARENA, NX_HANDLE, NX_SHARED };
+enum { NX_I32, NX_I64, NX_F64, NX_BOOL, NX_STR, NX_STRING, NX_LIST, NX_STRUCT, NX_ENUM, NX_ARENA, NX_HANDLE, NX_SHARED, NX_PTR };
 
 // A shared value is a heap block: the number of owners, then the value.
 typedef struct {
@@ -420,6 +519,10 @@ int32_t nxrt_compare(const NxType *t, const void *a, const void *b) {
     }
     case NX_STRUCT:
         return compare_fields(t->parts, t->count, a, b);
+    case NX_PTR: {
+        uintptr_t x = *(const uintptr_t *)a, y = *(const uintptr_t *)b;
+        return x < y ? -1 : x > y ? 1 : 0;
+    }
     case NX_SHARED:
         return nxrt_compare(t->element, *(NxShared *const *)a + 1, *(NxShared *const *)b + 1);
     case NX_HANDLE: {
@@ -600,6 +703,12 @@ static void show(const NxType *t, NxString *out, const void *p, bool nested) {
             show(t->element, out, list->data + i * t->element->size, true);
         }
         append_bytes(out, "]", 1);
+        break;
+    }
+    case NX_PTR: {
+        char text[32];
+        snprintf(text, sizeof text, "Ptr(%p)", *(void *const *)p);
+        nxrt_string_push_str(out, text);
         break;
     }
     case NX_SHARED:

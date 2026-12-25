@@ -1,0 +1,10 @@
+pub extern fn strlen(start: Ptr) -> i64
+extern "native/triple.c" fn triple_of(value: i32) -> i32
+
+pub fn length(word: &String) -> i64 {
+    unsafe { strlen(string_ptr(word)) }
+}
+
+pub fn triple(value: i32) -> i32 {
+    unsafe { triple_of(value) }
+}

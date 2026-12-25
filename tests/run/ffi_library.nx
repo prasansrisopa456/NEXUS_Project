@@ -1,0 +1,19 @@
+// zlib, linked with `-lz`.
+extern "z" fn crc32(crc: i64, data: Ptr, len: i32) -> i64
+extern "z" fn zlibVersion() -> Ptr
+
+fn checksum(text: &String) -> i64 {
+    unsafe { crc32(0, string_ptr(text), string_len(text)) }
+}
+
+fn main() {
+    let mut text = string_new()
+    string_push_str(&mut text, "hello, C")
+    print(checksum(&text))
+    let version = unsafe { string_from_ptr(zlibVersion()) }
+    print(string_len(&version) > 0)
+    print(string_byte(&version, 0) == '1')
+}
+// expect: 3021291025
+// expect: true
+// expect: true

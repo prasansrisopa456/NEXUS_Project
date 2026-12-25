@@ -1,0 +1,6 @@
+extern "missing.c" fn f() -> i32
+
+fn main() {
+    print(unsafe { f() })
+}
+// error: cannot find the C file `missing.c`; it is looked for next to this source file

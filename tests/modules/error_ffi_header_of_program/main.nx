@@ -1,0 +1,8 @@
+// The header says that `scale` takes two numbers.
+extern "native.h" fn scale(value: i32) -> i32
+
+fn main() {
+    print(unsafe { scale(2) })
+}
+// error: too few arguments to function call
+// error: a C function is not what its `extern` declaration says; compare the declaration with the header it names

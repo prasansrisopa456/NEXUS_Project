@@ -1,0 +1,4 @@
+extern fn f(text: &String) -> i32
+fn main() {
+}
+// error: a C function cannot take a borrow; pass a `Ptr`, as `string_ptr` gives

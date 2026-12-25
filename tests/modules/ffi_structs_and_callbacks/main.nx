@@ -1,0 +1,35 @@
+import shapes
+
+// A C function that calls back, declared through the header of the
+// program: the header says `int`, `short` and `unsigned char`.
+extern "native.c" "native.h" fn each(count: i32, visit: Ptr, state: Ptr) -> i32
+extern "native.c" "native.h" fn low_byte(value: i32) -> i32
+
+fn visit(index: i32, even: bool, state: Ptr) -> bool {
+    let total: i64 = unsafe { ptr_get(state) }
+    unsafe { ptr_set(state, total + index as i64 * 10) }
+    !even
+}
+
+fn main() {
+    let sum = shapes.add(shapes.Vec3 { x: 1.0, y: 2.0, z: 3.0 }, shapes.Vec3 { x: 0.5, y: 0.5, z: 0.5 })
+    print(&sum)
+    print(shapes.length(shapes.Vec3 { x: 3.0, y: 4.0, z: 0.0 }))
+    let made = shapes.make(77, true)
+    print(&made)
+    print(shapes.filled().first)
+
+    let mut total: i64 = 1
+    print(unsafe { each(4, fn_ptr(visit), ptr_to_mut(&mut total)) })
+    print(total)
+    print(unsafe { each(3, fn_ptr(shapes.always), ptr_null()) })
+    print(unsafe { low_byte(300) })
+}
+// expect: shapes.Vec3 { x: 1.5, y: 2.5, z: 3.5 }
+// expect: 5
+// expect: shapes.Tagged { first: 77, flag: true, at: shapes.Vec3 { x: 1, y: 2, z: 3 } }
+// expect: -5
+// expect: 2
+// expect: 61
+// expect: 3
+// expect: 44

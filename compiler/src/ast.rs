@@ -27,6 +27,9 @@ pub enum Ty {
     /// `Shared<T>`. A clone is another owner of the same value, which is
     /// destroyed with its last owner. The value cannot be changed.
     Shared(Box<Ty>),
+    /// An address for C code, written `Ptr`. NEXUS code cannot read
+    /// what it points to.
+    Ptr,
     /// The name of a value in an `Arena<T>`, written `Handle<T>`. It is
     /// copied freely and owns nothing; using it is checked when the
     /// program runs.
@@ -61,6 +64,7 @@ impl fmt::Display for Ty {
             Ty::F64 => write!(f, "f64"),
             Ty::Bool => write!(f, "bool"),
             Ty::Str => write!(f, "str"),
+            Ty::Ptr => write!(f, "Ptr"),
             Ty::String => write!(f, "String"),
             Ty::Unit => write!(f, "()"),
             Ty::Never => write!(f, "!"),
@@ -137,6 +141,26 @@ pub enum Item {
     Enum(EnumDecl),
     Trait(TraitDecl),
     Impl(ImplDecl),
+    Extern(ExternDecl),
+}
+
+/// `extern fn name(...) -> ...`: a function written in C. `links` are
+/// the texts written after `extern`: a header that declares the
+/// function, a C file to compile with the program, or a library to link.
+#[derive(Clone, Debug)]
+pub struct ExternDecl {
+    pub name: String,
+    /// The name of the function in C.
+    pub symbol: String,
+    pub name_span: Span,
+    pub module: usize,
+    pub public: bool,
+    pub links: Vec<String>,
+    /// Whether the parameters end with `...`: the function takes any
+    /// number of further arguments.
+    pub variadic: bool,
+    pub params: Vec<Param>,
+    pub ret: Option<TypeExpr>,
 }
 
 /// `trait Name { fn method(self: &Self, ...) -> ... }`: the methods that
@@ -329,6 +353,9 @@ pub enum ExprKind {
     Str(String),
     Ident(String),
     Unary(UnOp, Box<Expr>),
+    /// `unsafe { ... }`: a block that may call C functions and the
+    /// built-in functions that trust what C code did.
+    Unsafe(Block),
     /// `*shared`: the value that a `Shared<T>` owns with others.
     Deref(Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),

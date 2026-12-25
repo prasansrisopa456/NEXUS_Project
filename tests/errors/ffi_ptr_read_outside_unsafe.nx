@@ -1,0 +1,4 @@
+fn main() {
+    print(ptr_read_u8(ptr_null()))
+}
+// error: `ptr_read_u8` trusts what C code did; call it inside `unsafe { ... }`

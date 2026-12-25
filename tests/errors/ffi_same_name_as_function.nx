@@ -1,0 +1,7 @@
+extern fn abs(value: i32) -> i32
+fn abs(value: i32) -> i32 {
+    value
+}
+fn main() {
+}
+// error: function `abs` is defined more than once

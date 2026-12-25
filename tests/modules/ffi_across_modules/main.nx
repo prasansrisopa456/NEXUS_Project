@@ -1,0 +1,17 @@
+import text
+
+// The same C function as in `text`, declared the same way.
+extern fn strlen(start: Ptr) -> i64
+
+fn main() {
+    let mut word = string_new()
+    string_push_str(&mut word, "hello")
+    print(text.length(&word))
+    print(unsafe { text.strlen(string_ptr(&word)) })
+    print(unsafe { strlen(string_ptr(&word)) })
+    print(text.triple(4))
+}
+// expect: 5
+// expect: 5
+// expect: 5
+// expect: 12

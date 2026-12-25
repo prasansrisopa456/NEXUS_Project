@@ -1,0 +1,7 @@
+fn length(text: &String) -> i32 {
+    string_len(text)
+}
+fn main() {
+    print(ptr_is_null(fn_ptr(length)))
+}
+// error: C code cannot call `fn length(&String) -> i32`; a function for C takes and returns only `i32`, `i64`, `f64`, `bool` and `Ptr`

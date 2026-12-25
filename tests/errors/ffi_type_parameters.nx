@@ -1,0 +1,4 @@
+extern fn f<T>(value: i32)
+fn main() {
+}
+// error: a C function cannot have type parameters

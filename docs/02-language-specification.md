@@ -62,6 +62,7 @@ Rules fixed by the v0.2 implementation so far:
 - `List<T>` is the built-in growable list, and `xs[i]` names its element at index `i`, an `i32` counted from zero;
 - `Arena<T>` is the built-in region: it owns values of type `T`, `arena_add` gives a `Handle<T>` for a value, and `arena[handle]` names the value; a handle is copied freely and compared with `==`, and using a handle whose value was removed stops the program;
 - `Shared<T>` is a value with a count of its owners: `shared_new(value)` makes one, `clone` gives another owner, and `*shared` names the value, which can be read and borrowed but not moved out; writing through a `Shared` first gives the writer its own copy of the value if there are other owners, so no owner changes what another sees;
+- `extern fn name(params) -> result` declares a function written in C, optionally with headers, libraries, and C files in quotes after `extern`; its parameters and result are `i32`, `i64`, `f64`, `bool`, the address type `Ptr`, structs of these, or a `str` parameter, its parameters can end with `...`, and it can be called only inside an `unsafe { ... }` block; `fn_ptr(name)` gives C code the address of a NEXUS function to call;
 - a `trait` declares methods, an `impl Trait for Type` gives them for one type, and a type parameter of a function names the traits it needs, as in `fn total<T: Shape>(...)`; a method is called as `value.method(args)`, and the function to call is chosen when the program is compiled;
 - `Option<T>` and `Result<T, E>` are built-in enums, and `value?` unwraps a `Some` or an `Ok` and otherwise returns the `None` or the `Err` from the function;
 - in a `match` on an enum that is borrowed or is an element of a list, a name bound to a payload that owns memory is a borrow of that payload, and the enum cannot be changed or moved until the arm ends; in a `match` on an enum the function owns, the payload is moved out;
@@ -125,6 +126,8 @@ unsafe {
 ```
 
 Safe code must not be able to trigger undefined behavior through operations that the language claims to validate. FFI and raw-pointer operations require explicit contracts.
+
+In the bootstrap compiler, `unsafe { ... }` is a block expression. It allows two things that are errors elsewhere: a call of a function declared with `extern fn`, and a call of the built-in functions that trust what C code did or that read and write the memory at an address: `string_added`, `string_from_ptr`, `string_from_bytes`, `ptr_get`, `ptr_set`, and the `ptr_read` and `ptr_write` functions. Everything else in the block is checked as usual.
 
 ## 9. Compatibility
 

@@ -1,0 +1,35 @@
+// C functions in a file next to this one, compiled with the program.
+extern "shim.c" fn shim_fill(out: Ptr, room: i32) -> i32
+extern "shim.c" fn shim_even(value: i64) -> bool
+extern "shim.c" fn shim_not(value: bool) -> bool
+extern "shim.c" fn shim_half(value: f64) -> f64
+extern "shim.c" fn shim_count(text: str) -> i32
+extern "shim.c" fn shim_hello()
+
+fn main() {
+    let mut text = string_new()
+    string_push_str(&mut text, "got: ")
+    unsafe {
+        // C writes after the end of the string; then the string is told
+        // how many bytes were written.
+        let wrote = shim_fill(string_spare(&mut text, 64), 64)
+        string_added(&mut text, wrote)
+    }
+    print(&text)
+    print(string_len(&text))
+    string_push(&mut text, '!')
+    print(&text)
+    print(unsafe { shim_even(10) })
+    print(unsafe { shim_not(true) })
+    print(unsafe { shim_half(5.0) })
+    print(unsafe { shim_count("four") })
+    unsafe { shim_hello() }
+}
+// expect: got: from C 7
+// expect: 13
+// expect: got: from C 7!
+// expect: true
+// expect: false
+// expect: 2.5
+// expect: 4
+// expect: hello from C

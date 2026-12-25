@@ -37,8 +37,9 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program> {
             // they can still be used as names.
             Tok::Ident(word) if word == "trait" => items.push(Item::Trait(TraitDecl { public, ..parser.parse_trait()? })),
             Tok::Ident(word) if word == "impl" && !public => items.push(Item::Impl(parser.parse_impl()?)),
+            Tok::Ident(word) if word == "extern" => items.push(Item::Extern(ExternDecl { public, ..parser.parse_extern()? })),
             other => {
-                return err(parser.span(), format!("expected `fn`, `struct`, `enum`, `trait` or `impl`, found {}", other.describe()))
+                return err(parser.span(), format!("expected `fn`, `struct`, `enum`, `trait`, `impl` or `extern`, found {}", other.describe()))
             }
         }
     }
@@ -205,6 +206,27 @@ impl Parser {
         Ok(generics)
     }
 
+    /// `extern fn name(...) -> ...`, with an optional C file or library
+    /// name in quotes after `extern`.
+    fn parse_extern(&mut self) -> Result<ExternDecl> {
+        self.bump();
+        let mut links = Vec::new();
+        while let Tok::Str(text) = self.peek() {
+            links.push(text.clone());
+            self.bump();
+        }
+        let (decl, variadic) = self.parse_signature_with()?;
+        if !decl.generics.is_empty() {
+            return err(decl.name_span, "a C function cannot have type parameters");
+        }
+        if self.peek() == &Tok::LBrace {
+            return err(self.span(), "a C function has no body here; it is written in C");
+        }
+        let symbol = decl.name.clone();
+        let variadic = variadic.is_some();
+        Ok(ExternDecl { name: decl.name, symbol, name_span: decl.name_span, module: 0, public: false, links, variadic, params: decl.params, ret: decl.ret })
+    }
+
     /// `trait Name { fn method(...) -> ... }`: signatures without bodies.
     fn parse_trait(&mut self) -> Result<TraitDecl> {
         self.bump();
@@ -267,13 +289,31 @@ impl Parser {
     /// A function up to its body: name, type parameters with their
     /// bounds, parameters and result type.
     fn parse_signature(&mut self) -> Result<FnDecl> {
+        match self.parse_signature_with()? {
+            (_, Some(span)) => err(span, "only a C function, declared with `extern fn`, can take `...`"),
+            (decl, None) => Ok(decl),
+        }
+    }
+
+    /// A signature, and the place of the `...` that ends its parameters,
+    /// if it is there.
+    fn parse_signature_with(&mut self) -> Result<(FnDecl, Option<Span>)> {
         self.expect(Tok::Fn)?;
         let (name, name_span) = self.ident("a function name")?;
         let mut bounds = Vec::new();
         let generics = self.parse_bounded_generics(Some(&mut bounds))?;
         self.expect(Tok::LParen)?;
         let mut params = Vec::new();
+        let mut variadic = None;
         while self.peek() != &Tok::RParen {
+            if self.peek() == &Tok::Dot {
+                let start = self.span();
+                self.expect(Tok::Dot)?;
+                self.expect(Tok::Dot)?;
+                variadic = Some(start.to(self.span()));
+                self.expect(Tok::Dot)?;
+                break;
+            }
             let (pname, span) = self.ident("a parameter name")?;
             self.expect(Tok::Colon)?;
             let mode = match (self.eat(&Tok::Amp), self.eat(&Tok::Mut)) {
@@ -290,7 +330,7 @@ impl Parser {
         self.expect(Tok::RParen)?;
         let ret = if self.eat(&Tok::Arrow) { Some(self.parse_type()?) } else { None };
         let body = Block { stmts: Vec::new(), tail: None, span: name_span };
-        Ok(FnDecl { name, name_span, module: 0, public: false, generics, bounds, params, ret, body })
+        Ok((FnDecl { name, name_span, module: 0, public: false, generics, bounds, params, ret, body }, variadic))
     }
 
     fn parse_struct(&mut self) -> Result<StructDecl> {
@@ -483,6 +523,12 @@ impl Parser {
 
     fn parse_unary(&mut self) -> Result<Expr> {
         let start = self.span();
+        if matches!(self.peek(), Tok::Ident(word) if word == "unsafe") && self.peek_at(1) == &Tok::LBrace {
+            self.bump();
+            let block = self.parse_block()?;
+            let span = start.to(block.span);
+            return Ok(Expr::new(ExprKind::Unsafe(block), span));
+        }
         match self.peek() {
             Tok::Minus => {
                 self.bump();

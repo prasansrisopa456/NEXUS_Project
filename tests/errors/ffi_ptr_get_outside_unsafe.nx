@@ -1,0 +1,5 @@
+fn main() {
+    let value: i32 = ptr_get(ptr_null())
+    print(value)
+}
+// error: `ptr_get` trusts what C code did; call it inside `unsafe { ... }`

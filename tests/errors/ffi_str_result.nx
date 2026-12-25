@@ -1,0 +1,4 @@
+extern fn f() -> str
+fn main() {
+}
+// error: a C function cannot return a `str`; the types it can return are `i32`, `i64`, `f64`, `bool`, `Ptr`, and structs of these

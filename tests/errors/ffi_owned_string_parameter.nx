@@ -1,0 +1,4 @@
+extern fn f(text: String) -> i32
+fn main() {
+}
+// error: a C function cannot take a `String`; the types it can take are `i32`, `i64`, `f64`, `bool`, `str`, `Ptr`, and structs of these

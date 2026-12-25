@@ -1,0 +1,12 @@
+fn main() {
+    let mut text = string_new()
+    string_push(&mut text, 'a')
+    string_push(&mut text, 0)
+    string_push(&mut text, 'b')
+    // With a length, C code reads every byte.
+    print(ptr_is_null(string_ptr(&text)))
+    // As a C string it would end after the first byte.
+    print(ptr_is_null(string_cstr(&text)))
+}
+// expect: false
+// panic: the string has a 0 byte in it, so C code would read only a part of it (line 9)

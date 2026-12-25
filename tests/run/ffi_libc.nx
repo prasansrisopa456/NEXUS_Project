@@ -1,0 +1,37 @@
+extern fn abs(value: i32) -> i32
+extern fn labs(value: i64) -> i64
+extern fn sqrt(value: f64) -> f64
+extern fn strlen(text: Ptr) -> i64
+extern fn getenv(name: str) -> Ptr
+extern fn isalpha(byte: i32) -> i32
+
+fn length(text: &String) -> i64 {
+    unsafe { strlen(string_ptr(text)) }
+}
+
+fn main() {
+    print(unsafe { abs(0 - 42) })
+    print(unsafe { labs(0 - 5000000000) })
+    print(unsafe { sqrt(2.0) })
+    let mut text = string_new()
+    print(length(&text))
+    string_push_str(&mut text, "hello, C")
+    print(length(&text))
+    // A string that grew one byte at a time still ends where C expects.
+    let mut i = 0
+    while i < 100 {
+        string_push(&mut text, 'x')
+        i = i + 1
+    }
+    print(length(&text))
+    print(ptr_is_null(unsafe { getenv("NEXUS_NO_SUCH_VARIABLE") }))
+    print(unsafe { isalpha(97) } != 0)
+}
+// expect: 42
+// expect: 5000000000
+// expect: 1.41421
+// expect: 0
+// expect: 8
+// expect: 108
+// expect: true
+// expect: true

@@ -1,0 +1,5 @@
+fn main() {
+    let p: Ptr = 0
+    print(ptr_is_null(p))
+}
+// error: expected `Ptr`, found `i32`

@@ -1,0 +1,5 @@
+extern fn printf(format: str, ...) -> i32
+fn main() {
+    unsafe { printf() }
+}
+// error: function `printf` takes at least 1 argument, but 0 were given

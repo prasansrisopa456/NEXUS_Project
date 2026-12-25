@@ -13,7 +13,49 @@ Usage:
   nexus check <file.nx>                 type-check only
   nexus emit-ir <file.nx>               print the NEXUS IR
   nexus emit-llvm <file.nx>             print the generated LLVM IR
+
+Options for programs that call C, after the file:
+  -L <dir>    look for the libraries of `extern \"name\" fn` in <dir> too
+  -I <dir>    look for the headers of `extern \"name.h\" fn` in <dir> too
 ";
+
+/// What the command line says about building.
+#[derive(Default)]
+struct Options {
+    output: Option<PathBuf>,
+    library_dirs: Vec<String>,
+    include_dirs: Vec<String>,
+}
+
+/// Reads the options that follow the file name.
+fn options(args: &[String]) -> Options {
+    let mut options = Options::default();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let (flag, joined) = match arg.get(..2) {
+            Some(flag @ ("-o" | "-L" | "-I")) => (flag, &arg[2..]),
+            _ => {
+                eprintln!("error: unknown option `{arg}`\n\n{USAGE}");
+                exit(2);
+            }
+        };
+        // `-L dir` and `-Ldir` are the same.
+        let value = match (joined.is_empty(), rest.next()) {
+            (false, _) => joined.to_string(),
+            (true, Some(value)) => value.clone(),
+            (true, None) => {
+                eprintln!("error: `{flag}` needs a path");
+                exit(2);
+            }
+        };
+        match flag {
+            "-o" => options.output = Some(PathBuf::from(value)),
+            "-L" => options.library_dirs.push(value),
+            _ => options.include_dirs.push(value),
+        }
+    }
+    options
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -33,6 +75,7 @@ fn main() {
             exit(1);
         }
     };
+    let options = options(&args[2..]);
     let output = match nexus::compile(file, &src, command == "test") {
         Ok(output) => output,
         Err(diagnostics) => {
@@ -42,25 +85,18 @@ fn main() {
     };
 
     match command.as_str() {
-        "check" => {}
+        // The C compiler checks the calls of the C functions that a
+        // header declares.
+        "check" => check_declarations(&output, &options),
         "emit-ir" => print!("{}", output.nir),
         "emit-llvm" => print!("{}", output.llvm),
         "build" => {
-            let path = match args.get(2).map(String::as_str) {
-                Some("-o") => match args.get(3) {
-                    Some(path) => PathBuf::from(path),
-                    None => {
-                        eprintln!("error: `-o` needs a path");
-                        exit(2);
-                    }
-                },
-                _ => PathBuf::from(Path::new(file).file_stem().unwrap_or_default()),
-            };
-            link(&output, &path);
+            let path = options.output.clone().unwrap_or_else(|| PathBuf::from(Path::new(file).file_stem().unwrap_or_default()));
+            link(&output, &path, &options);
         }
         "run" => {
             let exe = temp_exe();
-            link(&output, &exe);
+            link(&output, &exe, &options);
             let status = Command::new(&exe).status();
             let _ = std::fs::remove_file(&exe);
             match status {
@@ -77,15 +113,15 @@ fn main() {
                 }
             }
         }
-        _ => run_tests(&output),
+        _ => run_tests(&output, &options),
     }
 }
 
 /// Runs each test in its own process, so that one failure does not stop
 /// the others.
-fn run_tests(output: &nexus::Output) {
+fn run_tests(output: &nexus::Output, options: &Options) {
     let exe = temp_exe();
-    link(output, &exe);
+    link(output, &exe, options);
     let count = output.tests.len();
     println!("running {count} test{}", if count == 1 { "" } else { "s" });
 
@@ -137,10 +173,15 @@ fn cached(text: &[&str], extension: &str) -> PathBuf {
 }
 
 fn clang(args: &[&std::ffi::OsStr]) {
+    clang_for(args, "clang rejected the generated code; this is a compiler bug");
+}
+
+/// Runs clang, and stops with `failure` if it does not succeed.
+fn clang_for(args: &[&std::ffi::OsStr], failure: &str) {
     match Command::new("clang").args(["-O2", "-Wno-override-module"]).args(args).status() {
         Ok(status) if status.success() => {}
         Ok(_) => {
-            eprintln!("error: clang rejected the generated code; this is a compiler bug");
+            eprintln!("error: {failure}");
             exit(1);
         }
         Err(error) => {
@@ -177,18 +218,148 @@ fn object(text: &str, extension: &str) -> PathBuf {
     path
 }
 
+/// The text of a C file after the preprocessor, so that a change in a
+/// file it includes is seen too.
+fn preprocessed(path: &str, flags: &[String], failure: &str) -> String {
+    match Command::new("clang").arg("-E").args(flags).arg(path).output() {
+        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).into_owned(),
+        Ok(output) => {
+            eprint!("{}", String::from_utf8_lossy(&output.stderr));
+            eprintln!("error: {failure}");
+            exit(1);
+        }
+        Err(error) => {
+            eprintln!("error: cannot run `clang`: {error}");
+            exit(1);
+        }
+    }
+}
+
+/// The object file of a C file of the program. It is compiled where it
+/// is, so that it finds the files it includes.
+fn c_object(path: &str, text: &str, flags: &[String], failure: &str) -> PathBuf {
+    let object = cached(&[text, "c file", &flags.join(" ")], "o");
+    if !object.exists() {
+        let partial = object.with_extension(format!("{}.o", std::process::id()));
+        let mut args: Vec<&std::ffi::OsStr> = flags.iter().map(|flag| flag.as_ref()).collect();
+        args.extend(["-c".as_ref(), path.as_ref(), "-o".as_ref(), partial.as_os_str()]);
+        clang_for(&args, failure);
+        let _ = std::fs::rename(&partial, &object);
+    }
+    object
+}
+
+/// What `pkg-config` says for the packages of the program: the options
+/// for compiling C code, and the options for linking.
+fn package_flags(packages: &[String]) -> (Vec<String>, Vec<String>) {
+    let ask = |kind: &str| {
+        if packages.is_empty() {
+            return Vec::new();
+        }
+        match Command::new("pkg-config").arg(kind).args(packages).output() {
+            Ok(output) if output.status.success() => {
+                String::from_utf8_lossy(&output.stdout).split_whitespace().map(str::to_string).collect()
+            }
+            Ok(output) => {
+                eprint!("{}", String::from_utf8_lossy(&output.stderr));
+                eprintln!("error: `pkg-config` does not know the package `{}`, which an `extern` declaration names", packages.join("`, `"));
+                exit(1);
+            }
+            Err(error) => {
+                eprintln!("error: cannot run `pkg-config`, which `extern \"pkg:...\"` needs: {error}");
+                exit(1);
+            }
+        }
+    };
+    (ask("--cflags"), ask("--libs"))
+}
+
 /// Produces an executable. Every source file of the program is its own
 /// LLVM module. Only the modules whose text has changed since an earlier
 /// build are compiled; the rest, and the runtime, are taken as they were
 /// built then. A program that has not changed at all is only copied.
-fn link(output: &nexus::Output, path: &Path) {
+/// What clang says when the code written to call C functions through
+/// their headers is not accepted.
+const WRONG_DECLARATION: &str = "a C function is not what its `extern` declaration says; compare the declaration with the header it names";
+
+/// The options for the code written to call C functions.
+fn shim_flags(c_flags: &[String]) -> Vec<String> {
+    let mut flags = c_flags.to_vec();
+    flags.extend(["-Werror=int-conversion", "-Werror=incompatible-pointer-types", "-fno-caret-diagnostics", "-fno-show-column"].map(String::from));
+    flags
+}
+
+fn make_cache_dir() -> PathBuf {
     let dir = cache_dir();
     if let Err(error) = std::fs::create_dir_all(&dir) {
         eprintln!("error: cannot create `{}`: {error}", dir.display());
         exit(1);
     }
+    dir
+}
+
+/// `nexus check`: has the C compiler read the headers and check the
+/// calls written for them, without building anything.
+fn check_declarations(output: &nexus::Output, options: &Options) {
+    let Some(shim) = &output.shim else { return };
+    let dir = make_cache_dir();
+    let (package_c, _) = package_flags(&output.packages);
+    let mut flags: Vec<String> = output.include_dirs.iter().chain(&options.include_dirs).map(|dir| format!("-I{dir}")).collect();
+    flags.extend(package_c);
+    let flags = shim_flags(&flags);
+    let source = source_file(shim, "c");
+    let mut args: Vec<&std::ffi::OsStr> = flags.iter().map(|flag| flag.as_ref()).collect();
+    args.extend(["-fsyntax-only".as_ref(), source.as_os_str()]);
+    // Before clang runs, since a failure ends the process.
+    let cleanup = std::env::var_os("NEXUS_NO_CACHE").is_some();
+    let status = Command::new("clang").args(&args).status();
+    if cleanup {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    match status {
+        Ok(status) if status.success() => {}
+        Ok(_) => {
+            eprintln!("error: {WRONG_DECLARATION}");
+            exit(1);
+        }
+        Err(error) => {
+            eprintln!("error: cannot run `clang`: {error}");
+            exit(1);
+        }
+    }
+}
+
+fn link(output: &nexus::Output, path: &Path, options: &Options) {
+    let dir = make_cache_dir();
     let units: Vec<&str> = output.units.iter().map(String::as_str).collect();
-    let whole = cached(&[units.as_slice(), &[nexus::RUNTIME_C]].concat(), "exe");
+    // The C code of the program and the libraries it names are part of
+    // what the executable is made of.
+    let (package_c, package_link) = package_flags(&output.packages);
+    let mut c_flags: Vec<String> = output.include_dirs.iter().chain(&options.include_dirs).map(|dir| format!("-I{dir}")).collect();
+    c_flags.extend(package_c);
+    let mut link_flags: Vec<String> = options.library_dirs.iter().map(|dir| format!("-L{dir}")).collect();
+    link_flags.extend(output.link_args.iter().cloned());
+    link_flags.extend(package_link);
+
+    // (path, text after the preprocessor, options, what to say if clang rejects it)
+    let mut c_files: Vec<(String, String, Vec<String>, String)> = Vec::new();
+    for c_path in &output.c_sources {
+        let failure = format!("clang rejected the C file `{c_path}`");
+        c_files.push((c_path.clone(), preprocessed(c_path, &c_flags, &failure), c_flags.clone(), failure));
+    }
+    if let Some(shim) = &output.shim {
+        // The code written to call C functions through their headers.
+        let failure = WRONG_DECLARATION;
+        let flags = shim_flags(&c_flags);
+        let source = source_file(shim, "c").display().to_string();
+        c_files.push((source.clone(), preprocessed(&source, &flags, failure), flags, failure.to_string()));
+    }
+    let link_text = link_flags.join(" ");
+    let mut parts = units.clone();
+    parts.push(nexus::RUNTIME_C);
+    parts.extend(c_files.iter().map(|(_, text, _, _)| text.as_str()));
+    parts.push(&link_text);
+    let whole = cached(&parts, "exe");
     if std::fs::copy(&whole, path).is_err() {
         let runtime = object(nexus::RUNTIME_C, "c");
         let mut inputs: Vec<PathBuf> = match units.as_slice() {
@@ -197,10 +368,18 @@ fn link(output: &nexus::Output, path: &Path) {
             many => many.iter().map(|unit| object(unit, "ll")).collect(),
         };
         inputs.push(runtime);
+        for (c_path, text, flags, failure) in &c_files {
+            inputs.push(c_object(c_path, text, flags, failure));
+        }
         let partial = whole.with_extension(format!("{}.exe", std::process::id()));
         let mut args: Vec<&std::ffi::OsStr> = inputs.iter().map(|input| input.as_os_str()).collect();
+        args.extend(link_flags.iter().map(|flag| flag.as_ref() as &std::ffi::OsStr));
         args.extend(["-o".as_ref(), partial.as_os_str()]);
-        clang(&args);
+        if !output.foreign {
+            clang(&args);
+        } else {
+            clang_for(&args, "the program could not be linked; check the C functions and libraries that its `extern` declarations name");
+        }
         let _ = std::fs::rename(&partial, &whole);
         if let Err(error) = std::fs::copy(&whole, path) {
             eprintln!("error: cannot write `{}`: {error}", path.display());

@@ -1,0 +1,6 @@
+import text
+
+fn main() {
+    print(unsafe { text.strlen(ptr_null()) })
+}
+// error: `strlen` is private to module `text`; declare it with `pub` to use it here

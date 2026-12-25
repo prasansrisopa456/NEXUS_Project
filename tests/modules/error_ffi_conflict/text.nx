@@ -1,0 +1,1 @@
+pub extern fn strlen(start: Ptr) -> i64

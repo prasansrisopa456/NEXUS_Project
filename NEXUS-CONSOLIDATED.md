@@ -194,6 +194,7 @@ Rules fixed by the v0.2 implementation so far:
 - `List<T>` is the built-in growable list, and `xs[i]` names its element at index `i`, an `i32` counted from zero;
 - `Arena<T>` is the built-in region: it owns values of type `T`, `arena_add` gives a `Handle<T>` for a value, and `arena[handle]` names the value; a handle is copied freely and compared with `==`, and using a handle whose value was removed stops the program;
 - `Shared<T>` is a value with a count of its owners: `shared_new(value)` makes one, `clone` gives another owner, and `*shared` names the value, which can be read and borrowed but not moved out; writing through a `Shared` first gives the writer its own copy of the value if there are other owners, so no owner changes what another sees;
+- `extern fn name(params) -> result` declares a function written in C, optionally with headers, libraries, and C files in quotes after `extern`; its parameters and result are `i32`, `i64`, `f64`, `bool`, the address type `Ptr`, structs of these, or a `str` parameter, its parameters can end with `...`, and it can be called only inside an `unsafe { ... }` block; `fn_ptr(name)` gives C code the address of a NEXUS function to call;
 - a `trait` declares methods, an `impl Trait for Type` gives them for one type, and a type parameter of a function names the traits it needs, as in `fn total<T: Shape>(...)`; a method is called as `value.method(args)`, and the function to call is chosen when the program is compiled;
 - `Option<T>` and `Result<T, E>` are built-in enums, and `value?` unwraps a `Some` or an `Ok` and otherwise returns the `None` or the `Err` from the function;
 - in a `match` on an enum that is borrowed or is an element of a list, a name bound to a payload that owns memory is a borrow of that payload, and the enum cannot be changed or moved until the arm ends; in a `match` on an enum the function owns, the payload is moved out;
@@ -257,6 +258,8 @@ unsafe {
 ```
 
 Safe code must not be able to trigger undefined behavior through operations that the language claims to validate. FFI and raw-pointer operations require explicit contracts.
+
+In the bootstrap compiler, `unsafe { ... }` is a block expression. It allows two things that are errors elsewhere: a call of a function declared with `extern fn`, and a call of the built-in functions that trust what C code did or that read and write the memory at an address: `string_added`, `string_from_ptr`, `string_from_bytes`, `ptr_get`, `ptr_set`, and the `ptr_read` and `ptr_write` functions. Everything else in the block is checked as usual.
 
 ## 9. Compatibility
 
@@ -905,6 +908,36 @@ Prioritize C ABI:
 
 C++ interoperability can be layered through generated bindings or C-compatible wrappers. Do not promise unrestricted C++ ABI compatibility in the first release.
 
+## 2.1 What the bootstrap compiler has (v0.3)
+
+A first part of this is implemented; `docs/20-v0.1-scope.md` section 10, stage 4, has the details and the limits.
+
+```nexus
+extern "stdlib.h" fn getenv(name: str) -> Ptr                        // the C library, checked against its header
+extern "z" "zlib.h" fn crc32(crc: i64, data: Ptr, len: i32) -> i64   // a library, linked with -lz
+extern fn snprintf(out: Ptr, room: i64, format: str, ...) -> i32     // any number of further arguments
+extern fn qsort(base: Ptr, count: i64, size: i64, order: Ptr)        // calls a function back
+
+struct Summary { least: f64, most: f64, mean: f64 }
+extern "ffi.c" fn summarize(values: Ptr, count: i32) -> Summary      // a C file; a struct by value
+
+fn checksum(text: &String) -> i64 {
+    unsafe { crc32(0, string_ptr(text), string_len(text)) }
+}
+
+fn by_size(a: Ptr, b: Ptr) -> i32 {
+    let x: f64 = unsafe { ptr_get(a) }
+    let y: f64 = unsafe { ptr_get(b) }
+    if x < y { 0 - 1 } else if x > y { 1 } else { 0 }
+}
+
+fn sort(values: &mut List<f64>) {
+    unsafe { qsort(list_ptr(values), list_len(values) as i64, 8, fn_ptr(by_size)) }
+}
+```
+
+From the list above: calling conventions and struct layout are left to the C compiler, which compiles a small function for each call that needs it; callbacks are functions of plain values, named with `fn_ptr`; an opaque handle is a `Ptr`, which NEXUS code can hold and compare, and read only in `unsafe`. Ownership transfer, error mapping, and thread-safety contracts are not expressed: the safe function that wraps a call is where they are kept by hand.
+
 ## 3. Safety boundary
 
 Foreign pointers and callbacks are unsafe unless wrapped by a verified safe interface. Document lifetime, aliasing, thread affinity, and error behavior.
@@ -1422,7 +1455,7 @@ Done:
 - Each file has its own names. A declaration marked `pub` can be used, by its short name, in the files that import its module; everything else is private to its file, so two modules can use the same private name. An import is not passed on unless it is written `pub import`: a file sees only the modules it imports itself. A module cannot see the main file.
 - Compile errors name the file they are in, and a run-time error in a module names the module's file as well as the line. `nexus test` runs the `test_` functions of the main file and of every module it loads.
 - Patterns that leave the value in place. A `match` on an enum that is borrowed, or that is an element of a list, can name a payload that owns memory, as in `Json.Text(s) => print(&s)`. The value is not moved: the name is a borrow of the payload, and it can be written through if the enum can be. Until the arm ends, the enum and everything that contains it cannot be assigned, borrowed with `&mut`, or moved, so the variant cannot change while its payload is in use. A payload of a copied type is still copied.
-- A hash map and a JSON parser written in NEXUS, in `examples/json`. `map.nx` (143 lines) is a hash map that is generic in its key and its value, with insert, find, remove, and growth. `json.nx` (517 lines) parses a whole RFC 8259 document into a tree, with escapes, surrogate pairs, a check that strings are valid UTF-8, number syntax, a nesting limit, and error positions, and writes a tree back as text. A number is read to the nearest `f64` and written so that it reads back as the same number. Both use only the safe language: there is no unsafe code in NEXUS to use. `json_test.nx` checks 78 lines of output over valid and invalid documents, and every program runs under the leak check.
+- A hash map and a JSON parser written in NEXUS, in `examples/json`. `map.nx` (143 lines) is a hash map that is generic in its key and its value, with insert, find, remove, and growth. `json.nx` (517 lines) parses a whole RFC 8259 document into a tree, with escapes, surrogate pairs, a check that strings are valid UTF-8, number syntax, a nesting limit, and error positions, and writes a tree back as text. A number is read to the nearest `f64` and written so that it reads back as the same number. Both use only the safe language, with no `unsafe` block and no C function. `json_test.nx` checks 78 lines of output over valid and invalid documents, and every program runs under the leak check.
 - Tests: 182 compile-and-run tests and 255 expected-error tests in single files, 44 programs with modules in `tests/modules`, of which 26 must be rejected, and 3 programs in `examples/json`. Ownership accounts for 35 and 33 of the single-file tests, generics for 12 and 32, moves out of fields for 11 and 15, lists for 18 and 30, `Option`, `Result`, and `?` for 8 and 13, patterns in place for 7 and 12, character literals, number conversion, `equal`, and `hash` for 6 and 11.
 
 Each limit that an earlier stage recorded has since been closed:
@@ -1463,7 +1496,7 @@ v0.3 is in progress. It is done in stages, in this order:
 1. arenas with checked handles — done;
 2. a reference-counted shared type — done;
 3. traits — done, with static dispatch;
-4. the C FFI;
+4. the C FFI — done;
 5. the HTTP/1.1 server;
 6. Linux x86-64 as a second platform;
 7. the benchmarks against Rust and Go — first measurement done, see below;
@@ -1529,6 +1562,33 @@ Limits:
 - a trait has no methods with a body of its own, no type parameters, and no trait it builds on;
 - only functions have bounds. A generic struct or enum cannot require a trait of its type parameter;
 - the built-in `equal`, `compare`, `hash`, `clone`, and `to_string` are not traits, so a type cannot replace them with its own.
+
+### Stage 4: the C FFI
+
+Done:
+- `extern fn name(params) -> result` declares a function written in C. With nothing more, the function is in the C library. Texts in quotes after `extern` say where else it is, and there can be several: `"z"` is a library, linked with `-lz`; `"native/libthing.a"` is a library file next to the source file; `"pkg:name"` is a package whose options `pkg-config` gives; `"framework:Name"` is a framework on macOS; `"file.c"` is a C file next to the source file, which the compiler compiles with the program and compiles again when it or anything it includes changes; `"file.h"` is a header that declares the function. `nexus build`, `run`, and `test` take `-L dir` and `-I dir` for libraries and headers that are somewhere else.
+- The parameters and the result are values that C has too: `i32`, `i64`, `f64`, `bool`, the new type `Ptr`, an address, and structs whose fields are these. A parameter can also be a `str`, which C receives as a string that ends with a 0 byte. Everything else, such as a `String` or a borrow, is rejected at the declaration.
+- A function with a header is checked against it. The compiler writes a small C function that includes the header and calls the real one, and the C compiler compiles it. So the C compiler converts each value to the type the header gives: a `size_t`, an `unsigned long`, a `float`, a `short`, or a `char` is declared with the type NEXUS has. A call with the wrong number of arguments, or with a number where the header has an address, is an error that names the line of the declaration. `nexus check` runs this check too.
+- A struct is passed and returned by value. How that is done differs from one platform to the next, so here too the call goes through a small C function that the C compiler compiles. A NEXUS struct of numbers, `bool`, `Ptr`, and such structs has the layout of the C struct with the same fields.
+- `extern fn printf(format: str, ...) -> i32` declares a function that takes any number of further arguments. Each can be an `i32`, `i64`, `f64`, `bool`, `str`, or `Ptr`.
+- C code can call NEXUS functions. `fn_ptr(name)` gives the address of a function that takes and returns only `i32`, `i64`, `f64`, `bool`, and `Ptr`, and C calls it like a C function; `qsort` sorts a list this way. `fn_ptr` of a C function gives the address of that function.
+- `Ptr` is a value like an integer: it is copied, compared with `==`, stored in structs and lists, and printed. Safe code can make one and move it: `ptr_null()`, `ptr_is_null(p)`, `ptr_offset(p, bytes)`, `ptr_to(&value)` and `ptr_to_mut(&mut value)` for the address of a value, `list_ptr(&list)` for the first element of a list. Reading and writing through one is allowed only in `unsafe`: `ptr_get(p)` and `ptr_set(p, value)` for the types that C has too, at any address, aligned or not, and `ptr_read_i8`, `u8`, `i16`, `u16`, `u32`, `f32` and `ptr_write_i8`, `i16`, `u32`, `f32` for the C types that NEXUS has no type for.
+- A C function can only be called inside `unsafe { ... }`, a block that otherwise is like any other. The compiler cannot check what C code does, so the block marks the places a reader has to check by hand. A function that wraps the call is an ordinary function, and the code that calls it needs no `unsafe`.
+- Strings cross in these ways. `string_ptr(&text)` gives C the bytes without a copy, for a function that also takes the length. `string_cstr(&text)` is the same for a function that reads up to the first 0 byte, and stops the program if the string has a 0 byte in it, since C would then read only a part. `string_spare(&mut text, count)` makes room for `count` more bytes and gives their address, and after C has written there, `string_added(&mut text, count)` makes them part of the string. `string_from_ptr(p)` copies a C string into a new `String`, and `string_from_bytes(p, count)` copies `count` bytes, whatever they are.
+- A string costs nothing more than before. It keeps one byte free after its last one, and `string_ptr` writes the 0 there when C asks for the bytes; a push writes what it wrote before.
+- Two modules can declare the same C function, if the declarations agree. A declaration follows the module rules: `pub extern fn` can be called as `module.name` by the modules that import it.
+- `examples/ffi.nx` reads an environment variable, computes a checksum with zlib's `crc32` through `zlib.h`, formats numbers with `snprintf`, sorts a list with `qsort` and a NEXUS function, and gets a struct back from a C file, each behind a safe function.
+- Tests: 10 compile-and-run tests, 1 example, 36 expected-error tests, 7 programs with modules, and a test that finds a library by `-L`, by its file, by `pkg-config`, and its header by `-I`. The totals are 202, 327, and 53 programs with modules, of which 31 must be rejected.
+
+Limits:
+- a declaration without a header is not checked against anything, as in C itself when the header is left out. A struct passed by value and the arguments for `...` are not checked even with a header: C has no way to ask for the type of a parameter;
+- a C struct with a field that NEXUS has no type for, such as a `char`, a `short`, a `float`, an array, a union, or a bit-field, cannot be declared as a NEXUS struct. Its fields are reached through its address, with `ptr_offset` and the `ptr_read` and `ptr_write` functions, or with C functions;
+- a function for C cannot take or return a struct by value, only its address, and it has no state of its own: what it needs is passed as a `Ptr`, the way C libraries do it. A run-time error in it ends the program, also when C code is in the middle of something;
+- an address of a function that C gives back cannot be called from NEXUS;
+- a call through a header or with a struct is one call more than a direct one, and is not put inline;
+- `ptr_get`, `ptr_set`, `ptr_to`, and `list_ptr` cannot be used on a type parameter, because not every type has the layout C expects;
+- `pkg-config` must be installed for `"pkg:name"`. The compiler does not look for libraries by itself;
+- `string_ptr` writes the 0 byte through a shared borrow. That is harmless with one thread, and has to be looked at again before strings are shared between threads.
 
 ### Stage 7: benchmarks
 

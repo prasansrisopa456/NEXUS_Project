@@ -1,0 +1,4 @@
+extern fn nxrt_finish(code: i32) -> i32
+fn main() {
+}
+// error: `nxrt_finish` cannot be declared as a C function, because the compiled program uses this name itself

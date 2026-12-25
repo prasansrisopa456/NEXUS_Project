@@ -1,0 +1,5 @@
+extern "no_such_header_zz.h" fn f()
+fn main() {
+    unsafe { f() }
+}
+// error: 'no_such_header_zz.h' file not found

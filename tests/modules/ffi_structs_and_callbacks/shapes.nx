@@ -1,0 +1,32 @@
+// Structs that C has too, passed and returned by value.
+pub struct Vec3 { x: f64, y: f64, z: f64 }
+pub struct Tagged { first: i64, flag: bool, at: Vec3 }
+
+extern "native.c" fn vec_add(a: Vec3, b: Vec3) -> Vec3
+extern "native.c" fn vec_len(a: Vec3) -> f64
+extern "native.c" fn tagged_make(first: i64, flag: bool) -> Tagged
+extern "native.c" fn tagged_fill(out: Ptr)
+
+pub fn add(a: Vec3, b: Vec3) -> Vec3 {
+    unsafe { vec_add(a, b) }
+}
+
+pub fn length(a: Vec3) -> f64 {
+    unsafe { vec_len(a) }
+}
+
+pub fn make(first: i64, flag: bool) -> Tagged {
+    unsafe { tagged_make(first, flag) }
+}
+
+/// A struct that C writes through its address.
+pub fn filled() -> Tagged {
+    let mut value = Tagged { first: 0, flag: false, at: Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+    unsafe { tagged_fill(ptr_to_mut(&mut value)) }
+    value
+}
+
+/// A function of another module, given to C.
+pub fn always(index: i32, even: bool, state: Ptr) -> bool {
+    true
+}

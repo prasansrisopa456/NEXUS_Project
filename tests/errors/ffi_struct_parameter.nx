@@ -1,0 +1,5 @@
+struct Named { name: String, size: i32 }
+extern fn f(value: Named)
+fn main() {
+}
+// error: a C function cannot take a `Named`; the types it can take are `i32`, `i64`, `f64`, `bool`, `str`, `Ptr`, and structs of these

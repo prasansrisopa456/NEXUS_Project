@@ -1,0 +1,36 @@
+struct Buffer { start: Ptr, size: i32 }
+
+fn main() {
+    let p = ptr_null()
+    let q = p
+    print(p == q)
+    print(p != q)
+    print(ptr_is_null(p))
+    let buffer = Buffer { start: p, size: 0 }
+    print(&buffer)
+    let mut list = list_new()
+    list_push(&mut list, p)
+    list_push(&mut list, buffer.start)
+    print(list_len(&list))
+    let mut text = string_new()
+    string_push_str(&mut text, "abc")
+    let start = string_ptr(&text)
+    print(ptr_is_null(start))
+    print(start == string_ptr(&text))
+    print(compare(&p, &start) < 0)
+    // `unsafe` is a block like any other, and still a name elsewhere.
+    let sum = unsafe { 1 + 2 }
+    print(sum)
+    let unsafe = 4
+    print(unsafe)
+}
+// expect: true
+// expect: false
+// expect: true
+// expect: Buffer { start: Ptr(0x0), size: 0 }
+// expect: 2
+// expect: false
+// expect: true
+// expect: true
+// expect: 3
+// expect: 4

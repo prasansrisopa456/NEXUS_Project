@@ -1,0 +1,5 @@
+fn main() {
+    let text = string_new()
+    print(ptr_is_null(ptr_to(&text)))
+}
+// error: `ptr_to` works on the types that C has too: `i32`, `i64`, `f64`, `bool`, `Ptr`, and structs of these; found `String`

@@ -1,0 +1,5 @@
+extern fn abs(value: i32) -> i32
+fn main() {
+    print(abs(1))
+}
+// error: `abs` is a C function, which the compiler cannot check; call it inside `unsafe { ... }`

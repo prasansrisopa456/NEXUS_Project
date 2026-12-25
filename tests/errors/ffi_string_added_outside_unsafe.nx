@@ -1,0 +1,5 @@
+fn main() {
+    let mut text = string_new()
+    string_added(&mut text, 0)
+}
+// error: `string_added` trusts what C code did; call it inside `unsafe { ... }`

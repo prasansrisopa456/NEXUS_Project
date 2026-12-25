@@ -1,0 +1,4 @@
+fn main() {
+    print(ptr_is_null(fn_ptr(1 + 2)))
+}
+// error: `fn_ptr` takes the name of a function, as in `fn_ptr(compare)`

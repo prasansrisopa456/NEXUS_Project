@@ -1,0 +1,5 @@
+fn main() {
+    let p = ptr_null()
+    print(p + 1)
+}
+// error: operator `+` needs both sides to have the same type, found `Ptr` and `i32`
