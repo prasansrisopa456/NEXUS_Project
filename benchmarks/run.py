@@ -72,7 +72,7 @@ def main():
         f"date: {time.strftime('%Y-%m-%d')}",
         f"machine: {platform.machine()}, {sh(['sysctl', '-n', 'machdep.cpu.brand_string']) if sys.platform == 'darwin' else platform.processor()}",
         f"system: {platform.system()} {platform.mac_ver()[0] or platform.release()}",
-        f"nexus: commit {sh(['git', 'rev-parse', '--short', 'HEAD'], cwd=ROOT)}, clang -O1",
+        f"nexus: commit {sh(['git', 'describe', '--always', '--dirty=, with changes that are not committed'], cwd=ROOT)}, clang -O2",
         f"clang: {sh(['clang', '--version']).splitlines()[0]}",
         f"rust: {sh(['rustc', '--version'])}, -C opt-level=3",
         f"go: {sh(['go', 'version'])}",

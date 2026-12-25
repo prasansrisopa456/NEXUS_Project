@@ -115,6 +115,7 @@ fn emit(types: &Types, entry: Option<Entry>, files: &[String], own: &[&Function]
         writeln!(out, "@nxrt_files = constant [{} x ptr] [{}]", names.len(), names.join(", ")).unwrap();
     }
     out.push_str(RUNTIME);
+    out.push_str(&inline_runtime());
     for name in RUNTIME_FNS {
         let sig = &types.fns[name];
         let mut params: Vec<String> = Vec::new();
@@ -170,7 +171,8 @@ declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)
 declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
 declare i32 @llvm.fptosi.sat.i32.f64(double)
 declare i64 @llvm.fptosi.sat.i64.f64(double)
-declare void @nxrt_panic(ptr, i32) noreturn
+declare void @nxrt_panic(ptr, i32) noreturn cold
+declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 declare i32 @nxrt_finish(i32)
 declare void @nxrt_string_drop(ptr)
 declare void @nxrt_string_print(ptr)
@@ -199,6 +201,198 @@ declare i64 @nxrt_string_hash(ptr)
 declare zeroext i1 @nxrt_string_to_float(ptr, ptr)
 declare zeroext i1 @nxrt_string_to_int(ptr, ptr)
 "#;
+
+/// The operations that a program does most often, written in LLVM IR so
+/// that clang puts them into the code that uses them: reaching an element
+/// of a list, a value of an arena or a byte of a string, and the common
+/// case of adding to a list or a string. Each does the same checks as the
+/// function of the C runtime with the same name, and calls that function
+/// for the rare case, such as a buffer that has to grow.
+fn inline_runtime() -> String {
+    let mut out = String::new();
+    let mut message = |name: &str, text: &str| {
+        writeln!(out, "@nxin.{name} = private unnamed_addr constant [{} x i8] c\"{text}\\00\"", text.len() + 1).unwrap();
+    };
+    message("list", "list index out of range");
+    message("pop", "pop from an empty list");
+    message("string", "string index out of range");
+    message("handle", "the value of this handle is not in the arena");
+    out.push_str(INLINE);
+    out
+}
+
+const INLINE: &str = r#"
+define internal ptr @nxin_list_at(ptr %list, i32 %index, i64 %size, i32 %line) alwaysinline {
+entry:
+  %lenp = getelementptr inbounds %List, ptr %list, i32 0, i32 1
+  %len = load i64, ptr %lenp
+  %wide = sext i32 %index to i64
+  %ok = icmp ult i64 %wide, %len
+  br i1 %ok, label %in, label %out
+in:
+  %data = load ptr, ptr %list
+  %offset = mul i64 %wide, %size
+  %at = getelementptr inbounds i8, ptr %data, i64 %offset
+  ret ptr %at
+out:
+  call void @nxrt_panic(ptr @nxin.list, i32 %line)
+  unreachable
+}
+
+define internal i32 @nxin_list_len(ptr %list) alwaysinline {
+  %lenp = getelementptr inbounds %List, ptr %list, i32 0, i32 1
+  %len = load i64, ptr %lenp
+  %short = trunc i64 %len to i32
+  ret i32 %short
+}
+
+define internal void @nxin_list_push(ptr %list, ptr %value, i64 %size) alwaysinline {
+entry:
+  %lenp = getelementptr inbounds %List, ptr %list, i32 0, i32 1
+  %len = load i64, ptr %lenp
+  %capp = getelementptr inbounds %List, ptr %list, i32 0, i32 2
+  %cap = load i64, ptr %capp
+  %room = icmp slt i64 %len, %cap
+  br i1 %room, label %in, label %grow
+in:
+  %data = load ptr, ptr %list
+  %offset = mul i64 %len, %size
+  %at = getelementptr inbounds i8, ptr %data, i64 %offset
+  call void @llvm.memcpy.p0.p0.i64(ptr %at, ptr %value, i64 %size, i1 false)
+  %next = add i64 %len, 1
+  store i64 %next, ptr %lenp
+  ret void
+grow:
+  call void @nxrt_list_push(ptr %list, ptr %value, i64 %size)
+  ret void
+}
+
+define internal void @nxin_list_pop(ptr %list, ptr %result, i64 %size, i32 %line) alwaysinline {
+entry:
+  %lenp = getelementptr inbounds %List, ptr %list, i32 0, i32 1
+  %len = load i64, ptr %lenp
+  %empty = icmp eq i64 %len, 0
+  br i1 %empty, label %out, label %in
+in:
+  %next = sub i64 %len, 1
+  store i64 %next, ptr %lenp
+  %data = load ptr, ptr %list
+  %offset = mul i64 %next, %size
+  %at = getelementptr inbounds i8, ptr %data, i64 %offset
+  call void @llvm.memcpy.p0.p0.i64(ptr %result, ptr %at, i64 %size, i1 false)
+  ret void
+out:
+  call void @nxrt_panic(ptr @nxin.pop, i32 %line)
+  unreachable
+}
+
+define internal i32 @nxin_string_len(ptr %s) alwaysinline {
+  %lenp = getelementptr inbounds %String, ptr %s, i32 0, i32 1
+  %len = load i64, ptr %lenp
+  %short = trunc i64 %len to i32
+  ret i32 %short
+}
+
+define internal i32 @nxin_string_byte(ptr %s, i32 %index, i32 %line) alwaysinline {
+entry:
+  %lenp = getelementptr inbounds %String, ptr %s, i32 0, i32 1
+  %len = load i64, ptr %lenp
+  %wide = sext i32 %index to i64
+  %ok = icmp ult i64 %wide, %len
+  br i1 %ok, label %in, label %out
+in:
+  %data = load ptr, ptr %s
+  %at = getelementptr inbounds i8, ptr %data, i64 %wide
+  %byte = load i8, ptr %at
+  %value = zext i8 %byte to i32
+  ret i32 %value
+out:
+  call void @nxrt_panic(ptr @nxin.string, i32 %line)
+  unreachable
+}
+
+define internal void @nxin_string_push(ptr %s, i32 %byte, i32 %line) alwaysinline {
+entry:
+  %small = icmp ult i32 %byte, 256
+  %lenp = getelementptr inbounds %String, ptr %s, i32 0, i32 1
+  %len = load i64, ptr %lenp
+  %capp = getelementptr inbounds %String, ptr %s, i32 0, i32 2
+  %cap = load i64, ptr %capp
+  %room = icmp slt i64 %len, %cap
+  %fast = and i1 %small, %room
+  br i1 %fast, label %in, label %slow
+in:
+  %data = load ptr, ptr %s
+  %at = getelementptr inbounds i8, ptr %data, i64 %len
+  %narrow = trunc i32 %byte to i8
+  store i8 %narrow, ptr %at
+  %next = add i64 %len, 1
+  store i64 %next, ptr %lenp
+  ret void
+slow:
+  call void @nxrt_string_push(ptr %s, i32 %byte, i32 %line)
+  ret void
+}
+
+; The value of a handle, or null if it is not in the arena. A slot is a
+; generation and a link, 4 bytes each, and then the value.
+define internal ptr @nxin_arena_slot(ptr %arena, i64 %handle, i64 %size) alwaysinline {
+entry:
+  %index = trunc i64 %handle to i32
+  %high = lshr i64 %handle, 32
+  %generation = trunc i64 %high to i32
+  %lenp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 1
+  %len = load i32, ptr %lenp
+  %inside = icmp ult i32 %index, %len
+  br i1 %inside, label %look, label %none
+look:
+  %data = load ptr, ptr %arena
+  %padded = add i64 %size, 15
+  %stride = and i64 %padded, -8
+  %wide = zext i32 %index to i64
+  %offset = mul i64 %wide, %stride
+  %slot = getelementptr inbounds i8, ptr %data, i64 %offset
+  %found = load i32, ptr %slot
+  %linkp = getelementptr inbounds i8, ptr %slot, i64 4
+  %link = load i32, ptr %linkp
+  %same = icmp eq i32 %found, %generation
+  %full = icmp eq i32 %link, -2
+  %ok = and i1 %same, %full
+  %value = getelementptr inbounds i8, ptr %slot, i64 8
+  %result = select i1 %ok, ptr %value, ptr null
+  ret ptr %result
+none:
+  ret ptr null
+}
+
+define internal ptr @nxin_arena_at(ptr %arena, i64 %handle, i64 %size, i32 %line) alwaysinline {
+entry:
+  %value = call ptr @nxin_arena_slot(ptr %arena, i64 %handle, i64 %size)
+  %missing = icmp eq ptr %value, null
+  br i1 %missing, label %out, label %in
+in:
+  ret ptr %value
+out:
+  call void @nxrt_panic(ptr @nxin.handle, i32 %line)
+  unreachable
+}
+
+define internal zeroext i1 @nxin_arena_has(ptr %arena, i64 %handle, i64 %size) alwaysinline {
+  %value = call ptr @nxin_arena_slot(ptr %arena, i64 %handle, i64 %size)
+  %present = icmp ne ptr %value, null
+  ret i1 %present
+}
+
+define internal i32 @nxin_arena_len(ptr %arena) alwaysinline {
+  %countp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 4
+  %count = load i32, ptr %countp
+  ret i32 %count
+}
+
+"#;
+
+/// Functions of `RUNTIME_FNS` that have a version in `INLINE`.
+const INLINED_FNS: [&str; 3] = ["string_len", "string_byte", "string_push"];
 
 /// Built-in functions implemented by the C runtime as `nxrt_<name>`. A
 /// `String` result is written through an extra first pointer argument.
@@ -727,7 +921,7 @@ impl<'a> Gen<'a> {
                     let (value, out) = (self.tmp(), self.tmp());
                     self.emit(format!("{value} = load i32, ptr %l{index}"));
                     let (size, line) = (size_of(element), self.line);
-                    self.emit(format!("{out} = call ptr @nxrt_list_at(ptr {ptr}, i32 {value}, i64 {size}, i32 {line})"));
+                    self.emit(format!("{out} = call ptr @nxin_list_at(ptr {ptr}, i32 {value}, i64 {size}, i32 {line})"));
                     ptr = out;
                     ty = (**element).clone();
                 }
@@ -736,7 +930,7 @@ impl<'a> Gen<'a> {
                     let (value, out) = (self.tmp(), self.tmp());
                     self.emit(format!("{value} = load i64, ptr %l{index}"));
                     let (size, line) = (size_of(element), self.line);
-                    self.emit(format!("{out} = call ptr @nxrt_arena_at(ptr {ptr}, i64 {value}, i64 {size}, i32 {line})"));
+                    self.emit(format!("{out} = call ptr @nxin_arena_at(ptr {ptr}, i64 {value}, i64 {size}, i32 {line})"));
                     ptr = out;
                     ty = (**element).clone();
                 }
@@ -784,22 +978,31 @@ impl<'a> Gen<'a> {
                         unreachable!("lowering stores the new element in a local")
                     };
                     let (value, _) = self.place(f, value);
-                    self.emit(format!("call void @nxrt_list_push(ptr {list}, ptr {value}, i64 {element})"));
+                    self.emit(format!("call void @nxin_list_push(ptr {list}, ptr {value}, i64 {element})"));
                 }
-                "list_pop" => self.emit(format!("call void @nxrt_list_pop(ptr {list}, ptr {out}, i64 {element}, i32 {line})")),
+                "list_pop" => self.emit(format!("call void @nxin_list_pop(ptr {list}, ptr {out}, i64 {element}, i32 {line})")),
                 "list_remove" => {
                     let (index, _) = self.operand(f, &args[1]);
                     self.emit(format!("call void @nxrt_list_remove(ptr {list}, ptr {out}, i32 {index}, i64 {element}, i32 {line})"));
                 }
                 "list_len" => {
                     let result = self.tmp();
-                    self.emit(format!("{result} = call i32 @nxrt_list_len(ptr {list})"));
+                    self.emit(format!("{result} = call i32 @nxin_list_len(ptr {list})"));
                     return Some(result);
                 }
                 _ => {
                     let (a, _) = self.operand(f, &args[1]);
                     let (b, _) = self.operand(f, &args[2]);
-                    self.emit(format!("call void @nxrt_list_swap(ptr {list}, i32 {a}, i32 {b}, i64 {element}, i32 {line})"));
+                    // Both indexes are checked, then the two elements change places.
+                    let Some(Ty::List(ty)) = sig.params.first() else { unreachable!("`list_swap` takes a list") };
+                    let ty = ll(ty);
+                    let (first, second, x, y) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                    self.emit(format!("{first} = call ptr @nxin_list_at(ptr {list}, i32 {a}, i64 {element}, i32 {line})"));
+                    self.emit(format!("{second} = call ptr @nxin_list_at(ptr {list}, i32 {b}, i64 {element}, i32 {line})"));
+                    self.emit(format!("{x} = load {ty}, ptr {first}"));
+                    self.emit(format!("{y} = load {ty}, ptr {second}"));
+                    self.emit(format!("store {ty} {y}, ptr {first}"));
+                    self.emit(format!("store {ty} {x}, ptr {second}"));
                 }
             }
             return None;
@@ -831,11 +1034,11 @@ impl<'a> Gen<'a> {
                 }
                 "arena_has" => {
                     let (handle, _) = self.operand(f, &args[1]);
-                    self.emit(format!("{result} = call zeroext i1 @nxrt_arena_has(ptr {arena}, i64 {handle}, i64 {element})"));
+                    self.emit(format!("{result} = call zeroext i1 @nxin_arena_has(ptr {arena}, i64 {handle}, i64 {element})"));
                     return Some(result);
                 }
                 "arena_len" => {
-                    self.emit(format!("{result} = call i32 @nxrt_arena_len(ptr {arena})"));
+                    self.emit(format!("{result} = call i32 @nxin_arena_len(ptr {arena})"));
                     return Some(result);
                 }
                 _ => self.emit(format!("call void @nxrt_arena_handles(ptr {out}, ptr {arena}, i64 {element})")),
@@ -914,7 +1117,11 @@ impl<'a> Gen<'a> {
         if runtime && takes_line(name) {
             operands.push(format!("i32 {line}"));
         }
-        let target = if runtime { format!("@nxrt_{name}") } else { format!("@nx.{}", sym(name)) };
+        let target = if INLINED_FNS.contains(&name) {
+            format!("@nxin_{name}")
+        } else if runtime {
+            format!("@nxrt_{name}")
+        } else { format!("@nx.{}", sym(name)) };
         let ret = match runtime {
             true => runtime_ret(&sig.ret),
             false if sig.ret.has_value() => Some(ll(&sig.ret)),

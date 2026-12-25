@@ -137,7 +137,7 @@ fn cached(text: &[&str], extension: &str) -> PathBuf {
 }
 
 fn clang(args: &[&std::ffi::OsStr]) {
-    match Command::new("clang").args(["-O1", "-Wno-override-module"]).args(args).status() {
+    match Command::new("clang").args(["-O2", "-Wno-override-module"]).args(args).status() {
         Ok(status) if status.success() => {}
         Ok(_) => {
             eprintln!("error: clang rejected the generated code; this is a compiler bug");

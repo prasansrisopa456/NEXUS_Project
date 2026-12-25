@@ -156,9 +156,18 @@ void nxrt_string_slice(NxString *out, const NxString *s, int32_t start, int32_t 
 }
 
 void nxrt_string_push_int(NxString *s, int64_t value) {
-    char text[32];
-    int count = snprintf(text, sizeof text, "%lld", (long long)value);
-    append_bytes(s, text, count);
+    // The digits are written from the last one backwards.
+    char text[24];
+    char *end = text + sizeof text, *at = end;
+    uint64_t rest = value < 0 ? 0 - (uint64_t)value : (uint64_t)value;
+    do {
+        *--at = (char)('0' + rest % 10);
+        rest /= 10;
+    } while (rest != 0);
+    if (value < 0) {
+        *--at = '-';
+    }
+    append_bytes(s, at, end - at);
 }
 
 // Appends the shortest text that reads back as the same number.
