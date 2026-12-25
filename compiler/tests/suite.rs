@@ -265,3 +265,186 @@ fn libraries_are_found() {
     assert!(stderr.contains("`pkg-config` does not know the package `nothing`"), "unexpected message:\n{stderr}");
     let _ = std::fs::remove_dir_all(&work);
 }
+
+/// The parts of the HTTP server that need no connection.
+#[test]
+fn http_reader_and_writer_work() {
+    let files = vec![Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("examples/http/http_test.nx")];
+    report("HTTP", files.len(), 1, run_all(&files, check_run));
+}
+
+/// One answer of the server: the status line, the headers, the body.
+struct Answer {
+    status: String,
+    head: String,
+    body: Vec<u8>,
+}
+
+/// Reads one answer from a connection. `with_body` is false for the
+/// answer to `HEAD`, which has a length and no body.
+fn read_answer(stream: &mut std::net::TcpStream, with_body: bool) -> Option<Answer> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        match stream.read(&mut byte) {
+            Ok(1) => head.push(byte[0]),
+            _ => return None,
+        }
+    }
+    let head = String::from_utf8_lossy(&head).into_owned();
+    let length: usize = head
+        .lines()
+        .find_map(|line| line.strip_prefix("Content-Length: "))
+        .map_or(0, |value| value.trim().parse().expect("a length"));
+    let mut body = vec![0u8; if with_body { length } else { 0 }];
+    stream.read_exact(&mut body).ok()?;
+    let status = head.lines().next().unwrap_or_default().to_string();
+    Some(Answer { status, head, body })
+}
+
+/// The HTTP server of `examples/http`, with real connections: requests
+/// that are right, requests that are wrong, many clients at once, and a
+/// stop that leaves no memory behind.
+#[test]
+fn http_server_answers_requests() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let exe = std::env::temp_dir().join(format!("nexus-http-{}", std::process::id()));
+    let status = Command::new(env!("CARGO_BIN_EXE_nexus"))
+        .args(["build", "examples/http/server.nx", "-o"])
+        .arg(&exe)
+        .current_dir(root)
+        .status()
+        .unwrap();
+    assert!(status.success(), "the server did not build");
+    let mut server = Command::new(&exe)
+        .env("PORT", "0")
+        .env("NEXUS_HTTP_CAN_STOP", "1")
+        .env("NEXUS_LEAK_CHECK", "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The first line says which port the system gave.
+    let mut line = String::new();
+    BufReader::new(server.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let port: u16 = line.trim().rsplit(':').next().unwrap().parse().unwrap_or_else(|_| panic!("no port in `{line}`"));
+
+    let connect = || {
+        let stream = TcpStream::connect(("127.0.0.1", port)).expect("a connection");
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        stream
+    };
+    // Sends `request` on a connection of its own and reads one answer.
+    let ask = |request: &str| {
+        let mut stream = connect();
+        stream.write_all(request.as_bytes()).unwrap();
+        read_answer(&mut stream, !request.starts_with("HEAD")).unwrap_or_else(|| panic!("no answer to {request:?}"))
+    };
+    let text = |answer: &Answer| String::from_utf8_lossy(&answer.body).into_owned();
+
+    // Requests that are right.
+    let answer = ask("GET /hello?name=NEXUS%20lang HTTP/1.1\r\nHost: x\r\n\r\n");
+    assert_eq!(answer.status, "HTTP/1.1 200 OK");
+    assert_eq!(text(&answer), "Hello, NEXUS lang!\n");
+    assert!(answer.head.contains("Content-Type: text/plain; charset=utf-8\r\n"), "{}", answer.head);
+    assert!(answer.head.contains("Connection: keep-alive\r\n"), "{}", answer.head);
+    assert!(answer.head.contains(" GMT\r\n"), "{}", answer.head);
+    assert_eq!(text(&ask("GET /sum?a=40&b=2 HTTP/1.1\r\nHost: x\r\n\r\n")), "42\n");
+    assert_eq!(text(&ask("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\nsome body")), "some body");
+    let answer = ask("HEAD /hello HTTP/1.1\r\nHost: x\r\n\r\n");
+    assert_eq!(answer.status, "HTTP/1.1 200 OK");
+    assert!(answer.head.contains("Content-Length: 14\r\n"), "{}", answer.head);
+    let answer = ask("GET /hello HTTP/1.0\r\n\r\n");
+    assert!(answer.head.contains("Connection: close\r\n"), "{}", answer.head);
+
+    // Requests that the program does not serve.
+    assert_eq!(ask("GET /nothing HTTP/1.1\r\nHost: x\r\n\r\n").status, "HTTP/1.1 404 Not Found");
+    let answer = ask("POST /hello HTTP/1.1\r\nHost: x\r\n\r\n");
+    assert_eq!(answer.status, "HTTP/1.1 405 Method Not Allowed");
+    assert!(answer.head.contains("Allow: GET, HEAD\r\n"), "{}", answer.head);
+    assert_eq!(ask("GET /sum?a=1 HTTP/1.1\r\nHost: x\r\n\r\n").status, "HTTP/1.1 400 Bad Request");
+
+    // Requests that are not HTTP as the server reads it: each gets its
+    // status, and the connection is closed.
+    for (request, status) in [
+        ("garbage\r\n\r\n", "400 Bad Request"),
+        ("GET / HTTP/1.1\r\n\r\n", "400 Bad Request"),
+        ("GET / HTTP/2.0\r\nHost: x\r\n\r\n", "505 HTTP Version Not Supported"),
+        ("POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n", "501 Not Implemented"),
+        ("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 2000000\r\n\r\n", "413 Content Too Large"),
+        ("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\nContent-Length: 5\r\n\r\nbody", "400 Bad Request"),
+    ] {
+        let mut stream = connect();
+        stream.write_all(request.as_bytes()).unwrap();
+        let answer = read_answer(&mut stream, true).unwrap_or_else(|| panic!("no answer to {request:?}"));
+        assert_eq!(answer.status, format!("HTTP/1.1 {status}"), "for {request:?}");
+        assert!(answer.head.contains("Connection: close\r\n"), "{}", answer.head);
+        let mut rest = Vec::new();
+        assert_eq!(stream.read_to_end(&mut rest).unwrap_or(1), 0, "the connection stayed open after {request:?}");
+    }
+    // Headers that do not end.
+    let mut stream = connect();
+    let long = format!("GET / HTTP/1.1\r\nHost: x\r\nX-Long: {}\r\n", "a".repeat(10000));
+    let _ = stream.write_all(long.as_bytes());
+    assert_eq!(read_answer(&mut stream, true).unwrap().status, "HTTP/1.1 431 Request Header Fields Too Large");
+
+    // One connection, three requests one after the other, then two sent
+    // at once, then a body that comes in two parts.
+    let mut stream = connect();
+    for name in ["a", "b", "c"] {
+        stream.write_all(format!("GET /hello?name={name} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).unwrap();
+        assert_eq!(text(&read_answer(&mut stream, true).unwrap()), format!("Hello, {name}!\n"));
+    }
+    stream.write_all(b"GET /sum?a=1&b=2 HTTP/1.1\r\nHost: x\r\n\r\nGET /sum?a=3&b=4 HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    assert_eq!(text(&read_answer(&mut stream, true).unwrap()), "3\n");
+    assert_eq!(text(&read_answer(&mut stream, true).unwrap()), "7\n");
+    stream.write_all(b"POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nfirst").unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    stream.write_all(b",then").unwrap();
+    assert_eq!(text(&read_answer(&mut stream, true).unwrap()), "first,then");
+    // The client asks for the connection to be closed.
+    stream.write_all(b"GET /hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+    assert!(read_answer(&mut stream, true).unwrap().head.contains("Connection: close\r\n"));
+    let mut rest = Vec::new();
+    assert_eq!(stream.read_to_end(&mut rest).unwrap_or(1), 0);
+
+    // A body of one megabyte comes back as it was sent.
+    let large: Vec<u8> = (0..1_048_576u32).map(|i| (i % 251) as u8).collect();
+    let mut stream = connect();
+    stream.write_all(format!("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n", large.len()).as_bytes()).unwrap();
+    stream.write_all(&large).unwrap();
+    assert!(read_answer(&mut stream, true).unwrap().body == large, "the large body changed");
+    drop(stream);
+
+    // A client that says nothing does not hold up the others: 8 clients
+    // at once, each with 50 requests on one connection.
+    let silent = connect();
+    let clients: Vec<_> = (0..8)
+        .map(|client| {
+            std::thread::spawn(move || {
+                let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                for i in 0..50 {
+                    stream.write_all(format!("GET /sum?a={client}&b={i} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).unwrap();
+                    let answer = read_answer(&mut stream, true).expect("an answer");
+                    assert_eq!(String::from_utf8_lossy(&answer.body), format!("{}\n", client + i));
+                }
+            })
+        })
+        .collect();
+    for client in clients {
+        client.join().expect("a client failed");
+    }
+    drop(silent);
+
+    // The server stops, and has released every block it allocated.
+    assert_eq!(text(&ask("POST /stop HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")), "stopping\n");
+    let status = server.wait().unwrap();
+    let _ = std::fs::remove_file(&exe);
+    assert_eq!(status.code(), Some(0), "the server did not end cleanly");
+}

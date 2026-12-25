@@ -167,9 +167,19 @@ fn cache_dir() -> PathBuf {
 fn cached(text: &[&str], extension: &str) -> PathBuf {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (text, env!("CARGO_PKG_VERSION")).hash(&mut hasher);
+    (text, env!("CARGO_PKG_VERSION"), extra_flags()).hash(&mut hasher);
     let length: usize = text.iter().map(|part| part.len()).sum();
     cache_dir().join(format!("{length:x}-{:016x}.{extension}", hasher.finish()))
+}
+
+/// Options for every run of clang that compiles or links, from the
+/// environment variable `NEXUS_CLANG_FLAGS`: for a build with a
+/// sanitizer, such as `-fsanitize=thread`.
+fn extra_flags() -> Vec<String> {
+    match std::env::var("NEXUS_CLANG_FLAGS") {
+        Ok(flags) => flags.split_whitespace().map(str::to_string).collect(),
+        Err(_) => Vec::new(),
+    }
 }
 
 fn clang(args: &[&std::ffi::OsStr]) {
@@ -178,7 +188,7 @@ fn clang(args: &[&std::ffi::OsStr]) {
 
 /// Runs clang, and stops with `failure` if it does not succeed.
 fn clang_for(args: &[&std::ffi::OsStr], failure: &str) {
-    match Command::new("clang").args(["-O2", "-Wno-override-module"]).args(args).status() {
+    match Command::new("clang").args(["-O2", "-Wno-override-module"]).args(extra_flags()).args(args).status() {
         Ok(status) if status.success() => {}
         Ok(_) => {
             eprintln!("error: {failure}");

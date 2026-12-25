@@ -1,0 +1,531 @@
+// HTTP/1.1, written in NEXUS with no `unsafe`: reading a request,
+// writing a response, and the loop that serves one connection.
+//
+// What it does: request line and headers with size limits, bodies with
+// `Content-Length`, `Expect: 100-continue`, `HEAD`, connections that
+// stay open for the next request, and requests sent before the answer
+// to the one before. What it does not do: bodies sent in chunks, which
+// get the answer 501, and TLS.
+
+import net
+
+pub struct Header {
+    name: String,
+    value: String,
+}
+
+pub struct Request {
+    method: String,
+    // The path with `%XX` decoded, such as `/hello`.
+    path: String,
+    // What follows `?`, as it was sent.
+    query: String,
+    // 1 for HTTP/1.1, 0 for HTTP/1.0.
+    minor: i32,
+    headers: List<Header>,
+    body: String,
+}
+
+pub struct Response {
+    status: i32,
+    headers: List<Header>,
+    body: String,
+}
+
+/// What a program gives the server: the answer to a request.
+pub trait Handler {
+    fn handle(self: &Self, request: &Request) -> Response
+}
+
+// The limits on what a client can make the server keep in memory.
+fn max_head() -> i32 {
+    8192
+}
+
+fn max_body() -> i32 {
+    1048576
+}
+
+// ---- responses ----
+
+/// A response with a body of the given type.
+pub fn respond(status: i32, content_type: str, body: String) -> Response {
+    let mut headers = list_new()
+    list_push(&mut headers, Header { name: string_from("Content-Type"), value: string_from(content_type) })
+    Response { status: status, headers: headers, body: body }
+}
+
+/// A response with a line of plain text.
+pub fn text(status: i32, line: str) -> Response {
+    let mut body = string_from(line)
+    string_push(&mut body, '\n')
+    respond(status, "text/plain; charset=utf-8", body)
+}
+
+/// A response that says only what its status means.
+pub fn status_only(status: i32) -> Response {
+    text(status, reason(status))
+}
+
+/// Adds a header to a response.
+pub fn add_header(response: &mut Response, name: str, value: str) {
+    list_push(&mut response.headers, Header { name: string_from(name), value: string_from(value) })
+}
+
+/// The words that go with a status code.
+pub fn reason(status: i32) -> str {
+    match status {
+        200 => "OK",
+        204 => "No Content",
+        400 => "Bad Request",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        413 => "Content Too Large",
+        414 => "URI Too Long",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        505 => "HTTP Version Not Supported",
+        _ => "Unknown",
+    }
+}
+
+/// The bytes of a response. `keep` says whether the connection stays
+/// open, and `with_body` is false for the answer to a `HEAD` request.
+pub fn write_response(response: &Response, keep: bool, with_body: bool) -> String {
+    let mut out = string_from("HTTP/1.1 ")
+    string_push_int(&mut out, response.status as i64)
+    string_push(&mut out, ' ')
+    string_push_str(&mut out, reason(response.status))
+    string_push_str(&mut out, "\r\n")
+    let mut i = 0
+    while i < list_len(&response.headers) {
+        string_append(&mut out, &response.headers[i].name)
+        string_push_str(&mut out, ": ")
+        string_append(&mut out, &response.headers[i].value)
+        string_push_str(&mut out, "\r\n")
+        i += 1
+    }
+    string_push_str(&mut out, "Content-Length: ")
+    string_push_int(&mut out, string_len(&response.body) as i64)
+    string_push_str(&mut out, "\r\nDate: ")
+    string_append(&mut out, &net.date())
+    string_push_str(&mut out, "\r\nServer: nexus\r\nConnection: ")
+    string_push_str(&mut out, if keep { "keep-alive" } else { "close" })
+    string_push_str(&mut out, "\r\n\r\n")
+    if with_body {
+        string_append(&mut out, &response.body)
+    }
+    out
+}
+
+// ---- requests ----
+
+/// The value of a header of the request. The name is compared without
+/// regard to capitals.
+pub fn header(request: &Request, name: str) -> Option<String> {
+    let mut i = 0
+    while i < list_len(&request.headers) {
+        if same_name(&request.headers[i].name, name) {
+            return Option.Some(string_clone(&request.headers[i].value))
+        }
+        i += 1
+    }
+    Option.None
+}
+
+/// The value of `name` in the query of the request, decoded.
+pub fn query_value(request: &Request, name: str) -> Option<String> {
+    value_in(&request.query, name)
+}
+
+// The value of `name` in a query such as `a=1&b=two`.
+fn value_in(query: &String, name: str) -> Option<String> {
+    let len = string_len(query)
+    let mut start = 0
+    while start < len {
+        let mut end = start
+        while end < len && string_byte(query, end) != '&' {
+            end += 1
+        }
+        let mut equals = start
+        while equals < end && string_byte(query, equals) != '=' {
+            equals += 1
+        }
+        if same_bytes(query, start, equals, name) {
+            let from = if equals < end { equals + 1 } else { end }
+            return decode(query, from, end, true)
+        }
+        start = end + 1
+    }
+    Option.None
+}
+
+// Whether the bytes of `text` from `start` to `end` are `name`.
+fn same_bytes(text: &String, start: i32, end: i32, name: str) -> bool {
+    if end - start != str_len(name) {
+        return false
+    }
+    let mut i = 0
+    while i < end - start {
+        if string_byte(text, start + i) != str_byte(name, i) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn lower(byte: i32) -> i32 {
+    if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }
+}
+
+fn same_name(have: &String, name: str) -> bool {
+    if string_len(have) != str_len(name) {
+        return false
+    }
+    let mut i = 0
+    while i < string_len(have) {
+        if lower(string_byte(have, i)) != lower(str_byte(name, i)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn hex(byte: i32) -> i32 {
+    if byte >= '0' && byte <= '9' {
+        byte - '0'
+    } else if byte >= 'a' && byte <= 'f' {
+        byte - 'a' + 10
+    } else if byte >= 'A' && byte <= 'F' {
+        byte - 'A' + 10
+    } else {
+        0 - 1
+    }
+}
+
+// The bytes of `text` from `start` to `end` with `%XX` decoded, and in a
+// query also `+` as a space. `None` for a `%` that is not followed by
+// two hex digits, and for a decoded 0 byte.
+fn decode(text: &String, start: i32, end: i32, in_query: bool) -> Option<String> {
+    let mut out = string_new()
+    let mut i = start
+    while i < end {
+        let byte = string_byte(text, i)
+        if byte == '%' {
+            if i + 2 >= end {
+                return Option.None
+            }
+            let high = hex(string_byte(text, i + 1))
+            let low = hex(string_byte(text, i + 2))
+            if high < 0 || low < 0 || high * 16 + low == 0 {
+                return Option.None
+            }
+            string_push(&mut out, high * 16 + low)
+            i += 3
+        } else {
+            string_push(&mut out, if in_query && byte == '+' { ' ' } else { byte })
+            i += 1
+        }
+    }
+    Option.Some(out)
+}
+
+// A byte that a method or the name of a header can have.
+fn is_token(byte: i32) -> bool {
+    if byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9' {
+        return true
+    }
+    if byte == '-' || byte == '_' || byte == '.' || byte == '!' || byte == '#' || byte == '$' || byte == '%' || byte == '&' {
+        return true
+    }
+    byte == '\'' || byte == '*' || byte == '+' || byte == '^' || byte == '`' || byte == '|' || byte == '~'
+}
+
+/// Where the head of a request ends in `buffer`: the index after the
+/// empty line, or -1 if the empty line has not come yet. `from` is where
+/// an earlier look stopped.
+pub fn head_end(buffer: &String, from: i32) -> i32 {
+    let len = string_len(buffer)
+    let mut i = if from > 3 { from - 3 } else { 0 }
+    while i + 3 < len {
+        let first = string_byte(buffer, i) == '\r' && string_byte(buffer, i + 1) == '\n'
+        if first && string_byte(buffer, i + 2) == '\r' && string_byte(buffer, i + 3) == '\n' {
+            return i + 4
+        }
+        i += 1
+    }
+    0 - 1
+}
+
+// The index of the next `\r\n` at or after `from`, or -1. A `\r` or `\n`
+// that stands alone is not the end of a line, and makes the head wrong.
+fn line_end(head: &String, from: i32) -> i32 {
+    let len = string_len(head)
+    let mut i = from
+    while i < len {
+        let byte = string_byte(head, i)
+        if byte == '\r' {
+            if i + 1 < len && string_byte(head, i + 1) == '\n' {
+                return i
+            }
+            return 0 - 1
+        }
+        if byte == '\n' || byte == 0 {
+            return 0 - 1
+        }
+        i += 1
+    }
+    0 - 1
+}
+
+/// Reads the head of a request: the request line and the headers, up
+/// to and with the empty line. The error is the status to answer with.
+pub fn parse_head(head: &String) -> Result<Request, i32> {
+    // The request line: method, target, version.
+    let end = line_end(head, 0)
+    if end < 0 {
+        return Result.Err(400)
+    }
+    let mut at = 0
+    while at < end && is_token(string_byte(head, at)) {
+        at += 1
+    }
+    if at == 0 || at >= end || string_byte(head, at) != ' ' {
+        return Result.Err(400)
+    }
+    let method = string_slice(head, 0, at)
+    let target = at + 1
+    at = target
+    while at < end && string_byte(head, at) > ' ' && string_byte(head, at) < 127 {
+        at += 1
+    }
+    if at == target || at >= end || string_byte(head, at) != ' ' || string_byte(head, target) != '/' {
+        return Result.Err(400)
+    }
+    if at - target > 4096 {
+        return Result.Err(414)
+    }
+    let mut question = target
+    while question < at && string_byte(head, question) != '?' {
+        question += 1
+    }
+    let path = match decode(head, target, question, false) {
+        Option.Some(path) => path,
+        Option.None => return Result.Err(400),
+    }
+    let query = if question < at { string_slice(head, question + 1, at) } else { string_new() }
+    let version = string_slice(head, at + 1, end)
+    let minor = if string_eq(&version, &string_from("HTTP/1.1")) {
+        1
+    } else if string_eq(&version, &string_from("HTTP/1.0")) {
+        0
+    } else if string_len(&version) == 8 && same_bytes(&version, 0, 5, "HTTP/") {
+        return Result.Err(505)
+    } else {
+        return Result.Err(400)
+    }
+
+    // The headers: `name: value`, one to a line, until the empty line.
+    let mut headers = list_new()
+    let mut line = end + 2
+    loop {
+        let end = line_end(head, line)
+        if end < 0 {
+            return Result.Err(400)
+        }
+        if end == line {
+            break
+        }
+        let mut colon = line
+        while colon < end && is_token(string_byte(head, colon)) {
+            colon += 1
+        }
+        if colon == line || colon >= end || string_byte(head, colon) != ':' {
+            return Result.Err(400)
+        }
+        // Spaces around the value are not part of it.
+        let mut first = colon + 1
+        while first < end && (string_byte(head, first) == ' ' || string_byte(head, first) == '\t') {
+            first += 1
+        }
+        let mut last = end
+        while last > first && (string_byte(head, last - 1) == ' ' || string_byte(head, last - 1) == '\t') {
+            last -= 1
+        }
+        list_push(&mut headers, Header { name: string_slice(head, line, colon), value: string_slice(head, first, last) })
+        line = end + 2
+    }
+
+    let request = Request { method: method, path: path, query: query, minor: minor, headers: headers, body: string_new() }
+    // HTTP/1.1 needs the name of the host.
+    if minor == 1 && count_headers(&request, "Host") != 1 {
+        return Result.Err(400)
+    }
+    Result.Ok(request)
+}
+
+fn count_headers(request: &Request, name: str) -> i32 {
+    let mut count = 0
+    let mut i = 0
+    while i < list_len(&request.headers) {
+        if same_name(&request.headers[i].name, name) {
+            count += 1
+        }
+        i += 1
+    }
+    count
+}
+
+// The number that `text` is, if it is one to ten digits and nothing else.
+fn whole_number(text: &String) -> Option<i64> {
+    if string_len(text) == 0 || string_len(text) > 10 {
+        return Option.None
+    }
+    let mut number: i64 = 0
+    let mut at = 0
+    while at < string_len(text) {
+        let digit = string_byte(text, at) - '0'
+        if digit < 0 || digit > 9 {
+            return Option.None
+        }
+        number = number * 10 + digit as i64
+        at += 1
+    }
+    Option.Some(number)
+}
+
+/// The length of the body that follows the head, from `Content-Length`.
+/// The error is the status to answer with.
+pub fn body_length(request: &Request) -> Result<i32, i32> {
+    // A body in chunks is not read.
+    if count_headers(request, "Transfer-Encoding") > 0 {
+        return Result.Err(501)
+    }
+    let mut length: i64 = 0 - 1
+    let mut i = 0
+    while i < list_len(&request.headers) {
+        if same_name(&request.headers[i].name, "Content-Length") {
+            let number = match whole_number(&request.headers[i].value) {
+                Option.Some(number) => number,
+                Option.None => return Result.Err(400),
+            }
+            // Two lengths that differ would let two readers disagree
+            // about where the request ends.
+            if length >= 0 && length != number {
+                return Result.Err(400)
+            }
+            length = number
+        }
+        i += 1
+    }
+    if length < 0 {
+        return Result.Ok(0)
+    }
+    if length > max_body() as i64 {
+        return Result.Err(413)
+    }
+    Result.Ok(length as i32)
+}
+
+/// Whether the connection stays open after the answer to `request`.
+pub fn keeps_open(request: &Request) -> bool {
+    match header(request, "Connection") {
+        Option.Some(value) => {
+            if same_name(&value, "close") {
+                false
+            } else if same_name(&value, "keep-alive") {
+                true
+            } else {
+                request.minor == 1
+            }
+        }
+        // HTTP/1.1 keeps the connection unless told otherwise.
+        Option.None => request.minor == 1,
+    }
+}
+
+// ---- one connection ----
+
+// Sends an answer that ends the connection.
+fn refuse(to: &net.Connection, status: i32) {
+    let response = status_only(status)
+    net.write(to, &write_response(&response, false, true))
+}
+
+/// Serves the requests of one connection, one after the other, until
+/// the client closes it, asks for it to be closed, or sends something
+/// that is not HTTP.
+pub fn serve<H: Handler>(client: net.Connection, handler: &H) {
+    // What has been read and not yet used.
+    let mut buffer = string_new()
+    loop {
+        let mut end = head_end(&buffer, 0)
+        while end < 0 {
+            if string_len(&buffer) > max_head() {
+                refuse(&client, 431)
+                return
+            }
+            let looked = string_len(&buffer)
+            let count = net.read(&client, &mut buffer)
+            if count <= 0 {
+                // A client that stops in the middle of a request is told
+                // so; one that stops between requests is done.
+                if looked > 0 {
+                    refuse(&client, if count == 0 { 400 } else { 408 })
+                }
+                return
+            }
+            end = head_end(&buffer, looked)
+        }
+        if end > max_head() {
+            refuse(&client, 431)
+            return
+        }
+        let mut request = match parse_head(&string_slice(&buffer, 0, end)) {
+            Result.Ok(request) => request,
+            Result.Err(status) => {
+                refuse(&client, status)
+                return
+            }
+        }
+        let length = match body_length(&request) {
+            Result.Ok(length) => length,
+            Result.Err(status) => {
+                refuse(&client, status)
+                return
+            }
+        }
+        // A client may wait for a go-ahead before it sends a body.
+        if length > 0 && string_len(&buffer) < end + length {
+            match header(&request, "Expect") {
+                Option.Some(value) => {
+                    if same_name(&value, "100-continue") {
+                        net.write(&client, &string_from("HTTP/1.1 100 Continue\r\n\r\n"))
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        while string_len(&buffer) < end + length {
+            let count = net.read(&client, &mut buffer)
+            if count <= 0 {
+                refuse(&client, if count == 0 { 400 } else { 408 })
+                return
+            }
+        }
+        request.body = string_slice(&buffer, end, end + length)
+        // What follows is the start of the next request.
+        buffer = string_slice(&buffer, end + length, string_len(&buffer))
+
+        let keep = keeps_open(&request)
+        let response = handler.handle(&request)
+        let with_body = !string_eq(&request.method, &string_from("HEAD"))
+        if !net.write(&client, &write_response(&response, keep, with_body)) || !keep {
+            return
+        }
+    }
+}

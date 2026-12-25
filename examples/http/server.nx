@@ -1,0 +1,169 @@
+// A small HTTP/1.1 server.
+//
+//     nexus run examples/http/server.nx
+//     curl http://127.0.0.1:8080/hello?name=NEXUS
+//
+// It listens on this machine only, on the port in the environment
+// variable `PORT` (8080 if it is not set; 0 lets the system pick one).
+// Every connection has a thread of its own.
+//
+// `http.nx` is HTTP, in NEXUS with no `unsafe`. `net.nx` and `net.c` are
+// the FFI layer: sockets and threads.
+
+import http
+import net
+
+/// The program that the server runs: it answers each request.
+struct App {
+    // Whether `POST /stop` ends the server; for tests.
+    can_stop: bool,
+}
+
+impl http.Handler for App {
+    fn handle(self: &App, request: &http.Request) -> http.Response {
+        if is(&request.path, "/") {
+            only(request, "GET", index())
+        } else if is(&request.path, "/hello") {
+            only(request, "GET", hello(request))
+        } else if is(&request.path, "/sum") {
+            only(request, "GET", sum(request))
+        } else if is(&request.path, "/headers") {
+            only(request, "GET", headers(request))
+        } else if is(&request.path, "/echo") {
+            only(request, "POST", echo(request))
+        } else if is(&request.path, "/stop") && self.can_stop {
+            if is(&request.method, "POST") {
+                net.stop()
+            }
+            only(request, "POST", http.text(200, "stopping"))
+        } else {
+            http.status_only(404)
+        }
+    }
+}
+
+fn is(text: &String, word: str) -> bool {
+    string_eq(text, &string_from(word))
+}
+
+/// `response` if the request has the method `method`, or `HEAD` where
+/// `GET` is allowed; the answer 405 otherwise.
+fn only(request: &http.Request, method: str, response: http.Response) -> http.Response {
+    if is(&request.method, method) || is(&request.method, "HEAD") && str_byte(method, 0) == 'G' {
+        return response
+    }
+    let mut refused = http.status_only(405)
+    http.add_header(&mut refused, "Allow", if str_byte(method, 0) == 'G' { "GET, HEAD" } else { method })
+    refused
+}
+
+fn index() -> http.Response {
+    let mut body = string_new()
+    string_push_str(&mut body, "A server written in NEXUS.\n\n")
+    string_push_str(&mut body, "GET  /hello?name=...   a greeting\n")
+    string_push_str(&mut body, "GET  /sum?a=1&b=2      the sum of two numbers\n")
+    string_push_str(&mut body, "GET  /headers          the headers of the request\n")
+    string_push_str(&mut body, "POST /echo             the body of the request\n")
+    http.respond(200, "text/plain; charset=utf-8", body)
+}
+
+fn hello(request: &http.Request) -> http.Response {
+    let mut body = string_from("Hello, ")
+    match http.query_value(request, "name") {
+        Option.Some(name) => string_append(&mut body, &name),
+        Option.None => string_push_str(&mut body, "world"),
+    }
+    string_push_str(&mut body, "!\n")
+    http.respond(200, "text/plain; charset=utf-8", body)
+}
+
+/// A whole number in the query, or the answer that says what is wrong.
+fn number(request: &http.Request, name: str) -> Result<i64, http.Response> {
+    let value = match http.query_value(request, name) {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(http.text(400, "the query needs the numbers `a` and `b`")),
+    }
+    match string_to_int(&value) {
+        Option.Some(number) => {
+            // Small enough that the sum of two cannot overflow.
+            if number > 1000000000000 || number < 0 - 1000000000000 {
+                return Result.Err(http.text(400, "a number is too large"))
+            }
+            Result.Ok(number)
+        }
+        Option.None => Result.Err(http.text(400, "`a` and `b` must be whole numbers")),
+    }
+}
+
+fn sum(request: &http.Request) -> http.Response {
+    let a = match number(request, "a") {
+        Result.Ok(a) => a,
+        Result.Err(response) => return response,
+    }
+    let b = match number(request, "b") {
+        Result.Ok(b) => b,
+        Result.Err(response) => return response,
+    }
+    let mut body = string_new()
+    string_push_int(&mut body, a + b)
+    string_push(&mut body, '\n')
+    http.respond(200, "text/plain; charset=utf-8", body)
+}
+
+fn headers(request: &http.Request) -> http.Response {
+    let mut body = string_new()
+    let mut i = 0
+    while i < list_len(&request.headers) {
+        string_append(&mut body, &request.headers[i].name)
+        string_push_str(&mut body, ": ")
+        string_append(&mut body, &request.headers[i].value)
+        string_push(&mut body, '\n')
+        i += 1
+    }
+    http.respond(200, "text/plain; charset=utf-8", body)
+}
+
+fn echo(request: &http.Request) -> http.Response {
+    http.respond(200, "application/octet-stream", string_clone(&request.body))
+}
+
+/// What the thread of a connection runs.
+fn on_connection(fd: i32) {
+    let app = App { can_stop: is_set("NEXUS_HTTP_CAN_STOP") }
+    http.serve(net.connection(fd), &app)
+}
+
+fn is_set(name: str) -> bool {
+    match net.variable(name) {
+        Option.Some(value) => true,
+        Option.None => false,
+    }
+}
+
+fn main() -> i32 {
+    let port = match net.variable("PORT") {
+        Option.Some(text) => match string_to_int(&text) {
+            Option.Some(port) => port as i32,
+            Option.None => 8080,
+        },
+        Option.None => 8080,
+    }
+    match net.listen(port) {
+        Result.Ok(listener) => {
+            let mut line = string_from("listening on http://127.0.0.1:")
+            string_push_int(&mut line, net.port(&listener) as i64)
+            print(&line)
+            net.flush_output()
+            net.serve(listener, fn_ptr(on_connection))
+            0
+        }
+        Result.Err(reason) => {
+            let mut line = string_from("cannot listen on port ")
+            string_push_int(&mut line, port as i64)
+            string_push_str(&mut line, ": ")
+            string_append(&mut line, &reason)
+            print(&line)
+            1
+        }
+    }
+}

@@ -24,7 +24,7 @@ typedef struct {
 } NxList;
 
 // Number of heap blocks currently owned by the program.
-static int64_t live_blocks = 0;
+static _Atomic int64_t live_blocks = 0;
 
 // Names of the program's source files, written by the compiler. A line
 // number in imported module `n` is passed as `n * 1000000 + line`.

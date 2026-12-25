@@ -1,0 +1,179 @@
+// Tests of `http.nx` that need no connection: reading the head of a
+// request, the length of its body, and writing a response.
+
+import http
+
+// The status that reading `head` gives: 200 for a head that is right.
+fn status_of(head: str) -> i32 {
+    match http.parse_head(&string_from(head)) {
+        Result.Ok(request) => match http.body_length(&request) {
+            Result.Ok(length) => 200,
+            Result.Err(status) => status,
+        },
+        Result.Err(status) => status,
+    }
+}
+
+fn show(what: str, value: &String) {
+    let mut line = string_from(what)
+    string_push_str(&mut line, ": ")
+    if string_len(value) == 0 {
+        string_push_str(&mut line, "(empty)")
+    }
+    string_append(&mut line, value)
+    print(&line)
+}
+
+fn show_option(what: str, value: Option<String>) {
+    match value {
+        Option.Some(text) => show(what, &text),
+        Option.None => show(what, &string_from("(none)")),
+    }
+}
+
+fn main() {
+    // A request with a query, headers in mixed capitals, and a body.
+    let head = string_from("POST /a%20b/c?name=J%C3%BCrgen+M&empty=&flag HTTP/1.1\r\nHost: example\r\ncontent-LENGTH: 5\r\nX-Note:  two  words \t\r\n\r\n")
+    match http.parse_head(&head) {
+        Result.Ok(request) => {
+            show("method", &request.method)
+            show("path", &request.path)
+            show("query", &request.query)
+            print(request.minor)
+            print(list_len(&request.headers))
+            show_option("host", http.header(&request, "HOST"))
+            show_option("note", http.header(&request, "x-note"))
+            show_option("missing", http.header(&request, "Accept"))
+            show_option("name", http.query_value(&request, "name"))
+            show_option("empty", http.query_value(&request, "empty"))
+            show_option("flag", http.query_value(&request, "flag"))
+            show_option("other", http.query_value(&request, "nam"))
+            match http.body_length(&request) {
+                Result.Ok(length) => print(length),
+                Result.Err(status) => print(status),
+            }
+            print(http.keeps_open(&request))
+        }
+        Result.Err(status) => print(status),
+    }
+
+    // Where the head ends in what has been read so far.
+    print(http.head_end(&string_from("GET / HTTP/1.1\r\nHost: x\r\n"), 0))
+    print(http.head_end(&string_from("GET / HTTP/1.1\r\nHost: x\r\n\r\nrest"), 0))
+    print(http.head_end(&string_from("GET / HTTP/1.1\r\nHost: x\r\n\r\nrest"), 24))
+
+    // Heads that are right.
+    print(status_of("GET / HTTP/1.1\r\nHost: x\r\n\r\n"))
+    print(status_of("GET / HTTP/1.0\r\n\r\n"))
+    print(status_of("DELETE /a/b?c HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\n"))
+    // Heads that are wrong, each with the status that says how.
+    print(status_of("GET / HTTP/1.1\r\n\r\n"))
+    print(status_of("GET / HTTP/1.1\r\nHost: x\r\nHost: y\r\n\r\n"))
+    print(status_of("GET  / HTTP/1.1\r\nHost: x\r\n\r\n"))
+    print(status_of("GET / HTTP/1.1 \r\nHost: x\r\n\r\n"))
+    print(status_of("GET x HTTP/1.1\r\nHost: x\r\n\r\n"))
+    print(status_of("G(T / HTTP/1.1\r\nHost: x\r\n\r\n"))
+    print(status_of("GET /%zz HTTP/1.1\r\nHost: x\r\n\r\n"))
+    print(status_of("GET /a%00b HTTP/1.1\r\nHost: x\r\n\r\n"))
+    print(status_of("GET /a%2 HTTP/1.1\r\nHost: x\r\n\r\n"))
+    print(status_of("GET / HTTP/1.1\nHost: x\n\n"))
+    print(status_of("GET / HTTP/1.1\r\nHost : x\r\n\r\n"))
+    print(status_of("GET / HTTP/1.1\r\nHost: x\r\n folded\r\n\r\n"))
+    print(status_of("GET / HTTP/1.1\r\nHost: x\r\nno colon\r\n\r\n"))
+    print(status_of("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\n"))
+    print(status_of("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: -1\r\n\r\n"))
+    print(status_of("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 1e3\r\n\r\n"))
+    print(status_of("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999999\r\n\r\n"))
+    print(status_of("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 1048577\r\n\r\n"))
+    print(status_of("GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"))
+    print(status_of("GET / HTTP/2.0\r\nHost: x\r\n\r\n"))
+    print(status_of("GET / FTP/1.1\r\nHost: x\r\n\r\n"))
+
+    // A connection stays open in HTTP/1.1 unless the client says no.
+    match http.parse_head(&string_from("GET / HTTP/1.1\r\nHost: x\r\nConnection: Close\r\n\r\n")) {
+        Result.Ok(request) => print(http.keeps_open(&request)),
+        Result.Err(status) => print(status),
+    }
+    match http.parse_head(&string_from("GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n")) {
+        Result.Ok(request) => print(http.keeps_open(&request)),
+        Result.Err(status) => print(status),
+    }
+    match http.parse_head(&string_from("GET / HTTP/1.0\r\n\r\n")) {
+        Result.Ok(request) => print(http.keeps_open(&request)),
+        Result.Err(status) => print(status),
+    }
+
+    // A response, without the line of the date, which changes.
+    let mut response = http.text(404, "nothing here")
+    http.add_header(&mut response, "X-Why", "test")
+    let written = http.write_response(&response, false, true)
+    let mut at = 0
+    let mut line = string_new()
+    while at < string_len(&written) {
+        let byte = string_byte(&written, at)
+        if byte == '\n' {
+            if string_len(&line) > 0 && string_byte(&line, 0) != 'D' {
+                print(&line)
+            }
+            line = string_new()
+        } else if byte != '\r' {
+            string_push(&mut line, byte)
+        }
+        at += 1
+    }
+    // The answer to `HEAD` has the same head and no body.
+    let head_only = http.write_response(&response, true, false)
+    print(string_len(&written) - string_len(&head_only))
+}
+// expect: method: POST
+// expect: path: /a b/c
+// expect: query: name=J%C3%BCrgen+M&empty=&flag
+// expect: 1
+// expect: 3
+// expect: host: example
+// expect: note: two  words
+// expect: missing: (none)
+// expect: name: Jürgen M
+// expect: empty: (empty)
+// expect: flag: (empty)
+// expect: other: (none)
+// expect: 5
+// expect: true
+// expect: -1
+// expect: 27
+// expect: 27
+// expect: 200
+// expect: 200
+// expect: 200
+// expect: 400
+// expect: 400
+// expect: 400
+// expect: 400
+// expect: 400
+// expect: 400
+// expect: 400
+// expect: 400
+// expect: 400
+// expect: 400
+// expect: 400
+// expect: 400
+// expect: 400
+// expect: 400
+// expect: 400
+// expect: 400
+// expect: 400
+// expect: 413
+// expect: 501
+// expect: 505
+// expect: 400
+// expect: false
+// expect: true
+// expect: false
+// expect: HTTP/1.1 404 Not Found
+// expect: Content-Type: text/plain; charset=utf-8
+// expect: X-Why: test
+// expect: Content-Length: 13
+// expect: Server: nexus
+// expect: Connection: close
+// expect: nothing here
+// expect: 8

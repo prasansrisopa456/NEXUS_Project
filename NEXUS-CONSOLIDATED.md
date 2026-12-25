@@ -1500,7 +1500,7 @@ v0.3 is in progress. It is done in stages, in this order:
 2. a reference-counted shared type — done;
 3. traits — done, with static dispatch;
 4. the C FFI — done;
-5. the HTTP/1.1 server;
+5. the HTTP/1.1 server — done;
 6. Linux x86-64 as a second platform;
 7. the benchmarks against Rust and Go — first measurement done, see below;
 8. the written evaluation against the kill criteria.
@@ -1594,6 +1594,33 @@ Limits:
 - a C expression is text for the C compiler. A mistake in it is reported by clang, with the line of the declaration;
 - `pkg-config` must be installed for `"pkg:name"`. The compiler does not look for libraries by itself;
 - `string_ptr` writes the 0 byte, and may make room for it, through a shared borrow. That is harmless with one thread, and has to be looked at again before strings are shared between threads.
+
+### Stage 5: the HTTP/1.1 server
+
+This is the first exit criterion of v0.3: a small HTTP/1.1 server, written in safe NEXUS except for the FFI layer. It is in `examples/http`, and `nexus run examples/http/server.nx` starts it.
+
+Done:
+- `http.nx` (543 lines) is HTTP, with no `unsafe` in it. It reads the request line and the headers with limits on their size, decodes `%XX` in the path and the query, reads a body with `Content-Length`, answers `Expect: 100-continue`, answers `HEAD` without a body, keeps a connection open for the next request, and reads requests that were sent before the answer to the one before. A request that is not HTTP as the server reads it gets the status that says how, 400, 408, 413, 414, 431, 501, or 505, and the connection is closed. Two `Content-Length` headers that differ, a line that ends without `\r\n`, a header with a space before the colon, and a `%00` in the path are refused.
+- `net.nx` (106 lines) and `net.c` (139 lines) are the FFI layer: a listening socket, reading and writing a connection, the time, and a thread for every connection. Every `unsafe` block of the server is in `net.nx`. A silent connection is closed after 5 seconds.
+- `server.nx` (169 lines) is a program on top: five paths, with a query, a request body, a 404, and a 405 with `Allow`. A program gives the server a type that implements the trait `Handler`, and `http.serve` is generic in it, so the call of the handler is a direct call.
+- Each connection has a thread of its own. The threads share nothing that NEXUS owns, and nothing in the language had to change for that: a NEXUS program has no global values, a function given to C with `fn_ptr` takes only plain values, and every value has one owner. The runtime needed one change: the count of live blocks for the leak check is now atomic, which the `alloc` benchmark does not notice (131 ms before and after).
+- Checked with the sanitizers of clang: the server was built with `-fsanitize=thread` and with `-fsanitize=address`, and served 4,000 requests from 16 clients at once and 500 bodies of 270 KB with no report. The sanitizers see the runtime and the C layer, not the code generated from NEXUS. The new environment variable `NEXUS_CLANG_FLAGS` gives such options to every run of clang.
+- Tests: `http_test.nx` checks 52 lines of output of the reader and the writer without a connection, 24 of them heads that are right or wrong in one way each. A test with real connections starts the server and sends requests that are right, requests that are wrong, three requests on one connection, two requests at once, a body in two parts, a body of one megabyte, and 400 requests from 8 clients at once while another client stays silent; then it stops the server, which must end with every block released. The suite has 10 tests.
+- A first look at speed, not a benchmark: on the machine of stage 7, `ab` with 16 clients gets about 160,000 answers a second on connections that stay open and about 38,000 a second with a new connection for each. After 220,000 requests the server uses 1.8 MB. The executable is 96 KB.
+
+What writing it showed about the language:
+- a borrow cannot be kept in a local, so `let query = &request.query` is an error, and the code that works on one field became a function that takes the field. That happened three times in 700 lines;
+- there are no views of a string. `string_slice` copies, so the head of each request is copied once to be read, and what remains in the buffer is copied after each request;
+- there are no function values, so the server cannot be given a function. A trait and a generic function do it, and the function that a thread runs is written in the program, not in the library, because `fn_ptr` does not take an instance of a generic function;
+- there are no constants, so a limit is a function that returns a number;
+- every one of these was a small detour, and none needed `unsafe`. Once the compiler accepted the server, it answered every request of the first trial correctly, and the tests written afterwards found no bug in it. That is one program, written by the author of the compiler.
+
+Limits:
+- a body sent in chunks is not read; the answer is 501. There is no TLS, no compression, and no HTTP/2;
+- the server listens on this machine only (127.0.0.1), with IPv4;
+- the number of threads is not limited, and the only timeout is the 5 seconds of silence. This is a server for a test, not for the open internet;
+- a run-time error in the code of one connection, such as an integer overflow, ends the whole server;
+- a response is built in memory before it is sent, and a request body is at most 1 MB.
 
 ### Stage 7: benchmarks
 
