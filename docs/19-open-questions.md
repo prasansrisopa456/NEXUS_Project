@@ -1,5 +1,18 @@
 # 19 — Open Questions Before Implementation
 
+## Proposed answers for the v0.1 blockers
+
+Only four questions block the first milestone. Each has a proposed answer, to be confirmed by ADR; the rest are resolved when a milestone in `20-v0.1-scope.md` needs them.
+
+| Question | Proposed answer |
+|---|---|
+| 7. Memory model | Hybrid: unique ownership, second-class borrows, regions with checked handles. No tracing collector. |
+| 9. References across suspension | Not allowed. A task owns its data or receives it by move. Revisit for scoped tasks after v0.3. |
+| 16. First backend | LLVM. |
+| 17. Bootstrap language | Rust. |
+
+Two smaller defaults are also proposed so the frontend can start: mutation is opt-in with `let mut` (question 1), and integer overflow traps unless a wrapping operation is used (question 2).
+
 ## Language semantics
 1. Is mutation opt-in (`let mut`)?
 2. Are integers checked by default, wrapping, or profile-configurable?

@@ -1,9 +1,59 @@
 # NEXUS — Consolidated Project Documentation
 
-
+> Generated from `docs/` by `scripts/build-consolidated.sh`. Do not edit by hand.
 
 ---
 
+# 00 — Positioning (Proposed)
+
+**Status:** proposed thesis, to be confirmed or replaced by the project owner before Phase 1. Every other document depends on this one.
+
+## 1. The question this document answers
+
+Why would a developer choose NEXUS instead of Rust, Go, Zig, Swift, or Mojo? If this question has no specific answer, the project should stay a learning exercise and not be scoped as a production language.
+
+## 2. Target user
+
+Backend and infrastructure developers who want native performance and memory safety, and who find Rust's lifetime annotations too costly for everyday service code and Go's garbage collector and data-race exposure too weak a guarantee.
+
+Game, GPU, distributed, and embedded developers are not target users for 1.0.
+
+## 3. Thesis
+
+**Memory safety and data-race freedom without lifetime annotations and without a tracing garbage collector.**
+
+The proposed mechanism has three parts:
+
+1. **Unique ownership with moves** for values that own resources.
+2. **Second-class borrows:** a borrow can be passed down into a call, but cannot be stored in a struct field, returned beyond its source, or held across a suspension point. This removes the need for lifetime parameters in source code.
+3. **Regions and handles** for graph-shaped or long-lived shared data: objects live in an arena and are referred to by checked handles, not references. Reference-counted sharing is available as a library type.
+
+Structured concurrency is the second half of the thesis: tasks own their data or receive it by move, so the borrow rules stay simple in concurrent code.
+
+## 4. What NEXUS gives up
+
+- Some zero-cost patterns that Rust expresses with stored references; these need a handle, a copy, or `unsafe`.
+- A stable ABI, a second backend, and domain runtimes before 1.0.
+- Syntax novelty. The surface syntax is deliberately close to Rust; the difference is in the memory and concurrency model.
+
+## 5. Relationship to existing languages
+
+NEXUS borrows deliberately: ownership from Rust, lightweight tasks from Go, actors and supervision from Erlang/Elixir, second-class references from research languages such as Hylo. The contribution is the combination and the restriction that makes it annotation-free, not any single feature.
+
+## 6. Kill criteria
+
+Stop or re-scope the project if, at the end of the v0.3 milestone (see `20-v0.1-scope.md`):
+
+- the second-class borrow rule rejects common service code (parsers, request handlers, collections, iterators) without a clear, teachable rewrite;
+- handle-based regions cost more than about 10–15% throughput against equivalent Rust on the benchmark set in `15-testing-and-benchmarks.md`;
+- the rules cannot be explained to a Go developer in a short tutorial.
+
+## 7. Decisions the owner must confirm
+
+- Is the thesis in section 3 the one to pursue, or is there a different one?
+- Is the goal a production language, a research vehicle, or a learning project? The roadmap in `16-roadmap-and-team.md` assumes the first only after v0.3 succeeds.
+
+---
 
 # 01 — Project Charter
 
@@ -20,6 +70,8 @@ Develop a new programming language and toolchain for modern software systems. NE
 - AI infrastructure and GPU compute;
 - 2D/3D games and game-engine development;
 - embedded and resource-constrained applications, subject to target support.
+
+These are long-term directions, not 1.0 commitments. The 1.0 scope is the core language, compiler, runtime, standard library, and server-side use. GPU, game, distributed, and embedded support are post-1.0 and start only after the thesis in `00-positioning.md` has been validated through the milestones in `20-v0.1-scope.md`.
 
 ## 3. Non-goals for the first release
 
@@ -76,10 +128,7 @@ Additional targets—Android, iOS, WebAssembly, embedded MCUs, consoles—requir
 
 A profile is a build configuration and dependency selection, not a different language dialect.
 
-
-
 ---
-
 
 # 02 — Language Specification (Initial Proposal)
 
@@ -183,10 +232,7 @@ The language needs:
 - migration tools for breaking changes;
 - reproducible package lockfiles.
 
-
-
 ---
-
 
 # 03 — Type System
 
@@ -254,10 +300,7 @@ Before 1.0, document:
 - FFI escape hatches;
 - interaction between effects, async tasks, and cancellation.
 
-
-
 ---
-
 
 # 04 — Memory Architecture and Safety
 
@@ -314,10 +357,7 @@ Provide frame and level/scene arenas as libraries or runtime facilities:
 - FFI boundary tests;
 - fuzzing of compiler and runtime memory operations.
 
-
-
 ---
-
 
 # 05 — Concurrency and Parallel Execution
 
@@ -383,10 +423,7 @@ Specify panic isolation, task failure propagation, supervisor restart policies, 
 
 Do not promise deterministic task scheduling. Provide deterministic testing facilities where possible, including virtual clocks, seeded randomness, and controlled task schedulers.
 
-
-
 ---
-
 
 # 06 — Compiler and Intermediate Representation
 
@@ -452,10 +489,7 @@ Required:
 - compile-time resource limits;
 - clear separation between compiler bugs and undefined/unsafe user behavior.
 
-
-
 ---
-
 
 # 07 — Runtime Architecture and Profiles
 
@@ -500,12 +534,11 @@ Profiles are build configurations, not separate language dialects.
 
 Runtime metrics should include allocation counts, live bytes, task count, queue depth, scheduler latency, I/O wait, actor mailbox depth, and optional GPU metrics. Metrics must be low-overhead and configurable.
 
-
-
 ---
 
-
 # 08 — Distributed Systems
+
+> **Status: post-1.0 direction.** This document records intent so the core design does not block it. No work on it starts before the v0.3 exit criteria in `20-v0.1-scope.md` are met.
 
 ## 1. Scope
 
@@ -539,12 +572,11 @@ Specify behavior during network partitions. Avoid implying that remote actors ar
 
 Start with a transport abstraction and a single supported encrypted transport. Add cluster membership and remote actor support only after local actors, serialization, and supervision are stable.
 
-
-
 ---
 
-
 # 09 — GPU and SIMD Architecture
+
+> **Status: post-1.0 direction.** This document records intent so the core design does not block it. No work on it starts before the v0.3 exit criteria in `20-v0.1-scope.md` are met.
 
 ## 1. Goals
 
@@ -598,12 +630,11 @@ Define:
 
 Tensor operations, inference runtimes, and model formats should initially be libraries and bindings. Native tensor compiler optimizations can be a later project after the GPU and SIMD abstractions are stable.
 
-
-
 ---
 
-
 # 10 — Game Development Architecture
+
+> **Status: post-1.0 direction.** This document records intent so the core design does not block it. No work on it starts before the v0.3 exit criteria in `20-v0.1-scope.md` are met.
 
 ## 1. Can NEXUS make games?
 
@@ -641,21 +672,22 @@ Do not make a complete AAA engine a prerequisite for NEXUS 1.0.
 Use a fixed timestep for deterministic simulation where needed and a variable/render timestep for presentation. Rendering should interpolate between simulation states when appropriate.
 
 ```nexus
-game "Sample" {
-    settings {
-        window = [1600, 900]
-        target_fps = 60
-    }
+import game
 
-    fn fixed_update(step: Duration) {
-        world.simulate(step)
-    }
+fn main() -> Result<(), game.Error> {
+    let app = game.App.new("Sample", game.Settings {
+        window: [1600, 900],
+        target_fps: 60,
+    })?
 
-    fn render(alpha: f32) {
-        renderer.draw(world, alpha)
-    }
+    app.run(
+        fixed_update: |world, step| world.simulate(step),
+        render: |world, renderer, alpha| renderer.draw(world, alpha),
+    )
 }
 ```
+
+This is an illustrative library API. The game runtime is a set of modules and adds no syntax to the language.
 
 ## 5. ECS design
 
@@ -700,10 +732,7 @@ Hot reload must define which changes can be applied safely. Structural type chan
 
 Build a small 2D sample with input, sprites, audio, collision, asset loading, and packaging. Then build a 3D sample with camera, meshes, materials, lighting, and GPU profiling. Only after those should a full editor be scoped.
 
-
-
 ---
-
 
 # 11 — Standard Library
 
@@ -736,10 +765,7 @@ Keep the core library stable, portable, and well-tested. Fast-moving or vendor-s
 
 Cryptography should use reviewed implementations or bindings to established libraries initially. Do not invent cryptographic algorithms. API design should make secure defaults easy and insecure choices explicit.
 
-
-
 ---
-
 
 # 12 — Toolchain and Ecosystem
 
@@ -794,10 +820,7 @@ Start with editor-neutral LSP and Debug Adapter Protocol support. Provide VS Cod
 
 Support incremental builds, dependency graph caching, parallel compilation, cross-compilation, build scripts with sandboxing, and reproducible output.
 
-
-
 ---
-
 
 # 13 — FFI and Platform Abstraction
 
@@ -831,10 +854,7 @@ Abstract clocks, threads, files, sockets, memory mapping, dynamic libraries, sig
 
 Do not freeze a public stable ABI prematurely. Initially use static linking or versioned runtime interfaces. Define ABI stability only after object layout, generics, exceptions/unwinding, and async task representation are mature.
 
-
-
 ---
-
 
 # 14 — Security and Reliability
 
@@ -879,10 +899,7 @@ Consider:
 
 Use established, reviewed cryptographic libraries and standards. The language project should not design proprietary encryption algorithms.
 
-
-
 ---
-
 
 # 15 — Testing and Benchmark Strategy
 
@@ -903,7 +920,7 @@ Use established, reviewed cryptographic libraries and standards. The language pr
 
 ## 2. Benchmark languages
 
-Compare with Go, Rust, and Elixir using equivalent algorithms and carefully documented configurations. Include established libraries where relevant and disclose when comparisons are not apples-to-apples.
+Compare with Rust and Go for core language, memory, and server workloads; add Elixir for actor and supervision workloads; add C or C++ for game-frame and GPU workloads once those exist. Use equivalent algorithms and carefully documented configurations. Include established libraries where relevant and disclose when comparisons are not apples-to-apples.
 
 ## 3. Workloads
 
@@ -941,10 +958,7 @@ Pin compiler versions, runtime settings, hardware, operating system, workload si
 
 A release candidate must pass correctness, memory safety, concurrency, fuzz, platform, and regression suites. Performance regressions need budgets and documented exceptions.
 
-
-
 ---
-
 
 # 16 — Roadmap and Team Plan
 
@@ -969,14 +983,18 @@ Deliverables: task runtime, structured concurrency, scheduler, async I/O, channe
 Deliverables: package manager alpha, formatter, test runner, LSP alpha, docs.
 
 ### Phase 6 — Domain profiles
-Deliverables: server profile, GPU prototype, 2D game runtime, then 3D prototype.
+Deliverables for 1.0: server profile. Post-1.0: GPU prototype, 2D game runtime, then 3D prototype.
 
 ### Phase 7 — Distributed and production hardening
-Deliverables: remote messaging, security review, compatibility policy, release candidate.
+Deliverables for 1.0: security review, compatibility policy, release candidate. Post-1.0: remote messaging and cluster support.
 
 ## 2. Indicative schedule
 
-A small experienced team may need roughly 18–30 months for a credible production-oriented 1.0, depending heavily on scope and platform count. A solo developer should plan a narrower prototype first and expect a longer schedule. A complete competitive game engine is a separate multi-year effort.
+Phases 0–3 are covered in detail by the v0.1–v0.3 milestones in `20-v0.1-scope.md`: roughly 9–12 months for one experienced developer. The decision to continue is made there, against the kill criteria in `00-positioning.md`.
+
+A production-oriented 1.0 limited to the core language, runtime, standard library, tooling, and server profile is a multi-year effort: plan for 3–5 years with a small experienced team. For reference, Go took about five years from first design to 1.0 with a funded team, and Rust took about nine. A solo developer should treat v0.3 as the goal and 1.0 as contingent on attracting contributors.
+
+GPU, game, and distributed work is not included in these figures. A complete competitive game engine is a separate multi-year effort.
 
 ## 3. Suggested team roles
 
@@ -1005,10 +1023,7 @@ Highest risks:
 
 Mitigation: small milestones, executable prototypes, formal invariants, ADRs, external review, and hard release gates.
 
-
-
 ---
-
 
 # 17 — Repository Structure and TDD
 
@@ -1101,10 +1116,7 @@ For every language feature:
 
 Every pull request should run formatting, linting, unit tests, compiler conformance tests, IR verification, runtime tests, and a representative benchmark smoke suite. Nightly CI should run fuzzing, stress tests, and broader platform matrices.
 
-
-
 ---
-
 
 # 18 — Architecture Decision Records (Initial Register)
 
@@ -1112,6 +1124,8 @@ These are decision topics, not final decisions. Each must be resolved through an
 
 ## ADR-001: Memory model
 Options: borrow/affine model, region-first model, hybrid ownership and managed heap. Evaluate usability, soundness, compile time, runtime overhead, and async interaction.
+
+**Proposed direction:** unique ownership, second-class borrows, and regions with checked handles; reference counting as a library; no tracing collector. To be validated by v0.2–v0.3.
 
 ## ADR-002: Type system
 Options: nominal types with traits, structural interfaces, or a constrained hybrid. Define generics, variance, dynamic dispatch, and compile-time evaluation.
@@ -1124,6 +1138,8 @@ Define number of IR levels, ownership representation, effects, task operations, 
 
 ## ADR-005: Backend strategy
 Bootstrap with LLVM or another established backend; decide when a direct backend is justified.
+
+**Proposed direction:** LLVM only, through 1.0.
 
 ## ADR-006: Runtime linkage
 Choose static/minimal runtime, optional full runtime, and ABI boundaries.
@@ -1140,12 +1156,30 @@ Choose registry signing, provenance, sandboxing, dependency resolution, and offl
 ## ADR-010: ABI and compatibility
 Define when ABI stability is promised and how language editions and standard-library compatibility work.
 
+## ADR-011: Implementation language
+Choose the language the bootstrap compiler is written in and whether self-hosting is a goal.
 
+**Proposed direction:** Rust; self-hosting is not a 1.0 goal.
+
+## ADR-012: Positioning
+Confirm the target user and thesis in `00-positioning.md`. This decision precedes all others.
 
 ---
 
-
 # 19 — Open Questions Before Implementation
+
+## Proposed answers for the v0.1 blockers
+
+Only four questions block the first milestone. Each has a proposed answer, to be confirmed by ADR; the rest are resolved when a milestone in `20-v0.1-scope.md` needs them.
+
+| Question | Proposed answer |
+|---|---|
+| 7. Memory model | Hybrid: unique ownership, second-class borrows, regions with checked handles. No tracing collector. |
+| 9. References across suspension | Not allowed. A task owns its data or receives it by move. Revisit for scoped tasks after v0.3. |
+| 16. First backend | LLVM. |
+| 17. Bootstrap language | Rust. |
+
+Two smaller defaults are also proposed so the frontend can start: mutation is opt-in with `let mut` (question 1), and integer overflow traps unless a wrapping operation is used (question 2).
 
 ## Language semantics
 1. Is mutation opt-in (`let mut`)?
@@ -1187,3 +1221,109 @@ Define when ABI stability is promised and how language editions and standard-lib
 27. What is the initial supported platform matrix?
 28. What is the 1.0 scope boundary?
 
+---
+
+# 20 — v0.1 to v0.3 Scope
+
+**Status:** proposed. This is the only work that should start before the thesis in `00-positioning.md` has been tested.
+
+## 1. Purpose
+
+Reach a running compiler quickly, then use it to test the memory-model thesis. Everything outside this document is deferred until v0.3 passes its exit criteria.
+
+## 2. Fixed choices for these milestones
+
+| Topic | Choice | Reason |
+|---|---|---|
+| Implementation language | Rust | algebraic data types, mature LLVM bindings, good tooling |
+| Backend | LLVM | already the proposed bootstrap backend in `06-compiler-and-ir.md` |
+| Platform | one: macOS Apple Silicon | add Linux x86-64 at v0.3 |
+| Runtime | none beyond libc and a panic handler | no scheduler, no async |
+| Memory model | unique ownership, second-class borrows, arenas | see `00-positioning.md` |
+| Integers | overflow traps; wrapping is an explicit operation | simplest safe default |
+| Tooling | `nexus build`, `nexus run`, `nexus test` only | no package manager, no LSP |
+
+## 3. v0.1 — it runs (target: 3 months solo)
+
+In scope:
+- lexer, parser, AST, readable diagnostics with source locations;
+- `fn`, `let`, `let mut`, `if`, `while`, `loop`, `return`;
+- `i32`, `i64`, `f64`, `bool`, string literals;
+- `struct`, `enum` with payloads, exhaustive `match`;
+- single-file programs, `print`, process exit code;
+- typed IR with a verifier, lowered to LLVM, native executable.
+
+Exit criteria:
+- 50 or more passing compile-and-run tests and 50 or more expected-error tests in CI;
+- three sample programs: FizzBuzz, a recursive expression evaluator, a tokenizer for a small language.
+
+## 4. v0.2 — it is safe (target: +3 months)
+
+In scope:
+- heap allocation with unique ownership, moves, deterministic destruction;
+- second-class borrows (shared and exclusive) checked by the compiler;
+- `String`, growable list, generics by monomorphization;
+- `Result`, `Option`, and `?`;
+- modules and multi-file builds.
+
+Exit criteria:
+- negative tests for use-after-move, use-after-free, double free, and aliasing violations all rejected at compile time;
+- a JSON parser and a hash map written in safe NEXUS.
+
+## 5. v0.3 — the thesis is tested (target: +3 to 6 months)
+
+In scope:
+- arenas with checked handles; reference-counted shared type as a library;
+- traits or interfaces (resolve ADR-002 first);
+- C FFI sufficient to call libc and one external library;
+- benchmark harness comparing with Rust and Go on parsing, collections, and allocation-heavy workloads;
+- Linux x86-64 as a second platform.
+
+Exit criteria:
+- a small HTTP/1.1 server (blocking I/O, thread per connection is acceptable) written in safe NEXUS except for the FFI layer;
+- benchmark results published with source and raw data;
+- a written evaluation against the kill criteria in `00-positioning.md`.
+
+## 6. Explicitly out of scope until v0.3 passes
+
+Async tasks and the scheduler, actors, effects, the package manager, LSP, incremental compilation, Windows, optimization passes beyond what LLVM provides, and everything in documents 08, 09, and 10.
+
+## 7. After v0.3
+
+If the kill criteria are not triggered, continue with Phase 4 in `16-roadmap-and-team.md` (runtime and structured concurrency). If they are, either change the memory model and repeat v0.2–v0.3, or close the project as a completed learning exercise.
+
+---
+
+# 21 — Competitive Assessment
+
+**Status:** initial assessment, written before any implementation. Revisit after the v0.3 evaluation in `20-v0.1-scope.md`.
+
+## 1. Summary
+
+NEXUS cannot compete head-on with Rust or Go as a general-purpose language. It has a narrow chance in a specific niche if the thesis in `00-positioning.md` holds up at v0.3. The probability of becoming a mainstream language is very low regardless of design quality.
+
+## 2. Why head-on competition is not realistic
+
+- **Languages do not win on design alone.** Languages that reached wide adoption usually had a large sponsor (Go and Google, Swift and Apple, Rust and Mozilla) or a driving application (Ruby and Rails, Elixir and Phoenix). NEXUS has neither.
+- **The ecosystem is the real barrier.** Developers choose a language for its libraries, tools, hiring pool, and searchable answers. These take years and many contributors to build.
+- **The niche is already contested.** "Rust-level safety without lifetime annotations" is being pursued by Hylo, Vale, Mojo, Austral, and recent versions of Swift. None has reached the mainstream, which shows that the problem is hard and also that there is no winner yet.
+- **AI-assisted coding is a new headwind.** Models write Rust and Go well because of the volume of existing code; a new language has none. AI assistance also reduces the cost of writing lifetime annotations in Rust, which weakens the main selling point of NEXUS.
+
+## 3. Realistic outcomes
+
+| Outcome | Likelihood | Requires |
+|---|---|---|
+| Mainstream language | very low | a large sponsor or a driving application |
+| Niche language with a few thousand real users | possible, difficult | v0.3 validates the thesis, plus one kind of work where NEXUS is clearly better |
+| Research result or reference implementation that others cite | realistic | complete v0.3 and publish the measurements |
+| Skills and portfolio value for the author | near certain | complete v0.1 |
+
+## 4. Ways to improve the odds
+
+1. **Pick one narrow job to win**, not "general purpose". Example: small network services that are memory-safe and compile much faster than the Rust equivalent.
+2. **Make calling C libraries easy from the start**, so the ecosystem does not have to be built from nothing.
+3. **Use it for real work early**, for example one component of an existing internal system. A language with no real users attracts none.
+
+## 5. Recommendation
+
+If the goal is to win against established languages, do not invest. If the bottom two rows of the table in section 3 are an acceptable result, the work up to v0.3 is worth doing, and the decision to continue should be made from the measured results at that point.

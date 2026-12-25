@@ -1,5 +1,7 @@
 # 08 — Distributed Systems
 
+> **Status: post-1.0 direction.** This document records intent so the core design does not block it. No work on it starts before the v0.3 exit criteria in `20-v0.1-scope.md` are met.
+
 ## 1. Scope
 
 Distributed features are optional runtime and library capabilities. A local actor and a remote actor must not be assumed to have identical failure or delivery guarantees.

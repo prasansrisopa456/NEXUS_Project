@@ -21,14 +21,18 @@ Deliverables: task runtime, structured concurrency, scheduler, async I/O, channe
 Deliverables: package manager alpha, formatter, test runner, LSP alpha, docs.
 
 ### Phase 6 — Domain profiles
-Deliverables: server profile, GPU prototype, 2D game runtime, then 3D prototype.
+Deliverables for 1.0: server profile. Post-1.0: GPU prototype, 2D game runtime, then 3D prototype.
 
 ### Phase 7 — Distributed and production hardening
-Deliverables: remote messaging, security review, compatibility policy, release candidate.
+Deliverables for 1.0: security review, compatibility policy, release candidate. Post-1.0: remote messaging and cluster support.
 
 ## 2. Indicative schedule
 
-A small experienced team may need roughly 18–30 months for a credible production-oriented 1.0, depending heavily on scope and platform count. A solo developer should plan a narrower prototype first and expect a longer schedule. A complete competitive game engine is a separate multi-year effort.
+Phases 0–3 are covered in detail by the v0.1–v0.3 milestones in `20-v0.1-scope.md`: roughly 9–12 months for one experienced developer. The decision to continue is made there, against the kill criteria in `00-positioning.md`.
+
+A production-oriented 1.0 limited to the core language, runtime, standard library, tooling, and server profile is a multi-year effort: plan for 3–5 years with a small experienced team. For reference, Go took about five years from first design to 1.0 with a funded team, and Rust took about nine. A solo developer should treat v0.3 as the goal and 1.0 as contingent on attracting contributors.
+
+GPU, game, and distributed work is not included in these figures. A complete competitive game engine is a separate multi-year effort.
 
 ## 3. Suggested team roles
 

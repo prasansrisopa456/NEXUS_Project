@@ -17,7 +17,7 @@
 
 ## 2. Benchmark languages
 
-Compare with Go, Rust, and Elixir using equivalent algorithms and carefully documented configurations. Include established libraries where relevant and disclose when comparisons are not apples-to-apples.
+Compare with Rust and Go for core language, memory, and server workloads; add Elixir for actor and supervision workloads; add C or C++ for game-frame and GPU workloads once those exist. Use equivalent algorithms and carefully documented configurations. Include established libraries where relevant and disclose when comparisons are not apples-to-apples.
 
 ## 3. Workloads
 

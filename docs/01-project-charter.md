@@ -14,6 +14,8 @@ Develop a new programming language and toolchain for modern software systems. NE
 - 2D/3D games and game-engine development;
 - embedded and resource-constrained applications, subject to target support.
 
+These are long-term directions, not 1.0 commitments. The 1.0 scope is the core language, compiler, runtime, standard library, and server-side use. GPU, game, distributed, and embedded support are post-1.0 and start only after the thesis in `00-positioning.md` has been validated through the milestones in `20-v0.1-scope.md`.
+
 ## 3. Non-goals for the first release
 
 - Replacing every existing language or ecosystem.

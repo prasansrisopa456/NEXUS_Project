@@ -1,5 +1,7 @@
 # 10 — Game Development Architecture
 
+> **Status: post-1.0 direction.** This document records intent so the core design does not block it. No work on it starts before the v0.3 exit criteria in `20-v0.1-scope.md` are met.
+
 ## 1. Can NEXUS make games?
 
 Yes, if the language and ecosystem deliberately support game workloads. The language itself does not automatically provide a game engine. NEXUS needs a game runtime, graphics abstraction, asset pipeline, editor tooling, and platform integrations.
@@ -36,21 +38,22 @@ Do not make a complete AAA engine a prerequisite for NEXUS 1.0.
 Use a fixed timestep for deterministic simulation where needed and a variable/render timestep for presentation. Rendering should interpolate between simulation states when appropriate.
 
 ```nexus
-game "Sample" {
-    settings {
-        window = [1600, 900]
-        target_fps = 60
-    }
+import game
 
-    fn fixed_update(step: Duration) {
-        world.simulate(step)
-    }
+fn main() -> Result<(), game.Error> {
+    let app = game.App.new("Sample", game.Settings {
+        window: [1600, 900],
+        target_fps: 60,
+    })?
 
-    fn render(alpha: f32) {
-        renderer.draw(world, alpha)
-    }
+    app.run(
+        fixed_update: |world, step| world.simulate(step),
+        render: |world, renderer, alpha| renderer.draw(world, alpha),
+    )
 }
 ```
+
+This is an illustrative library API. The game runtime is a set of modules and adds no syntax to the language.
 
 ## 5. ECS design
 
