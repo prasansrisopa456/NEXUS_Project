@@ -1,0 +1,18 @@
+struct Name {
+    first: String,
+    last: String,
+}
+
+struct User {
+    name: Name,
+}
+
+fn keep(n: Name) {
+}
+
+fn main() {
+    let u = User { name: Name { first: string_from("a"), last: string_from("b") } }
+    let first = u.name.first
+    keep(u.name)
+}
+// error: cannot be used here because `u.name.first` was moved on line 15

@@ -1,0 +1,24 @@
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+fn swap<A, B>(p: Pair<A, B>) -> Pair<B, A> {
+    Pair { first: p.second, second: p.first }
+}
+
+fn first<A, B>(p: Pair<A, B>) -> A {
+    p.first
+}
+
+fn main() {
+    let p = swap(Pair { first: 1, second: string_from("text") })
+    print(&p.first)
+    print(p.second)
+    print(&first(p))
+    print(first(swap(Pair { first: string_from("dropped"), second: 2.5 })))
+}
+// expect: text
+// expect: 1
+// expect: text
+// expect: 2.5

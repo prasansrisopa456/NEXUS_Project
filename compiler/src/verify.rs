@@ -224,11 +224,12 @@ impl<'a> Verifier<'a> {
                     Err(format!("drop of `{place}`, whose type `{ty}` owns nothing"))
                 }
             }
-            StmtKind::MarkMoved(local) => {
-                if *local < self.function.locals.len() {
+            StmtKind::MarkMoved(place) => {
+                let ty = self.function.place_ty(self.types, place)?;
+                if self.types.needs_drop(&ty) {
                     Ok(())
                 } else {
-                    Err(format!("unknown local _{local}"))
+                    Err(format!("`{place}` is marked as moved, but its type `{ty}` owns nothing"))
                 }
             }
         }

@@ -1,0 +1,22 @@
+struct User {
+    name: String,
+    email: String,
+    age: i32,
+}
+
+fn user() -> User {
+    User { name: string_from("ann"), email: string_from("ann@example.com"), age: 30 }
+}
+
+fn consume(s: String) {
+    print(&s)
+}
+
+fn strip(u: User) -> User {
+    consume(u.name)
+    u
+}
+
+fn main() {
+}
+// error: `u` cannot be used here because `u.name` was moved on line 16

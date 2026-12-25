@@ -1,0 +1,21 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+
+struct Slot {
+    value: Option<String>,
+}
+
+fn show(o: &Option<String>) {
+}
+
+fn main() {
+    let s = Slot { value: Option.Some(string_from("a")) }
+    match s.value {
+        Option.Some(text) => print(&text),
+        Option.None => print("none"),
+    }
+    show(&s.value)
+}
+// error: `s.value` was moved on line 16 and cannot be used here

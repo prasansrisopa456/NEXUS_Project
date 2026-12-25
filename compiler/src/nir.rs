@@ -105,7 +105,7 @@ pub enum StmtKind {
     Drop(Place),
     /// Records that a local has been taken apart by a pattern and no longer
     /// holds a value. Generates no code.
-    MarkMoved(LocalId),
+    MarkMoved(Place),
 }
 
 pub struct Stmt {
@@ -312,7 +312,7 @@ impl fmt::Display for Function {
                     StmtKind::Call(name, args) => writeln!(f, "    call {name}({})", list(args))?,
                     StmtKind::Print(operand) => writeln!(f, "    print {operand}")?,
                     StmtKind::Drop(place) => writeln!(f, "    drop {place}")?,
-                    StmtKind::MarkMoved(local) => writeln!(f, "    moved _{local}")?,
+                    StmtKind::MarkMoved(place) => writeln!(f, "    moved {place}")?,
                 }
             }
             writeln!(f, "    {}", block.term)?;

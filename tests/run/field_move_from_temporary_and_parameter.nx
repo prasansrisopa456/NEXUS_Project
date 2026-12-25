@@ -1,0 +1,36 @@
+struct User {
+    name: String,
+    email: String,
+    age: i32,
+}
+
+fn user() -> User {
+    User { name: string_from("ann"), email: string_from("ann@example.com"), age: 30 }
+}
+
+fn consume(s: String) {
+    print(&s)
+}
+
+fn name_of(u: User) -> String {
+    u.name
+}
+
+fn longer(u: User) -> String {
+    if string_len(&u.name) > string_len(&u.email) {
+        return u.name
+    }
+    u.email
+}
+
+fn main() {
+    print(&user().name)
+    let email = user().email
+    print(&email)
+    print(&name_of(user()))
+    print(&longer(user()))
+}
+// expect: ann
+// expect: ann@example.com
+// expect: ann
+// expect: ann@example.com

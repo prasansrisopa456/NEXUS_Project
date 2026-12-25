@@ -1,0 +1,24 @@
+struct User {
+    name: String,
+    email: String,
+    age: i32,
+}
+
+fn user() -> User {
+    User { name: string_from("ann"), email: string_from("ann@example.com"), age: 30 }
+}
+
+fn consume(s: String) {
+    print(&s)
+}
+
+fn main() {
+    let u = user()
+    let name = u.name
+    print(&name)
+    print(&u.email)
+    print(u.age)
+}
+// expect: ann
+// expect: ann@example.com
+// expect: 30

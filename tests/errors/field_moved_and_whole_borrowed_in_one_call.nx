@@ -1,0 +1,22 @@
+struct User {
+    name: String,
+    email: String,
+    age: i32,
+}
+
+fn user() -> User {
+    User { name: string_from("ann"), email: string_from("ann@example.com"), age: 30 }
+}
+
+fn consume(s: String) {
+    print(&s)
+}
+
+fn mixed(name: String, u: &User) {
+}
+
+fn main() {
+    let u = user()
+    mixed(u.name, &u)
+}
+// error: `u` is moved into this call and borrowed by it at the same time

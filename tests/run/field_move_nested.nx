@@ -1,0 +1,27 @@
+struct Name {
+    first: String,
+    last: String,
+}
+
+struct User {
+    name: Name,
+    tag: String,
+}
+
+fn main() {
+    let u = User { name: Name { first: string_from("ada"), last: string_from("lovelace") }, tag: string_from("t") }
+    let first = u.name.first
+    print(&first)
+    print(&u.name.last)
+    let rest = u.name.last
+    print(&rest)
+    print(&u.tag)
+    let v = User { name: Name { first: string_from("a"), last: string_from("b") }, tag: string_from("c") }
+    let name = v.name
+    print(&name.last)
+}
+// expect: ada
+// expect: lovelace
+// expect: lovelace
+// expect: t
+// expect: b

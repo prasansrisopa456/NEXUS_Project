@@ -1,0 +1,20 @@
+struct User {
+    name: String,
+    email: String,
+    age: i32,
+}
+
+fn user() -> User {
+    User { name: string_from("ann"), email: string_from("ann@example.com"), age: 30 }
+}
+
+fn consume(s: String) {
+    print(&s)
+}
+
+fn main() {
+    let u = user()
+    let name = u.name
+    print(&u.name)
+}
+// error: `u.name` was moved on line 17 and cannot be used here

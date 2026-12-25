@@ -1,0 +1,44 @@
+struct User {
+    name: String,
+    email: String,
+    age: i32,
+}
+
+fn user() -> User {
+    User { name: string_from("ann"), email: string_from("ann@example.com"), age: 30 }
+}
+
+fn consume(s: String) {
+    print(&s)
+}
+
+fn run(flag: bool) {
+    let u = user()
+    if flag {
+        consume(u.name)
+    }
+    print(&u.email)
+}
+
+fn pick(n: i32) {
+    let u = user()
+    match n {
+        0 => consume(u.name),
+        1 => consume(u.email),
+        _ => print(u.age),
+    }
+}
+
+fn main() {
+    run(true)
+    run(false)
+    pick(0)
+    pick(1)
+    pick(2)
+}
+// expect: ann
+// expect: ann@example.com
+// expect: ann@example.com
+// expect: ann
+// expect: ann@example.com
+// expect: 30

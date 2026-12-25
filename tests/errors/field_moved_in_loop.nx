@@ -1,0 +1,23 @@
+struct User {
+    name: String,
+    email: String,
+    age: i32,
+}
+
+fn user() -> User {
+    User { name: string_from("ann"), email: string_from("ann@example.com"), age: 30 }
+}
+
+fn consume(s: String) {
+    print(&s)
+}
+
+fn main() {
+    let u = user()
+    let mut i = 0
+    while i < 2 {
+        consume(u.name)
+        i = i + 1
+    }
+}
+// error: `u.name` is moved here in a loop, so it has no value on the next iteration

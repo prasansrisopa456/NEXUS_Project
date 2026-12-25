@@ -1,0 +1,22 @@
+struct User {
+    name: String,
+    email: String,
+    age: i32,
+}
+
+fn user() -> User {
+    User { name: string_from("ann"), email: string_from("ann@example.com"), age: 30 }
+}
+
+fn consume(s: String) {
+    print(&s)
+}
+
+fn both(a: String, b: String) {
+}
+
+fn main() {
+    let u = user()
+    both(u.name, u.name)
+}
+// error: `u.name` is moved twice by this expression

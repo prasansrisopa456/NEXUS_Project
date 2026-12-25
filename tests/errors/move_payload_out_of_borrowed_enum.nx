@@ -13,4 +13,4 @@ fn text(m: &Message) -> i32 {
 fn main() {
     print(text(&Message.Quit))
 }
-// error: this pattern would move a value out of a field or a borrowed value
+// error: this pattern would move a value out of a borrowed value

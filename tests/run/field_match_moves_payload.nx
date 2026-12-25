@@ -1,0 +1,37 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+
+struct Slot {
+    label: String,
+    value: Option<String>,
+}
+
+fn take(s: Slot) -> String {
+    match s.value {
+        Option.Some(text) => text,
+        Option.None => s.label,
+    }
+}
+
+fn main() {
+    print(&take(Slot { label: string_from("empty"), value: Option.None }))
+    print(&take(Slot { label: string_from("unused"), value: Option.Some(string_from("full")) }))
+    let mut s = Slot { label: string_from("label"), value: Option.Some(string_from("first")) }
+    match s.value {
+        Option.Some(text) => print(&text),
+        Option.None => print("none"),
+    }
+    s.value = Option.Some(string_from("second"))
+    match s.value {
+        Option.Some(text) => print(&text),
+        Option.None => print("none"),
+    }
+    print(&s.label)
+}
+// expect: empty
+// expect: full
+// expect: first
+// expect: second
+// expect: label

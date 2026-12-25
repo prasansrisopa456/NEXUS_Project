@@ -1,0 +1,25 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+
+struct Slot {
+    label: String,
+    value: Option<String>,
+}
+
+fn is_some(o: &Option<String>) -> bool {
+    match o {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+}
+
+fn main() {
+    let s = Slot { label: string_from("label"), value: Option.Some(string_from("v")) }
+    let value = s.value
+    print(is_some(&value))
+    print(&s.label)
+}
+// expect: true
+// expect: label

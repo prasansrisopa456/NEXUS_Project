@@ -1,0 +1,32 @@
+struct User {
+    name: String,
+    email: String,
+    age: i32,
+}
+
+fn user() -> User {
+    User { name: string_from("ann"), email: string_from("ann@example.com"), age: 30 }
+}
+
+fn consume(s: String) {
+    print(&s)
+}
+
+fn join(a: String, b: &String) -> String {
+    let mut out = a
+    string_append(&mut out, &b)
+    out
+}
+
+fn both(a: String, b: String) -> i32 {
+    string_len(&a) + string_len(&b)
+}
+
+fn main() {
+    let u = user()
+    print(&join(u.name, &u.email))
+    let v = user()
+    print(both(v.name, v.email))
+}
+// expect: annann@example.com
+// expect: 18

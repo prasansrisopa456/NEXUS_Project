@@ -231,8 +231,8 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Reads a place written by the user. Moving is only allowed for a
-    /// whole variable that the function owns.
+    /// Reads a place written by the user. A value that owns memory is
+    /// moved out, which is only allowed if the function owns it.
     fn value_of(&mut self, place: Place, ty: &Ty, span: Span) -> Option<Operand> {
         if !self.types.needs_drop(ty) {
             return Some(Operand::Copy(place));
@@ -244,10 +244,6 @@ impl<'a> Builder<'a> {
                 root.name
             );
             self.error(span, message);
-            return None;
-        }
-        if !place.path.is_empty() {
-            self.error(span, "cannot move a value out of a field; move the whole value, or pass the field with `&`");
             return None;
         }
         Some(Operand::Move(place))
@@ -611,10 +607,10 @@ impl<'a> Builder<'a> {
                     let base = enum_place.clone().expect("enum scrutinee has a place");
                     // Binding a value that owns memory takes the enum apart.
                     let moves = bindings.iter().zip(payload).any(|(name, ty)| name.is_some() && types.needs_drop(ty));
-                    if moves && (!base.path.is_empty() || self.locals[base.local].by_ref) {
+                    if moves && self.locals[base.local].by_ref {
                         self.error(
                             arm.span,
-                            "this pattern would move a value out of a field or a borrowed value; match on a variable you own, or bind only copyable values",
+                            "this pattern would move a value out of a borrowed value; match on a value you own, or bind only copyable values",
                         );
                     }
                     for (i, (binding, field_ty)) in bindings.iter().zip(payload).enumerate() {
@@ -632,7 +628,7 @@ impl<'a> Builder<'a> {
                         }
                     }
                     if moves {
-                        self.push(arm.span, StmtKind::MarkMoved(base.local));
+                        self.push(arm.span, StmtKind::MarkMoved(base.clone()));
                     }
                 }
                 _ => {}

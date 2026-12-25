@@ -1,0 +1,36 @@
+struct User {
+    name: String,
+    email: String,
+    age: i32,
+}
+
+fn user() -> User {
+    User { name: string_from("ann"), email: string_from("ann@example.com"), age: 30 }
+}
+
+fn consume(s: String) {
+    print(&s)
+}
+
+fn describe(u: &User) {
+    print(&u.name)
+}
+
+fn total(u: User) -> i32 {
+    string_len(&u.name) + string_len(&u.email)
+}
+
+fn main() {
+    let mut u = user()
+    consume(u.name)
+    u.name = string_from("bob")
+    describe(&u)
+    let old = u.email
+    u.email = string_from("b@b")
+    print(&old)
+    print(total(u))
+}
+// expect: ann
+// expect: bob
+// expect: ann@example.com
+// expect: 6

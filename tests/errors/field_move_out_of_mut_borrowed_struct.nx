@@ -1,0 +1,21 @@
+struct User {
+    name: String,
+    email: String,
+    age: i32,
+}
+
+fn user() -> User {
+    User { name: string_from("ann"), email: string_from("ann@example.com"), age: 30 }
+}
+
+fn consume(s: String) {
+    print(&s)
+}
+
+fn steal(u: &mut User) {
+    consume(u.email)
+}
+
+fn main() {
+}
+// error: cannot move out of `u` because it is borrowed
