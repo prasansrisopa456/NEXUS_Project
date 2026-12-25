@@ -1,0 +1,18 @@
+enum Json {
+    Null,
+    Number(i32),
+    Text(String),
+    Array(List<Json>),
+}
+
+fn text(j: &Json) -> String {
+    match j {
+        Json.Text(s) => s,
+        _ => string_new(),
+    }
+}
+
+fn main() {
+    print(&text(&Json.Null))
+}
+// error: cannot move out of `j` because it is borrowed

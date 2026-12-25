@@ -1,0 +1,46 @@
+fn has<T>(o: &Option<T>) -> bool {
+    match o {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+}
+
+fn length<T>(o: &Option<List<T>>) -> i32 {
+    match o {
+        Option.Some(items) => list_len(&items),
+        Option.None => -1,
+    }
+}
+
+fn inner<T>(o: &Option<Option<T>>) -> bool {
+    match o {
+        Option.Some(value) => has(&value),
+        Option.None => false,
+    }
+}
+
+fn add<T>(o: &mut Option<List<T>>, value: T) {
+    match o {
+        Option.Some(items) => list_push(&mut items, value),
+        Option.None => {}
+    }
+}
+
+fn main() {
+    let mut names: Option<List<String>> = Option.Some(list_new())
+    add(&mut names, string_from("a"))
+    add(&mut names, string_from("b"))
+    print(length(&names))
+    let mut numbers: Option<List<i32>> = Option.None
+    add(&mut numbers, 1)
+    print(length(&numbers))
+    print(inner(&Option.Some(Option.Some(string_from("x")))))
+    print(inner(&Option.Some(Option.Some(5))))
+    let nothing: Option<Option<i32>> = Option.Some(Option.None)
+    print(inner(&nothing))
+}
+// expect: 2
+// expect: -1
+// expect: true
+// expect: true
+// expect: false

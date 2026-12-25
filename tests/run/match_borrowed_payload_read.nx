@@ -1,0 +1,40 @@
+enum Json {
+    Null,
+    Number(i32),
+    Text(String),
+    Array(List<Json>),
+}
+
+fn show(j: &Json) {
+    match j {
+        Json.Null => print("null"),
+        Json.Number(n) => print(n),
+        Json.Text(s) => print(&s),
+        Json.Array(items) => {
+            print(list_len(&items))
+            let mut i = 0
+            while i < list_len(&items) {
+                show(&items[i])
+                i += 1
+            }
+        }
+    }
+}
+
+fn main() {
+    let mut items: List<Json> = list_new()
+    list_push(&mut items, Json.Text(string_from("first")))
+    list_push(&mut items, Json.Number(2))
+    list_push(&mut items, Json.Null)
+    let j = Json.Array(items)
+    show(&j)
+    show(&j)
+}
+// expect: 3
+// expect: first
+// expect: 2
+// expect: null
+// expect: 3
+// expect: first
+// expect: 2
+// expect: null

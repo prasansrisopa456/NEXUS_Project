@@ -1,0 +1,115 @@
+// A hash map in use: counting words, replacing, removing, and a map
+// large enough to grow many times.
+
+import map
+
+fn key(text: str) -> String {
+    string_from(text)
+}
+
+fn count(m: &mut Map<i32>, word: str) {
+    match map_find(&m, &key(word)) {
+        Option.Some(i) => m.entries[i].value += 1,
+        Option.None => {
+            map_insert(&mut m, key(word), 1)
+        }
+    }
+}
+
+fn show(m: &Map<i32>, word: str) {
+    match map_find(&m, &key(word)) {
+        Option.Some(i) => print(m.entries[i].value),
+        Option.None => print("absent"),
+    }
+}
+
+fn number_key(n: i32) -> String {
+    let mut s = string_from("key")
+    let mut digits = n
+    loop {
+        string_push(&mut s, 48 + digits % 10)
+        digits = digits / 10
+        if digits == 0 {
+            break
+        }
+    }
+    s
+}
+
+fn main() {
+    let mut words: Map<i32> = map_new()
+    count(&mut words, "the")
+    count(&mut words, "quick")
+    count(&mut words, "the")
+    count(&mut words, "fox")
+    count(&mut words, "the")
+    print(map_len(&words))
+    show(&words, "the")
+    show(&words, "fox")
+    show(&words, "dog")
+
+    match map_remove(&mut words, &key("the")) {
+        Option.Some(n) => print(n),
+        Option.None => print("absent"),
+    }
+    show(&words, "the")
+    show(&words, "quick")
+    show(&words, "fox")
+    print(map_len(&words))
+
+    // Values that own memory: the replaced value comes back to the caller.
+    let mut names: Map<String> = map_new()
+    map_insert(&mut names, key("th"), key("Thai"))
+    map_insert(&mut names, key("en"), key("English"))
+    match map_insert(&mut names, key("th"), key("ไทย")) {
+        Option.Some(old) => print(&old),
+        Option.None => print("new"),
+    }
+    match map_find(&names, &key("th")) {
+        Option.Some(i) => {
+            string_push_str(&mut names.entries[i].value, " (th)")
+            print(&names.entries[i].value)
+        }
+        Option.None => print("absent"),
+    }
+
+    // Two thousand entries, then every second one removed.
+    let mut big: Map<i32> = map_new()
+    let mut n = 0
+    while n < 2000 {
+        map_insert(&mut big, number_key(n), n * n)
+        n += 1
+    }
+    n = 0
+    while n < 2000 {
+        map_remove(&mut big, &number_key(n))
+        n += 2
+    }
+    print(map_len(&big))
+    let mut sum = 0
+    let mut missing = 0
+    n = 0
+    while n < 2000 {
+        match map_find(&big, &number_key(n)) {
+            Option.Some(i) => sum += big.entries[i].value - n * n + 1,
+            Option.None => missing += 1,
+        }
+        n += 1
+    }
+    print(sum)
+    print(missing)
+}
+// expect: 3
+// expect: 3
+// expect: 1
+// expect: absent
+// expect: 3
+// expect: absent
+// expect: 1
+// expect: 1
+// expect: 2
+// expect: Thai
+// expect: ไทย (th)
+// expect: 1000
+// expect: 1000
+// expect: 1000

@@ -1,0 +1,22 @@
+enum Json {
+    Null,
+    Number(i32),
+    Text(String),
+    Array(List<Json>),
+}
+
+fn both(s: &mut String, j: &Json) {
+}
+
+fn mark(j: &mut Json) {
+    match j {
+        Json.Text(s) => both(&mut s, &j),
+        _ => {}
+    }
+}
+
+fn main() {
+    let mut j = Json.Null
+    mark(&mut j)
+}
+// error: used by another argument of the same call

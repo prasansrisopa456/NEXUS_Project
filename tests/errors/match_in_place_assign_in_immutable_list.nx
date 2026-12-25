@@ -1,0 +1,15 @@
+enum Json {
+    Null,
+    Number(i32),
+    Text(String),
+    Array(List<Json>),
+}
+
+fn main() {
+    let xs: List<Json> = list_new()
+    match xs[0] {
+        Json.Text(s) => s = string_new(),
+        _ => {}
+    }
+}
+// error: cannot assign to `s` because the value it was matched in cannot be changed here

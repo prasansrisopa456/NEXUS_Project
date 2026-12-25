@@ -1,0 +1,58 @@
+enum Json {
+    Null,
+    Number(i32),
+    Text(String),
+    Array(List<Json>),
+}
+
+fn mark(j: &mut Json) {
+    match j {
+        Json.Text(s) => string_push_str(&mut s, "!"),
+        Json.Array(items) => {
+            let mut i = 0
+            while i < list_len(&items) {
+                mark(&mut items[i])
+                i += 1
+            }
+            list_push(&mut items, Json.Text(string_from("end")))
+        }
+        _ => {}
+    }
+}
+
+fn rename(j: &mut Json) {
+    match j {
+        Json.Text(s) => s = string_from("renamed"),
+        _ => {}
+    }
+}
+
+fn first_text(j: &Json) {
+    match j {
+        Json.Array(items) => match items[0] {
+            Json.Text(s) => print(&s),
+            _ => print("not text"),
+        },
+        Json.Text(s) => print(&s),
+        _ => print("other"),
+    }
+}
+
+fn main() {
+    let mut items: List<Json> = list_new()
+    list_push(&mut items, Json.Text(string_from("a")))
+    let mut j = Json.Array(items)
+    mark(&mut j)
+    mark(&mut j)
+    first_text(&j)
+    match j {
+        Json.Array(items) => print(list_len(&items)),
+        _ => {}
+    }
+    let mut t = Json.Text(string_from("old"))
+    rename(&mut t)
+    first_text(&t)
+}
+// expect: a!!
+// expect: 3
+// expect: renamed

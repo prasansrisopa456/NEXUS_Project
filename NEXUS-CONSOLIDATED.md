@@ -191,6 +191,7 @@ Rules fixed by the v0.2 implementation so far:
 - the target of `as` is a plain type name, so `a as i32 < b` is a comparison;
 - `List<T>` is the built-in growable list, and `xs[i]` names its element at index `i`, an `i32` counted from zero;
 - `Option<T>` and `Result<T, E>` are built-in enums, and `value?` unwraps a `Some` or an `Ok` and otherwise returns the `None` or the `Err` from the function;
+- in a `match` on an enum that is borrowed or is an element of a list, a name bound to a payload that owns memory is a borrow of that payload, and the enum cannot be changed or moved until the arm ends; in a `match` on an enum the function owns, the payload is moved out;
 - `import a.b` at the top level of a file makes the `pub` functions, structs, and enums of the file `a/b.nx` usable by their names; the path is relative to the directory of the main file;
 - a declaration without `pub` is private to its file; cyclic imports are allowed, because a module has no code that runs when it is loaded.
 
@@ -371,7 +372,7 @@ The core invariant should be equivalent to: multiple readers may coexist, or one
 
 Proposed model (ADR-001): unique ownership with moves, second-class borrows, and regions with checked handles. A borrow may be passed into a call, but it may not be stored in a field, returned beyond its source, or held across a suspension point. Source code therefore carries no lifetime annotations.
 
-The v0.2 compiler implements the first part of this model: moves, deterministic destruction, and second-class borrows passed as call arguments. Within one call, a `&mut` argument may not overlap any other argument, and a moved argument may not overlap a borrowed one. Because a borrow cannot be stored, this per-call check is the whole aliasing analysis. Borrows of two different fields of one struct are allowed together. Ownership is tracked per field: moving one field out of an owned struct leaves the other fields usable, and the compiler destroys exactly the fields that are still held. Regions and handles are not implemented yet.
+The v0.2 compiler implements the first part of this model: moves, deterministic destruction, and second-class borrows passed as call arguments. Within one call, a `&mut` argument may not overlap any other argument, and a moved argument may not overlap a borrowed one. Because a borrow cannot be stored, this per-call check is the whole aliasing analysis. Borrows of two different fields of one struct are allowed together. Ownership is tracked per field: moving one field out of an owned struct leaves the other fields usable, and the compiler destroys exactly the fields that are still held. The one borrow that is not a call argument is a name that a `match` pattern binds to a payload inside a borrowed enum or a list element. It lives only until the end of its arm, and during the arm the compiler rejects every assignment, `&mut` borrow, and move of the enum or of anything that contains it, so the payload cannot be freed or replaced while the name exists. Regions and handles are not implemented yet.
 
 This model is validated by the v0.2 and v0.3 milestones in `20-v0.1-scope.md`. If the kill criteria in `00-positioning.md` trigger, the model is revisited.
 
@@ -1378,7 +1379,7 @@ Known limits, to be addressed by later milestones:
 
 ## 9. Status of v0.2
 
-v0.2 is in progress. Six stages are implemented and covered by `cargo test`: the ownership core, generics, moves out of fields, the growable list, `Option`, `Result`, and `?`, and modules.
+v0.2 meets both of its exit criteria. Seven stages are implemented and covered by `cargo test`: the ownership core, generics, moves out of fields, the growable list, `Option`, `Result`, and `?`, modules, and the JSON parser and hash map written in NEXUS.
 
 Done:
 - `String`, an owned, growable byte string on the heap. `str` remains the type of a literal.
@@ -1401,7 +1402,9 @@ Done:
 - Modules. A program can span several files. `import util.text` loads `util/text.nx` from the directory of the main file, once, however many files import it. A module may import other modules, and two modules may import each other.
 - Each file has its own names. A declaration marked `pub` can be used, by its short name, in the files that import its module; everything else is private to its file, so two modules can use the same private name. An import is not passed on: a file sees only the modules it imports itself. A module cannot see the main file.
 - Compile errors name the file they are in, and a run-time error in a module names the module's file as well as the line.
-- Tests: 155 compile-and-run tests and 210 expected-error tests in single files, plus 29 programs with modules in `tests/modules`, of which 18 must be rejected. Ownership accounts for 35 and 33 of the single-file tests, generics for 12 and 32, moves out of fields for 11 and 15, lists for 18 and 30, `Option`, `Result`, and `?` for 8 and 13.
+- Patterns that leave the value in place. A `match` on an enum that is borrowed, or that is an element of a list, can name a payload that owns memory, as in `Json.Text(s) => print(&s)`. The value is not moved: the name is a borrow of the payload, and it can be written through if the enum can be. Until the arm ends, the enum and everything that contains it cannot be assigned, borrowed with `&mut`, or moved, so the variant cannot change while its payload is in use. A payload of a copied type is still copied.
+- A hash map and a JSON parser written in NEXUS, in `examples/json`. `map.nx` (149 lines) is a generic hash map from `String` keys with insert, find, remove, and growth. `json.nx` (631 lines) parses a whole RFC 8259 document into a tree, with escapes, surrogate pairs, number syntax, a nesting limit, and error positions, and writes a tree back as text. Both use only the safe language: there is no unsafe code in NEXUS to use. `json_test.nx` checks 68 lines of output over valid and invalid documents, and every program runs under the leak check.
+- Tests: 163 compile-and-run tests and 220 expected-error tests in single files, 29 programs with modules in `tests/modules`, of which 18 must be rejected, and 3 programs in `examples/json`. Ownership accounts for 35 and 33 of the single-file tests, generics for 12 and 32, moves out of fields for 11 and 15, lists for 18 and 30, `Option`, `Result`, and `?` for 8 and 13, patterns in place for 7 and 12.
 
 Limits of these stages:
 - a value cannot be moved out of a borrowed struct or enum, so a function that takes `&mut User` cannot take a field and put another back; it assigns the field instead;
@@ -1416,7 +1419,15 @@ Limits of these stages:
 - an imported name cannot be written with its module in front (`text.shout(...)`), so two imports that export the same name cannot both be used in one file; there is no renaming on import and no re-export;
 - every build compiles all files again, and `nexus test` runs only the tests of the file it is given.
 
-Still to do for v0.2: the JSON parser and hash map of the exit criteria.
+What writing the JSON parser and the hash map showed:
+- The language could not express them at first. Nothing could read a `String` or a list inside a borrowed enum, so a tree could not be walked through a borrow. Patterns that leave the value in place were added for this. The work also found one compiler bug, a value that owns memory and is discarded at the end of a `match` arm.
+- A lookup cannot return a borrow, so `map_find` returns the index of an entry and the caller writes `m.entries[i].value`. This works and stays safe, but it exposes the layout of the map to its users.
+- Reaching a value three levels down in a JSON tree takes three nested `match` expressions, each with arms for the cases that do not apply. `json_number_at` and `json_text_at` shorten the common case by returning copies. This is the main cost of second-class borrows found so far, and v0.3 has to measure it on larger programs.
+- A copied read of part of a `&mut` argument, as in `unlink(&mut m, m.entries[i].hash, i)`, is rejected and has to go into a `let` first, although it would be safe.
+- Keys are `String` only, because a type parameter has no operations, so a generic key cannot be hashed or compared.
+- Bytes are written as numbers (`b == 123` for `{`), because there are no character literals; numbers are turned into text by hand, because there is no formatting; and a string cannot be sliced.
+
+Next is v0.3, the test of the thesis, described in section 5.
 
 ---
 

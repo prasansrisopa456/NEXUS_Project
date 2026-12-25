@@ -1,0 +1,44 @@
+enum Json {
+    Null,
+    Number(i32),
+    Text(String),
+    Array(List<Json>),
+}
+
+fn main() {
+    let mut xs: List<Json> = list_new()
+    list_push(&mut xs, Json.Text(string_from("one")))
+    list_push(&mut xs, Json.Number(2))
+    let mut i = 0
+    while i < list_len(&xs) {
+        match xs[i] {
+            Json.Text(s) => {
+                string_push_str(&mut s, " more")
+                print(&s)
+                print(list_len(&xs))
+            }
+            Json.Number(n) => print(n),
+            _ => {}
+        }
+        i += 1
+    }
+    // The element is still in the list.
+    match xs[0] {
+        Json.Text(s) => s = string_from("replaced"),
+        _ => {}
+    }
+    match xs[0] {
+        Json.Text(s) => print(&s),
+        _ => {}
+    }
+    let fixed: List<Json> = xs
+    match fixed[0] {
+        Json.Text(s) => print(string_len(&s)),
+        _ => {}
+    }
+}
+// expect: one more
+// expect: 2
+// expect: 2
+// expect: replaced
+// expect: 8

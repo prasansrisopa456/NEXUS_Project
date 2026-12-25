@@ -1,0 +1,19 @@
+enum Json {
+    Null,
+    Number(i32),
+    Text(String),
+    Array(List<Json>),
+}
+
+fn main() {
+    let mut xs: List<Json> = list_new()
+    list_push(&mut xs, Json.Text(string_from("a")))
+    match xs[0] {
+        Json.Text(s) => {
+            list_pop(&mut xs)
+            print(&s)
+        }
+        _ => {}
+    }
+}
+// error: cannot mutably borrow `xs` here, because a pattern of this `match` arm refers to a value inside it

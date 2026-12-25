@@ -1,0 +1,125 @@
+// Reads an order as JSON, works out its total, changes it in place, and
+// writes it back.
+
+import json
+import map
+
+fn key(text: str) -> String {
+    string_from(text)
+}
+
+// The sum of price times count over the members of "items".
+fn total(order: &Json) -> f64 {
+    let mut sum = 0.0
+    match order {
+        Json.Object(members) => match map_find(&members, &key("items")) {
+            Option.Some(at) => match members.entries[at].value {
+                Json.Array(items) => {
+                    let mut i = 0
+                    while i < list_len(&items) {
+                        match line_total(&items[i]) {
+                            Option.Some(amount) => sum += amount,
+                            Option.None => {}
+                        }
+                        i += 1
+                    }
+                }
+                _ => {}
+            },
+            Option.None => {}
+        },
+        _ => {}
+    }
+    sum
+}
+
+fn line_total(item: &Json) -> Option<f64> {
+    Option.Some(json_number_at(&item, "price")? * json_number_at(&item, "count")?)
+}
+
+// Prints the name of every item that costs more than `limit`.
+fn print_expensive(order: &Json, limit: f64) {
+    match order {
+        Json.Object(members) => match map_find(&members, &key("items")) {
+            Option.Some(at) => match members.entries[at].value {
+                Json.Array(items) => {
+                    let mut i = 0
+                    while i < list_len(&items) {
+                        match json_number_at(&items[i], "price") {
+                            Option.Some(price) => {
+                                if price > limit {
+                                    match json_text_at(&items[i], "name") {
+                                        Option.Some(name) => print(&name),
+                                        Option.None => print("(no name)"),
+                                    }
+                                }
+                            }
+                            Option.None => {}
+                        }
+                        i += 1
+                    }
+                }
+                _ => {}
+            },
+            Option.None => {}
+        },
+        _ => {}
+    }
+}
+
+// Records the total in the order, and marks it as checked.
+fn close(order: &mut Json) {
+    let sum = total(&order)
+    match order {
+        Json.Object(members) => {
+            map_insert(&mut members, key("total"), Json.Number(sum))
+            map_insert(&mut members, key("checked"), Json.Bool(true))
+            match map_find(&members, &key("customer")) {
+                Option.Some(at) => match members.entries[at].value {
+                    Json.Text(name) => string_push_str(&mut name, " (verified)"),
+                    _ => {}
+                },
+                Option.None => {}
+            }
+            map_remove(&mut members, &key("draft"))
+        }
+        _ => {}
+    }
+}
+
+fn main() {
+    let mut source = string_from("{ \"customer\": \"Somchai\", \"draft\": true,")
+    string_push_str(&mut source, " \"items\": [")
+    string_push_str(&mut source, " { \"name\": \"keyboard\", \"price\": 1290.5, \"count\": 2 },")
+    string_push_str(&mut source, " { \"name\": \"cable\", \"price\": 99, \"count\": 10 },")
+    string_push_str(&mut source, " { \"name\": \"monitor\", \"price\": 5400, \"count\": 1 } ] }")
+
+    match json_parse(&source) {
+        Result.Ok(order) => {
+            let mut order = order
+            print(total(&order))
+            print_expensive(&order, 1000.0)
+            close(&mut order)
+            print(&json_write(&order))
+        }
+        Result.Err(e) => {
+            print(e.message)
+            print(e.position)
+        }
+    }
+
+    let broken = string_from("{ \"items\": [1, 2,, 3] }")
+    match json_parse(&broken) {
+        Result.Ok(_) => print("accepted"),
+        Result.Err(e) => {
+            print(e.message)
+            print(e.position)
+        }
+    }
+}
+// expect: 8971
+// expect: keyboard
+// expect: monitor
+// expect: {"customer":"Somchai (verified)","checked":true,"items":[{"name":"keyboard","price":1290.5,"count":2},{"name":"cable","price":99,"count":10},{"name":"monitor","price":5400,"count":1}],"total":8971}
+// expect: expected a value
+// expect: 17

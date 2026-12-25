@@ -1,0 +1,20 @@
+enum Json {
+    Null,
+    Number(i32),
+    Text(String),
+    Array(List<Json>),
+}
+
+fn main() {
+    let mut xs: List<Json> = list_new()
+    list_push(&mut xs, Json.Text(string_from("a")))
+    list_push(&mut xs, Json.Null)
+    match xs[0] {
+        Json.Text(s) => {
+            xs[1] = Json.Number(1)
+            print(&s)
+        }
+        _ => {}
+    }
+}
+// error: cannot assign to `xs` here, because a pattern of this `match` arm refers to a value inside it

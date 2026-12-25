@@ -1,0 +1,25 @@
+enum Json {
+    Null,
+    Number(i32),
+    Text(String),
+    Array(List<Json>),
+}
+
+fn grow(j: &mut Json) {
+    match j {
+        Json.Array(items) => match items[0] {
+            Json.Text(s) => {
+                list_push(&mut items, Json.Null)
+                print(&s)
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+fn main() {
+    let mut j = Json.Null
+    grow(&mut j)
+}
+// error: cannot mutably borrow `j` here, because a pattern of this `match` arm refers to a value inside it

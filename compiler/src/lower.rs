@@ -30,6 +30,9 @@ struct Scope {
     names: HashMap<String, Option<LocalId>>,
     /// Locals created in this scope whose type needs a drop.
     owned: Vec<LocalId>,
+    /// Names bound by a pattern to a value that stays where it is: a
+    /// payload of an enum that is borrowed or sits in a list.
+    aliases: HashMap<String, Place>,
 }
 
 struct Builder<'a> {
@@ -42,6 +45,9 @@ struct Builder<'a> {
     scopes: Vec<Scope>,
     /// (continue target, break target, scope depth at loop entry).
     loops: Vec<(BlockId, BlockId, usize)>,
+    /// Enums whose payload a pattern of an enclosing `match` arm refers
+    /// to. They keep their variant until the arm ends.
+    locks: Vec<Place>,
     diags: Vec<Diag>,
 }
 
@@ -70,6 +76,7 @@ impl<'a> Builder<'a> {
             current: 0,
             scopes: vec![Scope::default()],
             loops: Vec::new(),
+            locks: Vec::new(),
             diags: Vec::new(),
         }
     }
@@ -142,8 +149,39 @@ impl<'a> Builder<'a> {
         self.scopes.last_mut().unwrap().names.insert(name.to_string(), local);
     }
 
-    fn lookup(&self, name: &str) -> Option<LocalId> {
-        self.scopes.iter().rev().find_map(|scope| scope.names.get(name)).copied().flatten()
+    /// The place a variable name stands for.
+    fn lookup(&self, name: &str) -> Option<Place> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(place) = scope.aliases.get(name) {
+                return Some(place.clone());
+            }
+            if let Some(local) = scope.names.get(name) {
+                return local.map(Place::local);
+            }
+        }
+        None
+    }
+
+    /// Reports a write to, a `&mut` borrow of, or a move of an enum that
+    /// a pattern of an enclosing `match` arm refers into, or of something
+    /// that contains it. Such a change could replace the variant while
+    /// its payload is still in use.
+    fn check_lock(&mut self, place: &Place, verb: &str, span: Span) -> bool {
+        let same = |x: &Proj, y: &Proj| x == y || matches!((x, y), (Proj::Index(_), Proj::Index(_)));
+        let locked = self.locks.iter().any(|lock| {
+            lock.local == place.local
+                && place.path.len() <= lock.path.len()
+                && place.path.iter().zip(&lock.path).all(|(x, y)| same(x, y))
+        });
+        if locked {
+            let name = self.locals[place.local].name.clone();
+            let what = if name.is_empty() { "this value".to_string() } else { format!("`{name}`") };
+            self.error(
+                span,
+                format!("cannot {verb} {what} here, because a pattern of this `match` arm refers to a value inside it"),
+            );
+        }
+        !locked
     }
 
     /// Emits drops for every scope from `from` outwards-in, without closing them.
@@ -158,6 +196,8 @@ impl<'a> Builder<'a> {
     /// Closes the innermost scope. A value that refers to something the
     /// scope owns is first moved to a temporary of the enclosing scope.
     fn close_scope(&mut self, value: Option<Operand>, ty: &Ty, span: Span) -> Option<Operand> {
+        // A value that the context discards stays with the scope, which drops it.
+        let value = if ty.has_value() { value } else { None };
         let refers_inside = match &value {
             Some(Operand::Move(_)) => true,
             Some(Operand::Copy(place)) => {
@@ -251,6 +291,9 @@ impl<'a> Builder<'a> {
             self.error(span, message);
             return None;
         }
+        if !self.check_lock(&place, "move", span) {
+            return None;
+        }
         Some(Operand::Move(place))
     }
 
@@ -287,7 +330,13 @@ impl<'a> Builder<'a> {
         let mut out = Vec::new();
         for (i, arg) in args.iter().enumerate() {
             let operand = match &arg.kind {
-                ExprKind::Borrow { mutable, expr } => Operand::Borrow(self.place(expr)?, *mutable),
+                ExprKind::Borrow { mutable, expr } => {
+                    let place = self.place(expr)?;
+                    if *mutable && !self.check_lock(&place, "mutably borrow", arg.span) {
+                        return None;
+                    }
+                    Operand::Borrow(place, *mutable)
+                }
                 _ => self.operand_before(arg, &all[i + 1..])?,
             };
             out.push(operand);
@@ -299,7 +348,7 @@ impl<'a> Builder<'a> {
     /// place; any other value is first stored in a temporary.
     fn place(&mut self, expr: &Expr) -> Option<Place> {
         match &expr.kind {
-            ExprKind::Ident(name) => self.lookup(name).map(Place::local),
+            ExprKind::Ident(name) => self.lookup(name),
             ExprKind::Field(base, field) => {
                 let mut place = self.place(base)?;
                 let Ty::Struct(name) = &base.ty else { return None };
@@ -528,6 +577,9 @@ impl<'a> Builder<'a> {
             ExprKind::Assign { op, target, value } => {
                 let value = self.expr(value)?;
                 let place = self.place(target)?;
+                if !self.check_lock(&place, "assign to", span) {
+                    return None;
+                }
                 if types.needs_drop(&target.ty) {
                     // Take the new value first, then destroy the old one.
                     let value = self.materialize(span, value, &target.ty);
@@ -647,6 +699,7 @@ impl<'a> Builder<'a> {
         for (arm, block) in arms.iter().zip(&arm_blocks) {
             self.current = *block;
             self.scopes.push(Scope::default());
+            let mut locked = false;
             match &arm.pat {
                 Pattern::Binding(name) => {
                     let subject = match &enum_place {
@@ -666,19 +719,24 @@ impl<'a> Builder<'a> {
                 Pattern::Variant { enum_name, index, bindings, .. } => {
                     let payload = &types.enums[enum_name].variants[*index].1;
                     let base = enum_place.clone().expect("enum scrutinee has a place");
-                    // Binding a value that owns memory takes the enum apart.
-                    let moves = bindings.iter().zip(payload).any(|(name, ty)| name.is_some() && types.needs_drop(ty));
+                    // Binding a value that owns memory takes the enum apart,
+                    // if the function owns the enum. In a borrowed enum or a
+                    // list element the value stays, and the name refers to it.
+                    let owning = bindings.iter().zip(payload).any(|(name, ty)| name.is_some() && types.needs_drop(ty));
                     let in_list = base.path.iter().any(|proj| matches!(proj, Proj::Index(_)));
-                    if moves && (in_list || self.locals[base.local].by_ref) {
-                        self.error(
-                            arm.span,
-                            "this pattern would move a value out of a borrowed value or a list; match on a value you own, or bind only copyable values",
-                        );
+                    let in_place = owning && (in_list || self.locals[base.local].by_ref);
+                    let moves = owning && !in_place;
+                    if in_place {
+                        self.locks.push(base.clone());
+                        locked = true;
                     }
                     for (i, (binding, field_ty)) in bindings.iter().zip(payload).enumerate() {
                         let mut source = base.clone();
                         source.path.push(Proj::Payload { variant: *index, index: i });
                         match binding {
+                            Some(name) if in_place && types.needs_drop(field_ty) => {
+                                self.scopes.last_mut().unwrap().aliases.insert(name.clone(), source);
+                            }
                             Some(name) => {
                                 let local = self.new_local(name, field_ty.clone());
                                 let part = self.read(source, field_ty);
@@ -696,6 +754,9 @@ impl<'a> Builder<'a> {
                 _ => {}
             }
             let body = self.expr(&arm.body);
+            if locked {
+                self.locks.pop();
+            }
             let body = self.close_scope(body, &arm.body.ty, arm.body.span);
             self.finish_branch(span, &result, body, end);
         }

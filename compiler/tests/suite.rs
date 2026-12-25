@@ -112,6 +112,18 @@ fn examples_run_with_expected_output() {
     report("example", files.len(), 3, run_all(&files, check_run));
 }
 
+/// The hash map and the JSON parser written in NEXUS, which v0.2 has to
+/// be able to express. The files with expected output are programs; the
+/// others are the modules they import.
+#[test]
+fn json_and_hash_map_programs_run() {
+    let files: Vec<PathBuf> = cases("examples/json")
+        .into_iter()
+        .filter(|file| !directives(&std::fs::read_to_string(file).unwrap(), "expect").is_empty())
+        .collect();
+    report("JSON and hash map", files.len(), 3, run_all(&files, check_run));
+}
+
 /// A program made of several files: `tests/modules/<case>/main.nx` and
 /// the modules it imports. A main file with `// error:` directives must
 /// be rejected; any other is run.

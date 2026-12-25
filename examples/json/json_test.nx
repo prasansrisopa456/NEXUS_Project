@@ -1,0 +1,249 @@
+// Checks the JSON parser and writer against valid and invalid documents.
+
+import json
+
+// Parses the text and prints it as written back, or the error.
+fn show(text: str) {
+    let source = string_from(text)
+    match json_parse(&source) {
+        Result.Ok(value) => print(&json_write(&value)),
+        Result.Err(e) => {
+            let mut line = string_from("error at ")
+            append_int(&mut line, e.position)
+            string_push_str(&mut line, ": ")
+            string_push_str(&mut line, e.message)
+            print(&line)
+        }
+    }
+}
+
+fn append_int(out: &mut String, n: i32) {
+    if n >= 10 {
+        append_int(&mut out, n / 10)
+    }
+    string_push(&mut out, 48 + n % 10)
+}
+
+fn repeat(text: str, count: i32) -> String {
+    let mut out = string_new()
+    let mut i = 0
+    while i < count {
+        string_push_str(&mut out, text)
+        i += 1
+    }
+    out
+}
+
+// True if the text is accepted.
+fn accepts(source: &String) -> bool {
+    match json_parse(&source) {
+        Result.Ok(_) => true,
+        Result.Err(_) => false,
+    }
+}
+
+// Writing a parsed document and parsing it again gives the same text.
+fn round_trip(text: str) -> bool {
+    let source = string_from(text)
+    match json_parse(&source) {
+        Result.Ok(first) => {
+            let written = json_write(&first)
+            match json_parse(&written) {
+                Result.Ok(second) => string_eq(&written, &json_write(&second)),
+                Result.Err(_) => false,
+            }
+        }
+        Result.Err(_) => false,
+    }
+}
+
+fn count_values(value: &Json) -> i32 {
+    match value {
+        Json.Array(items) => {
+            let mut total = 1
+            let mut i = 0
+            while i < list_len(&items) {
+                total += count_values(&items[i])
+                i += 1
+            }
+            total
+        }
+        Json.Object(members) => {
+            let mut total = 1
+            let mut i = 0
+            while i < list_len(&members.entries) {
+                total += count_values(&members.entries[i].value)
+                i += 1
+            }
+            total
+        }
+        _ => 1,
+    }
+}
+
+fn main() {
+    print("-- values")
+    show("null")
+    show("true")
+    show("false")
+    show("\"\"")
+    show("[]")
+    show("{}")
+    show(" \t\n [ \n 1 , \t 2 ] \n ")
+    let mut spaced = string_from("[1,")
+    string_push(&mut spaced, 13)
+    string_push_str(&mut spaced, "2]")
+    print(accepts(&spaced))
+    show("[[[]],[{}],{\"a\":[{\"b\":null}]}]")
+    show("{\"b\":1,\"a\":2,\"c\":3}")
+    show("{\"a\":1,\"b\":2,\"a\":3}")
+    show("{\"\":0,\" \":1}")
+
+    print("-- strings")
+    show("\"plain text\"")
+    show("\"\\\" \\\\ \\/ \\b \\f \\n \\r \\t\"")
+    show("\"\\u0041\\u00e9\\u0e44\\u0e17\\u0e22\"")
+    show("\"\\ud83d\\ude00\"")
+    show("\"ภาษาไทย\"")
+    show("\"\\u001f\"")
+
+    print("-- numbers")
+    show("[0, -0, 7, -12, 123456789012345]")
+    show("[0.5, -0.25, 3.14159, 100.001, 0.000001]")
+    show("[1e2, 1E2, 1e+2, 12.5e-1, 1e-7, 2.5e20, 1e15]")
+    show("[0.1, 0.2, 0.3, 1.1, 99.99]")
+    show("[1.5e308, 2.2250738585072014e-308, 1e-400]")
+    show("[123456789012345678, 0.000000000000000000001234]")
+
+    print("-- errors")
+    show("")
+    show("   ")
+    show("nul")
+    show("True")
+    show("[1, 2,]")
+    show("[1 2]")
+    show("[1, 2")
+    show("{\"a\": 1,}")
+    show("{\"a\" 1}")
+    show("{a: 1}")
+    show("{\"a\": }")
+    show("{\"a\": 1")
+    show("[1] 2")
+    show("'text'")
+    show("\"open")
+    show("\"line\nbreak\"")
+    show("\"\\x\"")
+    show("\"\\u12g4\"")
+    show("\"\\ud83d\"")
+    show("\"\\ude00\"")
+    show("01")
+    show("-")
+    show("+1")
+    show(".5")
+    show("1.")
+    show("1e")
+    show("1e+")
+    show("1e309")
+    show("-1e400")
+
+    print("-- round trips")
+    print(round_trip("{\"name\":\"x\",\"tags\":[\"a\",\"b\"],\"size\":{\"w\":1.5,\"h\":-2e-9},\"ok\":true,\"none\":null}"))
+    print(round_trip("[\"\\u0000\\u0001\\\"\\\\\", 1e300, 1e-300, 0.1, 123456.789]"))
+
+    print("-- nesting")
+    let mut deep = repeat("[", 200)
+    string_append(&mut deep, &repeat("]", 200))
+    print(accepts(&deep))
+    let mut deeper = repeat("[", 201)
+    string_append(&mut deeper, &repeat("]", 201))
+    print(accepts(&deeper))
+    let mut objects = repeat("{\"k\":", 150)
+    string_push_str(&mut objects, "0")
+    string_append(&mut objects, &repeat("}", 150))
+    print(accepts(&objects))
+    // Depth is counted per nesting, not per container read.
+    let mut wide = string_from("[")
+    string_append(&mut wide, &repeat("[[]],", 500))
+    string_push_str(&mut wide, "[]]")
+    print(accepts(&wide))
+
+    print("-- a large document")
+    let mut large = string_from("[")
+    string_append(&mut large, &repeat("{\"id\":1,\"tags\":[\"a\",\"b\",null],\"on\":true},", 3000))
+    string_push_str(&mut large, "{}]")
+    match json_parse(&large) {
+        Result.Ok(value) => {
+            print(count_values(&value))
+            print(string_len(&json_write(&value)))
+        }
+        Result.Err(e) => print(e.message),
+    }
+}
+// expect: -- values
+// expect: null
+// expect: true
+// expect: false
+// expect: ""
+// expect: []
+// expect: {}
+// expect: [1,2]
+// expect: true
+// expect: [[[]],[{}],{"a":[{"b":null}]}]
+// expect: {"b":1,"a":2,"c":3}
+// expect: {"a":3,"b":2}
+// expect: {"":0," ":1}
+// expect: -- strings
+// expect: "plain text"
+// expect: "\" \\ / \u0008 \u000c \n \r \t"
+// expect: "Aéไทย"
+// expect: "😀"
+// expect: "ภาษาไทย"
+// expect: "\u001f"
+// expect: -- numbers
+// expect: [0,0,7,-12,123456789012345]
+// expect: [0.5,-0.25,3.14159,100.001,1e-6]
+// expect: [100,100,100,1.25,1e-7,2.5e20,1e15]
+// expect: [0.1,0.2,0.3,1.1,99.99]
+// expect: [1.5e308,2.2250738585072e-308,0]
+// expect: [1.23456789012346e17,1.234e-21]
+// expect: -- errors
+// expect: error at 0: unexpected end of text
+// expect: error at 3: unexpected end of text
+// expect: error at 3: expected a value
+// expect: error at 0: expected a value
+// expect: error at 6: expected a value
+// expect: error at 3: expected `,` or `]`
+// expect: error at 5: expected `,` or `]`
+// expect: error at 8: expected a member name in quotes
+// expect: error at 5: expected `:` after the member name
+// expect: error at 1: expected a member name in quotes
+// expect: error at 6: expected a value
+// expect: error at 7: expected `,` or `}`
+// expect: error at 4: unexpected text after the value
+// expect: error at 0: expected a value
+// expect: error at 5: a string is not closed
+// expect: error at 5: a control character in a string must be escaped
+// expect: error at 2: unknown escape in a string
+// expect: error at 5: expected four hex digits after `\u`
+// expect: error at 7: a `\u` escape is the first half of a pair without the second
+// expect: error at 7: a `\u` escape is the second half of a pair without the first
+// expect: error at 1: a number cannot start with an extra 0
+// expect: error at 1: expected a digit
+// expect: error at 0: expected a value
+// expect: error at 0: expected a value
+// expect: error at 2: expected a digit after the decimal point
+// expect: error at 2: expected a digit in the exponent
+// expect: error at 3: expected a digit in the exponent
+// expect: error at 5: a number is too large
+// expect: error at 6: a number is too large
+// expect: -- round trips
+// expect: true
+// expect: true
+// expect: -- nesting
+// expect: true
+// expect: false
+// expect: true
+// expect: true
+// expect: -- a large document
+// expect: 21002
+// expect: 123004

@@ -1,0 +1,149 @@
+// A hash map from String keys to values of any type, written in NEXUS.
+//
+// The entries sit in one list, in the order they were added. Each bucket
+// holds the indexes of the entries whose key hashes to it. A lookup
+// gives the index of an entry, and the caller reads or changes the value
+// as the place `m.entries[i].value`, because a borrow cannot be returned.
+
+pub struct Entry<V> {
+    key: String,
+    hash: i32,
+    value: V,
+}
+
+pub struct Map<V> {
+    entries: List<Entry<V>>,
+    buckets: List<List<i32>>,
+}
+
+pub fn map_new<V>() -> Map<V> {
+    Map { entries: list_new(), buckets: new_buckets(8) }
+}
+
+pub fn map_len<V>(m: &Map<V>) -> i32 {
+    list_len(&m.entries)
+}
+
+// The index of the entry with this key, for use as `m.entries[i]`.
+pub fn map_find<V>(m: &Map<V>, key: &String) -> Option<i32> {
+    let hash = hash_of(&key)
+    let b = hash % list_len(&m.buckets)
+    let mut n = 0
+    while n < list_len(&m.buckets[b]) {
+        let i = m.buckets[b][n]
+        if m.entries[i].hash == hash && string_eq(&m.entries[i].key, &key) {
+            return Option.Some(i)
+        }
+        n += 1
+    }
+    Option.None
+}
+
+pub fn map_contains<V>(m: &Map<V>, key: &String) -> bool {
+    match map_find(&m, &key) {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+}
+
+// Adds an entry, or replaces the value of an existing one. Gives back
+// the value that was replaced.
+pub fn map_insert<V>(m: &mut Map<V>, key: String, value: V) -> Option<V> {
+    let hash = hash_of(&key)
+    let found = map_find(&m, &key)
+    list_push(&mut m.entries, Entry { key: key, hash: hash, value: value })
+    let last = list_len(&m.entries) - 1
+    match found {
+        Option.Some(i) => {
+            // The new entry takes the place of the old one, which is
+            // then the last and can be taken out whole.
+            list_swap(&mut m.entries, i, last)
+            let old = list_pop(&mut m.entries)
+            Option.Some(old.value)
+        }
+        Option.None => {
+            if list_len(&m.entries) > list_len(&m.buckets) * 2 {
+                rebuild(&mut m, list_len(&m.buckets) * 4)
+            } else {
+                let b = hash % list_len(&m.buckets)
+                list_push(&mut m.buckets[b], last)
+            }
+            Option.None
+        }
+    }
+}
+
+// Takes an entry out and gives back its value. The last entry moves
+// into the gap, so the order of the entries changes.
+pub fn map_remove<V>(m: &mut Map<V>, key: &String) -> Option<V> {
+    let i = map_find(&m, &key)?
+    let last = list_len(&m.entries) - 1
+    let hash = m.entries[i].hash
+    unlink(&mut m, hash, i)
+    if i != last {
+        let moved = m.entries[last].hash
+        relink(&mut m, moved, last, i)
+        list_swap(&mut m.entries, i, last)
+    }
+    let old = list_pop(&mut m.entries)
+    Option.Some(old.value)
+}
+
+fn hash_of(key: &String) -> i32 {
+    let mut h: i64 = 5381
+    let mut i = 0
+    while i < string_len(&key) {
+        h = (h * 33 + string_byte(&key, i) as i64) % 2147483647
+        i += 1
+    }
+    h as i32
+}
+
+fn new_buckets(count: i32) -> List<List<i32>> {
+    let mut buckets: List<List<i32>> = list_new()
+    let mut i = 0
+    while i < count {
+        let empty: List<i32> = list_new()
+        list_push(&mut buckets, empty)
+        i += 1
+    }
+    buckets
+}
+
+fn rebuild<V>(m: &mut Map<V>, count: i32) {
+    m.buckets = new_buckets(count)
+    let mut i = 0
+    while i < list_len(&m.entries) {
+        let b = m.entries[i].hash % count
+        list_push(&mut m.buckets[b], i)
+        i += 1
+    }
+}
+
+// Removes the index `i` from the bucket of `hash`.
+fn unlink<V>(m: &mut Map<V>, hash: i32, i: i32) {
+    let b = hash % list_len(&m.buckets)
+    let end = list_len(&m.buckets[b]) - 1
+    let mut n = 0
+    while n <= end {
+        if m.buckets[b][n] == i {
+            list_swap(&mut m.buckets[b], n, end)
+            list_pop(&mut m.buckets[b])
+            return
+        }
+        n += 1
+    }
+}
+
+// Changes the index `from` to `to` in the bucket of `hash`.
+fn relink<V>(m: &mut Map<V>, hash: i32, from: i32, to: i32) {
+    let b = hash % list_len(&m.buckets)
+    let mut n = 0
+    while n < list_len(&m.buckets[b]) {
+        if m.buckets[b][n] == from {
+            m.buckets[b][n] = to
+            return
+        }
+        n += 1
+    }
+}

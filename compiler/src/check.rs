@@ -1464,7 +1464,17 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Match { scrutinee, arms } => {
                 let scrutinee_ty = self.check_expr(scrutinee, None)?;
-                self.check_match(&scrutinee_ty, arms, expected, span)
+                // In a borrowed enum or a list element, a payload that owns
+                // memory stays where it is, and the name bound to it is a
+                // borrow of it: `&mut` if the enum can be written to.
+                let in_place = if !self.stays_in_place(scrutinee) {
+                    Mode::Own
+                } else if self.check_mutable(scrutinee, "").is_ok() {
+                    Mode::Mut
+                } else {
+                    Mode::Shared
+                };
+                self.check_match(&scrutinee_ty, arms, in_place, expected, span)
             }
             ExprKind::Call { .. }
             | ExprKind::Field(..)
@@ -1480,6 +1490,12 @@ impl<'a> Checker<'a> {
         match &target.kind {
             ExprKind::Ident(name) => match self.lookup(name) {
                 Some((_, true, _)) | Some((_, _, Mode::Mut)) => Ok(()),
+                // Parameters are in the outermost scope; any other borrow is
+                // a name that a pattern bound to a value inside an enum.
+                Some((_, _, Mode::Shared)) if !self.scopes[0].contains_key(name) || self.scopes[1..].iter().any(|scope| scope.contains_key(name)) => err(
+                    target.span,
+                    format!("cannot {verb} `{name}` because the value it was matched in cannot be changed here"),
+                ),
                 Some((_, _, Mode::Shared)) => err(
                     target.span,
                     format!("cannot {verb} `{name}` because it is a `&` borrow; the parameter must be `&mut`"),
@@ -1491,7 +1507,25 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_match(&mut self, scrutinee: &Ty, arms: &mut [Arm], expected: Option<&Ty>, span: Span) -> Result<Ty> {
+    /// True for a place that a value cannot be moved out of: one reached
+    /// through a borrow or through a list element.
+    fn stays_in_place(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Ident(name) => self.lookup(name).is_some_and(|(_, _, mode)| *mode != Mode::Own),
+            ExprKind::Field(base, _) => self.stays_in_place(base),
+            ExprKind::Index(..) => true,
+            _ => false,
+        }
+    }
+
+    fn check_match(
+        &mut self,
+        scrutinee: &Ty,
+        arms: &mut [Arm],
+        in_place: Mode,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Result<Ty> {
         let discard = expected == Some(&Ty::Unit);
         let mut result: Option<Ty> = None;
         let mut catch_all = false;
@@ -1561,6 +1595,13 @@ impl<'a> Checker<'a> {
                     for (binding, ty) in bindings.iter().zip(&payload) {
                         if let Some(name) = binding {
                             self.declare(name, ty.clone(), false);
+                            if self.types.needs_drop(ty) {
+                                // A value of an open type may turn out to be
+                                // copied, so it is never written through.
+                                let open = matches!(ty, Ty::Param(_)) && in_place == Mode::Mut;
+                                let mode = if open { Mode::Shared } else { in_place };
+                                self.scopes.last_mut().unwrap().get_mut(name.as_str()).unwrap().2 = mode;
+                            }
                         }
                     }
                     !seen_variants.insert(found)

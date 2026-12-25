@@ -1,0 +1,18 @@
+enum Json {
+    Null,
+    Number(i32),
+    Text(String),
+    Array(List<Json>),
+}
+
+fn mark(j: &Json) {
+    match j {
+        Json.Text(s) => string_push(&mut s, 33),
+        _ => {}
+    }
+}
+
+fn main() {
+    mark(&Json.Null)
+}
+// error: cannot mutably borrow `s` because the value it was matched in cannot be changed here

@@ -1,0 +1,22 @@
+enum Json {
+    Null,
+    Number(i32),
+    Text(String),
+    Array(List<Json>),
+}
+
+fn reset(j: &mut Json) {
+    match j {
+        Json.Text(s) => {
+            j = Json.Null
+            print(&s)
+        }
+        _ => {}
+    }
+}
+
+fn main() {
+    let mut j = Json.Null
+    reset(&mut j)
+}
+// error: cannot assign to `j` here, because a pattern of this `match` arm refers to a value inside it

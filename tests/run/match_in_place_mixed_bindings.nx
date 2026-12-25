@@ -1,0 +1,44 @@
+enum Entry {
+    Named(String, i32, String),
+    Empty,
+}
+
+fn describe(e: &Entry) -> i32 {
+    match e {
+        Entry.Named(name, count, _) => {
+            print(&name)
+            count
+        }
+        Entry.Empty => 0,
+    }
+}
+
+fn bump(e: &mut Entry) {
+    match e {
+        Entry.Named(_, count, note) => {
+            // `count` is a copy; `note` is the value inside `e`.
+            string_push(&mut note, 48 + count)
+        }
+        Entry.Empty => {}
+    }
+}
+
+fn note_of(e: &Entry) {
+    match e {
+        Entry.Named(_, _, note) => print(&note),
+        Entry.Empty => print("empty"),
+    }
+}
+
+fn main() {
+    let mut e = Entry.Named(string_from("box"), 3, string_from("n"))
+    print(describe(&e))
+    bump(&mut e)
+    bump(&mut e)
+    note_of(&e)
+    note_of(&Entry.Empty)
+}
+// expect: box
+// expect: 3
+// expect: n33
+// expect: empty

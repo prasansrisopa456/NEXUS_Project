@@ -1,0 +1,40 @@
+enum Kind {
+    Label(String),
+    Blank,
+}
+
+struct Cell {
+    kind: Kind,
+    hits: i32,
+}
+
+fn touch(c: &mut Cell) {
+    match c.kind {
+        Kind.Label(text) => {
+            // Another field of the same struct can still change.
+            c.hits += 1
+            string_push(&mut text, 48 + c.hits)
+        }
+        Kind.Blank => c.kind = Kind.Label(string_from("new")),
+    }
+}
+
+fn show(c: &Cell) {
+    match c.kind {
+        Kind.Label(text) => print(&text),
+        Kind.Blank => print("blank"),
+    }
+}
+
+fn main() {
+    let mut c = Cell { kind: Kind.Blank, hits: 0 }
+    show(&c)
+    touch(&mut c)
+    touch(&mut c)
+    touch(&mut c)
+    show(&c)
+    print(c.hits)
+}
+// expect: blank
+// expect: new12
+// expect: 2

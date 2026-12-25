@@ -1,0 +1,26 @@
+fn make(text: str) -> Option<String> {
+    Option.Some(string_from(text))
+}
+
+fn run(flag: bool) {
+    match flag {
+        true => {
+            print("made")
+            make("dropped at the end of the arm")
+        }
+        false => {
+            make("also dropped")
+        }
+    }
+}
+
+fn main() {
+    run(true)
+    run(false)
+    if true {
+        make("in an if")
+    }
+    print("done")
+}
+// expect: made
+// expect: done

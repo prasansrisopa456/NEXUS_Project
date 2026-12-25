@@ -1,0 +1,19 @@
+enum Json {
+    Null,
+    Number(i32),
+    Text(String),
+    Array(List<Json>),
+}
+
+fn main() {
+    let mut xs: List<Json> = list_new()
+    list_push(&mut xs, Json.Text(string_from("a")))
+    match xs[0] {
+        Json.Text(s) => {
+            let taken = s
+            print(&taken)
+        }
+        _ => {}
+    }
+}
+// error: cannot move a value out of a list

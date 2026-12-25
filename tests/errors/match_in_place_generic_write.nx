@@ -1,0 +1,12 @@
+fn fill<T>(o: &mut Option<T>, value: T) {
+    match o {
+        Option.Some(old) => old = value,
+        Option.None => {}
+    }
+}
+
+fn main() {
+    let mut o = Option.Some(1)
+    fill(&mut o, 2)
+}
+// error: cannot assign to `old` because the value it was matched in cannot be changed here
