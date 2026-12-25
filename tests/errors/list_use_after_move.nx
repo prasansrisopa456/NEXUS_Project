@@ -1,0 +1,16 @@
+fn names() -> List<String> {
+    let mut xs: List<String> = list_new()
+    list_push(&mut xs, string_from("a"))
+    list_push(&mut xs, string_from("b"))
+    xs
+}
+
+fn consume(xs: List<String>) {
+}
+
+fn main() {
+    let xs = names()
+    consume(xs)
+    print(list_len(&xs))
+}
+// error: `xs` was moved on line 13 and cannot be used here

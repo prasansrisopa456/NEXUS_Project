@@ -56,7 +56,8 @@ Rules fixed by the v0.2 implementation so far:
 - a function, struct, or enum declares type parameters after its name, as in `fn id<T>(x: T) -> T`, and a type names its arguments, as in `Option<i32>`;
 - type arguments of a call, struct literal, or variant are inferred and are not written; a variant without values, such as `Option.None`, takes them from the expected type;
 - a type parameter has no operations of its own: a value of type `T` can be moved, passed on, stored, and returned;
-- the target of `as` is a plain type name, so `a as i32 < b` is a comparison.
+- the target of `as` is a plain type name, so `a as i32 < b` is a comparison;
+- `List<T>` is the built-in growable list, and `xs[i]` names its element at index `i`, an `i32` counted from zero.
 
 ## 4. Mutability
 

@@ -414,6 +414,13 @@ impl Parser {
                     let span = expr.span.to(end);
                     expr = Expr::new(ExprKind::Call { callee: Box::new(expr), args }, span);
                 }
+                Tok::LBracket => {
+                    self.bump();
+                    let index = self.parse_expr_free(false)?;
+                    let end = self.expect(Tok::RBracket)?;
+                    let span = expr.span.to(end);
+                    expr = Expr::new(ExprKind::Index(Box::new(expr), Box::new(index)), span);
+                }
                 Tok::Dot => {
                     self.bump();
                     let (name, end) = self.ident("a field or variant name")?;

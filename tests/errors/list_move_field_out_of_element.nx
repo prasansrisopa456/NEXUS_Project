@@ -1,0 +1,10 @@
+struct User {
+    name: String,
+}
+
+fn main() {
+    let mut users: List<User> = list_new()
+    list_push(&mut users, User { name: string_from("a") })
+    let name = users[0].name
+}
+// error: cannot move a value out of a list

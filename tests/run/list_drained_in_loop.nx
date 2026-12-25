@@ -1,0 +1,31 @@
+fn consume(s: String) -> i32 {
+    string_len(&s)
+}
+
+fn main() {
+    let mut xs: List<String> = list_new()
+    list_push(&mut xs, string_from("a"))
+    list_push(&mut xs, string_from("bb"))
+    list_push(&mut xs, string_from("ccc"))
+    let mut total = 0
+    while list_len(&xs) > 0 {
+        let s = list_pop(&mut xs)
+        if string_len(&s) == 2 {
+            continue
+        }
+        total = total + consume(s)
+    }
+    print(total)
+    let mut i = 0
+    while i < 10 {
+        let mut scratch: List<String> = list_new()
+        list_push(&mut scratch, string_from("temp"))
+        if i == 5 {
+            break
+        }
+        i = i + 1
+    }
+    print(i)
+}
+// expect: 4
+// expect: 5

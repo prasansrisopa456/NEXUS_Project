@@ -1,0 +1,12 @@
+fn names() -> List<String> {
+    let mut xs: List<String> = list_new()
+    list_push(&mut xs, string_from("a"))
+    list_push(&mut xs, string_from("b"))
+    xs
+}
+
+fn main() {
+    let xs = names()
+    string_push(&mut xs[0], 33)
+}
+// error: cannot mutably borrow `xs` because it is not declared with `let mut`

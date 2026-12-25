@@ -30,6 +30,8 @@ pub enum Tok {
     As,
     LParen,
     RParen,
+    LBracket,
+    RBracket,
     LBrace,
     RBrace,
     Comma,
@@ -96,6 +98,8 @@ impl Tok {
             Tok::As => "as",
             Tok::LParen => "(",
             Tok::RParen => ")",
+            Tok::LBracket => "[",
+            Tok::RBracket => "]",
             Tok::LBrace => "{",
             Tok::RBrace => "}",
             Tok::Comma => ",",
@@ -149,6 +153,7 @@ fn ends_statement(tok: &Tok) -> bool {
             | Tok::Continue
             | Tok::Return
             | Tok::RParen
+            | Tok::RBracket
             | Tok::RBrace
     )
 }
@@ -288,6 +293,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                         let tok = match c {
                             b'(' => Tok::LParen,
                             b')' => Tok::RParen,
+                            b'[' => Tok::LBracket,
+                            b']' => Tok::RBracket,
                             b'{' => Tok::LBrace,
                             b'}' => Tok::RBrace,
                             b',' => Tok::Comma,
@@ -313,8 +320,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                     }
                 };
                 match tok {
-                    Tok::LParen => *depth.last_mut().unwrap() += 1,
-                    Tok::RParen => {
+                    Tok::LParen | Tok::LBracket => *depth.last_mut().unwrap() += 1,
+                    Tok::RParen | Tok::RBracket => {
                         let top = depth.last_mut().unwrap();
                         *top = top.saturating_sub(1);
                     }

@@ -1,0 +1,24 @@
+fn main() {
+    let mut xs: List<i64> = list_new()
+    let mut i = 0
+    while i < 20000 {
+        list_push(&mut xs, i as i64 * 1000000)
+        i = i + 1
+    }
+    let mut total: i64 = 0
+    let mut j = 0
+    while j < list_len(&xs) {
+        total = total + xs[j]
+        j = j + 1
+    }
+    print(total)
+    let mut words: List<String> = list_new()
+    let mut k = 0
+    while k < 2000 {
+        list_push(&mut words, string_from("word"))
+        k = k + 1
+    }
+    print(list_len(&words))
+}
+// expect: 199990000000000
+// expect: 2000

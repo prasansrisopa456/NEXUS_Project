@@ -74,9 +74,12 @@ struct Analysis<'a> {
     ranges: Vec<std::ops::Range<usize>>,
 }
 
-/// Two places overlap if one is the other or a part of it.
+/// Two places overlap if one is the other or a part of it. Two elements
+/// of one list count as overlapping, because their indexes are only known
+/// when the program runs.
 fn overlap(a: &Place, b: &Place) -> bool {
-    a.local == b.local && a.path.iter().zip(&b.path).all(|(x, y)| x == y)
+    let same = |x: &Proj, y: &Proj| x == y || matches!((x, y), (Proj::Index(_), Proj::Index(_)));
+    a.local == b.local && a.path.iter().zip(&b.path).all(|(x, y)| same(x, y))
 }
 
 /// True if `inner` is `outer` or a part of it.
@@ -227,7 +230,8 @@ impl<'a> Analysis<'a> {
                         continue;
                     }
                     if !fields_only(place) {
-                        // A payload value, dropped while its enum is taken apart.
+                        // A payload value, dropped while its enum is taken apart,
+                        // or a list element that is about to be replaced.
                         self.require(place, span, state, &mut plan);
                         continue;
                     }

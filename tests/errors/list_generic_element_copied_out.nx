@@ -1,0 +1,7 @@
+fn first<T>(xs: &List<T>) -> T {
+    xs[0]
+}
+
+fn main() {
+}
+// error: cannot move a value out of a list

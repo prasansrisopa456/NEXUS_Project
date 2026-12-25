@@ -238,6 +238,10 @@ impl<'a> Builder<'a> {
             return Some(Operand::Copy(place));
         }
         let root = &self.locals[place.local];
+        if place.path.iter().any(|proj| matches!(proj, Proj::Index(_))) {
+            self.error(span, "cannot move a value out of a list; take it out with `list_pop`, or pass it with `&`");
+            return None;
+        }
         if root.by_ref {
             let message = format!(
                 "cannot move out of `{}` because it is borrowed; pass it on with `&`, or copy the data you need",
@@ -302,6 +306,15 @@ impl<'a> Builder<'a> {
                 place.path.push(Proj::Field(index));
                 Some(place)
             }
+            ExprKind::Index(base, index) => {
+                let mut place = self.place(base)?;
+                // The index is fixed here; the bounds check happens when the place is used.
+                let value = self.expr(index)?;
+                let slot = self.raw_local("", Ty::I32, false);
+                self.assign(index.span, Place::local(slot), Rvalue::Use(value));
+                place.path.push(Proj::Index(slot));
+                Some(place)
+            }
             _ => {
                 let operand = self.expr(expr)?;
                 match self.materialize(expr.span, operand, &expr.ty) {
@@ -352,7 +365,7 @@ impl<'a> Builder<'a> {
             ExprKind::Float(value) => Some(Operand::Float(*value)),
             ExprKind::Bool(value) => Some(Operand::Bool(*value)),
             ExprKind::Str(text) => Some(Operand::Str(text.clone())),
-            ExprKind::Ident(_) | ExprKind::Field(..) => {
+            ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) => {
                 if !ty.has_value() {
                     return None;
                 }
@@ -399,7 +412,12 @@ impl<'a> Builder<'a> {
                 Some(Operand::Copy(temp))
             }
             ExprKind::FnCall { name, args } => {
-                let args = self.call_args(args)?;
+                let mut args = self.call_args(args)?;
+                if name.starts_with("list_push<") && !matches!(args[1], Operand::Copy(_) | Operand::Move(_)) {
+                    // The runtime copies the new element from memory.
+                    let ty = types.fns[name].params[1].clone();
+                    args[1] = self.materialize(span, args[1].clone(), &ty);
+                }
                 if types.fns[name].ret.has_value() {
                     let temp = self.temp(ty);
                     self.assign(span, temp.clone(), Rvalue::Call(name.clone(), args));
@@ -607,10 +625,11 @@ impl<'a> Builder<'a> {
                     let base = enum_place.clone().expect("enum scrutinee has a place");
                     // Binding a value that owns memory takes the enum apart.
                     let moves = bindings.iter().zip(payload).any(|(name, ty)| name.is_some() && types.needs_drop(ty));
-                    if moves && self.locals[base.local].by_ref {
+                    let in_list = base.path.iter().any(|proj| matches!(proj, Proj::Index(_)));
+                    if moves && (in_list || self.locals[base.local].by_ref) {
                         self.error(
                             arm.span,
-                            "this pattern would move a value out of a borrowed value; match on a value you own, or bind only copyable values",
+                            "this pattern would move a value out of a borrowed value or a list; match on a value you own, or bind only copyable values",
                         );
                     }
                     for (i, (binding, field_ty)) in bindings.iter().zip(payload).enumerate() {

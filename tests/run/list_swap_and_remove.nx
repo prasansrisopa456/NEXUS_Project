@@ -1,0 +1,25 @@
+fn swap_remove(xs: &mut List<String>, index: i32) -> String {
+    let last = list_len(&xs) - 1
+    list_swap(&mut xs, index, last)
+    list_pop(&mut xs)
+}
+
+fn main() {
+    let mut xs: List<String> = list_new()
+    list_push(&mut xs, string_from("a"))
+    list_push(&mut xs, string_from("b"))
+    list_push(&mut xs, string_from("c"))
+    list_push(&mut xs, string_from("d"))
+    print(&swap_remove(&mut xs, 1))
+    print(&xs[1])
+    list_swap(&mut xs, 0, 0)
+    list_swap(&mut xs, 0, 2)
+    print(&xs[0])
+    print(&xs[2])
+    print(list_len(&xs))
+}
+// expect: b
+// expect: d
+// expect: c
+// expect: a
+// expect: 3

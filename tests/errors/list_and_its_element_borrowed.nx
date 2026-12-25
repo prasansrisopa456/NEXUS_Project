@@ -1,0 +1,15 @@
+fn names() -> List<String> {
+    let mut xs: List<String> = list_new()
+    list_push(&mut xs, string_from("a"))
+    list_push(&mut xs, string_from("b"))
+    xs
+}
+
+fn grow(xs: &mut List<String>, first: &String) {
+}
+
+fn main() {
+    let mut xs = names()
+    grow(&mut xs, &xs[0])
+}
+// error: `xs` is borrowed with `&mut` and used by another argument of the same call

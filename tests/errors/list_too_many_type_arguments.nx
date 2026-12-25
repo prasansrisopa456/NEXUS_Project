@@ -1,0 +1,4 @@
+fn main() {
+    let xs: List<i32, bool> = list_new()
+}
+// error: type `List` needs 1 type argument, but 2 were given

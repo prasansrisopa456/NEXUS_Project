@@ -1,0 +1,30 @@
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+struct User {
+    name: String,
+    age: i32,
+}
+
+fn main() {
+    let mut points: List<Point> = list_new()
+    list_push(&mut points, Point { x: 1, y: 2 })
+    list_push(&mut points, Point { x: 3, y: 4 })
+    points[0].x = 10
+    points[1].y += 1
+    let copy = points[0]
+    print(copy.x + points[1].y)
+
+    let mut users: List<User> = list_new()
+    list_push(&mut users, User { name: string_from("ann"), age: 30 })
+    list_push(&mut users, User { name: string_from("bob"), age: 40 })
+    users[1].name = string_from("robert")
+    users[0].age += 1
+    print(&users[1].name)
+    print(users[0].age + users[1].age)
+}
+// expect: 15
+// expect: robert
+// expect: 71

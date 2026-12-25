@@ -1,0 +1,6 @@
+fn main() {
+    let mut xs: List<i32> = list_new()
+    list_push(&mut xs, 1)
+    xs[0] = "text"
+}
+// error: expected `i32`, found `str`

@@ -1,0 +1,4 @@
+fn main() {
+    let xs = list_new()
+}
+// error: cannot infer the type parameter `T` of function `list_new`

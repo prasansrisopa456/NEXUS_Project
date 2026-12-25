@@ -1,0 +1,29 @@
+struct Bag {
+    items: List<i32>,
+    names: List<String>,
+}
+
+fn size(xs: List<f64>) -> i32 {
+    list_len(&xs)
+}
+
+fn empty() -> List<bool> {
+    list_new()
+}
+
+fn main() {
+    let mut bag = Bag { items: list_new(), names: list_new() }
+    list_push(&mut bag.items, 1)
+    list_push(&mut bag.names, string_from("n"))
+    bag.items = list_new()
+    print(list_len(&bag.items) + list_len(&bag.names))
+    print(size(list_new()))
+    print(list_len(&empty()))
+    let mut big: List<i64> = list_new()
+    list_push(&mut big, 5000000000)
+    print(big[0])
+}
+// expect: 1
+// expect: 0
+// expect: 0
+// expect: 5000000000

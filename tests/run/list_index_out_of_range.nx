@@ -1,0 +1,8 @@
+fn main() {
+    let mut xs: List<i32> = list_new()
+    list_push(&mut xs, 1)
+    print(xs[0])
+    print(xs[1])
+}
+// expect: 1
+// panic: list index out of range (line 5)

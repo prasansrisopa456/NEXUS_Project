@@ -1,0 +1,22 @@
+fn main() {
+    let mut names: List<String> = list_new()
+    list_push(&mut names, string_from("ann"))
+    list_push(&mut names, string_from("bob"))
+    list_push(&mut names, string_from("cy"))
+    string_push(&mut names[0], 33)
+    print(&names[0])
+    names[1] = string_from("replaced")
+    print(&names[1])
+    print(string_len(&names[2]))
+    let last = list_pop(&mut names)
+    print(&last)
+    print(list_len(&names))
+    list_pop(&mut names)
+    print(list_len(&names))
+}
+// expect: ann!
+// expect: replaced
+// expect: 2
+// expect: cy
+// expect: 2
+// expect: 1

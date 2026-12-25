@@ -1,0 +1,5 @@
+fn main() {
+    let s = string_from("abc")
+    print(s[0])
+}
+// error: only a `List` can be indexed, found `String`

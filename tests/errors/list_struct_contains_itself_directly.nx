@@ -1,0 +1,8 @@
+struct Node {
+    next: Node,
+    kids: List<Node>,
+}
+
+fn main() {
+}
+// error: type `Node` contains itself

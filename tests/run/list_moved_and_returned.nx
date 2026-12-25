@@ -1,0 +1,37 @@
+fn build(n: i32) -> List<String> {
+    let mut xs: List<String> = list_new()
+    let mut i = 0
+    while i < n {
+        list_push(&mut xs, string_from("item"))
+        i = i + 1
+    }
+    xs
+}
+
+fn consume(xs: List<String>) -> i32 {
+    list_len(&xs)
+}
+
+fn maybe(flag: bool) -> i32 {
+    let xs = build(3)
+    if flag {
+        return consume(xs)
+    }
+    0
+}
+
+fn main() {
+    let xs = build(2)
+    let ys = xs
+    print(consume(ys))
+    print(maybe(true))
+    print(maybe(false))
+    let mut zs = build(1)
+    zs = build(4)
+    print(list_len(&zs))
+    build(5)
+}
+// expect: 2
+// expect: 3
+// expect: 0
+// expect: 4

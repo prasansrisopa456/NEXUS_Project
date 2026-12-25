@@ -18,6 +18,8 @@ pub enum Ty {
     Never,
     Struct(String),
     Enum(String),
+    /// Growable sequence of values on the heap, written `List<T>`.
+    List(Box<Ty>),
     /// A type parameter of a generic function that is checked on its own,
     /// before any type is substituted for it.
     Param(String),
@@ -52,6 +54,7 @@ impl fmt::Display for Ty {
             Ty::Unit => write!(f, "()"),
             Ty::Never => write!(f, "!"),
             Ty::Struct(name) | Ty::Enum(name) | Ty::Param(name) => write!(f, "{name}"),
+            Ty::List(element) => write!(f, "List<{element}>"),
             Ty::Unknown => write!(f, "?"),
         }
     }
@@ -234,6 +237,8 @@ pub enum ExprKind {
     Call { callee: Box<Expr>, args: Vec<Expr> },
     /// Struct field access, or an unresolved `Enum.Variant` path.
     Field(Box<Expr>, String),
+    /// Element of a list: `list[index]`.
+    Index(Box<Expr>, Box<Expr>),
     StructLit { name: String, fields: Vec<(String, Expr, Span)> },
     If { cond: Box<Expr>, then: Block, els: Option<Box<Expr>> },
     While { cond: Box<Expr>, body: Block },

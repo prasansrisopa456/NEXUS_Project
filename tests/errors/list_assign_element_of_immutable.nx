@@ -1,0 +1,12 @@
+fn names() -> List<String> {
+    let mut xs: List<String> = list_new()
+    list_push(&mut xs, string_from("a"))
+    list_push(&mut xs, string_from("b"))
+    xs
+}
+
+fn main() {
+    let xs = names()
+    xs[0] = string_from("c")
+}
+// error: cannot assign to `xs` because it is not declared with `let mut`

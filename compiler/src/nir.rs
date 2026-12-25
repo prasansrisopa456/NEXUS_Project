@@ -54,6 +54,9 @@ pub enum Proj {
     /// Payload value of an enum variant. Valid only when the enum holds
     /// that variant.
     Payload { variant: usize, index: usize },
+    /// Element of a list. The local holds the index, an `i32`; an index
+    /// out of range traps when the place is used.
+    Index(LocalId),
 }
 
 /// A storage location: a local, or a part of one.
@@ -190,6 +193,9 @@ impl Function {
                     .and_then(|info| info.variants.get(*variant))
                     .and_then(|(_, payload)| payload.get(*index))
                     .cloned(),
+                (Proj::Index(index), Ty::List(element)) => {
+                    self.locals.get(*index).filter(|local| local.ty == Ty::I32).map(|_| (**element).clone())
+                }
                 _ => None,
             };
             ty = next.ok_or_else(|| format!("projection in `{place}` does not apply to `{ty}`"))?;
@@ -221,6 +227,7 @@ impl fmt::Display for Place {
             match proj {
                 Proj::Field(index) => write!(f, ".{index}")?,
                 Proj::Payload { variant, index } => write!(f, ".<{variant}>.{index}")?,
+                Proj::Index(local) => write!(f, "[_{local}]")?,
             }
         }
         Ok(())

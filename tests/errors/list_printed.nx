@@ -1,0 +1,5 @@
+fn main() {
+    let xs: List<i32> = list_new()
+    print(xs)
+}
+// error: `print` cannot display a value of type `List<i32>`

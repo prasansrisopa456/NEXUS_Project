@@ -1,0 +1,5 @@
+fn main() {
+    let xs: List<i32> = list_new()
+    list_push(&mut xs, 1)
+}
+// error: cannot mutably borrow `xs` because it is not declared with `let mut`

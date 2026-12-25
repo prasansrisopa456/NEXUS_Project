@@ -1,0 +1,7 @@
+struct List {
+    size: i32,
+}
+
+fn main() {
+}
+// error: `List` is a built-in type and cannot be redefined

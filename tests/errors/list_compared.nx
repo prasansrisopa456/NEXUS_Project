@@ -1,0 +1,6 @@
+fn main() {
+    let a: List<i32> = list_new()
+    let b: List<i32> = list_new()
+    print(a == b)
+}
+// error: operator `==` cannot be used with `List<i32>`

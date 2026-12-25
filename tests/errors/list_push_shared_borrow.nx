@@ -1,0 +1,5 @@
+fn main() {
+    let mut xs: List<i32> = list_new()
+    list_push(&xs, 1)
+}
+// error: this parameter needs `&mut`, found `&`

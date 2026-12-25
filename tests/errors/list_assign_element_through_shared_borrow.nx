@@ -1,0 +1,7 @@
+fn reset(xs: &List<i32>) {
+    xs[0] = 0
+}
+
+fn main() {
+}
+// error: cannot assign to `xs` because it is a `&` borrow; the parameter must be `&mut`

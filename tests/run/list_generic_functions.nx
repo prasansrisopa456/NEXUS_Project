@@ -1,0 +1,52 @@
+enum Option<T> {
+    Some(T),
+    None,
+}
+
+fn length<T>(xs: &List<T>) -> i32 {
+    list_len(&xs)
+}
+
+fn singleton<T>(x: T) -> List<T> {
+    let mut xs: List<T> = list_new()
+    list_push(&mut xs, x)
+    xs
+}
+
+fn last<T>(xs: &mut List<T>) -> Option<T> {
+    if list_len(&xs) == 0 {
+        return Option.None
+    }
+    Option.Some(list_pop(&mut xs))
+}
+
+fn move_all<T>(to: &mut List<T>, from: List<T>) {
+    let mut rest = from
+    while list_len(&rest) > 0 {
+        list_push(&mut to, list_pop(&mut rest))
+    }
+}
+
+fn main() {
+    let mut a = singleton(string_from("one"))
+    let mut b = singleton(string_from("two"))
+    list_push(&mut b, string_from("three"))
+    move_all(&mut a, b)
+    print(length(&a))
+    print(&a[1])
+    match last(&mut a) {
+        Option.Some(s) => print(&s),
+        Option.None => print("none"),
+    }
+    let mut empty: List<f64> = list_new()
+    match last(&mut empty) {
+        Option.Some(x) => print(x),
+        Option.None => print("none"),
+    }
+    print(length(&singleton(singleton(1))))
+}
+// expect: 3
+// expect: three
+// expect: two
+// expect: none
+// expect: 1

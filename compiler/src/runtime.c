@@ -135,3 +135,75 @@ void nxrt_string_print(const NxString *s) {
     }
     fputc('\n', stdout);
 }
+
+// ---- lists ----
+//
+// A list keeps its elements in one heap block. The compiler passes the
+// size of an element in bytes; the layout must match `%List` in the
+// generated LLVM IR.
+typedef struct {
+    char *data;
+    int64_t len;
+    int64_t cap;
+} NxList;
+
+void nxrt_list_new(NxList *out) {
+    out->data = NULL;
+    out->len = 0;
+    out->cap = 0;
+}
+
+void nxrt_list_push(NxList *list, const void *value, int64_t size) {
+    if (list->len == list->cap) {
+        int64_t cap = list->cap < 4 ? 4 : list->cap * 2;
+        // At least one byte, so that a list of empty values still has a block.
+        char *data = realloc(list->data, (size_t)(cap * size) + 1);
+        if (data == NULL) {
+            nxrt_panic("out of memory", 0);
+        }
+        if (list->data == NULL) {
+            live_blocks++;
+        }
+        list->data = data;
+        list->cap = cap;
+    }
+    memcpy(list->data + list->len * size, value, (size_t)size);
+    list->len++;
+}
+
+void nxrt_list_pop(NxList *list, void *out, int64_t size, int32_t line) {
+    if (list->len == 0) {
+        nxrt_panic("pop from an empty list", line);
+    }
+    list->len--;
+    memcpy(out, list->data + list->len * size, (size_t)size);
+}
+
+int32_t nxrt_list_len(const NxList *list) {
+    return (int32_t)list->len;
+}
+
+void *nxrt_list_at(const NxList *list, int32_t index, int64_t size, int32_t line) {
+    if (index < 0 || index >= list->len) {
+        nxrt_panic("list index out of range", line);
+    }
+    return list->data + (int64_t)index * size;
+}
+
+void nxrt_list_swap(NxList *list, int32_t a, int32_t b, int64_t size, int32_t line) {
+    char *first = nxrt_list_at(list, a, size, line);
+    char *second = nxrt_list_at(list, b, size, line);
+    for (int64_t i = 0; i < size && first != second; i++) {
+        char byte = first[i];
+        first[i] = second[i];
+        second[i] = byte;
+    }
+}
+
+// Releases the buffer. The elements have been destroyed by the caller.
+void nxrt_list_free(NxList *list) {
+    if (list->data != NULL) {
+        free(list->data);
+        live_blocks--;
+    }
+}

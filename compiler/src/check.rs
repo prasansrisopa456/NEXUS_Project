@@ -60,6 +60,45 @@ pub struct Types {
     /// Function instances whose bodies are not checked yet:
     /// (instance name, declaration name, type arguments).
     pending: Vec<(String, String, Vec<Ty>)>,
+    /// Element type of every `List` type the program names, by its name.
+    pub lists: BTreeMap<String, Ty>,
+    /// Number of `List<...>` types being resolved around the current
+    /// type. A list holds its elements on the heap, so a type may contain
+    /// a list of itself.
+    behind_list: usize,
+}
+
+/// Built-in generic functions on `List`. An instance, such as
+/// `list_push<i32>`, is implemented by the runtime.
+pub const LIST_FNS: [&str; 5] = ["list_new", "list_push", "list_pop", "list_len", "list_swap"];
+
+/// Declarations of the built-in generic functions, without bodies.
+fn list_fns() -> Vec<FnDecl> {
+    let span = Span::default();
+    let named = |name: &str, args: Vec<TypeExpr>| TypeExpr::Named(name.to_string(), args, span);
+    let element = || named("T", Vec::new());
+    let list = || named("List", vec![element()]);
+    let int = || named("i32", Vec::new());
+    let param = |name: &str, ty: TypeExpr, mode: Mode| Param { name: name.to_string(), ty, mode, span };
+    let decl = |name: &str, params: Vec<Param>, ret: Option<TypeExpr>| FnDecl {
+        name: name.to_string(),
+        name_span: span,
+        generics: vec!["T".to_string()],
+        params,
+        ret,
+        body: Block { stmts: Vec::new(), tail: None, span },
+    };
+    vec![
+        decl("list_new", vec![], Some(list())),
+        decl("list_push", vec![param("list", list(), Mode::Mut), param("value", element(), Mode::Own)], None),
+        decl("list_pop", vec![param("list", list(), Mode::Mut)], Some(element())),
+        decl("list_len", vec![param("list", list(), Mode::Shared)], Some(int())),
+        decl(
+            "list_swap",
+            vec![param("list", list(), Mode::Mut), param("a", int(), Mode::Own), param("b", int(), Mode::Own)],
+            None,
+        ),
+    ]
 }
 
 /// The result of checking a program.
@@ -110,7 +149,7 @@ impl Types {
         match ty {
             Ty::I32 => (4, 4),
             Ty::I64 | Ty::F64 | Ty::Str => (8, 8),
-            Ty::String => (24, 8),
+            Ty::String | Ty::List(_) => (24, 8),
             Ty::Bool => (1, 1),
             Ty::Struct(name) => {
                 let fields: Vec<&Ty> = self.structs[name].fields.iter().map(|(_, ty)| ty).collect();
@@ -136,7 +175,7 @@ impl Types {
     pub fn needs_drop(&self, ty: &Ty) -> bool {
         match ty {
             // A type parameter may stand for a type that owns memory.
-            Ty::String | Ty::Param(_) => true,
+            Ty::String | Ty::List(_) | Ty::Param(_) => true,
             Ty::Struct(name) => self.structs[name].fields.iter().any(|(_, ty)| self.needs_drop(ty)),
             Ty::Enum(name) => self.enums[name].variants.iter().any(|(_, payload)| payload.iter().any(|ty| self.needs_drop(ty))),
             _ => false,
@@ -164,6 +203,21 @@ impl Types {
         if let Some(builtin) = builtin_type(name) {
             return if args.is_empty() { Ok(builtin) } else { no_arguments() };
         }
+        let unit_argument = |span: Span| err(span, "`()` cannot be used as a type argument");
+        if name == "List" {
+            let [element] = args.as_slice() else {
+                return err(span, format!("type `List` needs 1 type argument, but {} were given", args.len()));
+            };
+            if let TypeExpr::Unit(span) = element {
+                return unit_argument(*span);
+            }
+            self.behind_list += 1;
+            let element = self.resolve(element, env);
+            self.behind_list -= 1;
+            let element = element?;
+            self.lists.insert(element.to_string(), element.clone());
+            return Ok(Ty::List(Box::new(element)));
+        }
         let Some(&(is_struct, arity)) = self.kinds.get(name) else {
             return err(span, format!("unknown type `{name}`"));
         };
@@ -180,7 +234,7 @@ impl Types {
         let mut resolved = Vec::new();
         for arg in args {
             if let TypeExpr::Unit(span) = arg {
-                return err(*span, "`()` cannot be used as a type argument");
+                return unit_argument(*span);
             }
             resolved.push(self.resolve(arg, env)?);
         }
@@ -193,6 +247,9 @@ impl Types {
         let is_struct = self.kinds[name].0;
         let ty = if is_struct { Ty::Struct(instance.clone()) } else { Ty::Enum(instance.clone()) };
         if self.in_progress.contains(&instance) {
+            if self.behind_list > 0 {
+                return Ok(ty);
+            }
             return err(span, format!("type `{instance}` contains itself, so it has no finite size"));
         }
         if self.instances.contains_key(&instance) {
@@ -238,7 +295,9 @@ impl Types {
         let env: Env = decl.generics.iter().cloned().zip(args.iter().cloned()).collect();
         let sig = self.fn_sig(&params, &ret, &env)?;
         self.fns.insert(instance.clone(), sig);
-        self.pending.push((instance.clone(), name.to_string(), args));
+        if !LIST_FNS.contains(&name) {
+            self.pending.push((instance.clone(), name.to_string(), args));
+        }
         Ok(instance)
     }
 
@@ -293,7 +352,7 @@ impl Types {
     }
 }
 
-const BUILTIN_TYPES: [&str; 6] = ["i32", "i64", "f64", "bool", "str", "String"];
+const BUILTIN_TYPES: [&str; 7] = ["i32", "i64", "f64", "bool", "str", "String", "List"];
 
 /// Built-in functions other than `print`, with their signatures.
 fn builtins() -> Vec<(&'static str, FnSig)> {
@@ -469,13 +528,18 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
     for (name, sig) in builtins() {
         types.fns.insert(name.into(), sig);
     }
+    for decl in list_fns() {
+        types.generic_fns.insert(decl.name.clone(), decl);
+    }
 
     let mut main_span = None;
     let mut has_test = false;
     for item in &prog.items {
         let Item::Fn(decl) = item else { continue };
         if decl.name == "print" || types.fns.contains_key(&decl.name) || types.generic_fns.contains_key(&decl.name) {
-            let builtin = decl.name == "print" || builtins().iter().any(|(name, _)| *name == decl.name);
+            let builtin = decl.name == "print"
+                || LIST_FNS.contains(&decl.name.as_str())
+                || builtins().iter().any(|(name, _)| *name == decl.name);
             let reason = if builtin { "is a built-in function" } else { "is defined more than once" };
             return err(decl.name_span, format!("function `{}` {reason}", decl.name));
         }
@@ -674,7 +738,7 @@ impl<'a> Checker<'a> {
         if let Some(expected) = expected {
             self.unify(expected, &ty, inner.span)?;
         }
-        if wants_mut && matches!(inner.kind, ExprKind::Ident(_) | ExprKind::Field(..)) {
+        if wants_mut && matches!(inner.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..)) {
             self.check_mutable(inner, "mutably borrow")?;
         }
         let span = inner.span;
@@ -700,6 +764,9 @@ impl<'a> Checker<'a> {
                 bindings.entry(name.clone()).or_insert_with(|| actual.clone());
             }
             return;
+        }
+        if let (Ty::List(element), "List", [declared]) = (actual, name.as_str(), args.as_slice()) {
+            return self.bind(declared, element, params, bindings);
         }
         let (Ty::Struct(instance) | Ty::Enum(instance)) = actual else { return };
         if let Some((generic, actual_args)) = self.types.instances.get(instance) {
@@ -1011,6 +1078,15 @@ impl<'a> Checker<'a> {
                 Ok(if op.is_arith() { operand } else { Ty::Bool })
             }
             ExprKind::Borrow { .. } => err(span, "a borrow (`&`) can only be written as a function argument"),
+            ExprKind::Index(base, index) => {
+                let base_ty = self.check_expr(base, None)?;
+                let Ty::List(element) = base_ty else {
+                    return err(base.span, format!("only a `List` can be indexed, found `{base_ty}`"));
+                };
+                let index_ty = self.check_expr(index, Some(&Ty::I32))?;
+                self.unify(&Ty::I32, &index_ty, index.span)?;
+                Ok(*element)
+            }
             ExprKind::Cast(operand, target) => {
                 let target = self.resolve(target)?;
                 let from = self.check_expr(operand, Some(&target))?;
@@ -1156,7 +1232,7 @@ impl<'a> Checker<'a> {
                 ),
                 _ => err(target.span, format!("cannot {verb} `{name}` because it is not declared with `let mut`")),
             },
-            ExprKind::Field(base, _) => self.check_mutable(base, verb),
+            ExprKind::Field(base, _) | ExprKind::Index(base, _) => self.check_mutable(base, verb),
             _ => err(target.span, format!("cannot {verb} this expression")),
         }
     }

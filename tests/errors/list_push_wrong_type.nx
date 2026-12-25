@@ -1,0 +1,5 @@
+fn main() {
+    let mut xs: List<i32> = list_new()
+    list_push(&mut xs, true)
+}
+// error: expected `i32`, found `bool`

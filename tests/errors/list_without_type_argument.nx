@@ -1,0 +1,7 @@
+fn total(xs: &List) -> i32 {
+    0
+}
+
+fn main() {
+}
+// error: type `List` needs 1 type argument, but 0 were given

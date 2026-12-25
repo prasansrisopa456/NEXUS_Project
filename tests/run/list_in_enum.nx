@@ -1,0 +1,42 @@
+enum Value {
+    Num(i32),
+    Text(String),
+    Items(List<Value>),
+}
+
+fn total(v: &Value) -> i32 {
+    match v {
+        Value.Num(n) => n,
+        Value.Text(_) => 0,
+        Value.Items(_) => -1,
+    }
+}
+
+fn sum(items: &List<Value>) -> i32 {
+    let mut result = 0
+    let mut i = 0
+    while i < list_len(&items) {
+        result = result + total(&items[i])
+        i = i + 1
+    }
+    result
+}
+
+fn main() {
+    let mut items: List<Value> = list_new()
+    list_push(&mut items, Value.Num(4))
+    list_push(&mut items, Value.Text(string_from("skip")))
+    list_push(&mut items, Value.Num(6))
+    let mut inner: List<Value> = list_new()
+    list_push(&mut inner, Value.Text(string_from("deep")))
+    list_push(&mut items, Value.Items(inner))
+    print(sum(&items))
+    match list_pop(&mut items) {
+        Value.Items(rest) => print(list_len(&rest)),
+        _ => print("other"),
+    }
+    print(sum(&items))
+}
+// expect: 9
+// expect: 1
+// expect: 10

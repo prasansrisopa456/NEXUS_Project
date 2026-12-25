@@ -1,0 +1,24 @@
+fn main() {
+    let mut grid: List<List<i32>> = list_new()
+    let mut row = 0
+    while row < 3 {
+        let mut cells: List<i32> = list_new()
+        let mut col = 0
+        while col < 4 {
+            list_push(&mut cells, row * 10 + col)
+            col = col + 1
+        }
+        list_push(&mut grid, cells)
+        row = row + 1
+    }
+    print(grid[2][3])
+    grid[1][2] = 99
+    print(grid[1][2] + grid[0][1])
+    list_push(&mut grid[0], 7)
+    print(list_len(&grid[0]))
+    print(list_len(&grid))
+}
+// expect: 23
+// expect: 100
+// expect: 5
+// expect: 3

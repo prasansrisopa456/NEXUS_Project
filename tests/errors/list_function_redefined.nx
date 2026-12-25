@@ -1,0 +1,6 @@
+fn list_push(x: i32) {
+}
+
+fn main() {
+}
+// error: function `list_push` is a built-in function

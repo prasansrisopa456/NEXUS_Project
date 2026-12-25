@@ -1,0 +1,35 @@
+struct Tree {
+    label: String,
+    kids: List<Tree>,
+}
+
+fn leaf(label: str) -> Tree {
+    Tree { label: string_from(label), kids: list_new() }
+}
+
+fn count(t: &Tree) -> i32 {
+    let mut total = 1
+    let mut i = 0
+    while i < list_len(&t.kids) {
+        total = total + count(&t.kids[i])
+        i = i + 1
+    }
+    total
+}
+
+fn main() {
+    let mut root = leaf("root")
+    list_push(&mut root.kids, leaf("a"))
+    list_push(&mut root.kids, leaf("b"))
+    list_push(&mut root.kids[0].kids, leaf("c"))
+    list_push(&mut root.kids[0].kids[0].kids, leaf("d"))
+    print(count(&root))
+    print(&root.kids[0].kids[0].kids[0].label)
+    let detached = list_pop(&mut root.kids)
+    print(&detached.label)
+    print(count(&root))
+}
+// expect: 5
+// expect: d
+// expect: b
+// expect: 4

@@ -1,0 +1,4 @@
+fn main() {
+    let xs: List<()> = list_new()
+}
+// error: `()` cannot be used as a type argument

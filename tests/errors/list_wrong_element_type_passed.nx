@@ -1,0 +1,9 @@
+fn total(xs: &List<i64>) -> i64 {
+    0
+}
+
+fn main() {
+    let xs: List<i32> = list_new()
+    print(total(&xs))
+}
+// error: expected `List<i64>`, found `List<i32>`
