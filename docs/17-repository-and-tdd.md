@@ -57,6 +57,8 @@ nexus/
   docs/
 ```
 
+This is the target layout. The v0.1 repository is a Rust workspace containing only `compiler/` (lexer, parser, ast, resolve, types, ir, codegen), `tests/`, `examples/`, and `docs/`. The `ownership/` component arrives with v0.2; `effects/`, `runtime/`, `tools/`, and `profiles/` are added when their phase starts. The `ai`, `game`, `distributed`, and `embedded` profiles are post-1.0.
+
 ## 2. Test-driven development cycle
 
 For every language feature:

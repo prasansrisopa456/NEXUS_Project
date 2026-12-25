@@ -2,7 +2,7 @@
 
 ## 1. Standard library policy
 
-Keep the core library stable, portable, and well-tested. Fast-moving or vendor-specific integrations should live in separately versioned packages.
+Keep the core library stable, portable, and well-tested. Fast-moving or vendor-specific integrations should live in separately versioned packages. The first milestones implement only a small subset of `core`, `collections`, `string`, and `io`; see `20-v0.1-scope.md`.
 
 ## 2. Proposed modules
 
@@ -22,8 +22,8 @@ Keep the core library stable, portable, and well-tested. Fast-moving or vendor-s
 - `process`: process and environment APIs;
 - `testing`: assertions, fixtures, property tests;
 - `reflect`: constrained runtime metadata;
-- `gpu`: optional GPU abstraction;
-- `game`: optional game runtime modules.
+- `gpu`: optional GPU abstraction (post-1.0);
+- `game`: optional game runtime modules (post-1.0).
 
 ## 3. Security-sensitive modules
 

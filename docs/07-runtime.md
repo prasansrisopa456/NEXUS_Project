@@ -15,27 +15,27 @@ Keep the minimal runtime small. Optional subsystems should be linked only when r
 - stack/unwind support;
 - TLS and thread integration;
 - profiling and tracing hooks;
-- optional distributed transport.
+- optional distributed transport (post-1.0).
 
 ## 3. Execution profiles
 
 Profiles are build configurations, not separate language dialects.
 
-| Profile | Typical components |
-|---|---|
-| Server | async I/O, HTTP, database clients, observability |
-| System | minimal runtime, FFI, atomics, OS interfaces |
-| AI | tensor and GPU libraries, data pipeline |
-| Game | frame scheduler, ECS, rendering, audio, input |
-| Distributed | actors, transport, discovery, tracing |
-| Embedded | constrained allocator, no_std-like subset, hardware HAL |
+| Profile | Typical components | Scope |
+|---|---|---|
+| Server | async I/O, HTTP, database clients, observability | 1.0 |
+| System | minimal runtime, FFI, atomics, OS interfaces | 1.0 |
+| AI | tensor and GPU libraries, data pipeline | post-1.0 |
+| Game | frame scheduler, ECS, rendering, audio, input | post-1.0 |
+| Distributed | actors, transport, discovery, tracing | post-1.0 |
+| Embedded | constrained allocator, no_std-like subset, hardware HAL | post-1.0 |
 
 ## 4. Runtime modes
 
 - **Minimal:** basic allocation, error handling, and platform support.
 - **Concurrent:** task scheduler and async I/O.
-- **Full:** actors, supervision, diagnostics, and optional distributed services.
-- **Game:** frame clock, job system, asset and GPU resource services.
+- **Full:** actors, supervision, and diagnostics; optional distributed services post-1.0.
+- **Game (post-1.0):** frame clock, job system, asset and GPU resource services.
 
 ## 5. Observability
 

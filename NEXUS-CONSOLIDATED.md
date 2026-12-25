@@ -109,7 +109,7 @@ A useful 1.0 is not defined by a marketing speed claim. It is defined by:
 
 ## 6. Initial target platforms
 
-Recommended first targets:
+Recommended targets for 1.0 (v0.1 starts with one platform; see `20-v0.1-scope.md`):
 - Linux x86-64;
 - Linux AArch64;
 - macOS Apple Silicon;
@@ -124,7 +124,7 @@ Additional targets—Android, iOS, WebAssembly, embedded MCUs, consoles—requir
 - NEXUS Runtime
 - Standard Library
 - Developer Toolchain
-- Optional profiles: Server, System, AI, Game, Distributed, Embedded
+- Optional profiles: Server and System for 1.0; AI, Game, Distributed, and Embedded post-1.0
 
 A profile is a build configuration and dependency selection, not a different language dialect.
 
@@ -134,7 +134,7 @@ A profile is a build configuration and dependency selection, not a different lan
 
 ## 1. Status
 
-This is a provisional specification outline. The grammar, evaluation order, integer overflow behavior, module rules, and ABI must be formally specified before 0.1 is declared stable.
+This is a provisional specification outline. The grammar, evaluation order, integer overflow behavior, module rules, and ABI must be formally specified before 0.1 is declared stable. Proposed defaults for the first milestones are recorded in `19-open-questions.md` and `20-v0.1-scope.md`.
 
 ## 2. Surface-language goals
 
@@ -232,6 +232,22 @@ The language needs:
 - migration tools for breaking changes;
 - reproducible package lockfiles.
 
+## 10. Ownership and borrows (proposed)
+
+Values that own resources have one owner and are moved on assignment or when passed by value. A borrow gives temporary access and is second-class: it can be passed into a call, but it cannot be stored in a field, returned beyond its source, or held across a suspension point.
+
+```nexus
+fn total(items: &List<Item>) -> i64 {      // borrow passed down into the call
+    items.sum(|item| item.price)
+}
+
+struct Cache {
+    entries: List<Entry>,                  // fields own their data
+}
+```
+
+The `&` notation is illustrative. The rules are defined in `04-memory-safety.md`, and no lifetime annotations appear in source code.
+
 ---
 
 # 03 — Type System
@@ -250,7 +266,7 @@ Provide compile-time guarantees without requiring excessive annotations. The typ
 - structs and enums;
 - function and closure types;
 - `Option<T>` and `Result<T, E>`;
-- references and ownership-qualified handles;
+- second-class borrows (not storable in fields) and region handles;
 - task, actor, and GPU resource handles in their respective modules.
 
 Avoid an ambiguous platform-sized integer in public interfaces unless its width is explicit in the target ABI.
@@ -289,6 +305,8 @@ Proposed effect annotations describe externally observable capabilities, such as
 
 Effects should be inferred locally where safe, while public API boundaries can declare constraints. Do not turn effects into an overly complex annotation burden.
 
+The effect system is not part of v0.1–v0.3; it is designed after the memory model has been validated. Domain effects such as `GPU` are post-1.0.
+
 ## 8. Type-system soundness
 
 Before 1.0, document:
@@ -315,21 +333,23 @@ Make safe memory management the default without forcing every developer to manua
 3. **Unique ownership:** one logical owner controls destruction.
 4. **Shared immutable:** freely shareable immutable data.
 5. **Shared mutable:** accessible only through synchronization or a verified exclusive-access protocol.
-6. **Managed heap:** optional tracing or reference-counted facilities for graph-shaped or dynamically shared data.
+6. **Shared ownership:** reference-counted library types for dynamically shared data. Graph-shaped data uses regions with checked handles. No tracing collector is planned.
 
 ## 3. Ownership inference
 
 The compiler may infer moves, borrows, and destruction when the result is unambiguous. When it cannot prove safety, it must:
 - produce a diagnostic explaining the conflict;
 - suggest a safe restructuring;
-- allow explicit annotations or APIs;
+- offer an explicit alternative: a move, a copy, a region handle, or a shared type;
 - never silently weaken safe guarantees.
 
 ## 4. Aliasing rule
 
 The core invariant should be equivalent to: multiple readers may coexist, or one writer may have exclusive access, but conflicting access cannot occur without synchronization.
 
-The precise model—affine types, borrow checking, region constraints, or a hybrid—must be selected by prototype and formal review.
+Proposed model (ADR-001): unique ownership with moves, second-class borrows, and regions with checked handles. A borrow may be passed into a call, but it may not be stored in a field, returned beyond its source, or held across a suspension point. Source code therefore carries no lifetime annotations.
+
+This model is validated by the v0.2 and v0.3 milestones in `20-v0.1-scope.md`. If the kill criteria in `00-positioning.md` trigger, the model is revisited.
 
 ## 5. Destruction and cleanup
 
@@ -337,11 +357,11 @@ Specify deterministic destruction for owned resources. Cleanup must run correctl
 
 ## 6. Garbage collection decision
 
-Do not add a mandatory global garbage collector to the core. Evaluate optional managed heaps for selected use cases. Measure pause time, throughput, fragmentation, memory overhead, and implementation complexity.
+Do not add a tracing garbage collector, mandatory or optional, before 1.0. Shared data uses reference counting or regions. If v0.3 shows that these are insufficient for common programs, reopen ADR-001 and measure pause time, throughput, fragmentation, memory overhead, and implementation complexity before adding a managed heap.
 
 ## 7. Game-specific allocation
 
-Provide frame and level/scene arenas as libraries or runtime facilities:
+Post-1.0. The region mechanism is intended to cover these cases as libraries, without new language features:
 - frame arena: reset after a frame or job scope;
 - scene arena: release when a scene unloads;
 - asset lifetime: explicit reference/resource handles;
@@ -390,6 +410,8 @@ fn fetch_all(urls: List<Url>) -> Result<List<Bytes>, Error> {
 
 The final syntax and cancellation semantics are open.
 
+Under the proposed memory model, a task owns the data it captures or receives it by move; borrows are not held across suspension points. Concurrency work starts after the v0.3 milestone.
+
 ## 4. Scheduler
 
 Proposed scheduler components:
@@ -404,7 +426,7 @@ Proposed scheduler components:
 
 ## 5. Actors
 
-Actors own state and communicate through messages. Local actor messages may use optimized in-process representations; remote messages require serialization and protocol versioning. Actor mailboxes need configurable bounds and backpressure.
+Actors own state and communicate through messages. Local actor messages may use optimized in-process representations; remote messages require serialization and protocol versioning, and remote actors are post-1.0. Actor mailboxes need configurable bounds and backpressure.
 
 ## 6. Data-race prevention
 
@@ -438,8 +460,8 @@ NEXUS owns its lexer, parser, semantic analysis, type checker, safety analysis, 
 3. parsing to AST;
 4. name and visibility resolution;
 5. type and effect checking;
-6. ownership and safety analysis;
-7. lowering to typed NEXUS IR;
+6. lowering to typed NEXUS IR;
+7. ownership and safety analysis on the IR (proposed; see ADR-004);
 8. optimization passes;
 9. lowering to target/backend IR;
 10. code generation, linking, and debug metadata.
@@ -460,7 +482,7 @@ Do not encode every high-level concept permanently into one monolithic IR. Use w
 
 ## 4. Optimization
 
-Initial passes:
+Planned passes (v0.1–v0.3 rely on the LLVM optimizer; NEXUS-level passes are added when measurements justify them):
 - constant folding;
 - dead-code elimination;
 - common subexpression elimination;
@@ -474,7 +496,7 @@ Initial passes:
 
 ## 5. Backends
 
-Start with one reliable native backend. Add targets only when ABI, debugging, runtime, and CI are ready. LLVM is a practical bootstrap backend; a direct backend is a later strategic option, not a prerequisite for a useful language.
+Start with one reliable native backend. Add targets only when ABI, debugging, runtime, and CI are ready. LLVM is a practical bootstrap backend; a direct backend is a later strategic option, not a prerequisite for a useful language. The bootstrap compiler is proposed to be written in Rust (ADR-011).
 
 ## 6. Compiler quality
 
@@ -508,27 +530,27 @@ Keep the minimal runtime small. Optional subsystems should be linked only when r
 - stack/unwind support;
 - TLS and thread integration;
 - profiling and tracing hooks;
-- optional distributed transport.
+- optional distributed transport (post-1.0).
 
 ## 3. Execution profiles
 
 Profiles are build configurations, not separate language dialects.
 
-| Profile | Typical components |
-|---|---|
-| Server | async I/O, HTTP, database clients, observability |
-| System | minimal runtime, FFI, atomics, OS interfaces |
-| AI | tensor and GPU libraries, data pipeline |
-| Game | frame scheduler, ECS, rendering, audio, input |
-| Distributed | actors, transport, discovery, tracing |
-| Embedded | constrained allocator, no_std-like subset, hardware HAL |
+| Profile | Typical components | Scope |
+|---|---|---|
+| Server | async I/O, HTTP, database clients, observability | 1.0 |
+| System | minimal runtime, FFI, atomics, OS interfaces | 1.0 |
+| AI | tensor and GPU libraries, data pipeline | post-1.0 |
+| Game | frame scheduler, ECS, rendering, audio, input | post-1.0 |
+| Distributed | actors, transport, discovery, tracing | post-1.0 |
+| Embedded | constrained allocator, no_std-like subset, hardware HAL | post-1.0 |
 
 ## 4. Runtime modes
 
 - **Minimal:** basic allocation, error handling, and platform support.
 - **Concurrent:** task scheduler and async I/O.
-- **Full:** actors, supervision, diagnostics, and optional distributed services.
-- **Game:** frame clock, job system, asset and GPU resource services.
+- **Full:** actors, supervision, and diagnostics; optional distributed services post-1.0.
+- **Game (post-1.0):** frame clock, job system, asset and GPU resource services.
 
 ## 5. Observability
 
@@ -738,7 +760,7 @@ Build a small 2D sample with input, sprites, audio, collision, asset loading, an
 
 ## 1. Standard library policy
 
-Keep the core library stable, portable, and well-tested. Fast-moving or vendor-specific integrations should live in separately versioned packages.
+Keep the core library stable, portable, and well-tested. Fast-moving or vendor-specific integrations should live in separately versioned packages. The first milestones implement only a small subset of `core`, `collections`, `string`, and `io`; see `20-v0.1-scope.md`.
 
 ## 2. Proposed modules
 
@@ -758,8 +780,8 @@ Keep the core library stable, portable, and well-tested. Fast-moving or vendor-s
 - `process`: process and environment APIs;
 - `testing`: assertions, fixtures, property tests;
 - `reflect`: constrained runtime metadata;
-- `gpu`: optional GPU abstraction;
-- `game`: optional game runtime modules.
+- `gpu`: optional GPU abstraction (post-1.0);
+- `game`: optional game runtime modules (post-1.0).
 
 ## 3. Security-sensitive modules
 
@@ -771,7 +793,7 @@ Cryptography should use reviewed implementations or bindings to established libr
 
 ## 1. CLI
 
-Proposed commands:
+Proposed commands (v0.1–v0.3 provide only `build`, `run`, and `test`):
 
 ```bash
 nexus new app
@@ -932,9 +954,9 @@ Compare with Rust and Go for core language, memory, and server workloads; add El
 - task scheduling;
 - actor messaging;
 - memory allocation and retention;
-- game frame time and simulation;
-- GPU kernel throughput;
-- distributed message delivery.
+- game frame time and simulation (post-1.0);
+- GPU kernel throughput (post-1.0);
+- distributed message delivery (post-1.0).
 
 ## 4. Metrics
 
@@ -946,8 +968,8 @@ Compare with Rust and Go for core language, memory, and server workloads; add El
 - allocations per operation;
 - CPU utilization;
 - task scheduling overhead;
-- frame time and frame-time variance;
-- GPU utilization and transfer overhead;
+- frame time and frame-time variance (post-1.0);
+- GPU utilization and transfer overhead (post-1.0);
 - energy per completed operation where measurable.
 
 ## 5. Fairness rules
@@ -982,11 +1004,16 @@ Deliverables: task runtime, structured concurrency, scheduler, async I/O, channe
 ### Phase 5 — Standard library and tooling
 Deliverables: package manager alpha, formatter, test runner, LSP alpha, docs.
 
-### Phase 6 — Domain profiles
-Deliverables for 1.0: server profile. Post-1.0: GPU prototype, 2D game runtime, then 3D prototype.
+### Phase 6 — Server profile
+Deliverables: HTTP, async I/O integration, observability, maintained sample services.
 
-### Phase 7 — Distributed and production hardening
-Deliverables for 1.0: security review, compatibility policy, release candidate. Post-1.0: remote messaging and cluster support.
+### Phase 7 — Production hardening and 1.0
+Deliverables: security review, compatibility policy, release candidate, 1.0.
+
+### Post-1.0 directions
+Not scheduled: GPU and SIMD prototype, 2D then 3D game runtime, remote messaging and cluster support, embedded targets.
+
+Phases 0–3 correspond to the v0.1–v0.3 milestones. A go/no-go decision is made after Phase 3, before runtime and concurrency work begins.
 
 ## 2. Indicative schedule
 
@@ -1003,7 +1030,7 @@ GPU, game, and distributed work is not included in these figures. A complete com
 - type-system and static-analysis engineer;
 - runtime/concurrency engineers;
 - standard-library/platform engineer;
-- GPU/graphics engineer (later phase);
+- GPU/graphics engineer (post-1.0);
 - developer-tools engineer;
 - QA/fuzzing/security engineer;
 - technical writer and release engineer.
@@ -1013,6 +1040,7 @@ One person may cover multiple roles in an early prototype, but review responsibi
 ## 4. Risk management
 
 Highest risks:
+- second-class borrows proving too restrictive for common code (see the kill criteria in `00-positioning.md`);
 - memory model complexity;
 - interaction between ownership and async tasks;
 - compiler correctness;
@@ -1084,6 +1112,8 @@ nexus/
   docs/
 ```
 
+This is the target layout. The v0.1 repository is a Rust workspace containing only `compiler/` (lexer, parser, ast, resolve, types, ir, codegen), `tests/`, `examples/`, and `docs/`. The `ownership/` component arrives with v0.2; `effects/`, `runtime/`, `tools/`, and `profiles/` are added when their phase starts. The `ai`, `game`, `distributed`, and `embedded` profiles are post-1.0.
+
 ## 2. Test-driven development cycle
 
 For every language feature:
@@ -1145,10 +1175,10 @@ Bootstrap with LLVM or another established backend; decide when a direct backend
 Choose static/minimal runtime, optional full runtime, and ABI boundaries.
 
 ## ADR-007: GPU strategy
-Choose portable abstraction, native backends, shader language, and kernel compilation pipeline.
+Post-1.0. Choose portable abstraction, native backends, shader language, and kernel compilation pipeline.
 
 ## ADR-008: Game architecture
-Choose ECS storage model, render graph design, asset format strategy, and physics/audio integration policy.
+Post-1.0. Choose ECS storage model, render graph design, asset format strategy, and physics/audio integration policy.
 
 ## ADR-009: Package trust
 Choose registry signing, provenance, sandboxing, dependency resolution, and offline behavior.
@@ -1181,6 +1211,8 @@ Only four questions block the first milestone. Each has a proposed answer, to be
 
 Two smaller defaults are also proposed so the frontend can start: mutation is opt-in with `let mut` (question 1), and integer overflow traps unless a wrapping operation is used (question 2).
 
+The proposed 1.0 scope boundary (question 28) is the core language, compiler, runtime, standard library, tooling, and server profile. GPU, game, distributed, and embedded work is post-1.0.
+
 ## Language semantics
 1. Is mutation opt-in (`let mut`)?
 2. Are integers checked by default, wrapping, or profile-configurable?
@@ -1207,7 +1239,7 @@ Two smaller defaults are also proposed so the frontend can start: mutation is op
 17. What is the bootstrap implementation language?
 18. What is the cross-compilation strategy?
 
-## GPU and games
+## GPU and games (post-1.0)
 19. Which GPU backend is first: Vulkan, Metal, Direct3D 12, or WebGPU?
 20. Is shader code written in NEXUS or a dedicated shader subset?
 21. Which ECS storage model is selected?

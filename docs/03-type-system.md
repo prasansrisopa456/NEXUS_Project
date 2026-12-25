@@ -14,7 +14,7 @@ Provide compile-time guarantees without requiring excessive annotations. The typ
 - structs and enums;
 - function and closure types;
 - `Option<T>` and `Result<T, E>`;
-- references and ownership-qualified handles;
+- second-class borrows (not storable in fields) and region handles;
 - task, actor, and GPU resource handles in their respective modules.
 
 Avoid an ambiguous platform-sized integer in public interfaces unless its width is explicit in the target ABI.
@@ -52,6 +52,8 @@ Proposed effect annotations describe externally observable capabilities, such as
 - `Random`.
 
 Effects should be inferred locally where safe, while public API boundaries can declare constraints. Do not turn effects into an overly complex annotation burden.
+
+The effect system is not part of v0.1–v0.3; it is designed after the memory model has been validated. Domain effects such as `GPU` are post-1.0.
 
 ## 8. Type-system soundness
 

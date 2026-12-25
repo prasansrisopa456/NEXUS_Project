@@ -20,11 +20,16 @@ Deliverables: task runtime, structured concurrency, scheduler, async I/O, channe
 ### Phase 5 — Standard library and tooling
 Deliverables: package manager alpha, formatter, test runner, LSP alpha, docs.
 
-### Phase 6 — Domain profiles
-Deliverables for 1.0: server profile. Post-1.0: GPU prototype, 2D game runtime, then 3D prototype.
+### Phase 6 — Server profile
+Deliverables: HTTP, async I/O integration, observability, maintained sample services.
 
-### Phase 7 — Distributed and production hardening
-Deliverables for 1.0: security review, compatibility policy, release candidate. Post-1.0: remote messaging and cluster support.
+### Phase 7 — Production hardening and 1.0
+Deliverables: security review, compatibility policy, release candidate, 1.0.
+
+### Post-1.0 directions
+Not scheduled: GPU and SIMD prototype, 2D then 3D game runtime, remote messaging and cluster support, embedded targets.
+
+Phases 0–3 correspond to the v0.1–v0.3 milestones. A go/no-go decision is made after Phase 3, before runtime and concurrency work begins.
 
 ## 2. Indicative schedule
 
@@ -41,7 +46,7 @@ GPU, game, and distributed work is not included in these figures. A complete com
 - type-system and static-analysis engineer;
 - runtime/concurrency engineers;
 - standard-library/platform engineer;
-- GPU/graphics engineer (later phase);
+- GPU/graphics engineer (post-1.0);
 - developer-tools engineer;
 - QA/fuzzing/security engineer;
 - technical writer and release engineer.
@@ -51,6 +56,7 @@ One person may cover multiple roles in an early prototype, but review responsibi
 ## 4. Risk management
 
 Highest risks:
+- second-class borrows proving too restrictive for common code (see the kill criteria in `00-positioning.md`);
 - memory model complexity;
 - interaction between ownership and async tasks;
 - compiler correctness;

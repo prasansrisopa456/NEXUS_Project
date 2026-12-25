@@ -13,6 +13,8 @@ Only four questions block the first milestone. Each has a proposed answer, to be
 
 Two smaller defaults are also proposed so the frontend can start: mutation is opt-in with `let mut` (question 1), and integer overflow traps unless a wrapping operation is used (question 2).
 
+The proposed 1.0 scope boundary (question 28) is the core language, compiler, runtime, standard library, tooling, and server profile. GPU, game, distributed, and embedded work is post-1.0.
+
 ## Language semantics
 1. Is mutation opt-in (`let mut`)?
 2. Are integers checked by default, wrapping, or profile-configurable?
@@ -39,7 +41,7 @@ Two smaller defaults are also proposed so the frontend can start: mutation is op
 17. What is the bootstrap implementation language?
 18. What is the cross-compilation strategy?
 
-## GPU and games
+## GPU and games (post-1.0)
 19. Which GPU backend is first: Vulkan, Metal, Direct3D 12, or WebGPU?
 20. Is shader code written in NEXUS or a dedicated shader subset?
 21. Which ECS storage model is selected?

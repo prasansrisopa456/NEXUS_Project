@@ -11,8 +11,8 @@ NEXUS owns its lexer, parser, semantic analysis, type checker, safety analysis, 
 3. parsing to AST;
 4. name and visibility resolution;
 5. type and effect checking;
-6. ownership and safety analysis;
-7. lowering to typed NEXUS IR;
+6. lowering to typed NEXUS IR;
+7. ownership and safety analysis on the IR (proposed; see ADR-004);
 8. optimization passes;
 9. lowering to target/backend IR;
 10. code generation, linking, and debug metadata.
@@ -33,7 +33,7 @@ Do not encode every high-level concept permanently into one monolithic IR. Use w
 
 ## 4. Optimization
 
-Initial passes:
+Planned passes (v0.1–v0.3 rely on the LLVM optimizer; NEXUS-level passes are added when measurements justify them):
 - constant folding;
 - dead-code elimination;
 - common subexpression elimination;
@@ -47,7 +47,7 @@ Initial passes:
 
 ## 5. Backends
 
-Start with one reliable native backend. Add targets only when ABI, debugging, runtime, and CI are ready. LLVM is a practical bootstrap backend; a direct backend is a later strategic option, not a prerequisite for a useful language.
+Start with one reliable native backend. Add targets only when ABI, debugging, runtime, and CI are ready. LLVM is a practical bootstrap backend; a direct backend is a later strategic option, not a prerequisite for a useful language. The bootstrap compiler is proposed to be written in Rust (ADR-011).
 
 ## 6. Compiler quality
 

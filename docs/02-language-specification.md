@@ -2,7 +2,7 @@
 
 ## 1. Status
 
-This is a provisional specification outline. The grammar, evaluation order, integer overflow behavior, module rules, and ABI must be formally specified before 0.1 is declared stable.
+This is a provisional specification outline. The grammar, evaluation order, integer overflow behavior, module rules, and ABI must be formally specified before 0.1 is declared stable. Proposed defaults for the first milestones are recorded in `19-open-questions.md` and `20-v0.1-scope.md`.
 
 ## 2. Surface-language goals
 
@@ -99,3 +99,19 @@ The language needs:
 - stable ABI policy only after ABI design matures;
 - migration tools for breaking changes;
 - reproducible package lockfiles.
+
+## 10. Ownership and borrows (proposed)
+
+Values that own resources have one owner and are moved on assignment or when passed by value. A borrow gives temporary access and is second-class: it can be passed into a call, but it cannot be stored in a field, returned beyond its source, or held across a suspension point.
+
+```nexus
+fn total(items: &List<Item>) -> i64 {      // borrow passed down into the call
+    items.sum(|item| item.price)
+}
+
+struct Cache {
+    entries: List<Entry>,                  // fields own their data
+}
+```
+
+The `&` notation is illustrative. The rules are defined in `04-memory-safety.md`, and no lifetime annotations appear in source code.

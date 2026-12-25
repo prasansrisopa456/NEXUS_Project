@@ -29,9 +29,9 @@ Compare with Rust and Go for core language, memory, and server workloads; add El
 - task scheduling;
 - actor messaging;
 - memory allocation and retention;
-- game frame time and simulation;
-- GPU kernel throughput;
-- distributed message delivery.
+- game frame time and simulation (post-1.0);
+- GPU kernel throughput (post-1.0);
+- distributed message delivery (post-1.0).
 
 ## 4. Metrics
 
@@ -43,8 +43,8 @@ Compare with Rust and Go for core language, memory, and server workloads; add El
 - allocations per operation;
 - CPU utilization;
 - task scheduling overhead;
-- frame time and frame-time variance;
-- GPU utilization and transfer overhead;
+- frame time and frame-time variance (post-1.0);
+- GPU utilization and transfer overhead (post-1.0);
 - energy per completed operation where measurable.
 
 ## 5. Fairness rules

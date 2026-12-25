@@ -11,21 +11,23 @@ Make safe memory management the default without forcing every developer to manua
 3. **Unique ownership:** one logical owner controls destruction.
 4. **Shared immutable:** freely shareable immutable data.
 5. **Shared mutable:** accessible only through synchronization or a verified exclusive-access protocol.
-6. **Managed heap:** optional tracing or reference-counted facilities for graph-shaped or dynamically shared data.
+6. **Shared ownership:** reference-counted library types for dynamically shared data. Graph-shaped data uses regions with checked handles. No tracing collector is planned.
 
 ## 3. Ownership inference
 
 The compiler may infer moves, borrows, and destruction when the result is unambiguous. When it cannot prove safety, it must:
 - produce a diagnostic explaining the conflict;
 - suggest a safe restructuring;
-- allow explicit annotations or APIs;
+- offer an explicit alternative: a move, a copy, a region handle, or a shared type;
 - never silently weaken safe guarantees.
 
 ## 4. Aliasing rule
 
 The core invariant should be equivalent to: multiple readers may coexist, or one writer may have exclusive access, but conflicting access cannot occur without synchronization.
 
-The precise model—affine types, borrow checking, region constraints, or a hybrid—must be selected by prototype and formal review.
+Proposed model (ADR-001): unique ownership with moves, second-class borrows, and regions with checked handles. A borrow may be passed into a call, but it may not be stored in a field, returned beyond its source, or held across a suspension point. Source code therefore carries no lifetime annotations.
+
+This model is validated by the v0.2 and v0.3 milestones in `20-v0.1-scope.md`. If the kill criteria in `00-positioning.md` trigger, the model is revisited.
 
 ## 5. Destruction and cleanup
 
@@ -33,11 +35,11 @@ Specify deterministic destruction for owned resources. Cleanup must run correctl
 
 ## 6. Garbage collection decision
 
-Do not add a mandatory global garbage collector to the core. Evaluate optional managed heaps for selected use cases. Measure pause time, throughput, fragmentation, memory overhead, and implementation complexity.
+Do not add a tracing garbage collector, mandatory or optional, before 1.0. Shared data uses reference counting or regions. If v0.3 shows that these are insufficient for common programs, reopen ADR-001 and measure pause time, throughput, fragmentation, memory overhead, and implementation complexity before adding a managed heap.
 
 ## 7. Game-specific allocation
 
-Provide frame and level/scene arenas as libraries or runtime facilities:
+Post-1.0. The region mechanism is intended to cover these cases as libraries, without new language features:
 - frame arena: reset after a frame or job scope;
 - scene arena: release when a scene unloads;
 - asset lifetime: explicit reference/resource handles;

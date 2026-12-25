@@ -2,7 +2,7 @@
 
 ## 1. CLI
 
-Proposed commands:
+Proposed commands (v0.1–v0.3 provide only `build`, `run`, and `test`):
 
 ```bash
 nexus new app

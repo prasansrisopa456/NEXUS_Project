@@ -25,10 +25,10 @@ Bootstrap with LLVM or another established backend; decide when a direct backend
 Choose static/minimal runtime, optional full runtime, and ABI boundaries.
 
 ## ADR-007: GPU strategy
-Choose portable abstraction, native backends, shader language, and kernel compilation pipeline.
+Post-1.0. Choose portable abstraction, native backends, shader language, and kernel compilation pipeline.
 
 ## ADR-008: Game architecture
-Choose ECS storage model, render graph design, asset format strategy, and physics/audio integration policy.
+Post-1.0. Choose ECS storage model, render graph design, asset format strategy, and physics/audio integration policy.
 
 ## ADR-009: Package trust
 Choose registry signing, provenance, sandboxing, dependency resolution, and offline behavior.

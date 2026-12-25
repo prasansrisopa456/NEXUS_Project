@@ -29,6 +29,8 @@ fn fetch_all(urls: List<Url>) -> Result<List<Bytes>, Error> {
 
 The final syntax and cancellation semantics are open.
 
+Under the proposed memory model, a task owns the data it captures or receives it by move; borrows are not held across suspension points. Concurrency work starts after the v0.3 milestone.
+
 ## 4. Scheduler
 
 Proposed scheduler components:
@@ -43,7 +45,7 @@ Proposed scheduler components:
 
 ## 5. Actors
 
-Actors own state and communicate through messages. Local actor messages may use optimized in-process representations; remote messages require serialization and protocol versioning. Actor mailboxes need configurable bounds and backpressure.
+Actors own state and communicate through messages. Local actor messages may use optimized in-process representations; remote messages require serialization and protocol versioning, and remote actors are post-1.0. Actor mailboxes need configurable bounds and backpressure.
 
 ## 6. Data-race prevention
 

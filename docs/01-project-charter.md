@@ -52,7 +52,7 @@ A useful 1.0 is not defined by a marketing speed claim. It is defined by:
 
 ## 6. Initial target platforms
 
-Recommended first targets:
+Recommended targets for 1.0 (v0.1 starts with one platform; see `20-v0.1-scope.md`):
 - Linux x86-64;
 - Linux AArch64;
 - macOS Apple Silicon;
@@ -67,6 +67,6 @@ Additional targets—Android, iOS, WebAssembly, embedded MCUs, consoles—requir
 - NEXUS Runtime
 - Standard Library
 - Developer Toolchain
-- Optional profiles: Server, System, AI, Game, Distributed, Embedded
+- Optional profiles: Server and System for 1.0; AI, Game, Distributed, and Embedded post-1.0
 
 A profile is a build configuration and dependency selection, not a different language dialect.
