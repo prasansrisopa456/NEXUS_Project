@@ -1,0 +1,6 @@
+fn main() {
+    let mut number = shared_new(1)
+    *number = 2
+    *number += 1
+}
+// error: cannot assign to the value of a `Shared`, because it may have other owners

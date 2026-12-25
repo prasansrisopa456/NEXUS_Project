@@ -5,7 +5,7 @@
 //! `runtime.c`, which is compiled together with the program.
 
 use crate::ast::{BinOp, Mode, Ty, UnOp};
-use crate::check::{Types, ARENA_FNS, DISTINCT, LIST_FNS, VALUE_FNS};
+use crate::check::{Types, ARENA_FNS, DISTINCT, LIST_FNS, SHARED_FNS, VALUE_FNS};
 use crate::nir::*;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -185,6 +185,8 @@ declare void @nxrt_list_swap(ptr, i32, i32, i64, i32)
 declare void @nxrt_list_free(ptr)
 declare void @nxrt_list_remove(ptr, ptr, i32, i64, i32)
 declare void @nxrt_arena_new(ptr)
+declare ptr @nxrt_shared_new(ptr, i64)
+declare void @nxrt_shared_free(ptr)
 declare i64 @nxrt_arena_add(ptr, ptr, i64)
 declare void @nxrt_arena_remove(ptr, ptr, i64, i64, i32)
 declare zeroext i1 @nxrt_arena_has(ptr, i64, i64)
@@ -441,6 +443,7 @@ fn drop_fn(types: &Types, ty: &Ty) -> String {
         Ty::List(element) if types.needs_drop(element) => format!("@nxdrop.L.{}", sym(&element.to_string())),
         Ty::List(_) => "@nxrt_list_free".into(),
         Ty::Arena(element) => format!("@nxdrop.A.{}", sym(&element.to_string())),
+        Ty::Shared(element) => format!("@nxdrop.R.{}", sym(&element.to_string())),
         Ty::Struct(name) => format!("@nxdrop.S.{}", sym(name)),
         Ty::Enum(name) => format!("@nxdrop.E.{}", sym(name)),
         other => unreachable!("`{other}` owns nothing"),
@@ -470,7 +473,7 @@ fn value_fn(name: &str) -> Option<&str> {
 
 /// True for a type whose comparison and hash are functions of their own.
 fn has_value_glue(ty: &Ty) -> bool {
-    matches!(ty, Ty::List(_) | Ty::Arena(_) | Ty::Struct(_) | Ty::Enum(_))
+    matches!(ty, Ty::List(_) | Ty::Arena(_) | Ty::Shared(_) | Ty::Struct(_) | Ty::Enum(_))
 }
 
 /// Appends code that compares the values at `a` and `b`, and returns the
@@ -533,6 +536,19 @@ const HASH_SEED: &str = "-3750763034362895579";
 /// LLVM removes the ones that the program does not use.
 fn value_glue(types: &Types) -> String {
     let mut out = String::new();
+    // Shared values are compared and hashed as the values they hold.
+    for element in types.shareds.values() {
+        let name = sym(&Ty::Shared(Box::new(element.clone())).to_string());
+        writeln!(out, "define internal i1 @nxeq.{name}(ptr %a, ptr %b) {{").unwrap();
+        out.push_str("  %pa = load ptr, ptr %a\n  %pb = load ptr, ptr %b\n");
+        out.push_str("  %va = getelementptr inbounds i8, ptr %pa, i64 8\n  %vb = getelementptr inbounds i8, ptr %pb, i64 8\n");
+        let equal = eq_code(element, "%va", "%vb", "e", &mut out);
+        writeln!(out, "  ret i1 {equal}\n}}\n").unwrap();
+        writeln!(out, "define internal i64 @nxhash.{name}(ptr %p) {{").unwrap();
+        out.push_str("  %block = load ptr, ptr %p\n  %value = getelementptr inbounds i8, ptr %block, i64 8\n");
+        let hash = hash_code(element, "%value", "e", &mut out);
+        writeln!(out, "  ret i64 {hash}\n}}\n").unwrap();
+    }
     // Two arenas are equal if `compare` finds no difference. Equal arenas
     // hold the same number of values, which is their hash.
     for element in types.arenas.values() {
@@ -643,6 +659,18 @@ fn value_glue(types: &Types) -> String {
 /// Destructors for the structs, enums and lists that own memory.
 fn drop_glue(types: &Types) -> String {
     let mut out = String::new();
+    // An owner of a shared value takes itself off the count. The last
+    // one destroys the value and releases the block.
+    for element in types.shareds.values() {
+        writeln!(out, "define internal void @nxdrop.R.{}(ptr %p) {{\nentry:", sym(&element.to_string())).unwrap();
+        out.push_str("  %block = load ptr, ptr %p\n  %count = load i64, ptr %block\n  %left = sub i64 %count, 1\n");
+        out.push_str("  store i64 %left, ptr %block\n  %last = icmp eq i64 %left, 0\n  br i1 %last, label %free, label %done\nfree:\n");
+        if types.needs_drop(element) {
+            out.push_str("  %value = getelementptr inbounds i8, ptr %block, i64 8\n");
+            writeln!(out, "  call void {}(ptr %value)", drop_fn(types, element)).unwrap();
+        }
+        out.push_str("  call void @nxrt_shared_free(ptr %block)\n  br label %done\ndone:\n  ret void\n}\n\n");
+    }
     // An arena destroys the values that are still in it.
     for element in types.arenas.values() {
         let drop = if types.needs_drop(element) { drop_fn(types, element) } else { "null".to_string() };
@@ -720,6 +748,7 @@ fn ll(ty: &Ty) -> String {
         Ty::List(_) => "%List".into(),
         Ty::Arena(_) => "%Arena".into(),
         Ty::Handle(_) => "i64".into(),
+        Ty::Shared(_) => "ptr".into(),
         Ty::Struct(name) => format!("%S.{}", sym(name)),
         Ty::Enum(name) => format!("%E.{}", sym(name)),
         Ty::Unit | Ty::Never | Ty::Unknown | Ty::Param(_) => unreachable!("the verifier rejects values without storage"),
@@ -770,6 +799,9 @@ impl<'a> Gen<'a> {
         }
         for element in types.arenas.values() {
             describe(&mut out, &Ty::Arena(Box::new(element.clone())), 9, "null", 0, "null", &of(element));
+        }
+        for element in types.shareds.values() {
+            describe(&mut out, &Ty::Shared(Box::new(element.clone())), 11, "null", 0, "null", &of(element));
         }
         for element in types.handles.values() {
             describe(&mut out, &Ty::Handle(Box::new(element.clone())), 10, "null", 0, "null", "null");
@@ -925,6 +957,14 @@ impl<'a> Gen<'a> {
                     ptr = out;
                     ty = (**element).clone();
                 }
+                (Proj::Deref, Ty::Shared(element)) => {
+                    // The value comes after the count of owners.
+                    let (block, out) = (self.tmp(), self.tmp());
+                    self.emit(format!("{block} = load ptr, ptr {ptr}"));
+                    self.emit(format!("{out} = getelementptr inbounds i8, ptr {block}, i64 8"));
+                    ptr = out;
+                    ty = (**element).clone();
+                }
                 (Proj::Index(index), Ty::Arena(element)) => {
                     // The runtime checks the handle and returns the value's address.
                     let (value, out) = (self.tmp(), self.tmp());
@@ -1006,6 +1046,24 @@ impl<'a> Gen<'a> {
                 }
             }
             return None;
+        }
+        if let Some((base, _)) = name.split_once('<').filter(|(base, _)| SHARED_FNS.contains(base)) {
+            let result = self.tmp();
+            if base == "shared_new" {
+                let (Operand::Copy(value) | Operand::Move(value)) = &args[0] else {
+                    unreachable!("lowering stores the new value in a local")
+                };
+                let (value, ty) = self.place(f, value);
+                self.emit(format!("{result} = call ptr @nxrt_shared_new(ptr {value}, i64 {})", size_of(&ty)));
+            } else {
+                let Some(Operand::Borrow(place, _)) = args.first() else { unreachable!("the shared value is borrowed") };
+                let (shared, _) = self.place(f, place);
+                let (block, count) = (self.tmp(), self.tmp());
+                self.emit(format!("{block} = load ptr, ptr {shared}"));
+                self.emit(format!("{count} = load i64, ptr {block}"));
+                self.emit(format!("{result} = trunc i64 {count} to i32"));
+            }
+            return Some(result);
         }
         if let Some(base) = arena_fn(name) {
             let element = match (&sig.ret, sig.params.first()) {

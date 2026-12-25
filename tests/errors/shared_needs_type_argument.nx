@@ -1,0 +1,4 @@
+fn main() {
+    let text: Shared = shared_new(1)
+}
+// error: type `Shared` needs 1 type argument, but 0 were given

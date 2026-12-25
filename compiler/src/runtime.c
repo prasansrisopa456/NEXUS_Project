@@ -322,7 +322,12 @@ struct NxType {
     const NxType *element;
 };
 
-enum { NX_I32, NX_I64, NX_F64, NX_BOOL, NX_STR, NX_STRING, NX_LIST, NX_STRUCT, NX_ENUM, NX_ARENA, NX_HANDLE };
+enum { NX_I32, NX_I64, NX_F64, NX_BOOL, NX_STR, NX_STRING, NX_LIST, NX_STRUCT, NX_ENUM, NX_ARENA, NX_HANDLE, NX_SHARED };
+
+// A shared value is a heap block: the number of owners, then the value.
+typedef struct {
+    int64_t count;
+} NxShared;
 
 // An arena keeps its values in slots of one heap block. A slot starts
 // with a header, and the value follows it. A handle is the index of a
@@ -415,6 +420,8 @@ int32_t nxrt_compare(const NxType *t, const void *a, const void *b) {
     }
     case NX_STRUCT:
         return compare_fields(t->parts, t->count, a, b);
+    case NX_SHARED:
+        return nxrt_compare(t->element, *(NxShared *const *)a + 1, *(NxShared *const *)b + 1);
     case NX_HANDLE: {
         uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
         // By slot first, then by generation.
@@ -490,6 +497,13 @@ void nxrt_clone(const NxType *t, void *out, const void *in) {
         memcpy(out, in, (size_t)t->size);
         clone_fields(t->parts, t->count, out, in);
         break;
+    case NX_SHARED: {
+        // Another owner of the same value.
+        NxShared *block = *(NxShared *const *)in;
+        block->count++;
+        *(NxShared **)out = block;
+        break;
+    }
     case NX_ARENA: {
         // The copy has the same slots and generations, so a handle to a
         // value of the arena names the copy of that value in the copy.
@@ -588,6 +602,11 @@ static void show(const NxType *t, NxString *out, const void *p, bool nested) {
         append_bytes(out, "]", 1);
         break;
     }
+    case NX_SHARED:
+        nxrt_string_push_str(out, "Shared(");
+        show(t->element, out, *(NxShared *const *)p + 1, true);
+        append_bytes(out, ")", 1);
+        break;
     case NX_HANDLE:
         nxrt_string_push_str(out, "Handle(");
         nxrt_string_push_int(out, (int64_t)(uint32_t) * (const uint64_t *)p);
@@ -824,5 +843,25 @@ void nxrt_arena_free(NxArena *arena, int64_t size, void (*drop)(void *)) {
         }
     }
     free(arena->data);
+    live_blocks--;
+}
+
+// ---- shared values ----
+
+// Moves a value to the heap, with one owner.
+void *nxrt_shared_new(const void *value, int64_t size) {
+    NxShared *block = malloc(sizeof(NxShared) + (size_t)size);
+    if (block == NULL) {
+        nxrt_panic("out of memory", 0);
+    }
+    live_blocks++;
+    block->count = 1;
+    memcpy(block + 1, value, (size_t)size);
+    return block;
+}
+
+// Releases the block. The value has been destroyed by the caller.
+void nxrt_shared_free(void *block) {
+    free(block);
     live_blocks--;
 }

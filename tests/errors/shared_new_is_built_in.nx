@@ -1,0 +1,3 @@
+fn shared_new(x: i32) -> i32 { x }
+fn main() { }
+// error: function `shared_new` is a built-in function

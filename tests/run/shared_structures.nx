@@ -1,0 +1,91 @@
+// A list with a shared tail, shared values in generic code and in arenas.
+enum Chain {
+    End,
+    Link(String, Shared<Chain>),
+}
+
+struct Pair<T> {
+    first: Shared<T>,
+    second: Shared<T>,
+}
+
+fn twice<T>(value: T) -> Pair<T> {
+    let shared = shared_new(value)
+    Pair { first: clone(&shared), second: shared }
+}
+
+fn length(chain: &Chain) -> i32 {
+    match chain {
+        Chain.End => 0,
+        Chain.Link(text, rest) => 1 + length(rest),
+    }
+}
+
+fn first_text(chain: &Shared<Chain>) -> String {
+    match *chain {
+        Chain.End => string_from("(none)"),
+        Chain.Link(text, rest) => clone(text),
+    }
+}
+
+fn link(text: str, rest: &Shared<Chain>) -> Shared<Chain> {
+    shared_new(Chain.Link(string_from(text), clone(rest)))
+}
+
+fn main() {
+    let tail = link("c", &shared_new(Chain.End))
+    let left = link("a", &tail)
+    let right = link("b", &tail)
+    print(shared_count(&tail))
+    print(length(&left) + length(&right))
+    print(&first_text(&right))
+    print(&first_text(&shared_new(Chain.End)))
+
+    let pair = twice(string_from("same"))
+    print(shared_count(&pair.first))
+    print(string_len(&pair.second))
+    print(equal(&pair.first, &pair.second))
+    print(hash(&pair.first) == hash(&pair.second))
+    let copy = clone(&pair)
+    print(shared_count(&pair.first))
+    print(&copy)
+
+    let mut pool = arena_new()
+    let text = shared_new(string_from("pooled"))
+    let a = arena_add(&mut pool, clone(&text))
+    let b = arena_add(&mut pool, clone(&text))
+    print(shared_count(&text))
+    let gone = arena_remove(&mut pool, a)
+    print(&pool[b])
+    print(shared_count(&gone))
+
+    let mut slot = shared_new(1)
+    let old = clone(&slot)
+    slot = shared_new(2)
+    print(*old + *slot)
+    let numbers = shared_new(list_new<i32>())
+    print(list_len(&numbers))
+    let mut long = shared_new(Chain.End)
+    let mut i = 0
+    while i < 10000 {
+        long = link("x", &long)
+        i += 1
+    }
+    print(length(&long))
+}
+// expect: 3
+// expect: 4
+// expect: b
+// expect: (none)
+// expect: 2
+// expect: 4
+// expect: true
+// expect: true
+// expect: 4
+// expect: Pair { first: Shared("same"), second: Shared("same") }
+// expect: 3
+// expect: Shared("pooled")
+// expect: 3
+// expect: 3
+// expect: 0
+// expect: 10000

@@ -57,6 +57,8 @@ pub enum Proj {
     /// Element of a list. The local holds the index, an `i32`; an index
     /// out of range traps when the place is used.
     Index(LocalId),
+    /// The value that a `Shared<T>` points to.
+    Deref,
 }
 
 /// A storage location: a local, or a part of one.
@@ -200,6 +202,7 @@ impl Function {
                 (Proj::Index(index), Ty::List(element)) => {
                     self.locals.get(*index).filter(|local| local.ty == Ty::I32).map(|_| (**element).clone())
                 }
+                (Proj::Deref, Ty::Shared(element)) => Some((**element).clone()),
                 (Proj::Index(index), Ty::Arena(element)) => {
                     self.locals.get(*index).filter(|local| local.ty == Ty::Handle(element.clone())).map(|_| (**element).clone())
                 }
@@ -235,6 +238,7 @@ impl fmt::Display for Place {
                 Proj::Field(index) => write!(f, ".{index}")?,
                 Proj::Payload { variant, index } => write!(f, ".<{variant}>.{index}")?,
                 Proj::Index(local) => write!(f, "[_{local}]")?,
+                Proj::Deref => write!(f, ".*")?,
             }
         }
         Ok(())

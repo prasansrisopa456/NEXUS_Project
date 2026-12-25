@@ -23,6 +23,10 @@ pub enum Ty {
     /// A region that owns values of one type, written `Arena<T>`. A value
     /// in it is named by a handle, not by a borrow.
     Arena(Box<Ty>),
+    /// A value on the heap with a count of its owners, written
+    /// `Shared<T>`. A clone is another owner of the same value, which is
+    /// destroyed with its last owner. The value cannot be changed.
+    Shared(Box<Ty>),
     /// The name of a value in an `Arena<T>`, written `Handle<T>`. It is
     /// copied freely and owns nothing; using it is checked when the
     /// program runs.
@@ -64,6 +68,7 @@ impl fmt::Display for Ty {
             Ty::List(element) => write!(f, "List<{element}>"),
             Ty::Arena(element) => write!(f, "Arena<{element}>"),
             Ty::Handle(element) => write!(f, "Handle<{element}>"),
+            Ty::Shared(element) => write!(f, "Shared<{element}>"),
             Ty::Unknown => write!(f, "?"),
         }
     }
@@ -282,6 +287,8 @@ pub enum ExprKind {
     Str(String),
     Ident(String),
     Unary(UnOp, Box<Expr>),
+    /// `*shared`: the value that a `Shared<T>` owns with others.
+    Deref(Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Cast(Box<Expr>, TypeExpr),
     /// `&place` or `&mut place`; valid only as a call argument.

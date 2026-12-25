@@ -281,6 +281,10 @@ impl<'a> Builder<'a> {
             return Some(Operand::Copy(place));
         }
         let root = &self.locals[place.local];
+        if place.path.contains(&Proj::Deref) {
+            self.error(span, "cannot move a value out of a `Shared` value, because it may have other owners; pass it with `&`, or `clone` it");
+            return None;
+        }
         if place.path.iter().any(|proj| matches!(proj, Proj::Index(_))) {
             self.error(span, "cannot move a value out of a list or an arena; take it out with `list_pop`, `list_remove` or `arena_remove`, or pass it with `&`");
             return None;
@@ -384,6 +388,11 @@ impl<'a> Builder<'a> {
                 place.path.push(Proj::Field(index));
                 Some(place)
             }
+            ExprKind::Deref(base) => {
+                let mut place = self.place(base)?;
+                place.path.push(Proj::Deref);
+                Some(place)
+            }
             ExprKind::Index(base, index) => {
                 let mut place = self.place(base)?;
                 // The index is fixed here; the bounds check happens when the place is used.
@@ -443,7 +452,7 @@ impl<'a> Builder<'a> {
             ExprKind::Float(value) => Some(Operand::Float(*value)),
             ExprKind::Bool(value) => Some(Operand::Bool(*value)),
             ExprKind::Str(text) => Some(Operand::Str(text.clone())),
-            ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) => {
+            ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Deref(_) => {
                 if !ty.has_value() {
                     return None;
                 }
@@ -557,10 +566,13 @@ impl<'a> Builder<'a> {
             }
             ExprKind::FnCall { name, args } => {
                 let mut args = self.call_args(args)?;
-                if (name.starts_with("list_push<") || name.starts_with("arena_add<")) && !matches!(args[1], Operand::Copy(_) | Operand::Move(_)) {
+                let stored = if name.starts_with("shared_new<") { 0 } else { 1 };
+                if (name.starts_with("list_push<") || name.starts_with("arena_add<") || name.starts_with("shared_new<"))
+                    && !matches!(args[stored], Operand::Copy(_) | Operand::Move(_))
+                {
                     // The runtime copies the new element from memory.
-                    let ty = types.fns[name].params[1].clone();
-                    args[1] = self.materialize(span, args[1].clone(), &ty);
+                    let ty = types.fns[name].params[stored].clone();
+                    args[stored] = self.materialize(span, args[stored].clone(), &ty);
                 }
                 if types.fns[name].ret.has_value() {
                     let temp = self.temp(ty);
@@ -767,11 +779,11 @@ impl<'a> Builder<'a> {
         // `value` is the scrutinee as an operand, for other types.
         // A value that owns memory and is borrowed, or sits in a list,
         // stays where it is: an arm that names it refers to it there.
-        let is_place = matches!(scrutinee.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..));
+        let is_place = matches!(scrutinee.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Deref(_));
         let mut stays = None;
         if is_place && types.needs_drop(scrutinee_ty) {
             let place = self.place(scrutinee)?;
-            let in_list = place.path.iter().any(|proj| matches!(proj, Proj::Index(_)));
+            let in_list = place.path.iter().any(|proj| matches!(proj, Proj::Index(_) | Proj::Deref));
             if in_list || self.locals[place.local].by_ref {
                 stays = Some(place);
             }
@@ -855,7 +867,7 @@ impl<'a> Builder<'a> {
                     // if the function owns the enum. In a borrowed enum or a
                     // list element the value stays, and the name refers to it.
                     let owning = bindings.iter().zip(payload).any(|(name, ty)| name.is_some() && types.needs_drop(ty));
-                    let in_list = base.path.iter().any(|proj| matches!(proj, Proj::Index(_)));
+                    let in_list = base.path.iter().any(|proj| matches!(proj, Proj::Index(_) | Proj::Deref));
                     let in_place = owning && (in_list || self.locals[base.local].by_ref);
                     let moves = owning && !in_place;
                     if in_place {

@@ -1,0 +1,5 @@
+fn main() {
+    let n = 5
+    print(*n)
+}
+// error: `*` reads the value of a `Shared`, found `i32`

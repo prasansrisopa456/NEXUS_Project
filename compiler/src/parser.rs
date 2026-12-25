@@ -413,6 +413,12 @@ impl Parser {
                 let span = start.to(operand.span);
                 Ok(Expr::new(ExprKind::Unary(UnOp::Not, Box::new(operand)), span))
             }
+            Tok::Star => {
+                self.bump();
+                let operand = self.parse_unary()?;
+                let span = start.to(operand.span);
+                Ok(Expr::new(ExprKind::Deref(Box::new(operand)), span))
+            }
             Tok::Amp => {
                 self.bump();
                 let mutable = self.eat(&Tok::Mut);

@@ -1,0 +1,6 @@
+fn grow(text: &mut String) { string_push(text, 'a') }
+fn main() {
+    let mut text = shared_new(string_new())
+    grow(&mut *text)
+}
+// error: cannot mutably borrow the value of a `Shared`, because it may have other owners

@@ -1,0 +1,6 @@
+fn main() {
+    let text = shared_new(string_new())
+    let inner = *text
+    print(&inner)
+}
+// error: cannot move a value out of a `Shared` value, because it may have other owners; pass it with `&`, or `clone` it

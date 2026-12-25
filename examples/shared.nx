@@ -1,0 +1,95 @@
+// Shared values: configuration that several owners read, and a tree
+// whose versions share their unchanged parts.
+struct Config {
+    name: String,
+    limits: List<i32>,
+    retries: i32,
+}
+
+struct Worker {
+    id: i32,
+    config: Shared<Config>,
+}
+
+enum Tree {
+    Leaf,
+    Node(Shared<Tree>, i32, Shared<Tree>),
+}
+
+fn describe(config: &Config) -> i32 {
+    string_len(&config.name) + config.retries
+}
+
+fn insert(tree: &Shared<Tree>, value: i32) -> Shared<Tree> {
+    match *tree {
+        Tree.Leaf => shared_new(Tree.Node(shared_new(Tree.Leaf), value, shared_new(Tree.Leaf))),
+        Tree.Node(left, at, right) => {
+            if value < at {
+                shared_new(Tree.Node(insert(left, value), at, clone(right)))
+            } else {
+                shared_new(Tree.Node(clone(left), at, insert(right, value)))
+            }
+        }
+    }
+}
+
+fn sum(tree: &Tree) -> i32 {
+    match tree {
+        Tree.Leaf => 0,
+        Tree.Node(left, at, right) => sum(left) + at + sum(right),
+    }
+}
+
+fn main() {
+    let mut limits = list_new()
+    list_push(&mut limits, 10)
+    list_push(&mut limits, 20)
+    let config = shared_new(Config { name: string_from("main"), limits: limits, retries: 3 })
+    print(shared_count(&config))
+    let mut workers = list_new()
+    let mut i = 0
+    while i < 3 {
+        list_push(&mut workers, Worker { id: i, config: clone(&config) })
+        i += 1
+    }
+    print(shared_count(&config))
+    print(&config.name)
+    print(config.retries + config.limits[1])
+    print(describe(&config))
+    print(describe(&*workers[2].config))
+    print(string_len(&workers[1].config.name))
+    let last = list_pop(&mut workers)
+    print(last.id)
+    print(shared_count(&config))
+    print(&config)
+    print(equal(&config, &last.config))
+
+    let empty = shared_new(Tree.Leaf)
+    let one = insert(&empty, 5)
+    let two = insert(&one, 2)
+    let three = insert(&two, 8)
+    print(sum(&one))
+    print(sum(&two))
+    print(sum(&three))
+    print(&two)
+    let number = shared_new(41)
+    print(*number + 1)
+    print(compare(&number, &shared_new(40)))
+}
+// expect: 1
+// expect: 4
+// expect: main
+// expect: 23
+// expect: 7
+// expect: 7
+// expect: 4
+// expect: 2
+// expect: 4
+// expect: Shared(Config { name: "main", limits: [10, 20], retries: 3 })
+// expect: true
+// expect: 5
+// expect: 7
+// expect: 15
+// expect: Shared(Tree.Node(Shared(Tree.Node(Shared(Tree.Leaf), 2, Shared(Tree.Leaf))), 5, Shared(Tree.Leaf)))
+// expect: 42
+// expect: 1

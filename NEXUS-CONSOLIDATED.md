@@ -193,6 +193,7 @@ Rules fixed by the v0.2 implementation so far:
 - the target of `as` is a plain type name, so `a as i32 < b` is a comparison;
 - `List<T>` is the built-in growable list, and `xs[i]` names its element at index `i`, an `i32` counted from zero;
 - `Arena<T>` is the built-in region: it owns values of type `T`, `arena_add` gives a `Handle<T>` for a value, and `arena[handle]` names the value; a handle is copied freely and compared with `==`, and using a handle whose value was removed stops the program;
+- `Shared<T>` is a value with a count of its owners: `shared_new(value)` makes one, `clone` gives another owner, and `*shared` names the value, which can be read and borrowed with `&` but not changed or moved out;
 - `Option<T>` and `Result<T, E>` are built-in enums, and `value?` unwraps a `Some` or an `Ok` and otherwise returns the `None` or the `Err` from the function;
 - in a `match` on an enum that is borrowed or is an element of a list, a name bound to a payload that owns memory is a borrow of that payload, and the enum cannot be changed or moved until the arm ends; in a `match` on an enum the function owns, the payload is moved out;
 - a character literal such as `'a'` or `'\n'` is an integer, the byte value of one ASCII character;
@@ -384,7 +385,7 @@ Proposed model (ADR-001): unique ownership with moves, second-class borrows, and
 
 The v0.2 compiler implements the first part of this model: moves, deterministic destruction, and second-class borrows passed as call arguments. Within one call, a `&mut` argument may not overlap another borrowed argument, and a moved argument may not overlap a borrowed one. An argument that is copied is read before the call, so it does not count. Two elements of one list, as in `join(&mut xs[i], &xs[j])`, are allowed together: their indexes are only known when the program runs, so the compiler inserts a comparison, and the program stops with a message if they are the same element. A value is taken out of something borrowed with `exchange(&mut place, value)`, which leaves the new value in its place, so a borrowed value is never left empty. Because a borrow cannot be stored, this per-call check is the whole aliasing analysis. Borrows of two different fields of one struct are allowed together. Ownership is tracked per field: moving one field out of an owned struct leaves the other fields usable, and the compiler destroys exactly the fields that are still held. The one borrow that is not a call argument is a name that a `match` pattern binds to a payload inside a borrowed enum or a list element. It lives only until the end of its arm, and during the arm the compiler rejects every assignment, `&mut` borrow, and move of the enum or of anything that contains it, so the payload cannot be freed or replaced while the name exists. Regions and handles are not implemented yet.
 
-The v0.3 compiler adds the regions: `Arena<T>` owns values and `Handle<T>` names them. A handle is not a borrow. It can be stored and copied, and each use is checked against the generation number of its slot, so a handle to a removed value stops the program instead of reading freed memory. While a value of an arena is borrowed for a call or bound by a pattern, the arena cannot be changed, by the same rules as for list elements.
+The v0.3 compiler adds the regions: `Arena<T>` owns values and `Handle<T>` names them. A handle is not a borrow. It can be stored and copied, and each use is checked against the generation number of its slot, so a handle to a removed value stops the program instead of reading freed memory. While a value of an arena is borrowed for a call or bound by a pattern, the arena cannot be changed, by the same rules as for list elements. `Shared<T>` is the reference-counted type: its owners share one value that none of them can change, so sharing does not break the aliasing rule, and no cycle of shared values can be built.
 
 This model is validated by the v0.2 and v0.3 milestones in `20-v0.1-scope.md`. If the kill criteria in `00-positioning.md` trigger, the model is revisited.
 
@@ -1457,7 +1458,7 @@ Next is v0.3, the test of the thesis, described in section 5.
 v0.3 is in progress. It is done in stages, in this order:
 
 1. arenas with checked handles — done;
-2. a reference-counted shared type;
+2. a reference-counted shared type — done;
 3. traits or interfaces, after ADR-002 is decided;
 4. the C FFI;
 5. the HTTP/1.1 server;
@@ -1481,6 +1482,25 @@ Limits:
 - a generation is 32 bits. A slot that is filled and emptied 2^32 times can match an old handle again;
 - an arena does not give memory back until it is destroyed; empty slots are reused;
 - every `arena[handle]` costs a bounds check and a comparison. The benchmarks of stage 7 measure this against the 10–15% limit of the kill criteria.
+
+### Stage 2: the reference-counted shared type
+
+Section 5 calls this type a library. A library cannot yet be given the means to write it, so `Shared<T>` is built into the compiler, like `List<T>` and `Arena<T>`.
+
+Done:
+- `Shared<T>` is a value on the heap with a count of its owners. `shared_new(value)` moves a value there, `clone(&shared)` gives another owner of the same value, and the value is destroyed with its last owner. `shared_count(&shared)` gives the number of owners.
+- `*shared` names the value. A field of a shared struct and an element of a shared list or arena are written directly, as in `config.name` and `numbers[0]`, and `&shared` is accepted where a borrow of the value is wanted, as in `string_len(&text)`.
+- The value cannot be changed: assigning to it and borrowing it with `&mut` are errors, because another owner may be reading it. A value that owns memory cannot be moved out; it is borrowed or cloned. A pattern on `*shared` binds names in place.
+- Because the value cannot be changed after it is shared, it cannot be made to point to itself. A program cannot build a cycle of `Shared` values, so counting never leaks.
+- A type may contain a `Shared` of itself, as in `enum Tree { Leaf, Node(Shared<Tree>, i32, Shared<Tree>) }`. `examples/shared.nx` uses this for a tree whose versions share their unchanged parts.
+- `equal`, `hash`, `compare`, and `to_string` work on the value inside.
+- Tests: 1 compile-and-run test, 1 example, and 10 expected-error tests. The totals are 190 and 274.
+
+Limits:
+- there is no way to change a shared value, also not when it has one owner. Data that many places change belongs in an `Arena`;
+- the count is not atomic. This must change before values are shared between threads;
+- a long chain of `Shared` values is destroyed by recursion, one call for every link, so a chain of millions can exhaust the stack. The same holds for any deeply nested value;
+- there is no weak reference. It is not needed to break cycles, since there are none.
 
 ### Stage 7: benchmarks
 

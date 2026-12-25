@@ -1,0 +1,6 @@
+fn both(text: &String, owner: Shared<String>) -> i32 { string_len(text) }
+fn main() {
+    let text = shared_new(string_new())
+    print(both(&*text, text))
+}
+// error: `text` is moved into this call and borrowed by it at the same time

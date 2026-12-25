@@ -1,0 +1,12 @@
+enum Shape { Named(String), Dot }
+fn main() {
+    let mut shape = shared_new(Shape.Named(string_new()))
+    match *shape {
+        Shape.Named(name) => {
+            shape = shared_new(Shape.Dot)
+            print(&name)
+        }
+        Shape.Dot => {}
+    }
+}
+// error: cannot assign to `shape` here, because a pattern of this `match` arm refers to a value inside it

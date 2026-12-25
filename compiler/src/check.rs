@@ -66,6 +66,8 @@ pub struct Types {
     /// program names, by its name.
     pub arenas: BTreeMap<String, Ty>,
     pub handles: BTreeMap<String, Ty>,
+    /// Type of the value of every `Shared` type the program names.
+    pub shareds: BTreeMap<String, Ty>,
     /// Number of `List<...>` types being resolved around the current
     /// type. A list holds its elements on the heap, so a type may contain
     /// a list of itself.
@@ -180,7 +182,9 @@ impl Names {
         let span = expr.span;
         let each = |exprs: &mut [&mut Expr]| exprs.iter_mut().try_for_each(|expr| self.expr(module, expr, generics));
         match &mut expr.kind {
-            ExprKind::Unary(_, a) | ExprKind::Borrow { expr: a, .. } | ExprKind::Field(a, _) | ExprKind::Try(a) => each(&mut [a]),
+            ExprKind::Unary(_, a) | ExprKind::Deref(a) | ExprKind::Borrow { expr: a, .. } | ExprKind::Field(a, _) | ExprKind::Try(a) => {
+                each(&mut [a])
+            }
             ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::Assign { target: a, value: b, .. } => each(&mut [a, b]),
             ExprKind::Cast(a, ty) => {
                 self.ty(module, ty, generics)?;
@@ -371,9 +375,14 @@ pub const LIST_FNS: [&str; 6] = ["list_new", "list_push", "list_pop", "list_len"
 /// program if the handle is stale.
 pub const ARENA_FNS: [&str; 6] = ["arena_new", "arena_add", "arena_remove", "arena_has", "arena_len", "arena_handles"];
 
+/// Built-in generic functions on `Shared`. `shared_new` moves a value
+/// to the heap and is its first owner; `clone` gives another owner, and
+/// `shared_count` tells how many there are.
+pub const SHARED_FNS: [&str; 2] = ["shared_new", "shared_count"];
+
 /// True for a built-in generic function that has no body in NEXUS.
 pub fn is_builtin_generic(name: &str) -> bool {
-    LIST_FNS.contains(&name) || ARENA_FNS.contains(&name) || VALUE_FNS.contains(&name) || EXPANDED_FNS.contains(&name)
+    SHARED_FNS.contains(&name) || LIST_FNS.contains(&name) || ARENA_FNS.contains(&name) || VALUE_FNS.contains(&name) || EXPANDED_FNS.contains(&name)
 }
 
 /// Built-in generic functions that work on a value of any type: `equal`
@@ -440,6 +449,8 @@ fn list_fns() -> Vec<FnDecl> {
         decl("clone", vec![param("value", element(), Mode::Shared)], Some(element())),
         decl("to_string", vec![param("value", element(), Mode::Shared)], Some(named("String", Vec::new()))),
         decl("list_remove", vec![param("list", list(), Mode::Mut), param("index", int(), Mode::Own)], Some(element())),
+        decl("shared_new", vec![param("value", element(), Mode::Own)], Some(named("Shared", vec![element()]))),
+        decl("shared_count", vec![param("shared", named("Shared", vec![element()]), Mode::Shared)], Some(int())),
         decl("arena_new", vec![], Some(arena())),
         decl("arena_add", vec![param("arena", arena(), Mode::Mut), param("value", element(), Mode::Own)], Some(handle())),
         decl("arena_remove", vec![param("arena", arena(), Mode::Mut), param("handle", handle(), Mode::Own)], Some(element())),
@@ -514,7 +525,7 @@ impl Types {
             Ty::I32 => (4, 4),
             Ty::I64 | Ty::F64 | Ty::Str => (8, 8),
             Ty::String | Ty::List(_) | Ty::Arena(_) => (24, 8),
-            Ty::Handle(_) => (8, 8),
+            Ty::Handle(_) | Ty::Shared(_) => (8, 8),
             Ty::Bool => (1, 1),
             Ty::Struct(name) => {
                 let fields: Vec<&Ty> = self.structs[name].fields.iter().map(|(_, ty)| ty).collect();
@@ -553,7 +564,7 @@ impl Types {
     pub fn needs_drop(&self, ty: &Ty) -> bool {
         match ty {
             // A type parameter may stand for a type that owns memory.
-            Ty::String | Ty::List(_) | Ty::Arena(_) | Ty::Param(_) => true,
+            Ty::String | Ty::List(_) | Ty::Arena(_) | Ty::Shared(_) | Ty::Param(_) => true,
             Ty::Struct(name) => self.structs[name].fields.iter().any(|(_, ty)| self.needs_drop(ty)),
             Ty::Enum(name) => self.enums[name].variants.iter().any(|(_, payload)| payload.iter().any(|ty| self.needs_drop(ty))),
             _ => false,
@@ -582,7 +593,7 @@ impl Types {
             return if args.is_empty() { Ok(builtin) } else { no_arguments() };
         }
         let unit_argument = |span: Span| err(span, "`()` cannot be used as a type argument");
-        if name == "List" || name == "Arena" || name == "Handle" {
+        if name == "List" || name == "Arena" || name == "Handle" || name == "Shared" {
             let [element] = args.as_slice() else {
                 return err(span, format!("type `{name}` needs 1 type argument, but {} were given", args.len()));
             };
@@ -602,6 +613,10 @@ impl Types {
                 "Arena" => {
                     self.arenas.insert(key, element);
                     Ty::Arena(boxed)
+                }
+                "Shared" => {
+                    self.shareds.insert(key, element);
+                    Ty::Shared(boxed)
                 }
                 _ => {
                     self.handles.insert(key, element);
@@ -748,7 +763,7 @@ impl Types {
     }
 }
 
-const BUILTIN_TYPES: [&str; 9] = ["i32", "i64", "f64", "bool", "str", "String", "List", "Arena", "Handle"];
+const BUILTIN_TYPES: [&str; 10] = ["i32", "i64", "f64", "bool", "str", "String", "List", "Arena", "Handle", "Shared"];
 
 /// Built-in functions other than `print`, with their signatures.
 ///
@@ -1117,7 +1132,10 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                (Ty::List(x), Ty::List(y)) | (Ty::Arena(x), Ty::Arena(y)) | (Ty::Handle(x), Ty::Handle(y)) => {
+                (Ty::List(x), Ty::List(y))
+                | (Ty::Arena(x), Ty::Arena(y))
+                | (Ty::Handle(x), Ty::Handle(y))
+                | (Ty::Shared(x), Ty::Shared(y)) => {
                     go(types, solutions, x, y)
                 }
                 (Ty::Struct(x), Ty::Struct(y)) | (Ty::Enum(x), Ty::Enum(y)) => {
@@ -1142,11 +1160,12 @@ impl<'a> Checker<'a> {
         let mut args = Vec::new();
         let name = match ty {
             Ty::Param(name) if name.starts_with('?') => return self.written(solutions.get(name)?, instances, solutions),
-            Ty::List(element) | Ty::Arena(element) | Ty::Handle(element) => {
+            Ty::List(element) | Ty::Arena(element) | Ty::Handle(element) | Ty::Shared(element) => {
                 args.push(self.written(element, instances, solutions)?);
                 match ty {
                     Ty::List(_) => "List",
                     Ty::Arena(_) => "Arena",
+                    Ty::Shared(_) => "Shared",
                     _ => "Handle",
                 }
                 .to_string()
@@ -1296,7 +1315,7 @@ impl<'a> Checker<'a> {
         // A name that is itself a borrow is passed on as it is, and so is
         // a field or an element of the value it refers to.
         let mut root = &*arg;
-        while let ExprKind::Field(base, _) | ExprKind::Index(base, _) = &root.kind {
+        while let ExprKind::Field(base, _) | ExprKind::Index(base, _) | ExprKind::Deref(base) = &root.kind {
             root = base;
         }
         let passed_on = match &root.kind {
@@ -1313,11 +1332,17 @@ impl<'a> Checker<'a> {
         if *mutable != wants_mut {
             return err(arg_span, format!("this parameter needs `{}`, found `{}`", sigil(wants_mut), sigil(*mutable)));
         }
-        let ty = self.check_expr(inner, expected)?;
+        let mut ty = self.check_expr(inner, expected)?;
+        // `&shared` is accepted where a borrow of its value is wanted.
+        if let (Ty::Shared(value), Some(expected), false) = (&ty, expected, wants_mut) {
+            if **value == *expected {
+                ty = self.deref(inner);
+            }
+        }
         if let Some(expected) = expected {
             self.unify(expected, &ty, inner.span)?;
         }
-        if wants_mut && matches!(inner.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..)) {
+        if wants_mut && matches!(inner.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Deref(_)) {
             self.check_mutable(inner, "mutably borrow")?;
         }
         let span = inner.span;
@@ -1346,7 +1371,8 @@ impl<'a> Checker<'a> {
         }
         if let (Ty::List(element), "List", [declared])
         | (Ty::Arena(element), "Arena", [declared])
-        | (Ty::Handle(element), "Handle", [declared]) = (actual, name.as_str(), args.as_slice())
+        | (Ty::Handle(element), "Handle", [declared])
+        | (Ty::Shared(element), "Shared", [declared]) = (actual, name.as_str(), args.as_slice())
         {
             return self.bind(declared, element, params, bindings);
         }
@@ -1418,7 +1444,15 @@ impl<'a> Checker<'a> {
             let (ty, span) = self.check_arg(value, mode, Some(&param))?;
             self.unify(&param, &ty, span)
         } else {
-            let (ty, span) = self.check_arg(value, mode, None)?;
+            let (mut ty, span) = self.check_arg(value, mode, None)?;
+            // `&shared` where the parameter is a borrow of another kind of
+            // type, as in `list_len(&shared_list)`: the value is passed.
+            if let (Ty::Shared(_), TypeExpr::Named(name, ..), ExprKind::Borrow { mutable: false, expr }) = (&ty, declared, &mut value.kind) {
+                if name != "Shared" && !params.contains(name) {
+                    ty = self.deref(expr);
+                    value.ty = ty.clone();
+                }
+            }
             self.bind(declared, &ty, params, bindings);
             later.push((declared.clone(), ty, span));
             Ok(())
@@ -1682,7 +1716,13 @@ impl<'a> Checker<'a> {
             }
         }
 
-        let base_ty = self.check_expr(base, None)?;
+        let mut base_ty = self.check_expr(base, None)?;
+        // A field of a shared struct is read through the `Shared`.
+        if let Ty::Shared(inner) = &base_ty {
+            if matches!(**inner, Ty::Struct(_)) {
+                base_ty = self.deref(base);
+            }
+        }
         let Ty::Struct(struct_name) = &base_ty else {
             return err(span, format!("type `{base_ty}` has no field `{field}`"));
         };
@@ -1690,6 +1730,16 @@ impl<'a> Checker<'a> {
             Some((_, ty)) => Ok(ty.clone()),
             None => err(span, format!("struct `{struct_name}` has no field `{field}`")),
         }
+    }
+
+    /// Puts `*` around an expression of type `Shared<T>`, which has been
+    /// checked, and returns `T`.
+    fn deref(&self, expr: &mut Expr) -> Ty {
+        let Ty::Shared(inner) = expr.ty.clone() else { unreachable!("only a `Shared` is read through") };
+        let shared = std::mem::replace(expr, Expr::new(ExprKind::Bool(false), expr.span));
+        *expr = Expr::new(ExprKind::Deref(Box::new(shared)), expr.span);
+        expr.ty = (*inner).clone();
+        *inner
     }
 
     fn check_kind(&mut self, expr: &mut Expr, expected: Option<&Ty>) -> Result<Ty> {
@@ -1718,6 +1768,10 @@ impl<'a> Checker<'a> {
                     err(span, format!("`{name}` is a type, not a value"))
                 }
                 None => err(span, format!("unknown variable `{name}`")),
+            },
+            ExprKind::Deref(operand) => match self.check_expr(operand, None)? {
+                Ty::Shared(inner) => Ok(*inner),
+                other => err(span, format!("`*` reads the value of a `Shared`, found `{other}`")),
             },
             ExprKind::Unary(op, operand) => match op {
                 UnOp::Neg => {
@@ -1798,7 +1852,13 @@ impl<'a> Checker<'a> {
                 Ok(args[0].clone())
             }
             ExprKind::Index(base, index) => {
-                let base_ty = self.check_expr(base, None)?;
+                let mut base_ty = self.check_expr(base, None)?;
+                // A shared list or arena is indexed through the `Shared`.
+                if let Ty::Shared(inner) = &base_ty {
+                    if matches!(**inner, Ty::List(_) | Ty::Arena(_)) {
+                        base_ty = self.deref(base);
+                    }
+                }
                 // A list is indexed by a number, an arena by a handle.
                 let (element, wanted) = match base_ty {
                     Ty::List(element) => (element, Ty::I32),
@@ -1971,6 +2031,7 @@ impl<'a> Checker<'a> {
                 _ => err(target.span, format!("cannot {verb} `{name}` because it is not declared with `let mut`")),
             },
             ExprKind::Field(base, _) | ExprKind::Index(base, _) => self.check_mutable(base, verb),
+            ExprKind::Deref(_) => err(target.span, format!("cannot {verb} the value of a `Shared`, because it may have other owners")),
             _ => err(target.span, format!("cannot {verb} this expression")),
         }
     }
@@ -1981,7 +2042,7 @@ impl<'a> Checker<'a> {
         match &expr.kind {
             ExprKind::Ident(name) => self.lookup(name).is_some_and(|(_, _, mode)| *mode != Mode::Own),
             ExprKind::Field(base, _) => self.stays_in_place(base),
-            ExprKind::Index(..) => true,
+            ExprKind::Index(..) | ExprKind::Deref(_) => true,
             _ => false,
         }
     }
