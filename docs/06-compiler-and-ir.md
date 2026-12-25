@@ -31,6 +31,8 @@ The custom IR should represent:
 
 Do not encode every high-level concept permanently into one monolithic IR. Use well-defined lowering stages and verifiable IR invariants.
 
+The v0.1 compiler implements the first level of this design as NIR: each function is a control-flow graph of basic blocks over typed locals, expressions are flattened into assignments to places, and a verifier checks every function before code generation. `nexus emit-ir` prints it. Ownership transfers, tasks, and effects are not represented yet.
+
 ## 4. Optimization
 
 Planned passes (v0.1–v0.3 rely on the LLVM optimizer; NEXUS-level passes are added when measurements justify them):

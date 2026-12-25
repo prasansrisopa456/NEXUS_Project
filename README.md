@@ -54,7 +54,9 @@ The bootstrap compiler is written in Rust and needs `cargo` and `clang`. It has 
 cargo build                                   # build the compiler
 cargo run -- run examples/fizzbuzz.nx         # compile and run a program
 cargo run -- build examples/hello.nx -o hello # produce a native executable
-cargo test                                    # run the test suite
+cargo run -- test tests/testcmd/passing.nx    # run the `test_...` functions in a file
+cargo run -- emit-ir examples/fizzbuzz.nx     # print the NEXUS IR
+cargo test                                    # run the compiler test suite
 ```
 
 A first program, saved as `hello.nx`:
@@ -85,4 +87,4 @@ Keep the language core small and stable. Put domain-specific capabilities—game
 
 ## Current maturity
 
-The architecture documents are a proposal. Implementation has started: most of the v0.1 milestone in `docs/20-v0.1-scope.md` works, and the thesis in `docs/00-positioning.md` is not tested until v0.2 and v0.3. The four questions that block v0.1 have proposed answers in `docs/19-open-questions.md`; the remaining open questions are resolved through ADRs as each milestone needs them.
+The architecture documents are a proposal. Implementation has started: the v0.1 milestone in `docs/20-v0.1-scope.md` is complete, and the thesis in `docs/00-positioning.md` is not tested until v0.2 and v0.3. The four questions that block v0.1 have proposed answers in `docs/19-open-questions.md`; the remaining open questions are resolved through ADRs as each milestone needs them.

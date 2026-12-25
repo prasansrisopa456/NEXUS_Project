@@ -70,9 +70,12 @@ impl Types {
 
 const BUILTIN_TYPES: [&str; 5] = ["i32", "i64", "f64", "bool", "str"];
 
-pub fn check(prog: &mut Program) -> std::result::Result<Types, Vec<Diag>> {
+/// Checks a program. With `tests` set, the program is checked as a test
+/// file: `main` is optional and every `test_` function must be callable
+/// without arguments.
+pub fn check(prog: &mut Program, tests: bool) -> std::result::Result<Types, Vec<Diag>> {
     let mut diags = Vec::new();
-    let types = match collect(prog) {
+    let types = match collect(prog, tests) {
         Ok(types) => types,
         Err(diag) => return Err(vec![diag]),
     };
@@ -95,7 +98,7 @@ pub fn check(prog: &mut Program) -> std::result::Result<Types, Vec<Diag>> {
 }
 
 /// Builds the tables of structs, enums and function signatures.
-fn collect(prog: &Program) -> Result<Types> {
+fn collect(prog: &Program, tests: bool) -> Result<Types> {
     let mut types = Types::default();
     let mut kinds: HashMap<&str, bool> = HashMap::new(); // name -> is_struct
 
@@ -177,12 +180,14 @@ fn collect(prog: &Program) -> Result<Types> {
 
     types.fns.insert("str_len".into(), FnSig { params: vec![Ty::Str], ret: Ty::I32 });
     types.fns.insert("str_byte".into(), FnSig { params: vec![Ty::Str, Ty::I32], ret: Ty::I32 });
+    types.fns.insert("assert".into(), FnSig { params: vec![Ty::Bool], ret: Ty::Unit });
 
     let mut main_span = None;
+    let mut has_test = false;
     for item in &prog.items {
         let Item::Fn(decl) = item else { continue };
         if decl.name == "print" || types.fns.contains_key(&decl.name) {
-            let builtin = matches!(decl.name.as_str(), "print" | "str_len" | "str_byte");
+            let builtin = matches!(decl.name.as_str(), "print" | "str_len" | "str_byte" | "assert");
             let reason = if builtin { "is a built-in function" } else { "is defined more than once" };
             return err(decl.name_span, format!("function `{}` {reason}", decl.name));
         }
@@ -207,10 +212,20 @@ fn collect(prog: &Program) -> Result<Types> {
                 return err(decl.name_span, "`main` must return nothing or `i32`");
             }
         }
+        if tests && decl.name.starts_with("test_") {
+            has_test = true;
+            if !params.is_empty() || ret != Ty::Unit {
+                let message = format!("test function `{}` must take no parameters and return nothing", decl.name);
+                return err(decl.name_span, message);
+            }
+        }
         types.fns.insert(decl.name.clone(), FnSig { params, ret });
     }
 
-    if main_span.is_none() {
+    if tests && !has_test {
+        return err(Span::default(), "no tests found; a test is a function whose name starts with `test_`");
+    }
+    if !tests && main_span.is_none() {
         return err(Span::default(), "no `main` function found");
     }
     Ok(types)

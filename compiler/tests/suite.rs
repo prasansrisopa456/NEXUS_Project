@@ -109,3 +109,24 @@ fn examples_run_with_expected_output() {
     let files = cases("examples");
     report("example", files.len(), 3, run_all(&files, check_run));
 }
+
+/// `nexus test`: every `// expect:` line must appear in the output, and
+/// the exit code must match `// exit:` (default 0).
+fn check_test_command(file: &Path) -> Option<String> {
+    let src = std::fs::read_to_string(file).unwrap();
+    let name = file.file_name().unwrap().to_string_lossy();
+    let exit: i32 = directives(&src, "exit").first().map_or(0, |code| code.trim().parse().unwrap());
+    let (stdout, stderr, code) = nexus("test", file);
+    let output = format!("{stdout}{stderr}");
+    if code != exit {
+        return Some(format!("{name}: expected exit code {exit}, got {code}\n{output}"));
+    }
+    let missing = directives(&src, "expect").into_iter().find(|text| !output.contains(text.as_str()))?;
+    Some(format!("{name}: expected `{missing}` in the output, got\n{output}"))
+}
+
+#[test]
+fn test_command_reports_results() {
+    let files = cases("tests/testcmd");
+    report("test command", files.len(), 4, run_all(&files, check_test_command));
+}

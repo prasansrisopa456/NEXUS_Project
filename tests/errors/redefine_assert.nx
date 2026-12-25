@@ -1,0 +1,6 @@
+fn assert(ok: bool) {
+}
+
+fn main() {
+}
+// error: function `assert` is a built-in function

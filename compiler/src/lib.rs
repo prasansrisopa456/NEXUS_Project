@@ -1,18 +1,51 @@
-//! NEXUS bootstrap compiler: source text to LLVM IR.
+//! NEXUS bootstrap compiler.
+//!
+//! Pipeline: source text -> tokens -> syntax tree -> checked syntax tree
+//! -> NIR (verified) -> LLVM IR.
 
 pub mod ast;
 pub mod check;
-pub mod codegen;
 pub mod diag;
 pub mod lexer;
+pub mod llvm;
+pub mod lower;
+pub mod nir;
 pub mod parser;
+pub mod verify;
 
-/// Compiles NEXUS source to textual LLVM IR, or returns rendered diagnostics.
-pub fn compile(file: &str, src: &str) -> Result<String, String> {
+pub struct Output {
+    /// NEXUS IR in text form.
+    pub nir: String,
+    /// LLVM IR in text form.
+    pub llvm: String,
+    /// Names of the test functions, when compiled as a test file.
+    pub tests: Vec<String>,
+}
+
+/// Compiles NEXUS source, or returns rendered diagnostics. With `tests`
+/// set, the result runs the `test_` functions instead of `main`.
+pub fn compile(file: &str, src: &str, tests: bool) -> Result<Output, String> {
     let render = |diags: &[diag::Diag]| diags.iter().map(|d| diag::render(d, file, src)).collect::<Vec<_>>().join("\n");
 
     let tokens = lexer::lex(src).map_err(|d| render(&[d]))?;
     let mut program = parser::parse(tokens).map_err(|d| render(&[d]))?;
-    let types = check::check(&mut program).map_err(|diags| render(&diags))?;
-    Ok(codegen::generate(&program, &types, src))
+    let types = check::check(&mut program, tests).map_err(|diags| render(&diags))?;
+
+    let module = lower::lower(&program, &types, src);
+    let problems = verify::verify(&module, &types);
+    if !problems.is_empty() {
+        return Err(format!(
+            "internal compiler error: the generated IR is invalid. Please report this.\n  {}\n",
+            problems.join("\n  ")
+        ));
+    }
+
+    let test_names: Vec<String> = if tests {
+        module.functions.iter().map(|f| f.name.clone()).filter(|name| name.starts_with("test_")).collect()
+    } else {
+        Vec::new()
+    };
+    let entry = if tests { llvm::Entry::Tests(&test_names) } else { llvm::Entry::Program };
+    let llvm = llvm::generate(&module, &types, entry);
+    Ok(Output { nir: module.to_string(), llvm, tests: test_names })
 }

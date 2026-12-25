@@ -1,0 +1,4 @@
+fn test_with_argument(n: i32) {
+}
+// exit: 1
+// expect: test function `test_with_argument` must take no parameters and return nothing

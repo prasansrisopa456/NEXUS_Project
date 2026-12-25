@@ -2,7 +2,7 @@
 
 ## 1. CLI
 
-Proposed commands (v0.1–v0.3 provide only `build`, `run`, and `test`):
+Proposed commands (v0.1 provides `build`, `run`, `test`, `check`, `emit-ir`, and `emit-llvm`, each taking one `.nx` file):
 
 ```bash
 nexus new app

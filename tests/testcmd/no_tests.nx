@@ -1,0 +1,4 @@
+fn main() {
+}
+// exit: 1
+// expect: no tests found
