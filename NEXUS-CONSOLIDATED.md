@@ -1482,18 +1482,24 @@ Limits:
 - an arena does not give memory back until it is destroyed; empty slots are reused;
 - every `arena[handle]` costs a bounds check and a comparison. The benchmarks of stage 7 measure this against the 10–15% limit of the kill criteria.
 
-### Stage 7: benchmarks, first measurement
+### Stage 7: benchmarks
 
 Done ahead of its place in the order, to have a baseline:
 - five programs, each written in NEXUS, Rust, and Go with the same algorithm: `parse`, `sort`, `hashmap`, `alloc`, and `graph`. `benchmarks/run.py` builds them, checks that the three print the same text, and writes every run to `benchmarks/results/raw.csv`;
 - the results and how to read them are in the Benchmarks section of `README.md`.
 
-Findings:
-- NEXUS takes 1.5 to 3.1 times as long as Rust, and 1.4 to 2.4 times as long as Go;
-- on `graph`, the test of handles, NEXUS is 47% slower than Rust with indexes into a `Vec`. The kill criterion allows 10 to 15%. Built with `-O2 -flto`, so that clang can inline the runtime, the same program is 21% slower;
-- the measurement must be repeated after the compiler inlines element access, and on Linux x86-64, before the evaluation of stage 8 uses it.
+First measurement, at commit `432c847`:
+- NEXUS took 1.5 to 3.1 times as long as Rust, and 1.4 to 2.4 times as long as Go;
+- on `graph`, the test of handles, NEXUS was 47% slower than Rust with indexes into a `Vec`. The kill criterion allows 10 to 15%.
 
-Still to do in this stage: a benchmark of the HTTP server, and compile time on a larger program.
+The cause was in the compiler: every access to a list element, an arena value, or a byte of a string was a call into the C runtime. The compiler now writes these, and the common case of `list_push`, `list_pop`, and `string_push`, in LLVM IR that clang places inline, with the same checks. The generated code is built with `-O2`, and `string_push_int` no longer calls `snprintf`.
+
+Second measurement, with these changes:
+- against Rust, NEXUS takes about 0.9 times as long on `graph` and on `alloc`, 1.08 on `sort`, 1.28 on `parse`, and 1.71 on `hashmap`;
+- `graph` is now inside the limit of the kill criterion. One program does not settle it;
+- the gap on `hashmap` is in the map of `examples/json/map.nx`, which keeps a separate list for every bucket.
+
+Still to do in this stage: the measurement on Linux x86-64, a benchmark of the HTTP server, a benchmark where values are added to and removed from an arena, and compile time on a larger program.
 
 ---
 
