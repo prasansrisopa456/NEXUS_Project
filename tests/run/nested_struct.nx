@@ -1,0 +1,21 @@
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+struct Line {
+    from: Point,
+    to: Point,
+}
+
+fn main() {
+    let mut line = Line {
+        from: Point { x: 0, y: 0 },
+        to: Point { x: 3, y: 4 },
+    }
+    line.from.y = 9
+    print(line.to.x)
+    print(line.from.y)
+}
+// expect: 3
+// expect: 9

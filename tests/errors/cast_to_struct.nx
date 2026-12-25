@@ -1,0 +1,6 @@
+struct Point { x: i32, y: i32 }
+
+fn main() {
+    print(1 as Point)
+}
+// error: cannot cast `i32` to `Point`

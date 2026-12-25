@@ -1,0 +1,5 @@
+fn main() {
+    let x = -2147483648
+    print(-x)
+}
+// panic: integer overflow

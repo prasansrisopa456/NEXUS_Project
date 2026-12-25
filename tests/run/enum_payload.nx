@@ -1,0 +1,22 @@
+enum Shape {
+    Circle(f64),
+    Rect(f64, f64),
+    Empty,
+}
+
+fn area(s: Shape) -> f64 {
+    match s {
+        Shape.Circle(r) => 3.0 * r * r,
+        Shape.Rect(w, h) => w * h,
+        Shape.Empty => 0.0,
+    }
+}
+
+fn main() {
+    print(area(Shape.Circle(2.0)))
+    print(area(Shape.Rect(3.0, 4.5)))
+    print(area(Shape.Empty))
+}
+// expect: 12
+// expect: 13.5
+// expect: 0

@@ -1,0 +1,19 @@
+fn name(n: i32) -> str {
+    match n {
+        0 => "zero",
+        1 => "one",
+        -1 => "minus one",
+        _ => "many",
+    }
+}
+
+fn main() {
+    print(name(0))
+    print(name(1))
+    print(name(-1))
+    print(name(7))
+}
+// expect: zero
+// expect: one
+// expect: minus one
+// expect: many

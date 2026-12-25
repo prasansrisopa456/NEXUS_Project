@@ -1,0 +1,12 @@
+fn main() {
+    let n = 4
+    let result = match n {
+        4 => {
+            let half = n / 2
+            half * half
+        }
+        _ => 0
+    }
+    print(result)
+}
+// expect: 4

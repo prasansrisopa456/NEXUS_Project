@@ -1,0 +1,9 @@
+enum Color { Red, Green }
+
+fn main() {
+    match Color.Red {
+        Color.Purple => print(1),
+        _ => print(2),
+    }
+}
+// error: enum `Color` has no variant `Purple`

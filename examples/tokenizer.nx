@@ -1,0 +1,99 @@
+// Splits a line of source text into tokens and prints each one.
+//
+// v0.1 strings cannot be sliced, so an identifier token carries its length
+// and a symbol token carries its byte value.
+
+enum Token {
+    Number(i32),
+    Ident(i32),
+    Symbol(i32),
+    End,
+}
+
+struct Lexed {
+    token: Token,
+    pos: i32,
+}
+
+fn is_digit(c: i32) -> bool {
+    c >= 48 && c <= 57
+}
+
+fn is_letter(c: i32) -> bool {
+    (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95
+}
+
+fn next_token(src: str, start: i32) -> Lexed {
+    let len = str_len(src)
+    let mut pos = start
+    while pos < len && str_byte(src, pos) == 32 {
+        pos += 1
+    }
+    if pos >= len {
+        return Lexed { token: Token.End, pos: pos }
+    }
+
+    let c = str_byte(src, pos)
+    if is_digit(c) {
+        let mut value = 0
+        while pos < len && is_digit(str_byte(src, pos)) {
+            value = value * 10 + (str_byte(src, pos) - 48)
+            pos += 1
+        }
+        return Lexed { token: Token.Number(value), pos: pos }
+    }
+    if is_letter(c) {
+        let first = pos
+        while pos < len && (is_letter(str_byte(src, pos)) || is_digit(str_byte(src, pos))) {
+            pos += 1
+        }
+        return Lexed { token: Token.Ident(pos - first), pos: pos }
+    }
+    Lexed { token: Token.Symbol(c), pos: pos + 1 }
+}
+
+fn main() {
+    let src = "let total = 12 + count * 3"
+    let mut pos = 0
+    let mut count = 0
+    loop {
+        let lexed = next_token(src, pos)
+        pos = lexed.pos
+        match lexed.token {
+            Token.Number(value) => {
+                print("number")
+                print(value)
+            }
+            Token.Ident(length) => {
+                print("identifier of length")
+                print(length)
+            }
+            Token.Symbol(byte) => {
+                print("symbol with byte")
+                print(byte)
+            }
+            Token.End => break,
+        }
+        count += 1
+    }
+    print("token count")
+    print(count)
+}
+// expect: identifier of length
+// expect: 3
+// expect: identifier of length
+// expect: 5
+// expect: symbol with byte
+// expect: 61
+// expect: number
+// expect: 12
+// expect: symbol with byte
+// expect: 43
+// expect: identifier of length
+// expect: 5
+// expect: symbol with byte
+// expect: 42
+// expect: number
+// expect: 3
+// expect: token count
+// expect: 8

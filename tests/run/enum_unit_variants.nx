@@ -1,0 +1,20 @@
+enum Color {
+    Red,
+    Green,
+    Blue,
+}
+
+fn code(c: Color) -> i32 {
+    match c {
+        Color.Red => 1,
+        Color.Green => 2,
+        Color.Blue => 3,
+    }
+}
+
+fn main() {
+    print(code(Color.Green))
+    print(code(Color.Blue))
+}
+// expect: 2
+// expect: 3

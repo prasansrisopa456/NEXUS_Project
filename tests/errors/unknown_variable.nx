@@ -1,0 +1,4 @@
+fn main() {
+    print(x)
+}
+// error: unknown variable `x`

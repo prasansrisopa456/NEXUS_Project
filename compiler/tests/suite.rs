@@ -1,0 +1,111 @@
+//! Runs every program in `tests/run` and `tests/errors`.
+//!
+//! Directives are comments inside the test file:
+//!   `// expect: text`  one line of expected standard output, in order
+//!   `// exit: N`       expected exit code (default 0)
+//!   `// panic: text`   the program must panic with this message
+//!   `// error: text`   the compiler must reject the file with this message
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn cases(dir: &str) -> Vec<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join(dir);
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&root)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", root.display()))
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "nx"))
+        .collect();
+    files.sort();
+    files
+}
+
+fn directives(src: &str, key: &str) -> Vec<String> {
+    let prefix = format!("// {key}:");
+    src.lines()
+        .filter_map(|line| line.trim_start().strip_prefix(&prefix))
+        .map(|rest| rest.strip_prefix(' ').unwrap_or(rest).to_string())
+        .collect()
+}
+
+fn nexus(command: &str, file: &Path) -> (String, String, i32) {
+    let output = Command::new(env!("CARGO_BIN_EXE_nexus")).arg(command).arg(file).output().unwrap();
+    (
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        output.status.code().unwrap_or(-1),
+    )
+}
+
+fn report(kind: &str, total: usize, minimum: usize, failures: Vec<String>) {
+    assert!(failures.is_empty(), "{} of {total} {kind} tests failed:\n\n{}", failures.len(), failures.join("\n"));
+    assert!(total >= minimum, "expected at least {minimum} {kind} tests, found {total}");
+}
+
+/// Applies `check` to every file on a few threads and collects the failures.
+fn run_all(files: &[PathBuf], check: fn(&Path) -> Option<String>) -> Vec<String> {
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let chunk = files.len().div_ceil(workers).max(1);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = files
+            .chunks(chunk)
+            .map(|group| scope.spawn(move || group.iter().filter_map(|file| check(file)).collect::<Vec<_>>()))
+            .collect();
+        handles.into_iter().flat_map(|handle| handle.join().unwrap()).collect()
+    })
+}
+
+fn check_run(file: &Path) -> Option<String> {
+    let src = std::fs::read_to_string(file).unwrap();
+    let name = file.file_name().unwrap().to_string_lossy();
+    let expected: String = directives(&src, "expect").iter().map(|line| format!("{line}\n")).collect();
+    let panic = directives(&src, "panic");
+    let exit = match directives(&src, "exit").first() {
+        Some(code) => code.trim().parse().unwrap(),
+        None if panic.is_empty() => 0,
+        None => 101,
+    };
+
+    let (stdout, stderr, code) = nexus("run", file);
+    if stdout != expected {
+        Some(format!("{name}: expected output\n{expected}--- got\n{stdout}{stderr}"))
+    } else if code != exit {
+        Some(format!("{name}: expected exit code {exit}, got {code}\n{stderr}"))
+    } else {
+        let missing = panic.iter().find(|text| !stderr.contains(text.as_str()))?;
+        Some(format!("{name}: expected panic `{missing}`, got\n{stderr}"))
+    }
+}
+
+fn check_error(file: &Path) -> Option<String> {
+    let src = std::fs::read_to_string(file).unwrap();
+    let name = file.file_name().unwrap().to_string_lossy();
+    let expected = directives(&src, "error");
+    if expected.is_empty() {
+        return Some(format!("{name} has no `// error:` directive"));
+    }
+    let (_, stderr, code) = nexus("check", file);
+    if code != 1 {
+        return Some(format!("{name}: expected a compile error, but the exit code was {code}\n{stderr}"));
+    }
+    let missing = expected.iter().find(|text| !stderr.contains(text.as_str()))?;
+    Some(format!("{name}: expected error `{missing}`, got\n{stderr}"))
+}
+
+#[test]
+fn programs_run_with_expected_output() {
+    let files = cases("tests/run");
+    report("run", files.len(), 50, run_all(&files, check_run));
+}
+
+#[test]
+fn invalid_programs_are_rejected() {
+    let files = cases("tests/errors");
+    report("error", files.len(), 50, run_all(&files, check_error));
+}
+
+#[test]
+fn examples_run_with_expected_output() {
+    let files = cases("examples");
+    report("example", files.len(), 3, run_all(&files, check_run));
+}

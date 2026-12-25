@@ -1,0 +1,6 @@
+struct Thing { a: i32 }
+enum Thing { A }
+
+fn main() {
+}
+// error: type `Thing` is defined more than once

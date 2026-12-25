@@ -1,0 +1,6 @@
+struct Point { x: i32, y: i32 }
+
+fn main() {
+    let p = Point { x: 1, x: 2, y: 3 }
+}
+// error: field `x` is set more than once

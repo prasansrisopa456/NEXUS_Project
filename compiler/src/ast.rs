@@ -1,0 +1,250 @@
+//! Syntax tree. The type checker fills in `ty` fields and rewrites a few
+//! nodes (`Call`, `Field`) into their resolved forms.
+
+use crate::diag::Span;
+use std::fmt;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ty {
+    I32,
+    I64,
+    F64,
+    Bool,
+    Str,
+    Unit,
+    /// Type of an expression that never produces a value (`return`, `break`).
+    Never,
+    Struct(String),
+    Enum(String),
+    /// Not yet checked.
+    Unknown,
+}
+
+impl Ty {
+    pub fn is_int(&self) -> bool {
+        matches!(self, Ty::I32 | Ty::I64)
+    }
+
+    pub fn is_numeric(&self) -> bool {
+        matches!(self, Ty::I32 | Ty::I64 | Ty::F64)
+    }
+
+    /// True if a value of this type occupies storage.
+    pub fn has_value(&self) -> bool {
+        !matches!(self, Ty::Unit | Ty::Never | Ty::Unknown)
+    }
+}
+
+impl fmt::Display for Ty {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Ty::I32 => write!(f, "i32"),
+            Ty::I64 => write!(f, "i64"),
+            Ty::F64 => write!(f, "f64"),
+            Ty::Bool => write!(f, "bool"),
+            Ty::Str => write!(f, "str"),
+            Ty::Unit => write!(f, "()"),
+            Ty::Never => write!(f, "!"),
+            Ty::Struct(name) | Ty::Enum(name) => write!(f, "{name}"),
+            Ty::Unknown => write!(f, "?"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum TypeExpr {
+    Named(String, Span),
+    Unit(Span),
+}
+
+impl TypeExpr {
+    pub fn span(&self) -> Span {
+        match self {
+            TypeExpr::Named(_, span) | TypeExpr::Unit(span) => *span,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Program {
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug)]
+pub enum Item {
+    Fn(FnDecl),
+    Struct(StructDecl),
+    Enum(EnumDecl),
+}
+
+#[derive(Debug)]
+pub struct FnDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub params: Vec<Param>,
+    pub ret: Option<TypeExpr>,
+    pub body: Block,
+}
+
+#[derive(Debug)]
+pub struct Param {
+    pub name: String,
+    pub ty: TypeExpr,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub struct StructDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub fields: Vec<FieldDecl>,
+}
+
+#[derive(Debug)]
+pub struct FieldDecl {
+    pub name: String,
+    pub ty: TypeExpr,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub struct EnumDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub variants: Vec<VariantDecl>,
+}
+
+#[derive(Debug)]
+pub struct VariantDecl {
+    pub name: String,
+    pub payload: Vec<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    /// Final expression without a `;`; it is the value of the block.
+    pub tail: Option<Box<Expr>>,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub enum Stmt {
+    Let { name: String, mutable: bool, ty: Option<TypeExpr>, init: Expr, span: Span, var_ty: Ty },
+    Expr(Expr),
+}
+
+#[derive(Debug)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+    pub ty: Ty,
+}
+
+impl Expr {
+    pub fn new(kind: ExprKind, span: Span) -> Expr {
+        Expr { kind, span, ty: Ty::Unknown }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum UnOp {
+    Neg,
+    Not,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+}
+
+impl BinOp {
+    pub fn is_arith(self) -> bool {
+        matches!(self, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem)
+    }
+
+    pub fn symbol(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Rem => "%",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::And => "&&",
+            BinOp::Or => "||",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum ExprKind {
+    Int(i128),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+    Ident(String),
+    Unary(UnOp, Box<Expr>),
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    Cast(Box<Expr>, TypeExpr),
+    /// Unresolved call; the checker replaces it with `FnCall`, `Print` or `EnumCtor`.
+    Call { callee: Box<Expr>, args: Vec<Expr> },
+    /// Struct field access, or an unresolved `Enum.Variant` path.
+    Field(Box<Expr>, String),
+    StructLit { name: String, fields: Vec<(String, Expr, Span)> },
+    If { cond: Box<Expr>, then: Block, els: Option<Box<Expr>> },
+    While { cond: Box<Expr>, body: Block },
+    Loop { body: Block },
+    Break,
+    Continue,
+    Return(Option<Box<Expr>>),
+    Block(Block),
+    Assign { op: Option<BinOp>, target: Box<Expr>, value: Box<Expr> },
+    Match { scrutinee: Box<Expr>, arms: Vec<Arm> },
+
+    // Produced by the type checker.
+    FnCall { name: String, args: Vec<Expr> },
+    Print(Box<Expr>),
+    EnumCtor { enum_name: String, variant: usize, args: Vec<Expr> },
+}
+
+#[derive(Debug)]
+pub struct Arm {
+    pub pat: Pattern,
+    pub body: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub enum Pattern {
+    Wildcard,
+    Binding(String),
+    Int(i128),
+    Bool(bool),
+    Variant {
+        enum_name: String,
+        variant: String,
+        /// One entry per payload value; `None` is `_`.
+        bindings: Vec<Option<String>>,
+        /// Variant index, set by the checker.
+        index: usize,
+    },
+}

@@ -1,0 +1,4 @@
+fn main() {
+    foo()
+}
+// error: unknown function `foo`

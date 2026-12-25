@@ -1,0 +1,5 @@
+struct i32 { value: bool }
+
+fn main() {
+}
+// error: `i32` is a built-in type

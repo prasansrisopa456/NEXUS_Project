@@ -1,0 +1,4 @@
+fn main() {
+    print("oops)
+}
+// error: unterminated string literal

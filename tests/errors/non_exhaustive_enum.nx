@@ -1,0 +1,10 @@
+enum Color { Red, Green, Blue }
+
+fn main() {
+    let c = Color.Red
+    match c {
+        Color.Red => print(1),
+        Color.Green => print(2),
+    }
+}
+// error: non-exhaustive match: `Color.Blue` is not covered

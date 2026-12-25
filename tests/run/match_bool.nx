@@ -1,0 +1,9 @@
+fn main() {
+    let ready = 3 > 2
+    let n = match ready {
+        true => 1,
+        false => 0,
+    }
+    print(n)
+}
+// expect: 1

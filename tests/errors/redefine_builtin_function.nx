@@ -1,0 +1,6 @@
+fn print() {
+}
+
+fn main() {
+}
+// error: function `print` is a built-in function

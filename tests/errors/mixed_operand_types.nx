@@ -1,0 +1,4 @@
+fn main() {
+    print(1 + 1.5)
+}
+// error: needs both sides to have the same type

@@ -1,0 +1,9 @@
+enum Shape { Circle(f64), Empty }
+
+fn main() {
+    match Shape.Empty {
+        Shape.Circle(a, b) => print(a),
+        Shape.Empty => print(0),
+    }
+}
+// error: variant `Shape.Circle` has 1 value, but the pattern names 2

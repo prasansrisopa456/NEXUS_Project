@@ -1,0 +1,13 @@
+fn clamp(n: i32) -> i32 {
+    if n > 5 {
+        return 100
+    }
+    n
+}
+
+fn main() {
+    print(clamp(9))
+    print(clamp(3))
+}
+// expect: 100
+// expect: 3

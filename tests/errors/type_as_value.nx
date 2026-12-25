@@ -1,0 +1,6 @@
+struct Point { x: i32, y: i32 }
+
+fn main() {
+    let t = Point
+}
+// error: `Point` is a type, not a value

@@ -1,0 +1,15 @@
+enum Color {
+    Red,
+    Green,
+    Blue,
+}
+
+fn main() {
+    let c = Color.Blue
+    let is_red = match c {
+        Color.Red => true,
+        _ => false,
+    }
+    print(is_red)
+}
+// expect: false

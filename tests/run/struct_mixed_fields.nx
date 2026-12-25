@@ -1,0 +1,18 @@
+struct Player {
+    id: i64,
+    name: str,
+    health: f64,
+    alive: bool,
+}
+
+fn main() {
+    let p = Player { id: 5000000000, name: "Ada", health: 87.5, alive: true }
+    print(p.id)
+    print(p.name)
+    print(p.health)
+    print(p.alive)
+}
+// expect: 5000000000
+// expect: Ada
+// expect: 87.5
+// expect: true

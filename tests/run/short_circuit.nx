@@ -1,0 +1,14 @@
+fn noisy() -> bool {
+    print("called")
+    true
+}
+
+fn main() {
+    print(false && noisy())
+    print(true || noisy())
+    print(true && noisy())
+}
+// expect: false
+// expect: true
+// expect: called
+// expect: true

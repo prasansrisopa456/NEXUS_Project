@@ -1,0 +1,10 @@
+fn main() {
+    let a: i64 = 5
+    print(a as i32 + 1)
+    print(7 as i64 * 1000000000000)
+    let b = 12
+    print(b as i64 + a)
+}
+// expect: 6
+// expect: 7000000000000
+// expect: 17

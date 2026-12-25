@@ -1,0 +1,8 @@
+fn main() {
+    let x = {
+        let a = 2
+        a * a
+    }
+    print(x)
+}
+// expect: 4

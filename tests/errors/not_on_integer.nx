@@ -1,0 +1,4 @@
+fn main() {
+    print(!5)
+}
+// error: expected `bool`, found `i32`

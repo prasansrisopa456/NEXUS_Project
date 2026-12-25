@@ -1,0 +1,10 @@
+enum Color { Red, Green }
+
+fn main() {
+    match Color.Red {
+        Color.Red => print(1),
+        Color.Red => print(2),
+        Color.Green => print(3),
+    }
+}
+// error: unreachable pattern: an earlier arm already matches this value

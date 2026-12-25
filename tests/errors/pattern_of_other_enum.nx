@@ -1,0 +1,9 @@
+enum Color { Red }
+enum Shape { Empty }
+
+fn main() {
+    match Color.Red {
+        Shape.Empty => print(1),
+    }
+}
+// error: pattern `Shape.Empty` cannot match a value of type `Color`

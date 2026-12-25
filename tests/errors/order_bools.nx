@@ -1,0 +1,4 @@
+fn main() {
+    print(true < false)
+}
+// error: operator `<` cannot be used with `bool`

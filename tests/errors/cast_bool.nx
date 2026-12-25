@@ -1,0 +1,4 @@
+fn main() {
+    print(true as i32)
+}
+// error: cannot cast `bool` to `i32`

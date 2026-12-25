@@ -1,0 +1,25 @@
+enum Outcome {
+    Value(i32),
+    Failed,
+}
+
+fn divide(a: i32, b: i32) -> Outcome {
+    if b == 0 {
+        return Outcome.Failed
+    }
+    Outcome.Value(a / b)
+}
+
+fn show(o: Outcome) {
+    match o {
+        Outcome.Value(v) => print(v),
+        Outcome.Failed => print("failed"),
+    }
+}
+
+fn main() {
+    show(divide(10, 2))
+    show(divide(1, 0))
+}
+// expect: 5
+// expect: failed

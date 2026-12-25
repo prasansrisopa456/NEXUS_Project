@@ -1,0 +1,9 @@
+fn f() {
+}
+
+fn f() {
+}
+
+fn main() {
+}
+// error: function `f` is defined more than once

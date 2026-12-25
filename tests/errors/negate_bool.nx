@@ -1,0 +1,4 @@
+fn main() {
+    print(-true)
+}
+// error: operator `-` cannot be used with `bool`

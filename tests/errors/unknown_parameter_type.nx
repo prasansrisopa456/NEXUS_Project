@@ -1,0 +1,6 @@
+fn f(x: Widget) {
+}
+
+fn main() {
+}
+// error: unknown type `Widget`

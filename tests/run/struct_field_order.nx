@@ -1,0 +1,12 @@
+struct Pair {
+    first: i32,
+    second: str,
+}
+
+fn main() {
+    let p = Pair { second: "two", first: 1 }
+    print(p.first)
+    print(p.second)
+}
+// expect: 1
+// expect: two

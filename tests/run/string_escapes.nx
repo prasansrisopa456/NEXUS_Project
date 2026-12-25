@@ -1,0 +1,10 @@
+fn main() {
+    print("a\tb")
+    print("say \"hi\"")
+    print("back\\slash")
+    print("100%")
+}
+// expect: a	b
+// expect: say "hi"
+// expect: back\slash
+// expect: 100%

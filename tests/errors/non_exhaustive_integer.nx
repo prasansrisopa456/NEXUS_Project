@@ -1,0 +1,8 @@
+fn main() {
+    let n = 1
+    match n {
+        0 => print("zero"),
+        1 => print("one"),
+    }
+}
+// error: non-exhaustive match: a value of type `i32` needs a `_` arm

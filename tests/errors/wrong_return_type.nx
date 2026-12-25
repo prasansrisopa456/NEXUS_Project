@@ -1,0 +1,8 @@
+fn f() -> i32 {
+    true
+}
+
+fn main() {
+    f()
+}
+// error: expected `i32`, found `bool`

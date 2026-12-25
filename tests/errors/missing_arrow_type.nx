@@ -1,0 +1,6 @@
+fn f() -> {
+}
+
+fn main() {
+}
+// error: expected a type, found `{`

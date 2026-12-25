@@ -1,0 +1,10 @@
+// A comment before the function.
+
+fn main() {
+    // A comment inside.
+
+    let x = 1 // trailing comment
+
+    print(x)
+}
+// expect: 1

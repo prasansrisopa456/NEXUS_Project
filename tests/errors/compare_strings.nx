@@ -1,0 +1,4 @@
+fn main() {
+    print("a" == "b")
+}
+// error: operator `==` cannot be used with `str`

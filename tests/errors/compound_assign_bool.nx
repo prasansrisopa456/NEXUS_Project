@@ -1,0 +1,5 @@
+fn main() {
+    let mut b = true
+    b += true
+}
+// error: operator `+=` cannot be used with `bool`

@@ -1,0 +1,13 @@
+enum Shape {
+    Rect(i32, i32),
+    Dot,
+}
+
+fn main() {
+    let s = Shape.Rect(6, 7)
+    match s {
+        Shape.Rect(_, h) => print(h),
+        Shape.Dot => print(0),
+    }
+}
+// expect: 7

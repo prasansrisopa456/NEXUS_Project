@@ -1,0 +1,6 @@
+enum Tree { Leaf, Branch(Pair) }
+struct Pair { left: Tree, right: Tree }
+
+fn main() {
+}
+// error: contains itself

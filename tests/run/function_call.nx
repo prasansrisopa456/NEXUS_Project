@@ -1,0 +1,10 @@
+fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+fn main() {
+    print(add(2, 3))
+    print(add(add(1, 1), add(2, 2)))
+}
+// expect: 5
+// expect: 6

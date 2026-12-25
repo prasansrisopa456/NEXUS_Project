@@ -1,0 +1,10 @@
+fn main() {
+    print(str_len("hello"))
+    print(str_len(""))
+    print(str_byte("A", 0))
+    print(str_byte("abc", 2))
+}
+// expect: 5
+// expect: 0
+// expect: 65
+// expect: 99

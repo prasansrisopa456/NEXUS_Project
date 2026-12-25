@@ -1,0 +1,10 @@
+fn f() -> i32 {
+    return 1
+    print("never")
+    2
+}
+
+fn main() {
+    print(f())
+}
+// expect: 1

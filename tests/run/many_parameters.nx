@@ -1,0 +1,12 @@
+fn mix(a: i32, b: i64, c: f64, d: bool, e: str) -> f64 {
+    if d {
+        print(e)
+    }
+    a as f64 + b as f64 + c
+}
+
+fn main() {
+    print(mix(1, 2, 0.5, true, "mixed"))
+}
+// expect: mixed
+// expect: 3.5

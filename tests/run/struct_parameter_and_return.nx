@@ -1,0 +1,19 @@
+struct Point {
+    x: i32,
+    y: i32
+}
+
+fn make(x: i32) -> Point {
+    Point { x: x, y: x * 2 }
+}
+
+fn sum(p: Point) -> i32 {
+    p.x + p.y
+}
+
+fn main() {
+    print(sum(make(5)))
+    print(make(4).y)
+}
+// expect: 15
+// expect: 8

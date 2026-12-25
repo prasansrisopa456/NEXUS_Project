@@ -1,0 +1,8 @@
+fn main() {
+    let x = if 3 > 2 { 10 } else { 20 }
+    print(x)
+    let label = if x == 20 { "twenty" } else { "ten" }
+    print(label)
+}
+// expect: 10
+// expect: ten

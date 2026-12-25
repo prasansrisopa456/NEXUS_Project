@@ -1,0 +1,6 @@
+fn main() {
+    match true {
+        true => print(1),
+    }
+}
+// error: non-exhaustive match: `false` is not covered

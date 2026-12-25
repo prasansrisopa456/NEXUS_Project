@@ -1,0 +1,6 @@
+fn main() -> i32 {
+    print("leaving")
+    7
+}
+// expect: leaving
+// exit: 7

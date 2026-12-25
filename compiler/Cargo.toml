@@ -1,0 +1,13 @@
+[package]
+name = "nexus"
+version = "0.1.0"
+edition = "2021"
+description = "Bootstrap compiler for the NEXUS programming language"
+
+[[bin]]
+name = "nexus"
+path = "src/main.rs"
+
+[lib]
+name = "nexus"
+path = "src/lib.rs"

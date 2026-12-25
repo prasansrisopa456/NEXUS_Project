@@ -1,0 +1,5 @@
+struct Holder { nothing: () }
+
+fn main() {
+}
+// error: `()` cannot be used as the type of a field or parameter

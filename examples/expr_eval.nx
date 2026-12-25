@@ -1,0 +1,88 @@
+// Evaluates arithmetic expressions with a recursive-descent parser.
+//
+//   expr   = term (('+' | '-') term)*
+//   term   = factor (('*' | '/') factor)*
+//   factor = number | '(' expr ')' | '-' factor
+//
+// v0.1 has no heap and no references, so each parsing function returns
+// both the value it computed and the position where it stopped.
+
+struct Parsed {
+    value: i32,
+    pos: i32,
+}
+
+fn skip_spaces(src: str, pos: i32) -> i32 {
+    let mut p = pos
+    while p < str_len(src) && str_byte(src, p) == 32 {
+        p += 1
+    }
+    p
+}
+
+// Next non-space byte, or 0 at the end of the input.
+fn peek(src: str, pos: i32) -> i32 {
+    let p = skip_spaces(src, pos)
+    if p < str_len(src) { str_byte(src, p) } else { 0 }
+}
+
+fn parse_factor(src: str, pos: i32) -> Parsed {
+    let start = skip_spaces(src, pos)
+    let c = peek(src, start)
+    if c == 40 { // '('
+        let inner = parse_expr(src, start + 1)
+        return Parsed { value: inner.value, pos: skip_spaces(src, inner.pos) + 1 }
+    }
+    if c == 45 { // '-'
+        let inner = parse_factor(src, start + 1)
+        return Parsed { value: -inner.value, pos: inner.pos }
+    }
+    let mut p = start
+    let mut value = 0
+    while p < str_len(src) && str_byte(src, p) >= 48 && str_byte(src, p) <= 57 {
+        value = value * 10 + (str_byte(src, p) - 48)
+        p += 1
+    }
+    Parsed { value: value, pos: p }
+}
+
+fn parse_term(src: str, pos: i32) -> Parsed {
+    let mut left = parse_factor(src, pos)
+    loop {
+        let op = peek(src, left.pos)
+        if op != 42 && op != 47 { // not '*' or '/'
+            return left
+        }
+        let right = parse_factor(src, skip_spaces(src, left.pos) + 1)
+        let value = if op == 42 { left.value * right.value } else { left.value / right.value }
+        left = Parsed { value: value, pos: right.pos }
+    }
+}
+
+fn parse_expr(src: str, pos: i32) -> Parsed {
+    let mut left = parse_term(src, pos)
+    loop {
+        let op = peek(src, left.pos)
+        if op != 43 && op != 45 { // not '+' or '-'
+            return left
+        }
+        let right = parse_term(src, skip_spaces(src, left.pos) + 1)
+        let value = if op == 43 { left.value + right.value } else { left.value - right.value }
+        left = Parsed { value: value, pos: right.pos }
+    }
+}
+
+fn eval(src: str) -> i32 {
+    parse_expr(src, 0).value
+}
+
+fn main() {
+    print(eval("1 + 2 * 3"))
+    print(eval("(1 + 2) * 3"))
+    print(eval("-4 * (2 + 3) - 6 / 2"))
+    print(eval("2 * (3 + (4 - 1)) * 5"))
+}
+// expect: 7
+// expect: 9
+// expect: -23
+// expect: 60

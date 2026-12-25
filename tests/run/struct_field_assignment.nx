@@ -1,0 +1,14 @@
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn main() {
+    let mut p = Point { x: 1, y: 2 }
+    p.x = 10
+    p.y += 5
+    print(p.x)
+    print(p.y)
+}
+// expect: 10
+// expect: 7

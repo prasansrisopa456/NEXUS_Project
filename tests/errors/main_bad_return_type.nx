@@ -1,0 +1,4 @@
+fn main() -> bool {
+    true
+}
+// error: `main` must return nothing or `i32`

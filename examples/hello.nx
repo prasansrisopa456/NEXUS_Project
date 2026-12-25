@@ -1,0 +1,6 @@
+// The smallest NEXUS program.
+fn main() {
+    let message = "Hello, NEXUS"
+    print(message)
+}
+// expect: Hello, NEXUS

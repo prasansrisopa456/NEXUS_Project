@@ -1,0 +1,5 @@
+struct Point { x: i32, x: i32 }
+
+fn main() {
+}
+// error: field `x` is defined more than once

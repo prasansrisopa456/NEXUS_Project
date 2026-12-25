@@ -1,0 +1,6 @@
+fn one() -> i32 { 1 }
+
+fn main() {
+    one() = 2
+}
+// error: cannot assign to this expression

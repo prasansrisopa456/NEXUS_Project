@@ -1,0 +1,34 @@
+enum Msg {
+    Move(i32, i32),
+    Say(str),
+    Scale(f64),
+    Flag(bool),
+    Big(i64),
+    Quit,
+}
+
+fn show(m: Msg) {
+    match m {
+        Msg.Move(x, y) => print(x * 10 + y),
+        Msg.Say(text) => print(text),
+        Msg.Scale(f) => print(f),
+        Msg.Flag(b) => print(b),
+        Msg.Big(n) => print(n),
+        Msg.Quit => print("quit"),
+    }
+}
+
+fn main() {
+    show(Msg.Move(4, 2))
+    show(Msg.Say("hello"))
+    show(Msg.Scale(0.25))
+    show(Msg.Flag(true))
+    show(Msg.Big(9000000000))
+    show(Msg.Quit)
+}
+// expect: 42
+// expect: hello
+// expect: 0.25
+// expect: true
+// expect: 9000000000
+// expect: quit

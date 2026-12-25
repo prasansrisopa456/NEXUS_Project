@@ -1,0 +1,21 @@
+enum Color {
+    Red,
+    Green,
+}
+
+fn code(c: Color) -> i32 {
+    match c {
+        Color.Red => 1,
+        Color.Green => 2,
+    }
+}
+
+fn main() {
+    let c = Color.Green
+    let n = match c {
+        Color.Red => 0,
+        other => code(other) * 10,
+    }
+    print(n)
+}
+// expect: 20

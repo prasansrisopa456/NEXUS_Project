@@ -1,0 +1,22 @@
+enum Color {
+    Red,
+    Green,
+}
+
+fn main() {
+    let mut reds = 0
+    let mut others = 0
+    let mut i = 0
+    while i < 5 {
+        let c = if i % 2 == 0 { Color.Red } else { Color.Green }
+        match c {
+            Color.Red => reds += 1,
+            _ => others += 1,
+        }
+        i += 1
+    }
+    print(reds)
+    print(others)
+}
+// expect: 3
+// expect: 2

@@ -1,0 +1,11 @@
+fn main() {
+    print(7 as f64 / 2.0)
+    print(3.9 as i32)
+    print(-3.9 as i32)
+    let big: i64 = 4000000000
+    print(big as f64)
+}
+// expect: 3.5
+// expect: 3
+// expect: -3
+// expect: 4e+09

@@ -1,0 +1,6 @@
+fn main() {
+    let a: i64 = 1
+    let b = 2
+    print(a + b)
+}
+// error: found `i64` and `i32`

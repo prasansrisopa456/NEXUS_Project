@@ -1,0 +1,6 @@
+fn f(a) {
+}
+
+fn main() {
+}
+// error: expected `:`, found `)`

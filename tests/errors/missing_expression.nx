@@ -1,0 +1,4 @@
+fn main() {
+    let x =
+}
+// error: expected an expression, found `}`

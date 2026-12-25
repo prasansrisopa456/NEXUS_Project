@@ -1,0 +1,4 @@
+fn main() {
+    let x: Foo = 1
+}
+// error: unknown type `Foo`

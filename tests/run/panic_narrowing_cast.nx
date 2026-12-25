@@ -1,0 +1,5 @@
+fn main() {
+    let big: i64 = 5000000000
+    print(big as i32)
+}
+// panic: value does not fit in i32

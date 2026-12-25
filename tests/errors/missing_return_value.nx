@@ -1,0 +1,7 @@
+fn f() -> i32 {
+}
+
+fn main() {
+    f()
+}
+// error: function `f` must return `i32`

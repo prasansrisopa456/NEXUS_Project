@@ -1,0 +1,18 @@
+enum Kind {
+    Number,
+    Plus,
+}
+
+struct Token {
+    kind: Kind,
+    value: i32,
+}
+
+fn main() {
+    let t = Token { kind: Kind.Number, value: 42 }
+    match t.kind {
+        Kind.Number => print(t.value),
+        Kind.Plus => print("+"),
+    }
+}
+// expect: 42

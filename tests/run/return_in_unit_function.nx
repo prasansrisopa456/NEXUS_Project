@@ -1,0 +1,12 @@
+fn show(n: i32) {
+    if n < 0 {
+        return
+    }
+    print(n)
+}
+
+fn main() {
+    show(-1)
+    show(4)
+}
+// expect: 4

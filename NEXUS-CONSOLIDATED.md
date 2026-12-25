@@ -172,6 +172,13 @@ enum LoadResult<T> {
 
 These examples are illustrative only. Final punctuation, block rules, mutability, and return semantics are open specification items.
 
+Rules fixed by the v0.1 implementation:
+- source files use the `.nx` extension;
+- a statement ends at the end of its line, and `;` may separate statements on one line;
+- the last expression of a block, written without `;`, is the value of the block;
+- enum variants are written with their enum name, as in `Shape.Circle(2.0)`, both when constructing and in `match` patterns;
+- in the head of `if`, `while`, and `match`, a struct literal must be wrapped in parentheses.
+
 ## 4. Mutability
 
 Prefer immutable bindings by default:
@@ -1323,6 +1330,33 @@ Async tasks and the scheduler, actors, effects, the package manager, LSP, increm
 ## 7. After v0.3
 
 If the kill criteria are not triggered, continue with Phase 4 in `16-roadmap-and-team.md` (runtime and structured concurrency). If they are, either change the memory model and repeat v0.2–v0.3, or close the project as a completed learning exercise.
+
+## 8. Status of v0.1
+
+Source files use the `.nx` extension.
+
+Implemented in `compiler/` and covered by `cargo test`:
+- lexer, parser, and type checker with source-located diagnostics;
+- every language feature listed in section 3, plus `as` casts between numeric types, compound assignment, and `break`/`continue`;
+- integer overflow, division by zero, and out-of-range narrowing casts trap at run time with the source line;
+- two string built-ins needed by the samples: `str_len(s)` and `str_byte(s, index)`;
+- native executables through textual LLVM IR compiled by `clang`, so no LLVM library has to be installed;
+- the commands `nexus build`, `nexus run`, `nexus check`, and `nexus emit-ir`;
+- 67 compile-and-run tests in `tests/run`, 85 expected-error tests in `tests/errors`;
+- the three sample programs in `examples/`, plus `hello.nx`.
+
+Not done yet:
+- the typed NEXUS IR and its verifier: the compiler currently lowers the checked syntax tree directly to LLVM IR;
+- the `nexus test` command;
+- a confirmed CI run: `.github/workflows/ci.yml` exists but has not run on GitHub yet.
+
+Known limits of the current implementation:
+- structs and enums are copied on assignment, because ownership and moves arrive in v0.2;
+- a type cannot contain itself, because there is no heap allocation yet;
+- strings are immutable literals and cannot be sliced, concatenated, or compared;
+- `print` takes one value and prints `f64` with six significant digits;
+- patterns bind enum payloads by name only; nested patterns are not supported;
+- there are no methods, generics, modules, or closures.
 
 ---
 

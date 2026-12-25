@@ -1,0 +1,6 @@
+fn f(a: i32, a: i32) {
+}
+
+fn main() {
+}
+// error: parameter `a` is defined more than once

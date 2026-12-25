@@ -1,0 +1,14 @@
+fn first_square_above(limit: i32) -> i32 {
+    let mut i = 0
+    loop {
+        if i * i > limit {
+            return i
+        }
+        i += 1
+    }
+}
+
+fn main() {
+    print(first_square_above(50))
+}
+// expect: 8

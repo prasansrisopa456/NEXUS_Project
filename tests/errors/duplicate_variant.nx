@@ -1,0 +1,5 @@
+enum Color { Red, Red }
+
+fn main() {
+}
+// error: variant `Red` is defined more than once

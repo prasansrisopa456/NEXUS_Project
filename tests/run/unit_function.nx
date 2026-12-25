@@ -1,0 +1,10 @@
+fn greet() {
+    print("hi")
+}
+
+fn main() {
+    greet()
+    greet()
+}
+// expect: hi
+// expect: hi

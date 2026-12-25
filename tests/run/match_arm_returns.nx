@@ -1,0 +1,19 @@
+enum Step {
+    Go(i32),
+    Stop,
+}
+
+fn run(s: Step) -> i32 {
+    let n = match s {
+        Step.Go(n) => n,
+        Step.Stop => return -1,
+    }
+    n * 2
+}
+
+fn main() {
+    print(run(Step.Go(21)))
+    print(run(Step.Stop))
+}
+// expect: 42
+// expect: -1

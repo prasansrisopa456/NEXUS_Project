@@ -1,0 +1,5 @@
+fn main() {
+    let f = 1
+    f()
+}
+// error: `f` is a variable, not a function

@@ -1,0 +1,8 @@
+fn f() -> i32 {
+    return
+}
+
+fn main() {
+    f()
+}
+// error: `return` needs a value of type `i32`

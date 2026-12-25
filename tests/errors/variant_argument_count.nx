@@ -1,0 +1,6 @@
+enum Shape { Circle(f64), Empty }
+
+fn main() {
+    let s = Shape.Circle()
+}
+// error: variant `Shape.Circle` takes 1 argument, but 0 were given

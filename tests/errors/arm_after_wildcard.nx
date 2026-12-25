@@ -1,0 +1,7 @@
+fn main() {
+    match 1 {
+        _ => print("any"),
+        1 => print("one"),
+    }
+}
+// error: unreachable pattern

@@ -1,0 +1,7 @@
+fn main() {
+    match true {
+        1 => print(1),
+        _ => print(0),
+    }
+}
+// error: an integer pattern cannot match a value of type `bool`

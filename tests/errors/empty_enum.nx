@@ -1,0 +1,6 @@
+enum Nothing {
+}
+
+fn main() {
+}
+// error: enum `Nothing` needs at least one variant
