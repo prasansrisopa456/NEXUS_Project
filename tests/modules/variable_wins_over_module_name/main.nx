@@ -1,0 +1,13 @@
+import util.text
+
+struct Line {
+    twice: i32,
+}
+
+fn main() {
+    print(text.twice(1))
+    let text = Line { twice: 7 }
+    print(text.twice)
+}
+// expect: 2
+// expect: 7

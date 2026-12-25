@@ -1,0 +1,4 @@
+fn main() {
+    print(compare(&1, &2.5))
+}
+// error: expected `i32`, found `f64`

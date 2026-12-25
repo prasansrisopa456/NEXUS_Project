@@ -1,0 +1,58 @@
+struct User {
+    name: String,
+    tags: List<String>,
+    age: i32,
+}
+
+enum State {
+    Idle,
+    Busy(String),
+}
+
+// Takes the name out of a borrowed struct and leaves another in its place.
+fn rename(u: &mut User, name: String) -> String {
+    exchange(&mut u.name, name)
+}
+
+fn take_tags(u: &mut User) -> List<String> {
+    exchange(&mut u.tags, list_new())
+}
+
+fn stop(s: &mut State) -> State {
+    exchange(&mut s, State.Idle)
+}
+
+fn main() {
+    let mut u = User { name: string_from("old"), tags: list_new(), age: 30 }
+    list_push(&mut u.tags, string_from("x"))
+    print(&rename(&mut u, string_from("new")))
+    print(&u.name)
+    let tags = take_tags(&mut u)
+    print(list_len(&tags))
+    print(list_len(&u.tags))
+    print(exchange(&mut u.age, 31))
+    print(u.age)
+    let mut s = State.Busy(string_from("job"))
+    match stop(&mut s) {
+        State.Busy(what) => print(&what),
+        State.Idle => print("was idle"),
+    }
+    match s {
+        State.Busy(_) => print("busy"),
+        State.Idle => print("idle"),
+    }
+    let mut xs: List<String> = list_new()
+    list_push(&mut xs, string_from("first"))
+    print(&exchange(&mut xs[0], string_from("second")))
+    print(&xs[0])
+}
+// expect: old
+// expect: new
+// expect: 1
+// expect: 0
+// expect: 30
+// expect: 31
+// expect: job
+// expect: idle
+// expect: first
+// expect: second

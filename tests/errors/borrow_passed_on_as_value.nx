@@ -1,0 +1,10 @@
+fn take(xs: List<i32>) -> i32 {
+    list_len(&xs)
+}
+fn outer(xs: &List<i32>) -> i32 {
+    take(xs)
+}
+fn main() {
+    print(outer(&list_new<i32>()))
+}
+// error: cannot move out of `xs` because it is borrowed; pass it on with `&`, or copy the data you need

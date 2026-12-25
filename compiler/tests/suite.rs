@@ -160,6 +160,45 @@ fn check_test_command(file: &Path) -> Option<String> {
 
 #[test]
 fn test_command_reports_results() {
-    let files = cases("tests/testcmd");
-    report("test command", files.len(), 4, run_all(&files, check_test_command));
+    let mut files = cases("tests/testcmd");
+    // A test file with modules: their tests run as well.
+    files.push(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("tests/testcmd/with_modules/main.nx"));
+    report("test command", files.len(), 5, run_all(&files, check_test_command));
+}
+
+/// A build keeps one object file for every source file. After a change
+/// to one file, only that file is compiled again.
+#[test]
+fn changed_file_is_the_only_one_compiled_again() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let work = std::env::temp_dir().join(format!("nexus-incremental-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    let (sources, cache) = (work.join("src"), work.join("tmp"));
+    std::fs::create_dir_all(&sources).unwrap();
+    std::fs::create_dir_all(&cache).unwrap();
+    for name in ["json_demo.nx", "json.nx", "map.nx"] {
+        std::fs::copy(root.join("examples/json").join(name), sources.join(name)).unwrap();
+    }
+    let build = || {
+        let status = Command::new(env!("CARGO_BIN_EXE_nexus"))
+            .args(["build", "json_demo.nx", "-o", "demo"])
+            .current_dir(&sources)
+            .env("TMPDIR", &cache)
+            .env_remove("NEXUS_NO_CACHE")
+            .status()
+            .unwrap();
+        assert!(status.success(), "the build failed");
+        let objects = std::fs::read_dir(cache.join("nexus-cache")).unwrap();
+        objects.filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|ext| ext == "o")).count()
+    };
+    // Three source files and the runtime.
+    assert_eq!(build(), 4);
+    assert_eq!(build(), 4, "a build with no change compiled something");
+    let map = sources.join("map.nx");
+    let text = std::fs::read_to_string(&map).unwrap();
+    std::fs::write(&map, format!("{text}\nfn added_later() -> i32 {{\n    1\n}}\n")).unwrap();
+    assert_eq!(build(), 5, "a change to one file must compile exactly that file again");
+    let output = Command::new(sources.join("demo")).output().unwrap();
+    assert!(output.status.success(), "the program built after the change failed");
+    let _ = std::fs::remove_dir_all(&work);
 }

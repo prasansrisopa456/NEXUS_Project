@@ -1,0 +1,9 @@
+fn length(s: &String) -> i32 {
+    string_len(&s)
+}
+
+fn main() {
+    let x = 1
+    print(x.length())
+}
+// error: expected `String`, found `i32`

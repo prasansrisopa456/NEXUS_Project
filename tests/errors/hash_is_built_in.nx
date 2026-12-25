@@ -1,0 +1,8 @@
+fn hash(a: i32) -> i32 {
+    a
+}
+
+fn main() {
+    print(hash(1))
+}
+// error: function `hash` is a built-in function

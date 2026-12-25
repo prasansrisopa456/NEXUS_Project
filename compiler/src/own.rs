@@ -22,7 +22,8 @@
 //! exactly once on every path, with no run-time flags.
 
 use crate::ast::Ty;
-use crate::check::Types;
+use crate::check::{Types, DISTINCT};
+use std::collections::HashSet;
 use crate::diag::{line_col, Diag, Span};
 use crate::nir::*;
 
@@ -72,15 +73,35 @@ struct Analysis<'a> {
     /// because it owns nothing or is a borrowed parameter. The first slot
     /// of a tracked local is its `whole` slot.
     ranges: Vec<std::ops::Range<usize>>,
+    /// Pairs of index locals that a run-time check has shown to differ
+    /// before the call that uses them.
+    distinct: HashSet<(LocalId, LocalId)>,
 }
 
 /// Two places overlap if one is the other or a part of it. Two elements
 /// of one list count as overlapping, because their indexes are only known
 /// when the program runs.
 fn overlap(a: &Place, b: &Place) -> bool {
-    let same = |x: &Proj, y: &Proj| x == y || matches!((x, y), (Proj::Index(_), Proj::Index(_)));
-    a.local == b.local && a.path.iter().zip(&b.path).all(|(x, y)| same(x, y))
+    overlap_unless(a, b, &HashSet::new())
 }
+
+/// Like `overlap`, but two list elements whose indexes are in `distinct`
+/// are known to be different elements.
+fn overlap_unless(a: &Place, b: &Place, distinct: &HashSet<(LocalId, LocalId)>) -> bool {
+    if a.local != b.local {
+        return false;
+    }
+    for (x, y) in a.path.iter().zip(&b.path) {
+        match (x, y) {
+            (Proj::Index(i), Proj::Index(j)) if distinct.contains(&(*i, *j)) || distinct.contains(&(*j, *i)) => return false,
+            (Proj::Index(_), Proj::Index(_)) => {}
+            _ if x != y => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
 
 /// True if `inner` is `outer` or a part of it.
 fn within(inner: &Place, outer: &Place) -> bool {
@@ -120,7 +141,15 @@ impl<'a> Analysis<'a> {
             }
             ranges.push(start..slots.len());
         }
-        Analysis { f, src, slots, ranges }
+        let mut distinct = HashSet::new();
+        for stmt in f.blocks.iter().flat_map(|block| &block.stmts) {
+            if let StmtKind::Call(name, args) = &stmt.kind {
+                if let (DISTINCT, [Operand::Copy(a), Operand::Copy(b)]) = (name.as_str(), args.as_slice()) {
+                    distinct.insert((a.local, b.local));
+                }
+            }
+        }
+        Analysis { f, src, slots, ranges, distinct }
     }
 
     fn tracked(&self, local: LocalId) -> bool {
@@ -368,7 +397,7 @@ impl<'a> Analysis<'a> {
                     | (Operand::Move(a), Operand::Borrow(b, false)) => (a, b),
                     _ => continue,
                 };
-                if !overlap(a, b) {
+                if !overlap_unless(a, b, &self.distinct) {
                     continue;
                 }
                 let name = self.name(a.local);

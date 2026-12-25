@@ -6,7 +6,7 @@
 //! locals that were moved away and rejects uses of moved values.
 
 use crate::ast::*;
-use crate::check::Types;
+use crate::check::{Types, DISTINCT};
 use crate::diag::{file_index, line_col, Diag, Span};
 use crate::nir::{self, BlockId, LocalId, Operand, Place, Proj, Rvalue, StmtKind, Terminator};
 use std::collections::HashMap;
@@ -47,7 +47,9 @@ struct Builder<'a> {
     loops: Vec<(BlockId, BlockId, usize)>,
     /// Enums whose payload a pattern of an enclosing `match` arm refers
     /// to. They keep their variant until the arm ends.
-    locks: Vec<Place>,
+    /// The flag is false for a name that stands for a whole value: the
+    /// value itself may then change, but not what contains it.
+    locks: Vec<(Place, bool)>,
     diags: Vec<Diag>,
 }
 
@@ -168,9 +170,9 @@ impl<'a> Builder<'a> {
     /// its payload is still in use.
     fn check_lock(&mut self, place: &Place, verb: &str, span: Span) -> bool {
         let same = |x: &Proj, y: &Proj| x == y || matches!((x, y), (Proj::Index(_), Proj::Index(_)));
-        let locked = self.locks.iter().any(|lock| {
+        let locked = self.locks.iter().any(|(lock, itself)| {
             lock.local == place.local
-                && place.path.len() <= lock.path.len()
+                && (place.path.len() < lock.path.len() || (*itself && place.path.len() == lock.path.len()))
                 && place.path.iter().zip(&lock.path).all(|(x, y)| same(x, y))
         });
         if locked {
@@ -327,6 +329,7 @@ impl<'a> Builder<'a> {
     /// `&` and `&mut` parameters.
     fn call_args(&mut self, args: &[Expr]) -> Option<Vec<Operand>> {
         let all: Vec<&Expr> = args.iter().collect();
+        let borrows_mutably = args.iter().any(|arg| matches!(arg.kind, ExprKind::Borrow { mutable: true, .. }));
         let mut out = Vec::new();
         for (i, arg) in args.iter().enumerate() {
             let operand = match &arg.kind {
@@ -337,9 +340,34 @@ impl<'a> Builder<'a> {
                     }
                     Operand::Borrow(place, *mutable)
                 }
-                _ => self.operand_before(arg, &all[i + 1..])?,
+                _ => {
+                    let operand = self.operand_before(arg, &all[i + 1..])?;
+                    // A copied value is read before the call, so it may
+                    // come from a place that another argument borrows.
+                    match operand {
+                        Operand::Copy(_) if borrows_mutably => self.materialize(arg.span, operand, &arg.ty),
+                        other => other,
+                    }
+                }
             };
             out.push(operand);
+        }
+        // Two elements of one list may be borrowed together if one of them
+        // is `&mut`, as long as they are different elements. Their indexes
+        // are only known when the program runs, so they are compared then.
+        let span = args.first().map_or(Span::default(), |arg| arg.span);
+        for i in 0..out.len() {
+            for j in i + 1..out.len() {
+                let (Operand::Borrow(a, a_mut), Operand::Borrow(b, b_mut)) = (&out[i], &out[j]) else { continue };
+                if !(*a_mut || *b_mut) || a.local != b.local {
+                    continue;
+                }
+                let differ = a.path.iter().zip(&b.path).find(|(x, y)| x != y);
+                if let Some((Proj::Index(first), Proj::Index(second))) = differ {
+                    let indexes = vec![Operand::Copy(Place::local(*first)), Operand::Copy(Place::local(*second))];
+                    self.push(span, StmtKind::Call(DISTINCT.to_string(), indexes));
+                }
+            }
         }
         Some(out)
     }
@@ -461,6 +489,72 @@ impl<'a> Builder<'a> {
                 self.assign(span, temp.clone(), Rvalue::Cast(value, ty.clone()));
                 Some(Operand::Copy(temp))
             }
+            ExprKind::FnCall { name, args } if name.starts_with("ok_or<") => {
+                // Some(value) becomes Ok(value); None becomes Err(error).
+                let sig = &types.fns[name];
+                let (option_ty, error_ty) = (sig.params[0].clone(), sig.params[1].clone());
+                let (Ty::Enum(option), Ty::Enum(result_name)) = (&option_ty, ty) else {
+                    unreachable!("`ok_or` takes an Option and returns a Result")
+                };
+                let value_ty = types.enums[option].variants[0].1[0].clone();
+                let mut operands = self.call_args(args)?;
+                let error = operands.pop().unwrap();
+                let option = operands.pop().unwrap();
+                let subject = self.temp(&option_ty);
+                self.assign(span, subject.clone(), Rvalue::Use(option));
+                let held = self.temp(&error_ty);
+                self.assign(span, held.clone(), Rvalue::Use(error));
+                let tag = self.temp(&Ty::I32);
+                self.assign(span, tag.clone(), Rvalue::Tag(subject.clone()));
+                let result = self.temp(ty);
+                let (some, none, end) = (self.new_block(), self.new_block(), self.new_block());
+                self.terminate(span, Terminator::Switch { value: Operand::Copy(tag), cases: vec![(0, some)], default: none });
+
+                self.current = some;
+                let value = self.take_payload(&subject, 0, &value_ty, span);
+                self.assign(span, result.clone(), Rvalue::Enum { name: result_name.clone(), variant: 0, args: vec![value] });
+                self.goto(span, end);
+
+                self.current = none;
+                let error = self.read(held, &error_ty);
+                self.assign(span, result.clone(), Rvalue::Enum { name: result_name.clone(), variant: 1, args: vec![error] });
+                self.goto(span, end);
+
+                self.current = end;
+                Some(self.read(result, ty))
+            }
+            ExprKind::FnCall { name, args } if name.starts_with("list_try_pop<") => {
+                // None for an empty list; otherwise Some(list_pop(list)).
+                let Ty::Enum(option) = ty else { unreachable!("`list_try_pop` returns an Option") };
+                let element_ty = types.enums[option].variants[0].1[0].clone();
+                let Some(Operand::Borrow(list, _)) = self.call_args(args)?.pop() else {
+                    unreachable!("the list is borrowed")
+                };
+                let length = self.temp(&Ty::I32);
+                let borrowed = vec![Operand::Borrow(list.clone(), false)];
+                self.assign(span, length.clone(), Rvalue::Call(format!("list_len<{element_ty}>"), borrowed));
+                let empty = self.temp(&Ty::Bool);
+                let is_zero = Rvalue::Binary(BinOp::Eq, Operand::Copy(length), Operand::Int(0, Ty::I32));
+                self.assign(span, empty.clone(), is_zero);
+                let result = self.temp(ty);
+                let (none, some, end) = (self.new_block(), self.new_block(), self.new_block());
+                self.terminate(span, Terminator::Branch { cond: Operand::Copy(empty), then: none, els: some });
+
+                self.current = none;
+                self.assign(span, result.clone(), Rvalue::Enum { name: option.clone(), variant: 1, args: Vec::new() });
+                self.goto(span, end);
+
+                self.current = some;
+                let element = self.temp(&element_ty);
+                let borrowed = vec![Operand::Borrow(list, true)];
+                self.assign(span, element.clone(), Rvalue::Call(format!("list_pop<{element_ty}>"), borrowed));
+                let element = self.read(element, &element_ty);
+                self.assign(span, result.clone(), Rvalue::Enum { name: option.clone(), variant: 0, args: vec![element] });
+                self.goto(span, end);
+
+                self.current = end;
+                Some(self.read(result, ty))
+            }
             ExprKind::FnCall { name, args } => {
                 let mut args = self.call_args(args)?;
                 if name.starts_with("list_push<") && !matches!(args[1], Operand::Copy(_) | Operand::Move(_)) {
@@ -479,6 +573,13 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Print(arg) => {
                 let value = match &arg.kind {
+                    ExprKind::Borrow { expr, .. } if arg.ty != Ty::String => {
+                        // Any value but a String is turned into text first.
+                        let borrowed = vec![Operand::Borrow(self.place(expr)?, false)];
+                        let text = self.temp(&Ty::String);
+                        self.assign(span, text.clone(), Rvalue::Call(format!("to_string<{}>", arg.ty), borrowed));
+                        Operand::Borrow(text, false)
+                    }
                     ExprKind::Borrow { expr, .. } => Operand::Borrow(self.place(expr)?, false),
                     _ => self.expr(arg)?,
                 };
@@ -612,7 +713,17 @@ impl<'a> Builder<'a> {
                 };
                 let mut args = Vec::new();
                 if let Some(error_ty) = types.enums[source].variants[1].1.first() {
-                    let error = self.take_payload(&subject, 1, error_ty, span);
+                    let mut error = self.take_payload(&subject, 1, error_ty, span);
+                    // An error of another type is wrapped in the variant
+                    // of the function's error type that holds it.
+                    let wanted = &types.enums[&target].variants[1].1[0];
+                    if wanted != error_ty {
+                        let Ty::Enum(outer) = wanted else { unreachable!("checked: the error type is an enum") };
+                        let variant = types.wrapping_variant(wanted, error_ty).expect("checked: one variant holds the error");
+                        let wrapped = self.temp(wanted);
+                        self.assign(span, wrapped.clone(), Rvalue::Enum { name: outer.clone(), variant, args: vec![error] });
+                        error = self.read(wrapped, wanted);
+                    }
                     args.push(error);
                 }
                 let result = self.temp(&self.ret.clone());
@@ -654,9 +765,24 @@ impl<'a> Builder<'a> {
 
         // An enum is matched in place so that payload values can be read.
         // `value` is the scrutinee as an operand, for other types.
+        // A value that owns memory and is borrowed, or sits in a list,
+        // stays where it is: an arm that names it refers to it there.
+        let is_place = matches!(scrutinee.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..));
+        let mut stays = None;
+        if is_place && types.needs_drop(scrutinee_ty) {
+            let place = self.place(scrutinee)?;
+            let in_list = place.path.iter().any(|proj| matches!(proj, Proj::Index(_)));
+            if in_list || self.locals[place.local].by_ref {
+                stays = Some(place);
+            }
+        }
         let (enum_place, value, switch_on) = match scrutinee_ty {
+            _ if stays.is_some() && !matches!(scrutinee_ty, Ty::Enum(_)) => (None, None, None),
             Ty::Enum(_) => {
-                let place = self.place(scrutinee)?;
+                let place = match &stays {
+                    Some(place) => place.clone(),
+                    None => self.place(scrutinee)?,
+                };
                 let tag = self.temp(&Ty::I32);
                 self.assign(span, tag.clone(), Rvalue::Tag(place.clone()));
                 (Some(place), None, Some(Operand::Copy(tag)))
@@ -701,6 +827,12 @@ impl<'a> Builder<'a> {
             self.scopes.push(Scope::default());
             let mut locked = false;
             match &arm.pat {
+                Pattern::Binding(name) if stays.is_some() => {
+                    let place = stays.clone().unwrap();
+                    self.locks.push((place.clone(), false));
+                    locked = true;
+                    self.scopes.last_mut().unwrap().aliases.insert(name.clone(), place);
+                }
                 Pattern::Binding(name) => {
                     let subject = match &enum_place {
                         Some(place) => self.value_of(place.clone(), scrutinee_ty, arm.span),
@@ -727,7 +859,7 @@ impl<'a> Builder<'a> {
                     let in_place = owning && (in_list || self.locals[base.local].by_ref);
                     let moves = owning && !in_place;
                     if in_place {
-                        self.locks.push(base.clone());
+                        self.locks.push((base.clone(), true));
                         locked = true;
                     }
                     for (i, (binding, field_ty)) in bindings.iter().zip(payload).enumerate() {

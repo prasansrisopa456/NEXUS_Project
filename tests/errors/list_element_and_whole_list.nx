@@ -1,0 +1,8 @@
+fn both(a: &mut String, xs: &List<String>) {
+}
+
+fn main() {
+    let mut xs: List<String> = list_new()
+    both(&mut xs[0], &xs)
+}
+// error: `xs` is borrowed with `&mut` and used by another argument of the same call

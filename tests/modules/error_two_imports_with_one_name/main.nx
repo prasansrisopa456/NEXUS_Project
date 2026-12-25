@@ -1,0 +1,6 @@
+import shapes
+import geometry.shapes
+
+fn main() {
+}
+// error: two imports are both called `shapes`; give one another name with `as`

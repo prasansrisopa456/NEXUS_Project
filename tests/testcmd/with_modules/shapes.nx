@@ -1,0 +1,15 @@
+pub fn area(width: i32, height: i32) -> i32 {
+    width * height
+}
+
+fn half(n: i32) -> i32 {
+    n / 2
+}
+
+fn test_half() {
+    assert(half(8) == 4)
+}
+
+pub fn test_area() {
+    assert(area(3, 4) == 12)
+}

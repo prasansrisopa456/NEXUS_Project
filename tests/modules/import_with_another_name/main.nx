@@ -1,0 +1,19 @@
+import shapes
+import geometry.shapes as round
+import util.text as t
+
+fn main() {
+    print(shapes.name())
+    print(round.name())
+    print(round.area(1))
+    print(t.twice(21))
+    let mut s = string_from("hi")
+    t.shout(&mut s)
+    s.shout()
+    print(&s)
+}
+// expect: shapes
+// expect: circles
+// expect: 3
+// expect: 42
+// expect: hi!!

@@ -1,0 +1,68 @@
+struct ParseError {
+    text: String,
+}
+
+enum AppError {
+    Parse(ParseError),
+    Missing(str),
+    Limit(i32, i32),
+}
+
+fn number(text: str) -> Result<i64, ParseError> {
+    match string_to_int(&string_from(text)) {
+        Option.Some(n) => Result.Ok(n),
+        Option.None => Result.Err(ParseError { text: string_from(text) }),
+    }
+}
+
+fn lookup(found: bool) -> Result<i64, str> {
+    if found {
+        Result.Ok(10)
+    } else {
+        Result.Err("no such entry")
+    }
+}
+
+// `?` wraps a ParseError in AppError.Parse and a str in AppError.Missing.
+fn total(a: str, found: bool) -> Result<i64, AppError> {
+    let first = number(a)?
+    let second = lookup(found)?
+    let third = ok_or(string_to_int(&string_from("5")), "unreachable")?
+    if first > 100 {
+        return Result.Err(AppError.Limit(100, 0))
+    }
+    Result.Ok(first + second + third)
+}
+
+fn show(r: Result<i64, AppError>) {
+    match r {
+        Result.Ok(n) => print(n),
+        Result.Err(error) => match error {
+            AppError.Parse(e) => print(&e.text),
+            AppError.Missing(what) => print(what),
+            AppError.Limit(max, _) => print(max),
+        },
+    }
+}
+
+fn main() {
+    show(total("1", true))
+    show(total("x1", true))
+    show(total("1", false))
+    show(total("500", true))
+    let missing: Option<String> = Option.None
+    match ok_or(missing, string_from("the error is returned")) {
+        Result.Ok(s) => print(&s),
+        Result.Err(e) => print(&e),
+    }
+    match ok_or(Option.Some(string_from("the value is returned")), string_from("the error is dropped")) {
+        Result.Ok(s) => print(&s),
+        Result.Err(e) => print(&e),
+    }
+}
+// expect: 16
+// expect: x1
+// expect: no such entry
+// expect: 100
+// expect: the error is returned
+// expect: the value is returned

@@ -1,0 +1,100 @@
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+enum Shape {
+    Dot,
+    Named(String, Point),
+    Many(List<Point>),
+}
+
+struct Record {
+    name: String,
+    tags: List<String>,
+    shape: Shape,
+    weight: f64,
+    on: bool,
+    big: i64,
+    label: str,
+}
+
+fn record(name: str, x: i32) -> Record {
+    let mut tags: List<String> = list_new()
+    list_push(&mut tags, string_from("t"))
+    Record {
+        name: string_from(name),
+        tags: tags,
+        shape: Shape.Named(string_from("p"), Point { x: x, y: 2 }),
+        weight: 0.5,
+        on: true,
+        big: 5,
+        label: "l",
+    }
+}
+
+fn points(count: i32) -> Shape {
+    let mut items: List<Point> = list_new()
+    let mut i = 0
+    while i < count {
+        list_push(&mut items, Point { x: i, y: i })
+        i += 1
+    }
+    Shape.Many(items)
+}
+
+// Equal values must have equal hashes.
+fn same<T>(a: &T, b: &T) -> bool {
+    equal(&a, &b) && hash(&a) == hash(&b)
+}
+
+fn main() {
+    print(equal(&1, &1))
+    print(equal(&1, &2))
+    print(equal(&2.5, &2.5))
+    print(equal(&true, &false))
+    print(equal(&"abc", &"abc"))
+    print(equal(&"abc", &"abd"))
+    print(same(&string_from("hello"), &string_from("hello")))
+    print(equal(&string_from("hello"), &string_from("hellp")))
+    print(equal(&string_new(), &string_new()))
+    print(same(&record("a", 1), &record("a", 1)))
+    print(equal(&record("a", 1), &record("a", 2)))
+    print(equal(&record("a", 1), &record("b", 1)))
+    print(same(&Shape.Dot, &Shape.Dot))
+    print(equal(&Shape.Dot, &points(0)))
+    print(same(&points(3), &points(3)))
+    print(equal(&points(3), &points(4)))
+    print(same(&Option.Some(3), &Option.Some(3)))
+    let none: Option<i32> = Option.None
+    print(equal(&Option.Some(3), &none))
+    print(same(&0.0, &-0.0))
+    print(hash(&record("a", 1)) == hash(&record("a", 2)))
+    print(hash(&1) == hash(&2))
+    print(hash(&string_from("x")) >= 0 && hash(&-1) >= 0 && hash(&points(2)) >= 0)
+    let p = Point { x: 1, y: 2 }
+    print(equal(&p, &p))
+}
+// expect: true
+// expect: false
+// expect: true
+// expect: false
+// expect: true
+// expect: false
+// expect: true
+// expect: false
+// expect: true
+// expect: true
+// expect: false
+// expect: false
+// expect: true
+// expect: false
+// expect: true
+// expect: false
+// expect: true
+// expect: false
+// expect: true
+// expect: false
+// expect: false
+// expect: true
+// expect: true

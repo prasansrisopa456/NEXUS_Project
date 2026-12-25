@@ -22,6 +22,9 @@ pub struct Output {
     pub nir: String,
     /// LLVM IR in text form.
     pub llvm: String,
+    /// The same program as one LLVM module per source file, main file
+    /// first. A build compiles each one on its own.
+    pub units: Vec<String>,
     /// Names of the test functions, when compiled as a test file.
     pub tests: Vec<String>,
 }
@@ -84,7 +87,10 @@ fn load(file: &str, src: &str) -> Result<Sources, String> {
                 let msg = format!("`{}` is the program's main file and cannot be imported", import.path);
                 return Err(diag::render(&diag::Diag { msg, span: import.span }, &sources.files, &sources.text));
             }
-            sources.program.modules[index].imports.push((position, import.span));
+            let last = import.path.rsplit('.').next().unwrap_or(&import.path).to_string();
+            let qualifier = import.alias.clone().unwrap_or(last);
+            let import = ast::ImportRef { module: position, qualifier, public: import.public, span: import.span };
+            sources.program.modules[index].imports.push(import);
         }
         for item in &mut parsed.items {
             match item {
@@ -105,6 +111,7 @@ fn load(file: &str, src: &str) -> Result<Sources, String> {
 /// set, the result runs the `test_` functions instead of `main`.
 pub fn compile(file: &str, src: &str, tests: bool) -> Result<Output, String> {
     let Sources { mut program, files, text } = load(file, src)?;
+    let module_names: Vec<String> = program.modules.iter().map(|module| module.name.clone()).collect();
     let src = text.as_str();
     let render = |diags: &[diag::Diag]| diags.iter().map(|d| diag::render(d, &files, src)).collect::<Vec<_>>().join("\n");
 
@@ -147,11 +154,13 @@ pub fn compile(file: &str, src: &str, tests: bool) -> Result<Output, String> {
     }
 
     let test_names: Vec<String> = if tests {
-        module.functions.iter().map(|f| f.name.clone()).filter(|name| name.starts_with("test_")).collect()
+        module.functions.iter().map(|f| f.name.clone()).filter(|name| check::is_test_name(name)).collect()
     } else {
         Vec::new()
     };
     let entry = if tests { llvm::Entry::Tests(&test_names) } else { llvm::Entry::Program };
     let llvm = llvm::generate(&module, &types, entry, &files);
-    Ok(Output { nir: module.to_string(), llvm, tests: test_names })
+    let entry = if tests { llvm::Entry::Tests(&test_names) } else { llvm::Entry::Program };
+    let units = llvm::generate_units(&module, &types, entry, &files, &module_names);
+    Ok(Output { nir: module.to_string(), llvm, units, tests: test_names })
 }

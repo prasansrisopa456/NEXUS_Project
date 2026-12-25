@@ -1,0 +1,8 @@
+fn one() -> i32 {
+    1
+}
+
+fn main() {
+    print(one<i32>())
+}
+// error: function `one` has no type parameters

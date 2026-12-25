@@ -1,6 +1,0 @@
-fn main() {
-    let mut xs: List<i32> = list_new()
-    list_push(&mut xs, 1)
-    list_push(&mut xs, xs[0])
-}
-// error: `xs` is borrowed with `&mut` and used by another argument of the same call

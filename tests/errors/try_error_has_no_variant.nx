@@ -1,0 +1,15 @@
+enum AppError {
+    Text(str),
+}
+
+fn code() -> Result<i32, i32> {
+    Result.Err(1)
+}
+
+fn run() -> Result<i32, AppError> {
+    Result.Ok(code()?)
+}
+
+fn main() {
+}
+// error: `?` would return an error of type `i32`, but the function returns `Result<i32, AppError>`; the error type of the function can be an enum with one variant that holds a `i32`

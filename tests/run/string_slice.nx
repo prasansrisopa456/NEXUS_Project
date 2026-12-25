@@ -1,0 +1,17 @@
+fn main() {
+    let s = string_from("hello, world")
+    print(&string_slice(&s, 0, 5))
+    print(&string_slice(&s, 7, 12))
+    print(string_len(&string_slice(&s, 3, 3)))
+    print(&string_slice(&s, 0, string_len(&s)))
+    let mut part = string_slice(&s, 7, 9)
+    string_push_str(&mut part, "w")
+    print(&part)
+    print(&s)
+}
+// expect: hello
+// expect: world
+// expect: 0
+// expect: hello, world
+// expect: wow
+// expect: hello, world

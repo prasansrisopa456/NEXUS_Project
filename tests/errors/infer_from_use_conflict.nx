@@ -1,0 +1,6 @@
+fn main() {
+    let mut xs = list_new()
+    list_push(&mut xs, 1)
+    list_push(&mut xs, string_new())
+}
+// error: expected `i32`, found `String`

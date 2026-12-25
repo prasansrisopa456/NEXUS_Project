@@ -1,0 +1,4 @@
+fn main() {
+    print('')
+}
+// error: a character literal holds one ASCII character

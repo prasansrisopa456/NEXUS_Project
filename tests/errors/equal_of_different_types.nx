@@ -1,0 +1,4 @@
+fn main() {
+    print(equal(&1, &string_new()))
+}
+// error: expected `i32`, found `String`

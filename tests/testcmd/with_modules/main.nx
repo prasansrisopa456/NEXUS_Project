@@ -1,0 +1,10 @@
+import shapes
+
+fn test_square() {
+    assert(area(5, 5) == 25)
+}
+// expect: running 3 tests
+// expect: test test_square ... ok
+// expect: test shapes.test_half ... ok
+// expect: test shapes.test_area ... ok
+// expect: test result: 3 passed, 0 failed

@@ -1,0 +1,43 @@
+fn show(value: f64) {
+    let mut s = string_new()
+    string_push_float(&mut s, value)
+    print(&s)
+}
+
+fn main() {
+    let mut s = string_from("count: ")
+    string_push_int(&mut s, 42)
+    string_push_str(&mut s, ", ")
+    string_push_int(&mut s, -9000000000)
+    string_push_str(&mut s, ", ")
+    let n = 7
+    string_push_int(&mut s, n as i64)
+    print(&s)
+    show(0.0)
+    show(-0.0)
+    show(1.0)
+    show(0.1)
+    show(0.1 + 0.2)
+    show(1.5)
+    show(-2.25)
+    show(100000.0)
+    show(1e21)
+    show(2E-3)
+    show(1.0 / 3.0)
+    show(1.7976931348623157e308)
+    show(5e-324)
+}
+// expect: count: 42, -9000000000, 7
+// expect: 0
+// expect: -0
+// expect: 1
+// expect: 0.1
+// expect: 0.30000000000000004
+// expect: 1.5
+// expect: -2.25
+// expect: 100000
+// expect: 1e+21
+// expect: 0.002
+// expect: 0.3333333333333333
+// expect: 1.7976931348623157e+308
+// expect: 4.94065645841247e-324

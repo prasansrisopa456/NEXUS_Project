@@ -1,0 +1,9 @@
+fn consume(s: String) {
+}
+
+fn main() {
+    let s = string_new()
+    s.consume()
+    print(&s)
+}
+// error: `s` was moved on line 6 and cannot be used here

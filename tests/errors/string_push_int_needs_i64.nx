@@ -1,0 +1,6 @@
+fn main() {
+    let mut s = string_new()
+    let n = 5
+    string_push_int(&mut s, n)
+}
+// error: expected `i64`, found `i32`

@@ -1,0 +1,10 @@
+enum E { A(Option<i32>), B }
+fn f(e: E) -> i32 {
+    match e {
+        E.A(Option.Some(1)) => 1,
+        E.A(Option.None) => 0,
+        E.B => 2,
+    }
+}
+fn main() { print(f(E.B)) }
+// error: non-exhaustive match: a value of type `i32` needs a `_` arm

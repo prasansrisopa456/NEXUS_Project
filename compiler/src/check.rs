@@ -84,6 +84,17 @@ struct Names {
     private: Vec<HashMap<String, String>>,
     /// Names declared by the main file, which no module can see.
     main: HashSet<String>,
+    /// Per module: the name written before a dot -> the imported module.
+    qualifiers: Vec<HashMap<String, usize>>,
+    /// Per module: short name -> full name of everything it exports: its
+    /// own `pub` declarations and those of its `pub import`s.
+    exports: Vec<HashMap<String, String>>,
+    /// Per module: the short names of its declarations without `pub`.
+    hidden: Vec<HashSet<String>>,
+    /// Per module: a short name that two imports export -> their names.
+    ambiguous: Vec<HashMap<String, (String, String)>>,
+    /// The dotted name of each module.
+    module_names: Vec<String>,
 }
 
 impl Names {
@@ -91,6 +102,26 @@ impl Names {
     /// name that is not declared by the program, such as a built-in or a
     /// misspelling, is returned as it is.
     fn full(&self, module: usize, name: &str, span: Span, kind: &str) -> Result<String> {
+        // `module.name`: a name from one imported module.
+        if let Some((qualifier, rest)) = name.split_once('.') {
+            if let Some(&target) = self.qualifiers.get(module).and_then(|known| known.get(qualifier)) {
+                if let Some(full) = self.exports[target].get(rest) {
+                    return Ok(full.clone());
+                }
+                let owner = &self.module_names[target];
+                if self.hidden[target].contains(rest) {
+                    return err(span, format!("`{rest}` is private to module `{owner}`; declare it with `pub` to use it here"));
+                }
+                return err(span, format!("module `{owner}` has no public {kind} `{rest}`"));
+            }
+            return Ok(name.to_string());
+        }
+        if let Some((first, second)) = self.ambiguous.get(module).and_then(|names| names.get(name)) {
+            let message = format!(
+                "`{name}` is exported by both `{first}` and `{second}`; write `{first}.{name}` or `{second}.{name}`"
+            );
+            return err(span, message);
+        }
         if let Some(full) = self.visible.get(module).and_then(|names| names.get(name)) {
             return Ok(full.clone());
         }
@@ -101,6 +132,11 @@ impl Names {
             return err(span, format!("unknown {kind} `{name}`"));
         }
         Ok(name.to_string())
+    }
+
+    /// True if `name` is how this module refers to an imported module.
+    fn is_qualifier(&self, module: usize, name: &str) -> bool {
+        self.qualifiers.get(module).is_some_and(|known| known.contains_key(name))
     }
 
     fn ty(&self, module: usize, ty: &mut TypeExpr, generics: &[String]) -> Result<()> {
@@ -146,8 +182,9 @@ impl Names {
                 self.ty(module, ty, generics)?;
                 self.expr(module, a, generics)
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, type_args, args } => {
                 self.expr(module, callee, generics)?;
+                type_args.iter_mut().try_for_each(|ty| self.ty(module, ty, generics))?;
                 args.iter_mut().try_for_each(|arg| self.expr(module, arg, generics))
             }
             ExprKind::StructLit { name, fields } => {
@@ -187,10 +224,16 @@ impl Names {
 /// type names written in the program by full names.
 fn resolve_names(prog: &mut Program) -> Result<Names> {
     let count = prog.modules.len().max(1);
-    let mut names = Names { visible: vec![HashMap::new(); count], private: vec![HashMap::new(); count], main: HashSet::new() };
-    // Per module: (short name, full name) of its `pub` and of its other declarations.
-    let mut public: Vec<Vec<(String, String)>> = vec![Vec::new(); count];
-    let mut hidden: Vec<Vec<String>> = vec![Vec::new(); count];
+    let mut names = Names {
+        visible: vec![HashMap::new(); count],
+        private: vec![HashMap::new(); count],
+        main: HashSet::new(),
+        qualifiers: vec![HashMap::new(); count],
+        exports: vec![HashMap::new(); count],
+        hidden: vec![HashSet::new(); count],
+        ambiguous: vec![HashMap::new(); count],
+        module_names: prog.modules.iter().map(|module| module.name.clone()).collect(),
+    };
 
     for item in &mut prog.items {
         let (name, module, is_public) = match item {
@@ -206,28 +249,82 @@ fn resolve_names(prog: &mut Program) -> Result<Names> {
         }
         names.visible[module].insert(short.clone(), name.clone());
         if is_public {
-            public[module].push((short, name.clone()));
+            names.exports[module].insert(short, name.clone());
         } else {
-            hidden[module].push(short);
+            names.hidden[module].insert(short);
+        }
+    }
+
+    // A `pub import` passes the exports of the imported module on. Modules
+    // may import each other, so this repeats until nothing is added.
+    loop {
+        let mut added = false;
+        for (module, info) in prog.modules.iter().enumerate() {
+            for import in info.imports.iter().filter(|import| import.public && import.module != module) {
+                let mut passed_on: Vec<(String, String)> = names.exports[import.module].clone().into_iter().collect();
+                passed_on.sort();
+                for (short, full) in passed_on {
+                    match names.exports[module].get(&short) {
+                        Some(existing) if existing != &full => {
+                            let message = format!(
+                                "this `pub import` would export `{short}`, but module `{}` already exports another `{short}`",
+                                info.name
+                            );
+                            return err(import.span, message);
+                        }
+                        Some(_) => {}
+                        None => {
+                            names.exports[module].insert(short, full);
+                            added = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !added {
+            break;
         }
     }
 
     for (module, info) in prog.modules.iter().enumerate() {
-        for (imported, span) in &info.imports {
-            if *imported == module {
+        // Short name -> the import it came from.
+        let mut origin: HashMap<String, String> = HashMap::new();
+        let own: HashSet<String> = names.visible[module].keys().cloned().collect();
+        for import in &info.imports {
+            if names.qualifiers[module].insert(import.qualifier.clone(), import.module).is_some_and(|other| other != import.module) {
+                let message = format!(
+                    "two imports are both called `{}`; give one another name with `as`",
+                    import.qualifier
+                );
+                return err(import.span, message);
+            }
+            if import.module == module {
                 continue;
             }
-            let owner = &prog.modules[*imported].name;
-            for (short, full) in &public[*imported] {
-                if let Some(existing) = names.visible[module].insert(short.clone(), full.clone()) {
-                    if &existing != full {
-                        let message = format!("module `{owner}` exports `{short}`, but that name is already used here by `{existing}`");
-                        return err(*span, message);
+            let mut exported: Vec<(&String, &String)> = names.exports[import.module].iter().collect();
+            exported.sort();
+            for (short, full) in exported {
+                // A declaration of this file wins over an imported one,
+                // which can still be reached as `module.name`.
+                if own.contains(short) {
+                    continue;
+                }
+                match names.visible[module].get(short) {
+                    Some(existing) if existing != full => {
+                        let first = origin[short].clone();
+                        names.ambiguous[module].insert(short.clone(), (first, import.qualifier.clone()));
+                    }
+                    Some(_) => {}
+                    None => {
+                        names.visible[module].insert(short.clone(), full.clone());
+                        origin.insert(short.clone(), import.qualifier.clone());
                     }
                 }
             }
-            for short in &hidden[*imported] {
-                names.private[module].insert(short.clone(), owner.clone());
+            for short in &names.hidden[import.module] {
+                if !own.contains(short) {
+                    names.private[module].insert(short.clone(), prog.modules[import.module].name.clone());
+                }
             }
         }
     }
@@ -261,7 +358,30 @@ fn resolve_names(prog: &mut Program) -> Result<Names> {
 
 /// Built-in generic functions on `List`. An instance, such as
 /// `list_push<i32>`, is implemented by the runtime.
-pub const LIST_FNS: [&str; 5] = ["list_new", "list_push", "list_pop", "list_len", "list_swap"];
+pub const LIST_FNS: [&str; 6] = ["list_new", "list_push", "list_pop", "list_len", "list_swap", "list_remove"];
+
+/// Built-in generic functions that work on a value of any type: `equal`
+/// compares two values part by part, and `hash` gives a number that is
+/// the same for equal values and is never negative. The compiler
+/// generates the code for each type they are used with.
+///
+/// `exchange` puts a new value into a place and gives back the old one,
+/// which is how a value is taken out of something borrowed.
+///
+/// `compare` orders two values (-1, 0 or 1), `clone` makes a copy of a
+/// value with everything it owns, and `to_string` gives its text. Like
+/// `equal` and `hash` they go through a value part by part, so they work
+/// on every type, and a type parameter needs no bound to use them.
+pub const VALUE_FNS: [&str; 6] = ["equal", "hash", "exchange", "compare", "clone", "to_string"];
+
+/// Built-in generic functions that the compiler expands where they are
+/// called: `list_try_pop` is `list_pop` that gives `None` for an empty
+/// list, and `ok_or` turns an `Option` into a `Result`.
+pub const EXPANDED_FNS: [&str; 2] = ["list_try_pop", "ok_or"];
+
+/// The call the compiler inserts before a call that borrows two elements
+/// of one list: it stops the program if the two indexes are the same.
+pub const DISTINCT: &str = "#distinct";
 
 /// Declarations of the built-in generic functions, without bodies.
 fn list_fns() -> Vec<FnDecl> {
@@ -291,6 +411,29 @@ fn list_fns() -> Vec<FnDecl> {
             vec![param("list", list(), Mode::Mut), param("a", int(), Mode::Own), param("b", int(), Mode::Own)],
             None,
         ),
+        decl(
+            "equal",
+            vec![param("a", element(), Mode::Shared), param("b", element(), Mode::Shared)],
+            Some(named("bool", Vec::new())),
+        ),
+        decl("hash", vec![param("value", element(), Mode::Shared)], Some(named("i64", Vec::new()))),
+        decl("exchange", vec![param("place", element(), Mode::Mut), param("value", element(), Mode::Own)], Some(element())),
+        decl("compare", vec![param("a", element(), Mode::Shared), param("b", element(), Mode::Shared)], Some(int())),
+        decl("clone", vec![param("value", element(), Mode::Shared)], Some(element())),
+        decl("to_string", vec![param("value", element(), Mode::Shared)], Some(named("String", Vec::new()))),
+        decl("list_remove", vec![param("list", list(), Mode::Mut), param("index", int(), Mode::Own)], Some(element())),
+        decl("list_try_pop", vec![param("list", list(), Mode::Mut)], Some(named("Option", vec![element()]))),
+        FnDecl {
+            generics: vec!["T".to_string(), "E".to_string()],
+            ..decl(
+                "ok_or",
+                vec![
+                    param("option", named("Option", vec![element()]), Mode::Own),
+                    param("error", named("E", Vec::new()), Mode::Own),
+                ],
+                Some(named("Result", vec![element(), named("E", Vec::new())])),
+            )
+        },
     ]
 }
 
@@ -365,6 +508,19 @@ impl Types {
 
     /// True if a value of this type owns heap memory. Such values are
     /// moved, not copied, and are destroyed when their owner goes away.
+    /// The variant of the enum `outer` that holds exactly one value, of
+    /// type `inner`, if there is one and only one. `?` uses it to turn an
+    /// error into the error type of the function.
+    pub fn wrapping_variant(&self, outer: &Ty, inner: &Ty) -> Option<usize> {
+        let Ty::Enum(name) = outer else { return None };
+        let holds = |payload: &Vec<Ty>| payload.len() == 1 && &payload[0] == inner;
+        let mut found = self.enums.get(name)?.variants.iter().enumerate().filter(|(_, (_, payload))| holds(payload));
+        match (found.next(), found.next()) {
+            (Some((index, _)), None) => Some(index),
+            _ => None,
+        }
+    }
+
     pub fn needs_drop(&self, ty: &Ty) -> bool {
         match ty {
             // A type parameter may stand for a type that owns memory.
@@ -488,7 +644,12 @@ impl Types {
         let env: Env = decl.generics.iter().cloned().zip(args.iter().cloned()).collect();
         let sig = self.fn_sig(&params, &ret, &env)?;
         self.fns.insert(instance.clone(), sig);
-        if !LIST_FNS.contains(&name) {
+        if name == "list_try_pop" {
+            // Its expansion calls these two.
+            self.instantiate_fn("list_len", args.clone(), span)?;
+            self.instantiate_fn("list_pop", args.clone(), span)?;
+        }
+        if !LIST_FNS.contains(&name) && !VALUE_FNS.contains(&name) && !EXPANDED_FNS.contains(&name) {
             self.pending.push((instance.clone(), name.to_string(), args));
         }
         Ok(instance)
@@ -548,7 +709,10 @@ impl Types {
 const BUILTIN_TYPES: [&str; 7] = ["i32", "i64", "f64", "bool", "str", "String", "List"];
 
 /// Built-in functions other than `print`, with their signatures.
-fn builtins() -> Vec<(&'static str, FnSig)> {
+///
+/// `option_float` and `option_int` are the types `Option<f64>` and
+/// `Option<i64>`, which the conversions from text return.
+fn builtins(option_float: Ty, option_int: Ty) -> Vec<(&'static str, FnSig)> {
     use Mode::{Mut, Own, Shared};
     let string = || Ty::String;
     vec![
@@ -564,6 +728,12 @@ fn builtins() -> Vec<(&'static str, FnSig)> {
         ("string_push", FnSig::builtin(&[(string(), Mut), (Ty::I32, Own)], Ty::Unit)),
         ("string_push_str", FnSig::builtin(&[(string(), Mut), (Ty::Str, Own)], Ty::Unit)),
         ("string_append", FnSig::builtin(&[(string(), Mut), (string(), Shared)], Ty::Unit)),
+        ("string_slice", FnSig::builtin(&[(string(), Shared), (Ty::I32, Own), (Ty::I32, Own)], string())),
+        ("string_push_int", FnSig::builtin(&[(string(), Mut), (Ty::I64, Own)], Ty::Unit)),
+        ("string_push_float", FnSig::builtin(&[(string(), Mut), (Ty::F64, Own)], Ty::Unit)),
+        ("string_to_float", FnSig::builtin(&[(string(), Shared)], option_float)),
+        ("string_to_int", FnSig::builtin(&[(string(), Shared)], option_int)),
+        (DISTINCT, FnSig::builtin(&[(Ty::I32, Own), (Ty::I32, Own)], Ty::Unit)),
     ]
 }
 
@@ -581,6 +751,12 @@ fn prelude() -> Vec<Item> {
         decl("Option", &["T"], vec![variant("Some", vec![named("T")]), variant("None", vec![])]),
         decl("Result", &["T", "E"], vec![variant("Ok", vec![named("T")]), variant("Err", vec![named("E")])]),
     ]
+}
+
+/// True for a test function: one named `test_...`, in the main file or,
+/// as `module.test_...`, in a module.
+pub fn is_test_name(name: &str) -> bool {
+    !name.contains('<') && name.rsplit('.').next().is_some_and(|short| short.starts_with("test_"))
 }
 
 /// Checks a program. With `tests` set, the program is checked as a test
@@ -682,7 +858,17 @@ pub fn check(prog: &mut Program, tests: bool) -> std::result::Result<Checked, Ve
 fn check_fn(types: &mut Types, decl: &mut FnDecl, env: Env) -> Result<()> {
     let sig = types.fns[&decl.name].clone();
     let module = decl.module;
-    let mut checker = Checker { types, env, module, scopes: vec![HashMap::new()], ret: sig.ret.clone(), loops: Vec::new() };
+    let mut checker = Checker {
+        types,
+        env,
+        module,
+        scopes: vec![HashMap::new()],
+        ret: sig.ret.clone(),
+        loops: Vec::new(),
+        solving: Default::default(),
+        infer_failed: Default::default(),
+        placeholders: Default::default(),
+    };
     checker.check_fn(decl, &sig)
 }
 
@@ -744,7 +930,9 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
         }
     }
 
-    for (name, sig) in builtins() {
+    let option_float = types.instantiate("Option", vec![Ty::F64], Span::default())?;
+    let option_int = types.instantiate("Option", vec![Ty::I64], Span::default())?;
+    for (name, sig) in builtins(option_float, option_int) {
         types.fns.insert(name.into(), sig);
     }
     for decl in list_fns() {
@@ -758,11 +946,13 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
         if decl.name == "print" || types.fns.contains_key(&decl.name) || types.generic_fns.contains_key(&decl.name) {
             let builtin = decl.name == "print"
                 || LIST_FNS.contains(&decl.name.as_str())
-                || builtins().iter().any(|(name, _)| *name == decl.name);
+                || VALUE_FNS.contains(&decl.name.as_str())
+                || EXPANDED_FNS.contains(&decl.name.as_str())
+                || builtins(Ty::Unit, Ty::Unit).iter().any(|(name, _)| *name == decl.name);
             let reason = if builtin { "is a built-in function" } else { "is defined more than once" };
             return err(decl.name_span, format!("function `{}` {reason}", decl.name));
         }
-        let is_test = tests && decl.name.starts_with("test_");
+        let is_test = tests && is_test_name(&decl.name);
         if !decl.generics.is_empty() {
             if decl.name == "main" || is_test {
                 return err(decl.name_span, format!("function `{}` cannot have type parameters", decl.name));
@@ -827,6 +1017,15 @@ struct Checker<'a> {
     ret: Ty,
     /// One entry per enclosing loop; true once a `break` targets it.
     loops: Vec<bool>,
+    /// Set while the code after a `let` is read to find out a type that
+    /// the `let` alone does not decide. An unknown type argument is then
+    /// a placeholder named `?0`, `?1`, ..., and this map records what each
+    /// placeholder has to be.
+    solving: std::cell::RefCell<Option<HashMap<String, Ty>>>,
+    /// Set when a type argument could not be inferred.
+    infer_failed: std::cell::Cell<bool>,
+    /// How many placeholders have been made.
+    placeholders: std::cell::Cell<usize>,
 }
 
 fn is_untyped_int(expr: &Expr) -> bool {
@@ -851,11 +1050,96 @@ impl<'a> Checker<'a> {
     }
 
     fn unify(&self, expected: &Ty, actual: &Ty, span: Span) -> Result<()> {
-        if actual == &Ty::Never || expected == actual {
+        if actual == &Ty::Never || expected == actual || self.solve(expected, actual) {
             Ok(())
         } else {
             err(span, format!("expected `{expected}`, found `{actual}`"))
         }
+    }
+
+    /// While a type is being found out from later code: makes two types
+    /// equal by deciding placeholders, if that is possible.
+    fn solve(&self, a: &Ty, b: &Ty) -> bool {
+        let mut solving = self.solving.borrow_mut();
+        let Some(solutions) = solving.as_mut() else { return false };
+        fn go(types: &Types, solutions: &mut HashMap<String, Ty>, a: &Ty, b: &Ty) -> bool {
+            let placeholder = |ty: &Ty| matches!(ty, Ty::Param(name) if name.starts_with('?'));
+            match (a, b) {
+                _ if a == b => true,
+                (Ty::Param(name), other) | (other, Ty::Param(name)) if name.starts_with('?') => {
+                    match solutions.get(name).cloned() {
+                        Some(known) => go(types, solutions, &known, other),
+                        None => {
+                            if !placeholder(other) {
+                                solutions.insert(name.clone(), other.clone());
+                            }
+                            true
+                        }
+                    }
+                }
+                (Ty::List(x), Ty::List(y)) => go(types, solutions, x, y),
+                (Ty::Struct(x), Ty::Struct(y)) | (Ty::Enum(x), Ty::Enum(y)) => {
+                    match (types.instances.get(x), types.instances.get(y)) {
+                        (Some((first, xs)), Some((second, ys))) if first == second && xs.len() == ys.len() => {
+                            let (xs, ys) = (xs.clone(), ys.clone());
+                            xs.iter().zip(&ys).all(|(x, y)| go(types, solutions, x, y))
+                        }
+                        _ => false,
+                    }
+                }
+                _ => false,
+            }
+        }
+        go(self.types, solutions, a, b)
+    }
+
+    /// Writes a type as it would be written in source, with every decided
+    /// placeholder replaced. `None` if a placeholder is still open.
+    fn written(&self, ty: &Ty, instances: &HashMap<String, (String, Vec<Ty>)>, solutions: &HashMap<String, Ty>) -> Option<TypeExpr> {
+        let span = Span::default();
+        let mut args = Vec::new();
+        let name = match ty {
+            Ty::Param(name) if name.starts_with('?') => return self.written(solutions.get(name)?, instances, solutions),
+            Ty::List(element) => {
+                args.push(self.written(element, instances, solutions)?);
+                "List".to_string()
+            }
+            Ty::Struct(name) | Ty::Enum(name) => match instances.get(name) {
+                Some((generic, actual)) => {
+                    for ty in actual {
+                        args.push(self.written(ty, instances, solutions)?);
+                    }
+                    generic.clone()
+                }
+                None => name.clone(),
+            },
+            other => other.to_string(),
+        };
+        Some(TypeExpr::Named(name, args, span))
+    }
+
+    /// The type of `let name = init`, when `init` alone leaves a type
+    /// argument open, as in `let mut xs = list_new()`: the statements
+    /// after it are read with the open types as placeholders, and the
+    /// way the variable is used decides them. Nothing of this trial is
+    /// kept except the type.
+    fn infer_from_use(&mut self, name: &str, mutable: bool, init: &Expr, rest: &[Stmt], tail: &Option<Box<Expr>>) -> Option<Ty> {
+        let saved = (self.types.clone(), self.scopes.clone(), self.loops.clone());
+        *self.solving.borrow_mut() = Some(HashMap::new());
+        let mut init = init.clone();
+        let open = self.check_expr(&mut init, None).ok();
+        if let Some(open) = &open {
+            self.declare(name, open.clone(), mutable);
+            let mut later = Block { stmts: rest.to_vec(), tail: tail.clone(), span: init.span };
+            // An error here only ends the trial early.
+            let _ = self.check_block_inner(&mut later, None);
+        }
+        let solutions = self.solving.borrow_mut().take().unwrap_or_default();
+        let instances = std::mem::replace(self.types, saved.0).instances;
+        self.scopes = saved.1;
+        self.loops = saved.2;
+        let written = self.written(&open?, &instances.into_iter().collect(), &solutions)?;
+        self.resolve(&written).ok()
     }
 
     fn check_fn(&mut self, decl: &mut FnDecl, sig: &FnSig) -> Result<()> {
@@ -886,14 +1170,27 @@ impl<'a> Checker<'a> {
 
     fn check_block_inner(&mut self, block: &mut Block, expected: Option<&Ty>) -> Result<Ty> {
         let mut diverges = false;
-        for stmt in &mut block.stmts {
-            match stmt {
+        for index in 0..block.stmts.len() {
+            let (before, rest) = block.stmts.split_at_mut(index + 1);
+            match &mut before[index] {
                 Stmt::Let { name, mutable, ty, init, var_ty, .. } => {
-                    let declared = match ty {
+                    let mut declared = match ty {
                         Some(ty) => Some(self.resolve(ty)?),
                         None => None,
                     };
-                    let init_ty = self.check_expr(init, declared.as_ref())?;
+                    self.infer_failed.set(false);
+                    let unchecked = init.clone();
+                    let mut checked = self.check_expr(init, declared.as_ref());
+                    if checked.is_err() && declared.is_none() && self.infer_failed.get() && self.solving.borrow().is_none() {
+                        // The value alone does not decide its type; the
+                        // code that uses the variable may.
+                        if let Some(found) = self.infer_from_use(name, *mutable, &unchecked, rest, &block.tail) {
+                            *init = unchecked;
+                            checked = self.check_expr(init, Some(&found));
+                            declared = Some(found);
+                        }
+                    }
+                    let init_ty = checked?;
                     if let Some(declared) = &declared {
                         self.unify(declared, &init_ty, init.span)?;
                     }
@@ -948,6 +1245,20 @@ impl<'a> Checker<'a> {
                 return err(arg_span, "this parameter takes a value, not a borrow; remove the `&`");
             }
             return Ok((self.check_expr(arg, expected)?, arg_span));
+        }
+        // A name that is itself a borrow is passed on as it is, and so is
+        // a field or an element of the value it refers to.
+        let mut root = &*arg;
+        while let ExprKind::Field(base, _) | ExprKind::Index(base, _) = &root.kind {
+            root = base;
+        }
+        let passed_on = match &root.kind {
+            ExprKind::Ident(name) => self.lookup(name).is_some_and(|(_, _, mode)| *mode != Mode::Own),
+            _ => false,
+        };
+        if passed_on {
+            let inner = Expr::new(std::mem::replace(&mut arg.kind, ExprKind::Bool(false)), arg_span);
+            arg.kind = ExprKind::Borrow { mutable: wants_mut, expr: Box::new(inner) };
         }
         let ExprKind::Borrow { mutable, expr: inner } = &mut arg.kind else {
             return err(arg_span, format!("this parameter is a borrow; write `{}` before the argument", sigil(wants_mut)));
@@ -1014,10 +1325,27 @@ impl<'a> Checker<'a> {
     /// Returns the type arguments once every type parameter is known.
     fn type_args(&self, what: &str, params: &[String], bindings: &Env, span: Span) -> Result<Vec<Ty>> {
         match params.iter().find(|param| !bindings.contains_key(*param)) {
-            Some(missing) => err(
-                span,
-                format!("cannot infer the type parameter `{missing}` of {what}; give the value a type, as in `let x: Type<...> = ...`"),
-            ),
+            Some(_) if self.solving.borrow().is_some() => {
+                // Later code may decide the type: stand in a placeholder.
+                let mut args = Vec::new();
+                for param in params {
+                    args.push(match bindings.get(param) {
+                        Some(ty) => ty.clone(),
+                        None => {
+                            self.placeholders.set(self.placeholders.get() + 1);
+                            Ty::Param(format!("?{}", self.placeholders.get()))
+                        }
+                    });
+                }
+                Ok(args)
+            }
+            Some(missing) => {
+                self.infer_failed.set(true);
+                err(
+                    span,
+                    format!("cannot infer the type parameter `{missing}` of {what}; give the value a type, as in `let x: Type<...> = ...`"),
+                )
+            }
             None => Ok(params.iter().map(|param| bindings[param].clone()).collect()),
         }
     }
@@ -1086,9 +1414,30 @@ impl<'a> Checker<'a> {
 
     fn check_call(&mut self, expr: &mut Expr, expected: Option<&Ty>) -> Result<Ty> {
         let span = expr.span;
-        let ExprKind::Call { callee, mut args } = std::mem::replace(&mut expr.kind, ExprKind::Break) else {
+        let ExprKind::Call { mut callee, type_args, mut args } = std::mem::replace(&mut expr.kind, ExprKind::Break) else {
             unreachable!()
         };
+        // `module.function(...)` and `module.Enum.Variant(...)`: the part
+        // with the module becomes one name, which `full` looks up.
+        let qualified = |checker: &Self, expr: &Expr| match &expr.kind {
+            ExprKind::Field(base, name) => match &base.kind {
+                ExprKind::Ident(module) if checker.lookup(module).is_none() && checker.types.names.is_qualifier(checker.module, module) => {
+                    Some(format!("{module}.{name}"))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(name) = qualified(self, &callee) {
+            callee.kind = ExprKind::Ident(name);
+        } else if let ExprKind::Field(base, _) = &mut callee.kind {
+            if let Some(name) = qualified(self, base) {
+                base.kind = ExprKind::Ident(name);
+            }
+        }
+        if !type_args.is_empty() && !matches!(callee.kind, ExprKind::Ident(_)) {
+            return err(callee.span, "type arguments can only be written after the name of a function");
+        }
         match callee.kind {
             ExprKind::Ident(name) => {
                 if self.lookup(&name).is_some() {
@@ -1101,8 +1450,15 @@ impl<'a> Checker<'a> {
                     let mut arg = args.pop().unwrap();
                     if let ExprKind::Borrow { mutable, expr: inner } = &mut arg.kind {
                         let ty = self.check_expr(inner, None)?;
-                        if *mutable || ty != Ty::String {
-                            return err(arg.span, "`print` takes a value, or `&` followed by a `String`");
+                        if *mutable {
+                            return err(arg.span, "`print` takes a value or a `&` borrow, not `&mut`");
+                        }
+                        if !ty.has_value() {
+                            return err(arg.span, format!("`print` cannot display a value of type `{ty}`"));
+                        }
+                        if ty != Ty::String {
+                            // Any other value is turned into text first.
+                            self.types.instantiate_fn("to_string", vec![ty.clone()], span)?;
                         }
                         arg.ty = ty;
                         expr.kind = ExprKind::Print(Box::new(arg));
@@ -1113,7 +1469,7 @@ impl<'a> Checker<'a> {
                         return err(arg.span, "`print` would consume this `String`; write `print(&...)` to borrow it");
                     }
                     if !matches!(ty, Ty::I32 | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::Never) {
-                        return err(arg.span, format!("`print` cannot display a value of type `{ty}`"));
+                        return err(arg.span, format!("`print` cannot display a value of type `{ty}` passed by value; write `print(&...)`"));
                     }
                     expr.kind = ExprKind::Print(Box::new(arg));
                     return Ok(Ty::Unit);
@@ -1125,9 +1481,28 @@ impl<'a> Checker<'a> {
                     let declared: Vec<TypeExpr> = decl.params.iter().map(|param| param.ty.clone()).collect();
                     let modes: Vec<Mode> = decl.params.iter().map(|param| param.mode).collect();
                     let ret = decl.ret.clone();
-                    // The expected type can decide a parameter that only the result mentions.
                     let mut bindings = Env::new();
-                    if let (Some(ret), Some(expected)) = (&ret, expected) {
+                    if !type_args.is_empty() {
+                        // The types are written out: `name<i32>(...)`.
+                        if type_args.len() != params.len() {
+                            let message = format!(
+                                "{what} has {} type parameter{}, but {} type argument{} were given",
+                                params.len(),
+                                plural(params.len()),
+                                type_args.len(),
+                                plural(type_args.len())
+                            );
+                            return err(span, message);
+                        }
+                        for (param, ty) in params.iter().zip(&type_args) {
+                            if let TypeExpr::Unit(span) = ty {
+                                return err(*span, "`()` cannot be used as a type argument");
+                            }
+                            let ty = self.resolve(ty)?;
+                            bindings.insert(param.clone(), ty);
+                        }
+                    } else if let (Some(ret), Some(expected)) = (&ret, expected) {
+                        // The expected type can decide a parameter that only the result mentions.
                         if expected.has_value() {
                             self.bind(ret, expected, &params, &mut bindings);
                         }
@@ -1141,6 +1516,9 @@ impl<'a> Checker<'a> {
                 let Some(sig) = self.types.fns.get(&name).cloned() else {
                     return err(callee.span, format!("unknown function `{name}`"));
                 };
+                if !type_args.is_empty() {
+                    return err(callee.span, format!("{what} has no type parameters"));
+                }
                 self.check_args(&what, &sig.params, &sig.modes, &mut args, span)?;
                 expr.kind = ExprKind::FnCall { name, args };
                 Ok(sig.ret)
@@ -1175,7 +1553,34 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                err(callee.span, "this expression cannot be called; NEXUS has no methods yet")
+                if let ExprKind::Ident(unknown) = &base.kind {
+                    if self.lookup(unknown).is_none() {
+                        let message = format!("unknown name `{unknown}`: it is not a variable, an enum, or an imported module");
+                        return err(base.span, message);
+                    }
+                }
+                // `value.function(args)` is `function(value, args)`. The
+                // value is borrowed the way the first parameter asks for.
+                let method = self.types.names.full(self.module, &variant, callee.span, "function")?;
+                let mode = match (self.types.generic_fns.get(&method), self.types.fns.get(&method)) {
+                    (Some(decl), _) => decl.params.first().map(|param| param.mode),
+                    (None, Some(sig)) => sig.modes.first().copied(),
+                    (None, None) => return err(callee.span, format!("unknown function `{variant}`")),
+                };
+                let Some(mode) = mode else {
+                    return err(callee.span, format!("function `{variant}` takes no arguments, so it cannot be called on a value"));
+                };
+                let receiver = match mode {
+                    Mode::Own => *base,
+                    _ => {
+                        let span = base.span;
+                        Expr::new(ExprKind::Borrow { mutable: mode == Mode::Mut, expr: base }, span)
+                    }
+                };
+                args.insert(0, receiver);
+                let function = Expr::new(ExprKind::Ident(variant), callee.span);
+                expr.kind = ExprKind::Call { callee: Box::new(function), type_args, args };
+                self.check_call(expr, expected)
             }
             _ => err(callee.span, "this expression cannot be called"),
         }
@@ -1184,6 +1589,15 @@ impl<'a> Checker<'a> {
     fn check_field(&mut self, expr: &mut Expr, expected: Option<&Ty>) -> Result<Ty> {
         let span = expr.span;
         let ExprKind::Field(base, field) = &mut expr.kind else { unreachable!() };
+
+        // `module.Enum.Variant`: the first two parts become one name.
+        if let ExprKind::Field(inner, name) = &base.kind {
+            if let ExprKind::Ident(module) = &inner.kind {
+                if self.lookup(module).is_none() && self.types.names.is_qualifier(self.module, module) {
+                    base.kind = ExprKind::Ident(format!("{module}.{name}"));
+                }
+            }
+        }
 
         if let ExprKind::Ident(short) = &base.kind {
             if self.lookup(short).is_none() {
@@ -1314,10 +1728,10 @@ impl<'a> Checker<'a> {
                 };
                 match of(&ret) {
                     Some((ret_kind, ret_args)) if ret_kind == kind => {
-                        if kind == "Result" && args[1] != ret_args[1] {
+                        if kind == "Result" && args[1] != ret_args[1] && self.types.wrapping_variant(&ret_args[1], &args[1]).is_none() {
                             let message = format!(
-                                "`?` would return an error of type `{}`, but the function returns `{ret}`",
-                                args[1]
+                                "`?` would return an error of type `{}`, but the function returns `{ret}`; the error type of the function can be an enum with one variant that holds a `{}`",
+                                args[1], args[1]
                             );
                             return err(span, message);
                         }
@@ -1546,6 +1960,12 @@ impl<'a> Checker<'a> {
                 Pattern::Binding(name) => {
                     catch_all = true;
                     self.declare(name, scrutinee.clone(), false);
+                    if self.types.needs_drop(scrutinee) {
+                        // In place, the name is a borrow of the value.
+                        let open = matches!(scrutinee, Ty::Param(_)) && in_place == Mode::Mut;
+                        let mode = if open { Mode::Shared } else { in_place };
+                        self.scopes.last_mut().unwrap().get_mut(name.as_str()).unwrap().2 = mode;
+                    }
                     false
                 }
                 Pattern::Int(value) => {

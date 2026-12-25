@@ -5,11 +5,12 @@ use crate::diag::{err, Result, Span};
 use crate::lexer::{Tok, Token};
 
 pub fn parse(tokens: Vec<Token>) -> Result<Program> {
-    let mut parser = Parser { toks: tokens, pos: 0, no_struct: false };
+    let mut parser = Parser { toks: tokens, pos: 0, no_struct: false, fresh: 0 };
     let mut items = Vec::new();
     let mut imports = Vec::new();
     loop {
         parser.skip_terminators();
+        let public = parser.eat(&Tok::Pub);
         if parser.peek() == &Tok::Import {
             let start = parser.bump().span;
             let (mut path, mut end) = parser.ident("a module name")?;
@@ -18,10 +19,15 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program> {
                 path = format!("{path}.{part}");
                 end = span;
             }
-            imports.push(Import { path, span: start.to(end) });
+            let mut alias = None;
+            if parser.eat(&Tok::As) {
+                let (name, span) = parser.ident("a name for the module")?;
+                alias = Some(name);
+                end = span;
+            }
+            imports.push(Import { path, alias, public, span: start.to(end) });
             continue;
         }
-        let public = parser.eat(&Tok::Pub);
         match parser.peek() {
             Tok::Eof if !public => break,
             Tok::Fn => items.push(Item::Fn(FnDecl { public, ..parser.parse_fn()? })),
@@ -41,6 +47,8 @@ struct Parser {
     /// Set while parsing an `if`, `while` or `match` head, where `name {`
     /// starts the body and is not a struct literal.
     no_struct: bool,
+    /// How many names the parser has made up, for nested patterns.
+    fresh: usize,
 }
 
 impl Parser {
@@ -129,9 +137,15 @@ impl Parser {
             let end = self.expect(Tok::RParen)?;
             return Ok(TypeExpr::Unit(start.to(end)));
         }
-        let (name, span) = self.ident("a type")?;
+        let (mut name, span) = self.ident("a type")?;
         let mut args = Vec::new();
         let mut end = span;
+        // `module.Type`
+        if self.eat(&Tok::Dot) {
+            let (part, part_span) = self.ident("a type name")?;
+            name = format!("{name}.{part}");
+            end = part_span;
+        }
         if self.eat(&Tok::Lt) {
             loop {
                 args.push(self.parse_type()?);
@@ -414,18 +428,27 @@ impl Parser {
         let mut expr = self.parse_primary()?;
         loop {
             match self.peek() {
-                Tok::LParen => {
+                Tok::LParen => expr = self.parse_call(expr, Vec::new())?,
+                // `name<i32>(...)`: type arguments, if the text up to the
+                // closing `>` is a list of types and a `(` follows it.
+                // Otherwise `<` is the comparison operator.
+                Tok::Lt if matches!(expr.kind, ExprKind::Ident(_) | ExprKind::Field(..)) => {
+                    let saved = self.pos;
                     self.bump();
-                    let mut args = Vec::new();
-                    while self.peek() != &Tok::RParen {
-                        args.push(self.parse_expr_free(false)?);
+                    let mut type_args = Vec::new();
+                    let mut is_call = false;
+                    while let Ok(ty) = self.parse_type() {
+                        type_args.push(ty);
                         if !self.eat(&Tok::Comma) {
+                            is_call = self.eat(&Tok::Gt) && self.peek() == &Tok::LParen;
                             break;
                         }
                     }
-                    let end = self.expect(Tok::RParen)?;
-                    let span = expr.span.to(end);
-                    expr = Expr::new(ExprKind::Call { callee: Box::new(expr), args }, span);
+                    if !is_call {
+                        self.pos = saved;
+                        return Ok(expr);
+                    }
+                    expr = self.parse_call(expr, type_args)?;
                 }
                 Tok::LBracket => {
                     self.bump();
@@ -443,11 +466,31 @@ impl Parser {
                     self.bump();
                     let (name, end) = self.ident("a field or variant name")?;
                     let span = expr.span.to(end);
+                    // `module.Struct { ... }`
+                    if let (ExprKind::Ident(module), Tok::LBrace, false) = (&expr.kind, self.peek(), self.no_struct) {
+                        expr = self.parse_struct_literal(format!("{module}.{name}"), expr.span)?;
+                        continue;
+                    }
                     expr = Expr::new(ExprKind::Field(Box::new(expr), name), span);
                 }
                 _ => return Ok(expr),
             }
         }
+    }
+
+    /// The arguments of a call, from the `(` on.
+    fn parse_call(&mut self, callee: Expr, type_args: Vec<TypeExpr>) -> Result<Expr> {
+        self.expect(Tok::LParen)?;
+        let mut args = Vec::new();
+        while self.peek() != &Tok::RParen {
+            args.push(self.parse_expr_free(false)?);
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        let end = self.expect(Tok::RParen)?;
+        let span = callee.span.to(end);
+        Ok(Expr::new(ExprKind::Call { callee: Box::new(callee), type_args, args }, span))
     }
 
     fn parse_primary(&mut self) -> Result<Expr> {
@@ -569,7 +612,7 @@ impl Parser {
         let start = self.expect(Tok::Match)?;
         let scrutinee = self.parse_head()?;
         self.expect(Tok::LBrace)?;
-        let mut arms = Vec::new();
+        let mut rows: Vec<Row> = Vec::new();
         loop {
             self.skip_newlines();
             if self.peek() == &Tok::RBrace {
@@ -580,49 +623,220 @@ impl Parser {
             let pat_span = pat_start.to(self.prev_span());
             self.expect(Tok::FatArrow)?;
             let body = self.parse_expr_free(true)?;
-            arms.push(Arm { pat, body, span: pat_span });
+            rows.push(Row { pats: vec![pat], body, span: pat_span });
             if !self.eat(&Tok::Comma) && !matches!(self.peek(), Tok::Newline | Tok::RBrace) {
                 return err(self.span(), format!("expected `,` after match arm, found {}", self.peek().describe()));
             }
         }
         let end = self.expect(Tok::RBrace)?;
-        Ok(Expr::new(ExprKind::Match { scrutinee: Box::new(scrutinee), arms }, start.to(end)))
+        let span = start.to(end);
+        let plain: Option<Vec<Pattern>> = rows.iter().map(|row| row.pats[0].plain()).collect();
+        if let Some(plain) = plain {
+            let arms = rows.into_iter().zip(plain).map(|(row, pat)| Arm { pat, body: row.body, span: row.span }).collect();
+            return Ok(Expr::new(ExprKind::Match { scrutinee: Box::new(scrutinee), arms }, span));
+        }
+        // An arm that names the whole value reads the matched expression
+        // again, which is only the same value if it is a variable or field.
+        fn is_path(expr: &Expr) -> bool {
+            match &expr.kind {
+                ExprKind::Ident(_) => true,
+                ExprKind::Field(base, _) => is_path(base),
+                _ => false,
+            }
+        }
+        if let Some(row) = rows.iter().find(|row| matches!(row.pats[0], Pat::Bind(_))) {
+            if !is_path(&scrutinee) {
+                return err(row.span, "this `match` has patterns inside patterns, so an arm cannot name the whole value unless a variable or a field is matched; use `_`");
+            }
+        }
+        Ok(self.nest(vec![scrutinee], rows, span))
     }
 
-    fn parse_pattern(&mut self) -> Result<Pattern> {
+    /// Turns a `match` whose patterns contain other patterns into nested
+    /// `match` expressions with plain patterns, which is what the rest of
+    /// the compiler knows. `occurrences` are the values still to be
+    /// matched, one per column of patterns; each row is an arm.
+    fn nest(&mut self, occurrences: Vec<Expr>, rows: Vec<Row>, span: Span) -> Expr {
+        let irrefutable = |pat: &Pat| matches!(pat, Pat::Wild | Pat::Bind(_));
+        let first = &rows[0];
+        let Some(column) = first.pats.iter().position(|pat| !irrefutable(pat)) else {
+            // The first arm matches whatever is left. Its names are bound
+            // by a `match` with one arm each.
+            let mut body = first.body.clone();
+            for (pat, occurrence) in first.pats.iter().zip(&occurrences).rev() {
+                if let Pat::Bind(name) = pat {
+                    let arm = Arm { pat: Pattern::Binding(name.clone()), body, span: first.span };
+                    body = Expr::new(ExprKind::Match { scrutinee: Box::new(occurrence.clone()), arms: vec![arm] }, span);
+                }
+            }
+            return body;
+        };
+
+        // The different things the column is compared with, in order.
+        let mut heads: Vec<&Pat> = Vec::new();
+        for row in &rows {
+            let pat = &row.pats[column];
+            let same = |other: &&Pat| match (pat, other) {
+                (Pat::Variant { enum_name: a, variant: b, parts: c }, Pat::Variant { enum_name: d, variant: e, parts: f }) => {
+                    a == d && b == e && c.len() == f.len()
+                }
+                (Pat::Int(a), Pat::Int(b)) => a == b,
+                (Pat::Bool(a), Pat::Bool(b)) => a == b,
+                _ => false,
+            };
+            if !irrefutable(pat) && !heads.iter().any(same) {
+                heads.push(pat);
+            }
+        }
+
+        // A row that names the whole value of this column binds it first.
+        let bind_whole = |row: &Row| match &row.pats[column] {
+            Pat::Bind(name) => {
+                let arm = Arm { pat: Pattern::Binding(name.clone()), body: row.body.clone(), span: row.span };
+                Expr::new(ExprKind::Match { scrutinee: Box::new(occurrences[column].clone()), arms: vec![arm] }, span)
+            }
+            _ => row.body.clone(),
+        };
+        let (before, after) = (&occurrences[..column], &occurrences[column + 1..]);
+        let mut arms = Vec::new();
+        for head in heads.clone() {
+            let (count, pattern_of) = match head {
+                Pat::Variant { parts, .. } => (parts.len(), None),
+                Pat::Int(value) => (0, Some(Pattern::Int(*value))),
+                Pat::Bool(value) => (0, Some(Pattern::Bool(*value))),
+                _ => unreachable!("a head is refutable"),
+            };
+            let mut inner: Vec<Row> = Vec::new();
+            for row in &rows {
+                let parts = match (&row.pats[column], head) {
+                    (Pat::Variant { enum_name: a, variant: b, parts: c }, Pat::Variant { enum_name: d, variant: e, parts: f })
+                        if a == d && b == e && c.len() == f.len() =>
+                    {
+                        c.clone()
+                    }
+                    (Pat::Int(a), Pat::Int(b)) if a == b => Vec::new(),
+                    (Pat::Bool(a), Pat::Bool(b)) if a == b => Vec::new(),
+                    (pat, _) if irrefutable(pat) => vec![Pat::Wild; count],
+                    _ => continue,
+                };
+                let pats = [&row.pats[..column], &parts[..], &row.pats[column + 1..]].concat();
+                inner.push(Row { pats, body: bind_whole(row), span: row.span });
+            }
+            // A part that no arm looks at stays `_`; the others get names.
+            let mut bindings = Vec::new();
+            let mut parts = Vec::new();
+            for index in 0..count {
+                if inner.iter().all(|row| row.pats[column + index] == Pat::Wild) {
+                    bindings.push(None);
+                    parts.push(Expr::new(ExprKind::Ident("_".into()), span));
+                } else {
+                    self.fresh += 1;
+                    let name = format!("${}", self.fresh);
+                    parts.push(Expr::new(ExprKind::Ident(name.clone()), span));
+                    bindings.push(Some(name));
+                }
+            }
+            let pat = match (pattern_of, head) {
+                (Some(pattern), _) => pattern,
+                (None, Pat::Variant { enum_name, variant, .. }) => {
+                    Pattern::Variant { enum_name: enum_name.clone(), variant: variant.clone(), bindings, index: 0 }
+                }
+                _ => unreachable!(),
+            };
+            let arm_span = inner[0].span;
+            let body = self.nest([before, &parts[..], after].concat(), inner, span);
+            arms.push(Arm { pat, body, span: arm_span });
+        }
+        let rest: Vec<Row> = rows.iter().filter(|row| irrefutable(&row.pats[column])).cloned().collect();
+        if !rest.is_empty() {
+            let arm_span = rest[0].span;
+            let body = self.nest(occurrences.clone(), rest, span);
+            arms.push(Arm { pat: Pattern::Wildcard, body, span: arm_span });
+        }
+        Expr::new(ExprKind::Match { scrutinee: Box::new(occurrences[column].clone()), arms }, span)
+    }
+
+    fn parse_pattern(&mut self) -> Result<Pat> {
         match self.peek().clone() {
-            Tok::True | Tok::False => Ok(Pattern::Bool(self.bump().tok == Tok::True)),
+            Tok::True | Tok::False => Ok(Pat::Bool(self.bump().tok == Tok::True)),
             Tok::Int(value) => {
                 self.bump();
-                Ok(Pattern::Int(value as i128))
+                Ok(Pat::Int(value as i128))
             }
             Tok::Minus if matches!(self.peek_at(1), Tok::Int(_)) => {
                 self.bump();
                 match self.bump().tok {
-                    Tok::Int(value) => Ok(Pattern::Int(-(value as i128))),
+                    Tok::Int(value) => Ok(Pat::Int(-(value as i128))),
                     _ => unreachable!(),
                 }
             }
             Tok::Ident(name) => {
                 self.bump();
                 if !self.eat(&Tok::Dot) {
-                    return Ok(if name == "_" { Pattern::Wildcard } else { Pattern::Binding(name) });
+                    return Ok(if name == "_" { Pat::Wild } else { Pat::Bind(name) });
                 }
-                let (variant, _) = self.ident("a variant name")?;
-                let mut bindings = Vec::new();
+                let (mut name, mut variant) = (name, self.ident("a variant name")?.0);
+                // `module.Enum.Variant`
+                if self.eat(&Tok::Dot) {
+                    name = format!("{name}.{variant}");
+                    variant = self.ident("a variant name")?.0;
+                }
+                let mut parts = Vec::new();
                 if self.eat(&Tok::LParen) {
                     while self.peek() != &Tok::RParen {
-                        let (binding, _) = self.ident("a name or `_`")?;
-                        bindings.push(if binding == "_" { None } else { Some(binding) });
+                        parts.push(self.parse_pattern()?);
                         if !self.eat(&Tok::Comma) {
                             break;
                         }
                     }
                     self.expect(Tok::RParen)?;
                 }
-                Ok(Pattern::Variant { enum_name: name, variant, bindings, index: 0 })
+                Ok(Pat::Variant { enum_name: name, variant, parts })
             }
             other => err(self.span(), format!("expected a pattern, found {}", other.describe())),
         }
     }
+}
+
+/// A pattern as it is written, which may contain other patterns.
+#[derive(Clone, PartialEq)]
+enum Pat {
+    Wild,
+    Bind(String),
+    Int(i128),
+    Bool(bool),
+    Variant { enum_name: String, variant: String, parts: Vec<Pat> },
+}
+
+impl Pat {
+    /// The pattern as the rest of the compiler knows it, if it contains
+    /// no pattern other than names and `_`.
+    fn plain(&self) -> Option<Pattern> {
+        Some(match self {
+            Pat::Wild => Pattern::Wildcard,
+            Pat::Bind(name) => Pattern::Binding(name.clone()),
+            Pat::Int(value) => Pattern::Int(*value),
+            Pat::Bool(value) => Pattern::Bool(*value),
+            Pat::Variant { enum_name, variant, parts } => {
+                let mut bindings = Vec::new();
+                for part in parts {
+                    bindings.push(match part {
+                        Pat::Wild => None,
+                        Pat::Bind(name) => Some(name.clone()),
+                        _ => return None,
+                    });
+                }
+                Pattern::Variant { enum_name: enum_name.clone(), variant: variant.clone(), bindings, index: 0 }
+            }
+        })
+    }
+}
+
+/// One arm of a `match` while nested patterns are taken apart: a pattern
+/// for each value still to be matched, and the arm's code.
+#[derive(Clone)]
+struct Row {
+    pats: Vec<Pat>,
+    body: Expr,
+    span: Span,
 }

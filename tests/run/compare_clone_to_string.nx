@@ -1,0 +1,85 @@
+struct Point {
+    x: i32,
+    y: f64,
+}
+
+enum Shape {
+    Dot,
+    Named(String, Point),
+    Many(List<Point>),
+}
+
+struct Unit {
+}
+
+fn largest<T>(xs: &List<T>) -> T {
+    let mut best = 0
+    let mut i = 1
+    while i < list_len(xs) {
+        if compare(&xs[i], &xs[best]) > 0 {
+            best = i
+        }
+        i += 1
+    }
+    clone(&xs[best])
+}
+
+fn show<T>(label: str, value: &T) {
+    let mut line = string_from(label)
+    string_push_str(&mut line, " = ")
+    string_append(&mut line, &to_string(value))
+    print(&line)
+}
+
+fn length(s: &String) -> i32 {
+    string_len(s)
+}
+
+fn main() {
+    let mut names = list_new()
+    list_push(&mut names, string_from("pear"))
+    list_push(&mut names, string_from("apple"))
+    names.list_push(string_from("zebra"))
+    let top = largest(&names)
+    print(&top)
+    print(length(&top))
+    print(&names)
+    let mut numbers = list_new()
+    numbers.list_push(3)
+    numbers.list_push(11)
+    numbers.list_push(7)
+    print(largest(&numbers))
+    let mut points = list_new()
+    list_push(&mut points, Point { x: 1, y: 2.5 })
+    let shape = Shape.Many(points)
+    let copy = clone(&shape)
+    print(&shape)
+    print(&copy)
+    print(equal(&shape, &copy))
+    print(&Shape.Named(string_from("a \"b\""), Point { x: -1, y: 0.1 }))
+    print(&Shape.Dot)
+    print(&Unit {})
+    show("pair", &Option.Some(5))
+    print(compare(&Shape.Dot, &shape))
+    print(compare(&"b", &"a"))
+    print(compare(&2.5, &2.5))
+    let maybe = Option.None
+    let mut found = maybe
+    found = Option.Some(string_from("x"))
+    print(&found)
+}
+// expect: zebra
+// expect: 5
+// expect: ["pear", "apple", "zebra"]
+// expect: 11
+// expect: Shape.Many([Point { x: 1, y: 2.5 }])
+// expect: Shape.Many([Point { x: 1, y: 2.5 }])
+// expect: true
+// expect: Shape.Named("a \"b\"", Point { x: -1, y: 0.1 })
+// expect: Shape.Dot
+// expect: Unit {}
+// expect: pair = Option.Some(5)
+// expect: -1
+// expect: 1
+// expect: 0
+// expect: Option.Some("x")

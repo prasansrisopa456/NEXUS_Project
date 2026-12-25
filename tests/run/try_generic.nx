@@ -11,13 +11,6 @@ fn flatten<T>(o: Option<Option<T>>) -> Option<T> {
     o?
 }
 
-fn ok_or<T, E>(o: Option<T>, error: E) -> Result<T, E> {
-    match o {
-        Option.Some(value) => Result.Ok(value),
-        Option.None => Result.Err(error),
-    }
-}
-
 fn first_ok<T, E>(a: Result<T, E>, b: Result<T, E>) -> Result<Pair<T, T>, E> {
     Result.Ok(Pair { first: a?, second: b? })
 }

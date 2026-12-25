@@ -1,0 +1,7 @@
+fn ok_or(a: i32) -> i32 {
+    a
+}
+
+fn main() {
+}
+// error: function `ok_or` is a built-in function

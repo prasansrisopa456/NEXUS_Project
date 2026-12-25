@@ -5,7 +5,7 @@
 //! `runtime.c`, which is compiled together with the program.
 
 use crate::ast::{BinOp, Mode, Ty, UnOp};
-use crate::check::{Types, LIST_FNS};
+use crate::check::{Types, DISTINCT, LIST_FNS, VALUE_FNS};
 use crate::nir::*;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -20,10 +20,79 @@ pub enum Entry<'a> {
 
 /// `files` are the names of the program's source files, main file first.
 pub fn generate(module: &Module, types: &Types, entry: Entry, files: &[String]) -> String {
-    let mut gen = Gen { types, globals: String::new(), strings: HashMap::new(), body: String::new(), counter: 0, line: 0 };
+    let all: Vec<&Function> = module.functions.iter().collect();
+    emit(types, Some(entry), files, &all, &[], false)
+}
+
+/// The same program as one LLVM module per source file, so that a file
+/// that has not changed does not have to be compiled again. A function
+/// goes into the module of the file that declares it; `modules` are the
+/// dotted names of the files, main file first.
+pub fn generate_units(module: &Module, types: &Types, entry: Entry, files: &[String], modules: &[String]) -> Vec<String> {
+    // An instance of a generic function is named after the function, as
+    // in `text.join<i32>`, and belongs to the same file.
+    let unit_of = |f: &Function| {
+        let base = f.name.split('<').next().unwrap_or(&f.name);
+        let owner = modules.iter().enumerate().skip(1).filter(|(_, name)| base.strip_prefix(name.as_str()).is_some_and(|rest| rest.starts_with('.')));
+        owner.max_by_key(|(_, name)| name.len()).map_or(0, |(index, _)| index)
+    };
+    let mut entry = Some(entry);
+    (0..files.len().max(1))
+        .map(|unit| {
+            let own: Vec<&Function> = module.functions.iter().filter(|f| unit_of(f) == unit).collect();
+            // The functions of other files that this one calls.
+            let mut called: Vec<&str> = Vec::new();
+            for stmt in own.iter().flat_map(|f| &f.blocks).flat_map(|block| &block.stmts) {
+                match &stmt.kind {
+                    StmtKind::Call(name, _) | StmtKind::Assign(_, Rvalue::Call(name, _)) => called.push(name),
+                    _ => {}
+                }
+            }
+            let entry = if unit == 0 { entry.take() } else { None };
+            match &entry {
+                Some(Entry::Program) => called.push("main"),
+                Some(Entry::Tests(names)) => called.extend(names.iter().map(|name| name.as_str())),
+                None => {}
+            }
+            let foreign: Vec<&Function> =
+                module.functions.iter().filter(|f| unit_of(f) != unit && called.contains(&f.name.as_str())).collect();
+            emit(types, entry, files, &own, &foreign, true)
+        })
+        .collect()
+}
+
+/// The types and parameter list of a function, as LLVM writes them.
+fn signature(f: &Function, named: bool) -> (String, String) {
+    let params: Vec<String> = f.locals[..f.params]
+        .iter()
+        .enumerate()
+        .map(|(i, local)| {
+            // A by-reference parameter is a pointer to the caller's value.
+            let ty = if local.by_ref { "ptr".to_string() } else { ll(&local.ty) };
+            if named {
+                format!("{ty} %arg{i}")
+            } else {
+                ty
+            }
+        })
+        .collect();
+    let ret = if f.ret.has_value() { ll(&f.ret) } else { "void".to_string() };
+    (ret, params.join(", "))
+}
+
+/// One LLVM module with the functions `own`. `foreign` are functions of
+/// other modules that these call; `external` makes the functions visible
+/// to other modules. Only the module with an `entry` has `main`.
+fn emit(types: &Types, entry: Option<Entry>, files: &[String], own: &[&Function], foreign: &[&Function], external: bool) -> String {
+    let mut gen =
+        Gen { types, globals: String::new(), strings: HashMap::new(), body: String::new(), counter: 0, line: 0, external };
 
     let mut functions = String::new();
-    for function in &module.functions {
+    for function in foreign {
+        let (ret, params) = signature(function, false);
+        writeln!(functions, "declare {ret} @nx.{}({params})", sym(&function.name)).unwrap();
+    }
+    for function in own {
         functions.push_str(&gen.function(function));
     }
 
@@ -35,9 +104,16 @@ pub fn generate(module: &Module, types: &Types, entry: Entry, files: &[String]) 
     for (name, info) in &types.enums {
         writeln!(out, "%E.{} = type {{ i32, [{} x i64] }}", sym(name), types.payload_words(info)).unwrap();
     }
-    let names: Vec<String> = files.iter().map(|file| format!("ptr {}", gen.cstr(file))).collect();
+    // The file names, for run-time errors, are in the module with `main`.
+    let names: Vec<String> = match entry {
+        Some(_) => files.iter().map(|file| format!("ptr {}", gen.cstr(file))).collect(),
+        None => Vec::new(),
+    };
+    let descriptors = gen.descriptors();
     out.push_str(&gen.globals);
-    writeln!(out, "@nxrt_files = constant [{} x ptr] [{}]", names.len(), names.join(", ")).unwrap();
+    if entry.is_some() {
+        writeln!(out, "@nxrt_files = constant [{} x ptr] [{}]", names.len(), names.join(", ")).unwrap();
+    }
     out.push_str(RUNTIME);
     for name in RUNTIME_FNS {
         let sig = &types.fns[name];
@@ -54,9 +130,12 @@ pub fn generate(module: &Module, types: &Types, entry: Entry, files: &[String]) 
         writeln!(out, "declare {} @nxrt_{name}({})", runtime_ret(&sig.ret).unwrap_or("void".into()), params.join(", ")).unwrap();
     }
     out.push('\n');
+    out.push_str(&descriptors);
     out.push_str(&drop_glue(types));
+    out.push_str(&value_glue(types));
     out.push_str(&functions);
 
+    let Some(entry) = entry else { return out };
     match entry {
         Entry::Program if types.fns["main"].ret == Ty::I32 => out.push_str(
             "define i32 @main() {\n  %result = call i32 @nx.main()\n  %code = call i32 @nxrt_finish(i32 %result)\n  ret i32 %code\n}\n",
@@ -102,11 +181,20 @@ declare i32 @nxrt_list_len(ptr)
 declare ptr @nxrt_list_at(ptr, i32, i64, i32)
 declare void @nxrt_list_swap(ptr, i32, i32, i64, i32)
 declare void @nxrt_list_free(ptr)
+declare void @nxrt_list_remove(ptr, ptr, i32, i64, i32)
+declare i32 @nxrt_compare(ptr, ptr, ptr)
+declare void @nxrt_clone(ptr, ptr, ptr)
+declare void @nxrt_to_string(ptr, ptr, ptr)
+declare zeroext i1 @nxrt_str_eq(ptr, ptr)
+declare i64 @nxrt_str_hash(ptr)
+declare i64 @nxrt_string_hash(ptr)
+declare zeroext i1 @nxrt_string_to_float(ptr, ptr)
+declare zeroext i1 @nxrt_string_to_int(ptr, ptr)
 "#;
 
 /// Built-in functions implemented by the C runtime as `nxrt_<name>`. A
 /// `String` result is written through an extra first pointer argument.
-const RUNTIME_FNS: [&str; 11] = [
+const RUNTIME_FNS: [&str; 14] = [
     "str_len",
     "str_byte",
     "string_new",
@@ -118,11 +206,14 @@ const RUNTIME_FNS: [&str; 11] = [
     "string_push",
     "string_push_str",
     "string_append",
+    "string_slice",
+    "string_push_int",
+    "string_push_float",
 ];
 
 /// Runtime functions that can trap take the source line as a last argument.
 fn takes_line(name: &str) -> bool {
-    matches!(name, "str_byte" | "string_byte" | "string_push")
+    matches!(name, "str_byte" | "string_byte" | "string_push" | "string_slice")
 }
 
 /// LLVM return type of a runtime function, or `None` if it returns nothing
@@ -161,6 +252,174 @@ fn size_of(ty: &Ty) -> String {
 /// The built-in list function that `name` is an instance of, if any.
 fn list_fn(name: &str) -> Option<&str> {
     name.split_once('<').map(|(base, _)| base).filter(|base| LIST_FNS.contains(base))
+}
+
+/// The built-in function on values of any type that `name` is an
+/// instance of, if any.
+fn value_fn(name: &str) -> Option<&str> {
+    name.split_once('<').map(|(base, _)| base).filter(|base| VALUE_FNS.contains(base))
+}
+
+/// True for a type whose comparison and hash are functions of their own.
+fn has_value_glue(ty: &Ty) -> bool {
+    matches!(ty, Ty::List(_) | Ty::Struct(_) | Ty::Enum(_))
+}
+
+/// Appends code that compares the values at `a` and `b`, and returns the
+/// name of the `i1` result. `id` keeps the names it defines apart.
+fn eq_code(ty: &Ty, a: &str, b: &str, id: &str, out: &mut String) -> String {
+    let result = format!("%{id}.eq");
+    match ty {
+        Ty::String => writeln!(out, "  {result} = call zeroext i1 @nxrt_string_eq(ptr {a}, ptr {b})").unwrap(),
+        ty if has_value_glue(ty) => {
+            writeln!(out, "  {result} = call i1 @nxeq.{}(ptr {a}, ptr {b})", sym(&ty.to_string())).unwrap()
+        }
+        _ => {
+            let ll = ll(ty);
+            writeln!(out, "  %{id}.a = load {ll}, ptr {a}\n  %{id}.b = load {ll}, ptr {b}").unwrap();
+            match ty {
+                Ty::F64 => writeln!(out, "  {result} = fcmp oeq double %{id}.a, %{id}.b").unwrap(),
+                Ty::Str => writeln!(out, "  {result} = call zeroext i1 @nxrt_str_eq(ptr %{id}.a, ptr %{id}.b)").unwrap(),
+                _ => writeln!(out, "  {result} = icmp eq {ll} %{id}.a, %{id}.b").unwrap(),
+            }
+        }
+    }
+    result
+}
+
+/// Appends code that hashes the value at `p`, and returns the name of the
+/// `i64` result.
+fn hash_code(ty: &Ty, p: &str, id: &str, out: &mut String) -> String {
+    let result = format!("%{id}.hash");
+    match ty {
+        Ty::String => writeln!(out, "  {result} = call i64 @nxrt_string_hash(ptr {p})").unwrap(),
+        ty if has_value_glue(ty) => writeln!(out, "  {result} = call i64 @nxhash.{}(ptr {p})", sym(&ty.to_string())).unwrap(),
+        _ => {
+            writeln!(out, "  %{id}.v = load {}, ptr {p}", ll(ty)).unwrap();
+            match ty {
+                Ty::I32 => writeln!(out, "  {result} = sext i32 %{id}.v to i64").unwrap(),
+                Ty::Bool => writeln!(out, "  {result} = zext i1 %{id}.v to i64").unwrap(),
+                // Adding zero turns -0.0 into 0.0, which it is equal to.
+                Ty::F64 => writeln!(
+                    out,
+                    "  %{id}.z = fadd double %{id}.v, 0.0\n  {result} = bitcast double %{id}.z to i64"
+                )
+                .unwrap(),
+                Ty::Str => writeln!(out, "  {result} = call i64 @nxrt_str_hash(ptr %{id}.v)").unwrap(),
+                _ => writeln!(out, "  {result} = add i64 %{id}.v, 0").unwrap(),
+            }
+        }
+    }
+    result
+}
+
+/// Appends code that mixes `part` into the hash `h`; returns the new hash.
+fn mix(h: &str, part: &str, id: &str, out: &mut String) -> String {
+    writeln!(out, "  %{id}.x = xor i64 {h}, {part}\n  %{id}.m = mul i64 %{id}.x, 1099511628211").unwrap();
+    format!("%{id}.m")
+}
+
+const HASH_SEED: &str = "-3750763034362895579";
+
+/// Comparison and hash functions for every struct, enum and list type.
+/// LLVM removes the ones that the program does not use.
+fn value_glue(types: &Types) -> String {
+    let mut out = String::new();
+    for element in types.lists.values() {
+        let name = sym(&Ty::List(Box::new(element.clone())).to_string());
+        let ll = ll(element);
+        writeln!(out, "define internal i1 @nxeq.{name}(ptr %a, ptr %b) {{\nentry:").unwrap();
+        out.push_str("  %da = load ptr, ptr %a\n  %db = load ptr, ptr %b\n");
+        out.push_str("  %lap = getelementptr inbounds %List, ptr %a, i32 0, i32 1\n  %la = load i64, ptr %lap\n");
+        out.push_str("  %lbp = getelementptr inbounds %List, ptr %b, i32 0, i32 1\n  %lb = load i64, ptr %lbp\n");
+        out.push_str("  %same = icmp eq i64 %la, %lb\n  br i1 %same, label %head, label %no\nhead:\n");
+        out.push_str("  %i = phi i64 [ 0, %entry ], [ %next, %cont ]\n");
+        out.push_str("  %more = icmp slt i64 %i, %la\n  br i1 %more, label %body, label %yes\nbody:\n");
+        writeln!(out, "  %ea = getelementptr inbounds {ll}, ptr %da, i64 %i").unwrap();
+        writeln!(out, "  %eb = getelementptr inbounds {ll}, ptr %db, i64 %i").unwrap();
+        let equal = eq_code(element, "%ea", "%eb", "e", &mut out);
+        writeln!(out, "  br i1 {equal}, label %cont, label %no\ncont:").unwrap();
+        out.push_str("  %next = add i64 %i, 1\n  br label %head\nyes:\n  ret i1 true\nno:\n  ret i1 false\n}\n\n");
+
+        writeln!(out, "define internal i64 @nxhash.{name}(ptr %p) {{\nentry:").unwrap();
+        out.push_str("  %data = load ptr, ptr %p\n");
+        out.push_str("  %lenp = getelementptr inbounds %List, ptr %p, i32 0, i32 1\n  %len = load i64, ptr %lenp\n");
+        let start = mix(HASH_SEED, "%len", "s", &mut out);
+        out.push_str("  br label %head\nhead:\n");
+        writeln!(out, "  %i = phi i64 [ 0, %entry ], [ %next, %body ]").unwrap();
+        writeln!(out, "  %h = phi i64 [ {start}, %entry ], [ %e.m, %body ]").unwrap();
+        out.push_str("  %more = icmp slt i64 %i, %len\n  br i1 %more, label %body, label %done\nbody:\n");
+        writeln!(out, "  %element = getelementptr inbounds {ll}, ptr %data, i64 %i").unwrap();
+        let part = hash_code(element, "%element", "p", &mut out);
+        mix("%h", &part, "e", &mut out);
+        out.push_str("  %next = add i64 %i, 1\n  br label %head\ndone:\n  ret i64 %h\n}\n\n");
+    }
+    for (name, info) in &types.structs {
+        let name = sym(name);
+        writeln!(out, "define internal i1 @nxeq.{name}(ptr %a, ptr %b) {{").unwrap();
+        let mut all = "true".to_string();
+        for (i, (_, ty)) in info.fields.iter().enumerate() {
+            writeln!(out, "  %a{i} = getelementptr inbounds %S.{name}, ptr %a, i32 0, i32 {i}").unwrap();
+            writeln!(out, "  %b{i} = getelementptr inbounds %S.{name}, ptr %b, i32 0, i32 {i}").unwrap();
+            let equal = eq_code(ty, &format!("%a{i}"), &format!("%b{i}"), &format!("f{i}"), &mut out);
+            writeln!(out, "  %all{i} = and i1 {all}, {equal}").unwrap();
+            all = format!("%all{i}");
+        }
+        writeln!(out, "  ret i1 {all}\n}}\n").unwrap();
+
+        writeln!(out, "define internal i64 @nxhash.{name}(ptr %p) {{").unwrap();
+        let mut h = HASH_SEED.to_string();
+        for (i, (_, ty)) in info.fields.iter().enumerate() {
+            writeln!(out, "  %p{i} = getelementptr inbounds %S.{name}, ptr %p, i32 0, i32 {i}").unwrap();
+            let part = hash_code(ty, &format!("%p{i}"), &format!("f{i}"), &mut out);
+            h = mix(&h, &part, &format!("m{i}"), &mut out);
+        }
+        writeln!(out, "  ret i64 {h}\n}}\n").unwrap();
+    }
+    for (name, info) in &types.enums {
+        let name = sym(name);
+        let cases: Vec<String> = (0..info.variants.len()).map(|v| format!("i32 {v}, label %v{v}")).collect();
+        let cases = cases.join(" ");
+
+        writeln!(out, "define internal i1 @nxeq.{name}(ptr %a, ptr %b) {{").unwrap();
+        writeln!(out, "  %ta = load i32, ptr %a\n  %tb = load i32, ptr %b").unwrap();
+        writeln!(out, "  %basea = getelementptr inbounds %E.{name}, ptr %a, i32 0, i32 1").unwrap();
+        writeln!(out, "  %baseb = getelementptr inbounds %E.{name}, ptr %b, i32 0, i32 1").unwrap();
+        out.push_str("  %same = icmp eq i32 %ta, %tb\n  br i1 %same, label %pick, label %no\npick:\n");
+        writeln!(out, "  switch i32 %ta, label %no [ {cases} ]").unwrap();
+        for (v, (_, payload)) in info.variants.iter().enumerate() {
+            writeln!(out, "v{v}:").unwrap();
+            let mut all = "true".to_string();
+            for (i, ty) in payload.iter().enumerate() {
+                let shape = payload_ll(payload);
+                writeln!(out, "  %a{v}.{i} = getelementptr inbounds {shape}, ptr %basea, i32 0, i32 {i}").unwrap();
+                writeln!(out, "  %b{v}.{i} = getelementptr inbounds {shape}, ptr %baseb, i32 0, i32 {i}").unwrap();
+                let equal = eq_code(ty, &format!("%a{v}.{i}"), &format!("%b{v}.{i}"), &format!("f{v}.{i}"), &mut out);
+                writeln!(out, "  %all{v}.{i} = and i1 {all}, {equal}").unwrap();
+                all = format!("%all{v}.{i}");
+            }
+            writeln!(out, "  ret i1 {all}").unwrap();
+        }
+        out.push_str("no:\n  ret i1 false\n}\n\n");
+
+        writeln!(out, "define internal i64 @nxhash.{name}(ptr %p) {{").unwrap();
+        writeln!(out, "  %tag = load i32, ptr %p\n  %wide = sext i32 %tag to i64").unwrap();
+        writeln!(out, "  %base = getelementptr inbounds %E.{name}, ptr %p, i32 0, i32 1").unwrap();
+        let start = mix(HASH_SEED, "%wide", "s", &mut out);
+        writeln!(out, "  switch i32 %tag, label %other [ {cases} ]").unwrap();
+        for (v, (_, payload)) in info.variants.iter().enumerate() {
+            writeln!(out, "v{v}:").unwrap();
+            let mut h = start.clone();
+            for (i, ty) in payload.iter().enumerate() {
+                writeln!(out, "  %p{v}.{i} = getelementptr inbounds {}, ptr %base, i32 0, i32 {i}", payload_ll(payload)).unwrap();
+                let part = hash_code(ty, &format!("%p{v}.{i}"), &format!("f{v}.{i}"), &mut out);
+                h = mix(&h, &part, &format!("m{v}.{i}"), &mut out);
+            }
+            writeln!(out, "  ret i64 {h}").unwrap();
+        }
+        writeln!(out, "other:\n  ret i64 {start}\n}}\n").unwrap();
+    }
+    out
 }
 
 /// Destructors for the structs, enums and lists that own memory.
@@ -254,9 +513,76 @@ struct Gen<'a> {
     counter: usize,
     /// Source line of the statement being generated, for run-time traps.
     line: usize,
+    /// True if the functions can be called from other LLVM modules.
+    external: bool,
 }
 
 impl<'a> Gen<'a> {
+    /// A description of every type, for the runtime functions that go
+    /// through a value part by part: `compare`, `clone` and `to_string`.
+    fn descriptors(&mut self) -> String {
+        let types = self.types;
+        let of = |ty: &Ty| format!("@nxty.{}", sym(&ty.to_string()));
+        let offset = |shape: &str, index: usize| format!("ptrtoint (ptr getelementptr ({shape}, ptr null, i32 0, i32 {index}) to i64)");
+        let mut out = String::from(
+            "%NxField = type { ptr, i64, ptr }\n%NxVariant = type { ptr, i32, ptr }\n%NxType = type { i32, i64, ptr, i32, ptr, ptr }\n",
+        );
+        let describe = |out: &mut String, ty: &Ty, kind: u32, name: &str, count: usize, parts: &str, element: &str| {
+            writeln!(
+                out,
+                "{} = internal constant %NxType {{ i32 {kind}, i64 {}, ptr {name}, i32 {count}, ptr {parts}, ptr {element} }}",
+                of(ty),
+                size_of(ty)
+            )
+            .unwrap();
+        };
+        for (kind, ty) in [Ty::I32, Ty::I64, Ty::F64, Ty::Bool, Ty::Str, Ty::String].iter().enumerate() {
+            describe(&mut out, ty, kind as u32, "null", 0, "null", "null");
+        }
+        for element in types.lists.values() {
+            describe(&mut out, &Ty::List(Box::new(element.clone())), 6, "null", 0, "null", &of(element));
+        }
+        let fields = |gen: &mut Gen, out: &mut String, global: &str, shape: &str, base: Option<String>, parts: &[(String, Ty)]| {
+            let entries: Vec<String> = parts
+                .iter()
+                .enumerate()
+                .map(|(i, (name, ty))| {
+                    let at = match &base {
+                        Some(base) => format!("add (i64 {base}, i64 {})", offset(shape, i)),
+                        None => offset(shape, i),
+                    };
+                    format!("%NxField {{ ptr {}, i64 {at}, ptr {} }}", gen.cstr(name), of(ty))
+                })
+                .collect();
+            writeln!(out, "{global} = internal constant [{} x %NxField] [{}]", parts.len(), entries.join(", ")).unwrap();
+        };
+        for (name, info) in &types.structs {
+            let ty = Ty::Struct(name.clone());
+            let global = format!("@nxty.fields.{}", sym(name));
+            fields(self, &mut out, &global, &ll(&ty), None, &info.fields);
+            // Shown as it is written in source: without type arguments.
+            let label = self.cstr(name.split('<').next().unwrap_or(name));
+            describe(&mut out, &ty, 7, &label, info.fields.len(), &global, "null");
+        }
+        for (name, info) in &types.enums {
+            let ty = Ty::Enum(name.clone());
+            let base = offset(&ll(&ty), 1);
+            let mut variants = Vec::new();
+            for (v, (variant, payload)) in info.variants.iter().enumerate() {
+                let global = format!("@nxty.payload.{}.{v}", sym(name));
+                let parts: Vec<(String, Ty)> = payload.iter().map(|ty| (String::new(), ty.clone())).collect();
+                fields(self, &mut out, &global, &payload_ll(payload), Some(base.clone()), &parts);
+                variants.push(format!("%NxVariant {{ ptr {}, i32 {}, ptr {global} }}", self.cstr(variant), payload.len()));
+            }
+            let global = format!("@nxty.variants.{}", sym(name));
+            writeln!(out, "{global} = internal constant [{} x %NxVariant] [{}]", variants.len(), variants.join(", ")).unwrap();
+            // Shown as it is written in source: without type arguments.
+            let label = self.cstr(name.split('<').next().unwrap_or(name));
+            describe(&mut out, &ty, 8, &label, info.variants.len(), &global, "null");
+        }
+        out
+    }
+
     fn fresh(&mut self, hint: &str) -> String {
         self.counter += 1;
         format!("{hint}{}", self.counter)
@@ -311,14 +637,10 @@ impl<'a> Gen<'a> {
         self.counter = 0;
 
         let mut header = String::new();
-        let mut params = Vec::new();
         // A by-reference parameter is a pointer to the caller's value.
         let slot_ty = |local: &Local| if local.by_ref { "ptr".to_string() } else { ll(&local.ty) };
         for (i, local) in f.locals.iter().enumerate() {
             writeln!(header, "  %l{i} = alloca {}", slot_ty(local)).unwrap();
-            if i < f.params {
-                params.push(format!("{} %arg{i}", slot_ty(local)));
-            }
         }
         for (i, local) in f.locals.iter().take(f.params).enumerate() {
             writeln!(header, "  store {} %arg{i}, ptr %l{i}", slot_ty(local)).unwrap();
@@ -332,13 +654,9 @@ impl<'a> Gen<'a> {
             self.terminator(f, &block.term);
         }
 
-        let ret = if f.ret.has_value() { ll(&f.ret) } else { "void".to_string() };
-        format!(
-            "define internal {ret} @nx.{}({}) {{\nentry:\n{header}  br label %bb0\n{}}}\n\n",
-            sym(&f.name),
-            params.join(", "),
-            self.body
-        )
+        let (ret, params) = signature(f, true);
+        let linkage = if self.external { "" } else { "internal " };
+        format!("define {linkage}{ret} @nx.{}({params}) {{\nentry:\n{header}  br label %bb0\n{}}}\n\n", sym(&f.name), self.body)
     }
 
     /// Address and type of a place.
@@ -422,6 +740,10 @@ impl<'a> Gen<'a> {
                     self.emit(format!("call void @nxrt_list_push(ptr {list}, ptr {value}, i64 {element})"));
                 }
                 "list_pop" => self.emit(format!("call void @nxrt_list_pop(ptr {list}, ptr {out}, i64 {element}, i32 {line})")),
+                "list_remove" => {
+                    let (index, _) = self.operand(f, &args[1]);
+                    self.emit(format!("call void @nxrt_list_remove(ptr {list}, ptr {out}, i32 {index}, i64 {element}, i32 {line})"));
+                }
                 "list_len" => {
                     let result = self.tmp();
                     self.emit(format!("{result} = call i32 @nxrt_list_len(ptr {list})"));
@@ -433,6 +755,61 @@ impl<'a> Gen<'a> {
                     self.emit(format!("call void @nxrt_list_swap(ptr {list}, i32 {a}, i32 {b}, i64 {element}, i32 {line})"));
                 }
             }
+            return None;
+        }
+        if let Some(base) = value_fn(name) {
+            let ty = sig.params[0].clone();
+            let pointers: Vec<String> = args
+                .iter()
+                .filter_map(|arg| match arg {
+                    Operand::Borrow(place, _) => Some(self.place(f, place).0),
+                    _ => None,
+                })
+                .collect();
+            if matches!(base, "compare" | "clone" | "to_string") {
+                // The runtime does these from a description of the type.
+                let descriptor = format!("@nxty.{}", sym(&ty.to_string()));
+                if base == "compare" {
+                    let result = self.tmp();
+                    self.emit(format!("{result} = call i32 @nxrt_compare(ptr {descriptor}, ptr {}, ptr {})", pointers[0], pointers[1]));
+                    return Some(result);
+                }
+                self.emit(format!("call void @nxrt_{base}(ptr {descriptor}, ptr {}, ptr {})", out.unwrap_or_default(), pointers[0]));
+                return None;
+            }
+            if base == "exchange" {
+                // Take the old value out, then put the new one in.
+                let (value, _) = self.operand(f, &args[1]);
+                let old = self.tmp();
+                self.emit(format!("{old} = load {}, ptr {}", ll(&ty), pointers[0]));
+                self.emit(format!("store {} {value}, ptr {}", ll(&ty), pointers[0]));
+                return Some(old);
+            }
+            let id = self.fresh("v");
+            let mut code = String::new();
+            let result = if base == "equal" {
+                eq_code(&ty, &pointers[0], &pointers[1], &id, &mut code)
+            } else {
+                // Clear the sign bit, so that the hash can be used with `%`.
+                let hash = hash_code(&ty, &pointers[0], &id, &mut code);
+                writeln!(code, "  %{id}.pos = and i64 {hash}, 9223372036854775807").unwrap();
+                format!("%{id}.pos")
+            };
+            self.body.push_str(&code);
+            return Some(result);
+        }
+        if name == "string_to_float" || name == "string_to_int" {
+            // The runtime writes the number into the payload of the
+            // `Option`; the tag says whether the text was a number.
+            let Ty::Enum(option) = &sig.ret else { unreachable!("the conversions return an Option") };
+            let (out, option) = (out.unwrap_or_default(), sym(option));
+            let Some(Operand::Borrow(place, _)) = args.first() else { unreachable!("the text is borrowed") };
+            let (text, _) = self.place(f, place);
+            let (payload, ok, tag) = (self.tmp(), self.tmp(), self.tmp());
+            self.emit(format!("{payload} = getelementptr inbounds %E.{option}, ptr {out}, i32 0, i32 1"));
+            self.emit(format!("{ok} = call zeroext i1 @nxrt_{name}(ptr {text}, ptr {payload})"));
+            self.emit(format!("{tag} = select i1 {ok}, i32 0, i32 1"));
+            self.emit(format!("store i32 {tag}, ptr {out}"));
             return None;
         }
         let runtime = RUNTIME_FNS.contains(&name);
@@ -481,6 +858,13 @@ impl<'a> Gen<'a> {
                 let failed = self.tmp();
                 self.emit(format!("{failed} = xor i1 {cond}, true"));
                 self.trap_if(&failed, "assertion failed", line);
+            }
+            StmtKind::Call(name, args) if name == DISTINCT => {
+                let (first, _) = self.operand(f, &args[0]);
+                let (second, _) = self.operand(f, &args[1]);
+                let same = self.tmp();
+                self.emit(format!("{same} = icmp eq i32 {first}, {second}"));
+                self.trap_if(&same, "two arguments of a call are the same list element", line);
             }
             StmtKind::Call(name, args) => {
                 self.call(f, name, args, line, None);
@@ -558,7 +942,9 @@ impl<'a> Gen<'a> {
             }
             Rvalue::Call(name, args) => {
                 let returns_string = RUNTIME_FNS.contains(&name.as_str()) && self.types.fns[name].ret == Ty::String;
-                if returns_string || matches!(list_fn(name), Some("list_new" | "list_pop")) {
+let converts = matches!(name.as_str(), "string_to_float" | "string_to_int")
+                    || matches!(value_fn(name), Some("clone" | "to_string"));
+                if returns_string || converts || matches!(list_fn(name), Some("list_new" | "list_pop" | "list_remove")) {
                     // The runtime writes the new string straight into the destination.
                     let (dest, _) = self.place(f, place);
                     self.call(f, name, args, line, Some(&dest));

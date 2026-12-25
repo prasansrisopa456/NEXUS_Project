@@ -1,0 +1,4 @@
+fn main() {
+    string_to_float("1.5")
+}
+// error: &

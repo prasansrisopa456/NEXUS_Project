@@ -1,0 +1,15 @@
+fn join(into: &mut String, from: &String) {
+    string_append(&mut into, &from)
+}
+
+fn main() {
+    let mut xs: List<String> = list_new()
+    list_push(&mut xs, string_from("a"))
+    list_push(&mut xs, string_from("b"))
+    join(&mut xs[1], &xs[0])
+    print(&xs[1])
+    let i = 1
+    join(&mut xs[i], &xs[1])
+}
+// expect: ba
+// panic: two arguments of a call are the same list element (line 12)

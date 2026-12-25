@@ -1,0 +1,6 @@
+import shapes
+
+fn main() {
+    print(shapes.volume())
+}
+// error: module `shapes` has no public function `volume`

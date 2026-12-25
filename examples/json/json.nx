@@ -5,11 +5,9 @@
 // map from `map.nx`, so its members keep the order they were read in,
 // and a member that appears twice keeps its last value.
 //
-// A number is an `f64`. It is written with at most 15 significant
-// digits, so a number with more digits than that does not survive a
-// round trip exactly, and a number within a few digits of the largest
-// `f64` can be rejected as too large. Bytes above 127 in a string are kept as they are,
-// without a check that they are valid UTF-8.
+// A number is an `f64`. It is read to the nearest `f64` and written as
+// the shortest text that reads back as the same number. A string must
+// be valid UTF-8.
 //
 // A function cannot return a borrow, so there is no function that gives
 // the member of an object. A caller matches on the value where it is,
@@ -23,7 +21,7 @@ pub enum Json {
     Number(f64),
     Text(String),
     Array(List<Json>),
-    Object(Map<Json>),
+    Object(Map<String, Json>),
 }
 
 pub struct JsonError {
@@ -100,7 +98,7 @@ fn peek(text: &String, c: &Cursor) -> i32 {
 fn skip_space(text: &String, c: &mut Cursor) {
     loop {
         let b = peek(&text, &c)
-        if b == 32 || b == 9 || b == 10 || b == 13 {
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
             c.pos += 1
         } else {
             break
@@ -109,24 +107,24 @@ fn skip_space(text: &String, c: &mut Cursor) {
 }
 
 fn is_digit(b: i32) -> bool {
-    b >= 48 && b <= 57
+    b >= '0' && b <= '9'
 }
 
 fn parse_value(text: &String, c: &mut Cursor) -> Result<Json, JsonError> {
     let b = peek(&text, &c)
-    if b == 123 {
+    if b == '{' {
         parse_object(&text, &mut c)
-    } else if b == 91 {
+    } else if b == '[' {
         parse_array(&text, &mut c)
-    } else if b == 34 {
+    } else if b == '"' {
         Result.Ok(Json.Text(parse_string(&text, &mut c)?))
-    } else if b == 45 || is_digit(b) {
+    } else if b == '-' || is_digit(b) {
         Result.Ok(Json.Number(parse_number(&text, &mut c)?))
-    } else if b == 116 {
+    } else if b == 't' {
         parse_word(&text, &mut c, "true", Json.Bool(true))
-    } else if b == 102 {
+    } else if b == 'f' {
         parse_word(&text, &mut c, "false", Json.Bool(false))
-    } else if b == 110 {
+    } else if b == 'n' {
         parse_word(&text, &mut c, "null", Json.Null)
     } else if b == -1 {
         fail(&c, "unexpected end of text")
@@ -160,7 +158,7 @@ fn parse_array(text: &String, c: &mut Cursor) -> Result<Json, JsonError> {
     enter(&mut c)?
     let mut items: List<Json> = list_new()
     skip_space(&text, &mut c)
-    if peek(&text, &c) == 93 {
+    if peek(&text, &c) == ']' {
         c.pos += 1
         c.depth -= 1
         return Result.Ok(Json.Array(items))
@@ -170,9 +168,9 @@ fn parse_array(text: &String, c: &mut Cursor) -> Result<Json, JsonError> {
         list_push(&mut items, parse_value(&text, &mut c)?)
         skip_space(&text, &mut c)
         let b = peek(&text, &c)
-        if b == 44 {
+        if b == ',' {
             c.pos += 1
-        } else if b == 93 {
+        } else if b == ']' {
             c.pos += 1
             c.depth -= 1
             return Result.Ok(Json.Array(items))
@@ -184,21 +182,21 @@ fn parse_array(text: &String, c: &mut Cursor) -> Result<Json, JsonError> {
 
 fn parse_object(text: &String, c: &mut Cursor) -> Result<Json, JsonError> {
     enter(&mut c)?
-    let mut members: Map<Json> = map_new()
+    let mut members: Map<String, Json> = map_new()
     skip_space(&text, &mut c)
-    if peek(&text, &c) == 125 {
+    if peek(&text, &c) == '}' {
         c.pos += 1
         c.depth -= 1
         return Result.Ok(Json.Object(members))
     }
     loop {
         skip_space(&text, &mut c)
-        if peek(&text, &c) != 34 {
+        if peek(&text, &c) != '"' {
             return fail(&c, "expected a member name in quotes")
         }
         let key = parse_string(&text, &mut c)?
         skip_space(&text, &mut c)
-        if peek(&text, &c) != 58 {
+        if peek(&text, &c) != ':' {
             return fail(&c, "expected `:` after the member name")
         }
         c.pos += 1
@@ -207,9 +205,9 @@ fn parse_object(text: &String, c: &mut Cursor) -> Result<Json, JsonError> {
         map_insert(&mut members, key, value)
         skip_space(&text, &mut c)
         let b = peek(&text, &c)
-        if b == 44 {
+        if b == ',' {
             c.pos += 1
-        } else if b == 125 {
+        } else if b == '}' {
             c.pos += 1
             c.depth -= 1
             return Result.Ok(Json.Object(members))
@@ -221,11 +219,11 @@ fn parse_object(text: &String, c: &mut Cursor) -> Result<Json, JsonError> {
 
 fn hex_digit(b: i32) -> i32 {
     if is_digit(b) {
-        b - 48
-    } else if b >= 97 && b <= 102 {
-        b - 87
-    } else if b >= 65 && b <= 70 {
-        b - 55
+        b - '0'
+    } else if b >= 'a' && b <= 'f' {
+        b - 'a' + 10
+    } else if b >= 'A' && b <= 'F' {
+        b - 'A' + 10
     } else {
         -1
     }
@@ -268,7 +266,7 @@ fn push_code_point(out: &mut String, code: i32) {
 
 fn parse_escape(text: &String, c: &mut Cursor, out: &mut String) -> Result<bool, JsonError> {
     let b = peek(&text, &c)
-    if b == 117 {
+    if b == 'u' {
         c.pos += 1
         let mut code = parse_hex4(&text, &mut c)?
         if code >= 56320 && code <= 57343 {
@@ -276,11 +274,11 @@ fn parse_escape(text: &String, c: &mut Cursor, out: &mut String) -> Result<bool,
         }
         if code >= 55296 && code <= 56319 {
             // The first half of a surrogate pair; the second must follow.
-            if peek(&text, &c) != 92 {
+            if peek(&text, &c) != '\\' {
                 return fail(&c, "a `\\u` escape is the first half of a pair without the second")
             }
             c.pos += 1
-            if peek(&text, &c) != 117 {
+            if peek(&text, &c) != 'u' {
                 return fail(&c, "a `\\u` escape is the first half of a pair without the second")
             }
             c.pos += 1
@@ -293,23 +291,74 @@ fn parse_escape(text: &String, c: &mut Cursor, out: &mut String) -> Result<bool,
         push_code_point(&mut out, code)
         return Result.Ok(true)
     }
-    let byte = if b == 34 || b == 92 || b == 47 {
+    let byte = if b == '"' || b == '\\' || b == '/' {
         b
-    } else if b == 98 {
+    } else if b == 'b' {
         8
-    } else if b == 102 {
+    } else if b == 'f' {
         12
-    } else if b == 110 {
-        10
-    } else if b == 114 {
-        13
-    } else if b == 116 {
-        9
+    } else if b == 'n' {
+        '\n'
+    } else if b == 'r' {
+        '\r'
+    } else if b == 't' {
+        '\t'
     } else {
         return fail(&c, "unknown escape in a string")
     }
     string_push(&mut out, byte)
     c.pos += 1
+    Result.Ok(true)
+}
+
+// How many bytes follow the first byte `b` of a UTF-8 sequence, or -1
+// if `b` cannot start one.
+fn utf8_rest(b: i32) -> i32 {
+    if b >= 194 && b <= 223 {
+        1
+    } else if b >= 224 && b <= 239 {
+        2
+    } else if b >= 240 && b <= 244 {
+        3
+    } else {
+        -1
+    }
+}
+
+// Copies one UTF-8 sequence of more than one byte, whose first byte `b`
+// is at the cursor.
+fn parse_utf8(text: &String, c: &mut Cursor, out: &mut String, b: i32) -> Result<bool, JsonError> {
+    let rest = utf8_rest(b)
+    if rest < 0 {
+        return fail(&c, "a string is not valid UTF-8")
+    }
+    string_push(&mut out, b)
+    c.pos += 1
+    let mut i = 0
+    while i < rest {
+        let next = peek(&text, &c)
+        // The second byte is limited further, so that no code point has
+        // two encodings and none is a surrogate or above U+10FFFF.
+        let mut low = 128
+        let mut high = 191
+        if i == 0 {
+            if b == 224 {
+                low = 160
+            } else if b == 237 {
+                high = 159
+            } else if b == 240 {
+                low = 144
+            } else if b == 244 {
+                high = 143
+            }
+        }
+        if next < low || next > high {
+            return fail(&c, "a string is not valid UTF-8")
+        }
+        string_push(&mut out, next)
+        c.pos += 1
+        i += 1
+    }
     Result.Ok(true)
 }
 
@@ -321,133 +370,71 @@ fn parse_string(text: &String, c: &mut Cursor) -> Result<String, JsonError> {
         if b == -1 {
             return fail(&c, "a string is not closed")
         }
-        if b < 32 {
+        if b < ' ' {
             return fail(&c, "a control character in a string must be escaped")
         }
-        c.pos += 1
-        if b == 34 {
-            return Result.Ok(out)
-        }
-        if b == 92 {
-            parse_escape(&text, &mut c, &mut out)?
+        if b >= 128 {
+            parse_utf8(&text, &mut c, &mut out, b)?
         } else {
-            string_push(&mut out, b)
+            c.pos += 1
+            if b == '"' {
+                return Result.Ok(out)
+            }
+            if b == '\\' {
+                parse_escape(&text, &mut c, &mut out)?
+            } else {
+                string_push(&mut out, b)
+            }
         }
     }
 }
 
-// 10 to the power `n`, for n from 0 to 308.
-fn pow10(n: i32) -> f64 {
-    // Repeated squaring keeps the number of rounded steps small.
-    let mut result = 1.0
-    let mut base = 10.0
-    let mut rest = n
-    while rest > 0 {
-        if rest % 2 == 1 {
-            result = result * base
-        }
-        rest = rest / 2
-        if rest > 0 {
-            base = base * base
-        }
+fn skip_digits(text: &String, c: &mut Cursor) {
+    while is_digit(peek(&text, &c)) {
+        c.pos += 1
     }
-    result
 }
 
+// Checks the form of the number, then has `string_to_float` read it.
 fn parse_number(text: &String, c: &mut Cursor) -> Result<f64, JsonError> {
-    let negative = peek(&text, &c) == 45
-    if negative {
+    let start = c.pos
+    if peek(&text, &c) == '-' {
         c.pos += 1
     }
     if !is_digit(peek(&text, &c)) {
         return fail(&c, "expected a digit")
     }
-
-    // The first 17 significant digits go into `mantissa`; the position of
-    // the decimal point goes into `exponent`.
-    let mut mantissa = 0.0
-    let mut digits = 0
-    let mut exponent = 0
-    if peek(&text, &c) == 48 {
+    if peek(&text, &c) == '0' {
         c.pos += 1
         if is_digit(peek(&text, &c)) {
             return fail(&c, "a number cannot start with an extra 0")
         }
     } else {
-        while is_digit(peek(&text, &c)) {
-            if digits < 17 {
-                mantissa = mantissa * 10.0 + (peek(&text, &c) - 48) as f64
-                digits += 1
-            } else if exponent < 100000 {
-                exponent += 1
-            }
-            c.pos += 1
-        }
+        skip_digits(&text, &mut c)
     }
-    if peek(&text, &c) == 46 {
+    if peek(&text, &c) == '.' {
         c.pos += 1
         if !is_digit(peek(&text, &c)) {
             return fail(&c, "expected a digit after the decimal point")
         }
-        while is_digit(peek(&text, &c)) {
-            let digit = peek(&text, &c) - 48
-            if digits < 17 && (digits > 0 || digit > 0) {
-                mantissa = mantissa * 10.0 + digit as f64
-                digits += 1
-                exponent -= 1
-            } else if digits == 0 && exponent > -100000 {
-                exponent -= 1
-            }
-            c.pos += 1
-        }
+        skip_digits(&text, &mut c)
     }
     let b = peek(&text, &c)
-    if b == 101 || b == 69 {
+    if b == 'e' || b == 'E' {
         c.pos += 1
-        let mut sign = 1
-        if peek(&text, &c) == 43 {
-            c.pos += 1
-        } else if peek(&text, &c) == 45 {
-            sign = -1
+        let sign = peek(&text, &c)
+        if sign == '+' || sign == '-' {
             c.pos += 1
         }
         if !is_digit(peek(&text, &c)) {
             return fail(&c, "expected a digit in the exponent")
         }
-        let mut written = 0
-        while is_digit(peek(&text, &c)) {
-            if written < 100000 {
-                written = written * 10 + (peek(&text, &c) - 48)
-            }
-            c.pos += 1
-        }
-        exponent += sign * written
+        skip_digits(&text, &mut c)
     }
-
-    let mut value = mantissa
-    if digits > 0 {
-        if digits + exponent > 309 {
-            return fail(&c, "a number is too large")
-        }
-        if exponent > 0 {
-            value = value * pow10(exponent)
-        } else if exponent < -308 {
-            if exponent < -700 {
-                value = 0.0
-            } else {
-                value = value / pow10(308) / pow10(-exponent - 308)
-            }
-        } else {
-            value = value / pow10(-exponent)
-        }
+    match string_to_float(&string_slice(&text, start, c.pos)) {
+        Option.Some(value) => Result.Ok(value),
+        Option.None => fail(&c, "a number is too large"),
     }
-    if value > 1.7976931348623157e308 {
-        return fail(&c, "a number is too large")
-    }
-    if negative {
-        value = -value
-    }
-    Result.Ok(value)
 }
 
 // ---- writing ----
@@ -456,60 +443,68 @@ fn write_value(out: &mut String, value: &Json) {
     match value {
         Json.Null => string_push_str(&mut out, "null"),
         Json.Bool(b) => string_push_str(&mut out, if b { "true" } else { "false" }),
-        Json.Number(n) => write_number(&mut out, n),
+        Json.Number(n) => {
+            // JSON has no text for an infinity or for a value that is
+            // not a number.
+            if n - n == 0.0 {
+                string_push_float(&mut out, n)
+            } else {
+                string_push_str(&mut out, "null")
+            }
+        }
         Json.Text(s) => write_string(&mut out, &s),
         Json.Array(items) => {
-            string_push(&mut out, 91)
+            string_push(&mut out, '[')
             let mut i = 0
             while i < list_len(&items) {
                 if i > 0 {
-                    string_push(&mut out, 44)
+                    string_push(&mut out, ',')
                 }
                 write_value(&mut out, &items[i])
                 i += 1
             }
-            string_push(&mut out, 93)
+            string_push(&mut out, ']')
         }
         Json.Object(members) => {
-            string_push(&mut out, 123)
+            string_push(&mut out, '{')
             let mut i = 0
             while i < map_len(&members) {
                 if i > 0 {
-                    string_push(&mut out, 44)
+                    string_push(&mut out, ',')
                 }
                 write_string(&mut out, &members.entries[i].key)
-                string_push(&mut out, 58)
+                string_push(&mut out, ':')
                 write_value(&mut out, &members.entries[i].value)
                 i += 1
             }
-            string_push(&mut out, 125)
+            string_push(&mut out, '}')
         }
     }
 }
 
 fn hex_char(n: i32) -> i32 {
     if n < 10 {
-        48 + n
+        '0' + n
     } else {
-        87 + n
+        'a' + n - 10
     }
 }
 
 fn write_string(out: &mut String, s: &String) {
-    string_push(&mut out, 34)
+    string_push(&mut out, '"')
     let mut i = 0
     while i < string_len(&s) {
         let b = string_byte(&s, i)
-        if b == 34 || b == 92 {
-            string_push(&mut out, 92)
+        if b == '"' || b == '\\' {
+            string_push(&mut out, '\\')
             string_push(&mut out, b)
-        } else if b == 10 {
+        } else if b == '\n' {
             string_push_str(&mut out, "\\n")
-        } else if b == 13 {
+        } else if b == '\r' {
             string_push_str(&mut out, "\\r")
-        } else if b == 9 {
+        } else if b == '\t' {
             string_push_str(&mut out, "\\t")
-        } else if b < 32 {
+        } else if b < ' ' {
             string_push_str(&mut out, "\\u00")
             string_push(&mut out, hex_char(b / 16))
             string_push(&mut out, hex_char(b % 16))
@@ -518,114 +513,5 @@ fn write_string(out: &mut String, s: &String) {
         }
         i += 1
     }
-    string_push(&mut out, 34)
-}
-
-fn write_int(out: &mut String, n: i32) {
-    if n < 0 {
-        string_push(&mut out, 45)
-        write_int(&mut out, -n)
-        return
-    }
-    if n >= 10 {
-        write_int(&mut out, n / 10)
-    }
-    string_push(&mut out, 48 + n % 10)
-}
-
-// Writes the digit of `digits` (a 15-digit number) at `index`, counted
-// from the left; 0 past the end.
-fn write_digit(out: &mut String, digits: i64, index: i32) {
-    if index >= 15 {
-        string_push(&mut out, 48)
-        return
-    }
-    let mut d = digits
-    let mut i = 14
-    while i > index {
-        d = d / 10
-        i -= 1
-    }
-    string_push(&mut out, 48 + (d % 10) as i32)
-}
-
-fn write_number(out: &mut String, n: f64) {
-    let mut v = n
-    if v < 0.0 {
-        string_push(&mut out, 45)
-        v = -v
-    }
-    if v == 0.0 {
-        string_push(&mut out, 48)
-        return
-    }
-
-    // Scale to 1 <= v < 10, so that n is v times 10 to the power e.
-    let mut e = 0
-    if v >= 10.0 {
-        let mut p = 1.0
-        while v >= p * 10.0 && e < 308 {
-            p = p * 10.0
-            e += 1
-        }
-        v = v / p
-    } else {
-        while v < 1.0 {
-            v = v * 10.0
-            e -= 1
-        }
-    }
-
-    // The 15 significant digits, as an integer.
-    let mut digits = (v * 100000000000000.0 + 0.5) as i64
-    if digits >= 1000000000000000 {
-        digits = digits / 10
-        e += 1
-    }
-    // How many of them are needed: the rest are zeros.
-    let mut count = 15
-    let mut rest = digits
-    while count > 1 && rest % 10 == 0 {
-        rest = rest / 10
-        count -= 1
-    }
-
-    if e >= 0 && e < 15 {
-        let mut i = 0
-        while i <= e {
-            write_digit(&mut out, digits, i)
-            i += 1
-        }
-        if count > e + 1 {
-            string_push(&mut out, 46)
-            while i < count {
-                write_digit(&mut out, digits, i)
-                i += 1
-            }
-        }
-    } else if e < 0 && e >= -5 {
-        string_push_str(&mut out, "0.")
-        let mut zeros = -e - 1
-        while zeros > 0 {
-            string_push(&mut out, 48)
-            zeros -= 1
-        }
-        let mut i = 0
-        while i < count {
-            write_digit(&mut out, digits, i)
-            i += 1
-        }
-    } else {
-        write_digit(&mut out, digits, 0)
-        if count > 1 {
-            string_push(&mut out, 46)
-            let mut i = 1
-            while i < count {
-                write_digit(&mut out, digits, i)
-                i += 1
-            }
-        }
-        string_push(&mut out, 101)
-        write_int(&mut out, e)
-    }
+    string_push(&mut out, '"')
 }

@@ -1,0 +1,7 @@
+import inner
+
+fn main() {
+    print(four())
+    print(inner.twice(1))
+}
+// error: module `inner` has no public function `twice`

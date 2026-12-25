@@ -53,13 +53,22 @@ Rules fixed by the v0.2 implementation so far:
 - a parameter type may be written `&T` or `&mut T`; the caller must write `&x` or `&mut x` for it, and `&mut` requires a `let mut` variable or a `&mut` parameter;
 - `&` and `&mut` are allowed only directly as a call argument;
 - inside a function, a borrowed parameter is used like a plain value, and assigning to a `&mut` parameter writes to the caller's value;
+- a borrowed name, or a field or element of the value it refers to, is passed on to a borrowing parameter without writing `&` again, as in `string_len(s)`;
 - a function, struct, or enum declares type parameters after its name, as in `fn id<T>(x: T) -> T`, and a type names its arguments, as in `Option<i32>`;
-- type arguments of a call, struct literal, or variant are inferred and are not written; a variant without values, such as `Option.None`, takes them from the expected type;
-- a type parameter has no operations of its own: a value of type `T` can be moved, passed on, stored, and returned;
+- type arguments of a call, struct literal, or variant are inferred; a call may also write them, as in `list_new<i32>()`, and a variant without values, such as `Option.None`, takes them from the expected type;
+- when a `let` without a type leaves a type argument open, as in `let mut xs = list_new()`, the argument comes from the statements that use the name later in the block;
+- a value of a type parameter `T` can be moved, passed on, stored, and returned, and the built-in functions `equal`, `hash`, `compare`, `clone`, and `to_string` take a borrow of it; there are no bounds on type parameters, and nothing else can be done with the value;
 - the target of `as` is a plain type name, so `a as i32 < b` is a comparison;
 - `List<T>` is the built-in growable list, and `xs[i]` names its element at index `i`, an `i32` counted from zero;
 - `Option<T>` and `Result<T, E>` are built-in enums, and `value?` unwraps a `Some` or an `Ok` and otherwise returns the `None` or the `Err` from the function;
 - in a `match` on an enum that is borrowed or is an element of a list, a name bound to a payload that owns memory is a borrow of that payload, and the enum cannot be changed or moved until the arm ends; in a `match` on an enum the function owns, the payload is moved out;
+- a character literal such as `'a'` or `'\n'` is an integer, the byte value of one ASCII character;
+- `equal(&a, &b)`, `hash(&value)`, `compare(&a, &b)`, `clone(&value)`, and `to_string(&value)` are defined for every type; `compare` returns a negative number, zero, or a positive number, and orders struct fields in the order of declaration and enum variants in the order of declaration; `print(&value)` prints the text that `to_string` gives;
+- a pattern can contain patterns, as in `Result.Err(AppError.Parse(e))`, and a `match` is exhaustive when its patterns cover every value at every level;
+- an argument that is copied is read before the call, so `f(&mut x, x.count)` is allowed;
+- `value.function(args)` means `function(value, args)`, with the value borrowed as the first parameter of the function asks;
+- `?` on a `Result` whose error type differs from the function's wraps the error in the one variant of the function's error enum that holds it;
+- `module.name` names a `pub` declaration of an imported module; the module is called by the last part of its path, or by the name after `as`; `pub import` passes a module's exports on;
 - `import a.b` at the top level of a file makes the `pub` functions, structs, and enums of the file `a/b.nx` usable by their names; the path is relative to the directory of the main file;
 - a declaration without `pub` is private to its file; cyclic imports are allowed, because a module has no code that runs when it is loaded.
 

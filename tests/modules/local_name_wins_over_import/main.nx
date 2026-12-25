@@ -1,0 +1,12 @@
+import shapes
+
+fn area(n: i32) -> i32 {
+    n
+}
+
+fn main() {
+    print(area(5))
+    print(shapes.area(5))
+}
+// expect: 5
+// expect: 25

@@ -1,0 +1,82 @@
+fn float(text: str) {
+    match string_to_float(&string_from(text)) {
+        Option.Some(value) => print(value),
+        Option.None => print("not a number"),
+    }
+}
+
+fn int(text: str) {
+    match string_to_int(&string_from(text)) {
+        Option.Some(value) => print(value),
+        Option.None => print("not a number"),
+    }
+}
+
+fn double(text: &String) -> Option<f64> {
+    Option.Some(string_to_float(&text)? * 2.0)
+}
+
+fn main() {
+    float("1")
+    float("-2.5")
+    float("1e3")
+    float("1.5E-2")
+    float("0.1")
+    float("")
+    float("-")
+    float(" 1")
+    float("1 ")
+    float("1.")
+    float(".5")
+    float("1e")
+    float("+1")
+    float("inf")
+    float("nan")
+    float("0x10")
+    float("1e999")
+    float("1e-999")
+    int("0")
+    int("-17")
+    int("9223372036854775807")
+    int("-9223372036854775808")
+    int("9223372036854775808")
+    int("1.5")
+    int("")
+    int("12a")
+    match double(&string_from("21")) {
+        Option.Some(value) => print(value),
+        Option.None => print("none"),
+    }
+    match double(&string_from("x")) {
+        Option.Some(value) => print(value),
+        Option.None => print("none"),
+    }
+}
+// expect: 1
+// expect: -2.5
+// expect: 1000
+// expect: 0.015
+// expect: 0.1
+// expect: not a number
+// expect: not a number
+// expect: not a number
+// expect: not a number
+// expect: not a number
+// expect: not a number
+// expect: not a number
+// expect: not a number
+// expect: not a number
+// expect: not a number
+// expect: not a number
+// expect: not a number
+// expect: 0
+// expect: 0
+// expect: -17
+// expect: 9223372036854775807
+// expect: -9223372036854775808
+// expect: not a number
+// expect: not a number
+// expect: not a number
+// expect: not a number
+// expect: 42
+// expect: none

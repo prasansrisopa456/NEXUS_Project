@@ -1,0 +1,8 @@
+import util.text
+
+fn main() {
+    print(text.twice(4))
+    print(twice(5))
+}
+// expect: 8
+// expect: 10

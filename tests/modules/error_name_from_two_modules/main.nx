@@ -1,0 +1,7 @@
+import first
+import second
+
+fn main() {
+    run()
+}
+// error: `run` is exported by both `first` and `second`; write `first.run` or `second.run`

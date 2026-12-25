@@ -7,7 +7,7 @@ fn key(text: str) -> String {
     string_from(text)
 }
 
-fn count(m: &mut Map<i32>, word: str) {
+fn count(m: &mut Map<String, i32>, word: str) {
     match map_find(&m, &key(word)) {
         Option.Some(i) => m.entries[i].value += 1,
         Option.None => {
@@ -16,28 +16,33 @@ fn count(m: &mut Map<i32>, word: str) {
     }
 }
 
-fn show(m: &Map<i32>, word: str) {
+fn show(m: &Map<String, i32>, word: str) {
     match map_find(&m, &key(word)) {
         Option.Some(i) => print(m.entries[i].value),
         Option.None => print("absent"),
     }
 }
 
+struct Cell {
+    row: i32,
+    column: i32,
+    tags: List<String>,
+}
+
+fn cell(row: i32, column: i32, tag: str) -> Cell {
+    let mut tags: List<String> = list_new()
+    list_push(&mut tags, string_from(tag))
+    Cell { row: row, column: column, tags: tags }
+}
+
 fn number_key(n: i32) -> String {
     let mut s = string_from("key")
-    let mut digits = n
-    loop {
-        string_push(&mut s, 48 + digits % 10)
-        digits = digits / 10
-        if digits == 0 {
-            break
-        }
-    }
+    string_push_int(&mut s, n as i64)
     s
 }
 
 fn main() {
-    let mut words: Map<i32> = map_new()
+    let mut words: Map<String, i32> = map_new()
     count(&mut words, "the")
     count(&mut words, "quick")
     count(&mut words, "the")
@@ -58,7 +63,7 @@ fn main() {
     print(map_len(&words))
 
     // Values that own memory: the replaced value comes back to the caller.
-    let mut names: Map<String> = map_new()
+    let mut names: Map<String, String> = map_new()
     map_insert(&mut names, key("th"), key("Thai"))
     map_insert(&mut names, key("en"), key("English"))
     match map_insert(&mut names, key("th"), key("ไทย")) {
@@ -74,7 +79,7 @@ fn main() {
     }
 
     // Two thousand entries, then every second one removed.
-    let mut big: Map<i32> = map_new()
+    let mut big: Map<String, i32> = map_new()
     let mut n = 0
     while n < 2000 {
         map_insert(&mut big, number_key(n), n * n)
@@ -98,6 +103,28 @@ fn main() {
     }
     print(sum)
     print(missing)
+
+    // Keys of other types: a number, and a struct with a list in it.
+    let mut squares: Map<i32, i64> = map_new()
+    n = 0
+    while n < 100 {
+        map_insert(&mut squares, n, (n * n) as i64)
+        n += 1
+    }
+    match map_find(&squares, &12) {
+        Option.Some(i) => print(squares.entries[i].value),
+        Option.None => print("absent"),
+    }
+    let mut cells: Map<Cell, str> = map_new()
+    map_insert(&mut cells, cell(1, 2, "a"), "first")
+    map_insert(&mut cells, cell(2, 1, "a"), "second")
+    map_insert(&mut cells, cell(1, 2, "a"), "third")
+    print(map_len(&cells))
+    match map_find(&cells, &cell(1, 2, "a")) {
+        Option.Some(i) => print(cells.entries[i].value),
+        Option.None => print("absent"),
+    }
+    print(map_contains(&cells, &cell(1, 2, "b")))
 }
 // expect: 3
 // expect: 3
@@ -113,3 +140,7 @@ fn main() {
 // expect: 1000
 // expect: 1000
 // expect: 1000
+// expect: 144
+// expect: 2
+// expect: third
+// expect: false

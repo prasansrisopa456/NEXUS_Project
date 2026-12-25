@@ -1,0 +1,4 @@
+fn main() {
+    print(shapes.name())
+}
+// error: unknown name `shapes`: it is not a variable, an enum, or an imported module

@@ -1,0 +1,56 @@
+fn is_vowel(c: i32) -> bool {
+    match c {
+        'a' => true,
+        'e' => true,
+        'i' => true,
+        'o' => true,
+        'u' => true,
+        _ => false,
+    }
+}
+
+fn main() {
+    print('a')
+    print('Z' - 'A')
+    print(' ')
+    print('\n')
+    print('\t')
+    print('\r')
+    print('\0')
+    print('\\')
+    print('\'')
+    print('"')
+    print('\"')
+    let text = string_from("education")
+    let mut vowels = 0
+    let mut i = 0
+    while i < string_len(&text) {
+        if is_vowel(string_byte(&text, i)) {
+            vowels += 1
+        }
+        i += 1
+    }
+    print(vowels)
+    let mut out = string_new()
+    string_push(&mut out, 'o')
+    string_push(&mut out, 'k')
+    print(&out)
+    let wide: i64 = 'x'
+    print(wide)
+    print(str_byte("a\rb", 1) == '\r')
+}
+// expect: 97
+// expect: 25
+// expect: 32
+// expect: 10
+// expect: 9
+// expect: 13
+// expect: 0
+// expect: 92
+// expect: 39
+// expect: 34
+// expect: 34
+// expect: 5
+// expect: ok
+// expect: 120
+// expect: true

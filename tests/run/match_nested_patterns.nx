@@ -1,0 +1,83 @@
+struct ParseError {
+    text: String,
+}
+
+enum AppError {
+    Parse(ParseError),
+    Missing(str),
+    Limit(i32, i32),
+}
+
+enum Tree {
+    Leaf(i32),
+    Node(List<Tree>),
+    Pair(Option<String>, Option<i32>),
+}
+
+fn show(r: Result<i64, AppError>) {
+    match r {
+        Result.Ok(0) => print("zero"),
+        Result.Ok(n) => print(n),
+        Result.Err(AppError.Parse(e)) => print(&e.text),
+        Result.Err(AppError.Limit(max, 0)) => print(max),
+        Result.Err(AppError.Limit(_, over)) => print(over),
+        Result.Err(_) => print("other"),
+    }
+}
+
+fn describe(t: &Tree) -> i32 {
+    match t {
+        Tree.Leaf(0) => 0,
+        Tree.Leaf(n) => n,
+        Tree.Node(items) => list_len(items),
+        Tree.Pair(Option.Some(name), Option.Some(n)) => string_len(name) + n,
+        Tree.Pair(Option.Some(name), Option.None) => string_len(name),
+        Tree.Pair(Option.None, _) => -1,
+    }
+}
+
+fn mark(t: &mut Tree) {
+    match t {
+        Tree.Pair(Option.Some(name), _) => string_push(&mut name, '!'),
+        _ => {}
+    }
+}
+
+fn both(a: Option<Option<i32>>) -> i32 {
+    match a {
+        Option.Some(Option.Some(n)) => n,
+        Option.Some(Option.None) => -1,
+        Option.None => -2,
+    }
+}
+
+fn main() {
+    show(Result.Ok(0))
+    show(Result.Ok(7))
+    show(Result.Err(AppError.Parse(ParseError { text: string_from("bad") })))
+    show(Result.Err(AppError.Limit(10, 0)))
+    show(Result.Err(AppError.Limit(10, 3)))
+    show(Result.Err(AppError.Missing("x")))
+    print(describe(&Tree.Leaf(0)))
+    print(describe(&Tree.Leaf(4)))
+    let mut p = Tree.Pair(Option.Some(string_from("ab")), Option.Some(10))
+    mark(&mut p)
+    print(describe(&p))
+    print(describe(&Tree.Pair(Option.Some(string_from("abc")), Option.None)))
+    print(describe(&Tree.Pair(Option.None, Option.Some(1))))
+    print(both(Option.Some(Option.Some(5))) + both(Option.Some(Option.None)) + both(Option.None))
+    print(&p)
+}
+// expect: zero
+// expect: 7
+// expect: bad
+// expect: 10
+// expect: 3
+// expect: other
+// expect: 0
+// expect: 4
+// expect: 13
+// expect: 3
+// expect: -1
+// expect: 2
+// expect: Tree.Pair(Option.Some("ab!"), Option.Some(10))

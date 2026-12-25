@@ -1,0 +1,18 @@
+import all
+
+fn main() {
+    let r = Rect { width: 2, height: 3 }
+    print(area(&r))
+    print(all.area(&r))
+    print(all.twice(4))
+    print(all.version())
+    match Shape.Dot {
+        all.Shape.Box(_) => print("box"),
+        all.Shape.Dot => print("dot"),
+    }
+}
+// expect: 6
+// expect: 6
+// expect: 8
+// expect: 2
+// expect: dot

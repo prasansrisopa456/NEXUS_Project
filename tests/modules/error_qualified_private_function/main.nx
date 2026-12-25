@@ -1,0 +1,6 @@
+import shapes
+
+fn main() {
+    print(shapes.hidden())
+}
+// error: `hidden` is private to module `shapes`; declare it with `pub` to use it here

@@ -1,9 +1,0 @@
-import shapes
-
-fn area(n: i32) -> i32 {
-    n
-}
-
-fn main() {
-}
-// error: module `shapes` exports `area`, but that name is already used here by `area`

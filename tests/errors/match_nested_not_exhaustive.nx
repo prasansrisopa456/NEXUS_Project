@@ -1,0 +1,11 @@
+fn both(a: Option<Option<i32>>) -> i32 {
+    match a {
+        Option.Some(Option.Some(n)) => n,
+        Option.None => -2,
+    }
+}
+
+fn main() {
+    print(both(Option.None))
+}
+// error: non-exhaustive match: `Option<i32>.None` is not covered

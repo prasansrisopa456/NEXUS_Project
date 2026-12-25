@@ -1,0 +1,7 @@
+fn main() {
+    let s = string_from("abc")
+    print(&string_slice(&s, 1, 3))
+    print(&string_slice(&s, 2, 4))
+}
+// expect: bc
+// panic: string slice out of range (line 4)

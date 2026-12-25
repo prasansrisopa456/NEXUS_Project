@@ -105,7 +105,7 @@ fn main() {
 }
 ```
 
-A program can be split into modules. `import shapes` loads `shapes.nx` from the directory of the main file and makes its `pub` declarations usable.
+A program can be split into modules. `import shapes` loads `shapes.nx` from the directory of the main file and makes its `pub` declarations usable, by their own names or as `shapes.area(...)`. A function can also be called on its first argument, as in `names.list_push(name)`.
 
 The largest programs so far are in `examples/json`: a generic hash map and a JSON parser and writer, both written in NEXUS. Run one with `cargo run -- run examples/json/json_demo.nx`.
 

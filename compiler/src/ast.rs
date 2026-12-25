@@ -90,6 +90,21 @@ pub struct Program {
 #[derive(Clone, Debug)]
 pub struct Import {
     pub path: String,
+    /// The name after `as`, if the import gives the module another name.
+    pub alias: Option<String>,
+    /// `pub import`: the module's exports are passed on.
+    pub public: bool,
+    pub span: Span,
+}
+
+/// An import of one file, with the imported module found.
+#[derive(Clone, Debug)]
+pub struct ImportRef {
+    /// Index of the imported module.
+    pub module: usize,
+    /// The name written before a dot to say which module a name is from.
+    pub qualifier: String,
+    pub public: bool,
     pub span: Span,
 }
 
@@ -97,8 +112,8 @@ pub struct Import {
 pub struct Module {
     /// Dotted name, as written in `import`; empty for the main file.
     pub name: String,
-    /// The modules this one imports, by index, with the import's span.
-    pub imports: Vec<(usize, Span)>,
+    /// The modules this one imports.
+    pub imports: Vec<ImportRef>,
 }
 
 #[derive(Clone, Debug)]
@@ -263,7 +278,8 @@ pub enum ExprKind {
     /// `&place` or `&mut place`; valid only as a call argument.
     Borrow { mutable: bool, expr: Box<Expr> },
     /// Unresolved call; the checker replaces it with `FnCall`, `Print` or `EnumCtor`.
-    Call { callee: Box<Expr>, args: Vec<Expr> },
+    /// `type_args` are the types written in `name<i32>(...)`.
+    Call { callee: Box<Expr>, type_args: Vec<TypeExpr>, args: Vec<Expr> },
     /// Struct field access, or an unresolved `Enum.Variant` path.
     Field(Box<Expr>, String),
     /// Element of a list: `list[index]`.

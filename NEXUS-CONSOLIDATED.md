@@ -185,13 +185,22 @@ Rules fixed by the v0.2 implementation so far:
 - a parameter type may be written `&T` or `&mut T`; the caller must write `&x` or `&mut x` for it, and `&mut` requires a `let mut` variable or a `&mut` parameter;
 - `&` and `&mut` are allowed only directly as a call argument;
 - inside a function, a borrowed parameter is used like a plain value, and assigning to a `&mut` parameter writes to the caller's value;
+- a borrowed name, or a field or element of the value it refers to, is passed on to a borrowing parameter without writing `&` again, as in `string_len(s)`;
 - a function, struct, or enum declares type parameters after its name, as in `fn id<T>(x: T) -> T`, and a type names its arguments, as in `Option<i32>`;
-- type arguments of a call, struct literal, or variant are inferred and are not written; a variant without values, such as `Option.None`, takes them from the expected type;
-- a type parameter has no operations of its own: a value of type `T` can be moved, passed on, stored, and returned;
+- type arguments of a call, struct literal, or variant are inferred; a call may also write them, as in `list_new<i32>()`, and a variant without values, such as `Option.None`, takes them from the expected type;
+- when a `let` without a type leaves a type argument open, as in `let mut xs = list_new()`, the argument comes from the statements that use the name later in the block;
+- a value of a type parameter `T` can be moved, passed on, stored, and returned, and the built-in functions `equal`, `hash`, `compare`, `clone`, and `to_string` take a borrow of it; there are no bounds on type parameters, and nothing else can be done with the value;
 - the target of `as` is a plain type name, so `a as i32 < b` is a comparison;
 - `List<T>` is the built-in growable list, and `xs[i]` names its element at index `i`, an `i32` counted from zero;
 - `Option<T>` and `Result<T, E>` are built-in enums, and `value?` unwraps a `Some` or an `Ok` and otherwise returns the `None` or the `Err` from the function;
 - in a `match` on an enum that is borrowed or is an element of a list, a name bound to a payload that owns memory is a borrow of that payload, and the enum cannot be changed or moved until the arm ends; in a `match` on an enum the function owns, the payload is moved out;
+- a character literal such as `'a'` or `'\n'` is an integer, the byte value of one ASCII character;
+- `equal(&a, &b)`, `hash(&value)`, `compare(&a, &b)`, `clone(&value)`, and `to_string(&value)` are defined for every type; `compare` returns a negative number, zero, or a positive number, and orders struct fields in the order of declaration and enum variants in the order of declaration; `print(&value)` prints the text that `to_string` gives;
+- a pattern can contain patterns, as in `Result.Err(AppError.Parse(e))`, and a `match` is exhaustive when its patterns cover every value at every level;
+- an argument that is copied is read before the call, so `f(&mut x, x.count)` is allowed;
+- `value.function(args)` means `function(value, args)`, with the value borrowed as the first parameter of the function asks;
+- `?` on a `Result` whose error type differs from the function's wraps the error in the one variant of the function's error enum that holds it;
+- `module.name` names a `pub` declaration of an imported module; the module is called by the last part of its path, or by the name after `as`; `pub import` passes a module's exports on;
 - `import a.b` at the top level of a file makes the `pub` functions, structs, and enums of the file `a/b.nx` usable by their names; the path is relative to the directory of the main file;
 - a declaration without `pub` is private to its file; cyclic imports are allowed, because a module has no code that runs when it is loaded.
 
@@ -372,7 +381,7 @@ The core invariant should be equivalent to: multiple readers may coexist, or one
 
 Proposed model (ADR-001): unique ownership with moves, second-class borrows, and regions with checked handles. A borrow may be passed into a call, but it may not be stored in a field, returned beyond its source, or held across a suspension point. Source code therefore carries no lifetime annotations.
 
-The v0.2 compiler implements the first part of this model: moves, deterministic destruction, and second-class borrows passed as call arguments. Within one call, a `&mut` argument may not overlap any other argument, and a moved argument may not overlap a borrowed one. Because a borrow cannot be stored, this per-call check is the whole aliasing analysis. Borrows of two different fields of one struct are allowed together. Ownership is tracked per field: moving one field out of an owned struct leaves the other fields usable, and the compiler destroys exactly the fields that are still held. The one borrow that is not a call argument is a name that a `match` pattern binds to a payload inside a borrowed enum or a list element. It lives only until the end of its arm, and during the arm the compiler rejects every assignment, `&mut` borrow, and move of the enum or of anything that contains it, so the payload cannot be freed or replaced while the name exists. Regions and handles are not implemented yet.
+The v0.2 compiler implements the first part of this model: moves, deterministic destruction, and second-class borrows passed as call arguments. Within one call, a `&mut` argument may not overlap another borrowed argument, and a moved argument may not overlap a borrowed one. An argument that is copied is read before the call, so it does not count. Two elements of one list, as in `join(&mut xs[i], &xs[j])`, are allowed together: their indexes are only known when the program runs, so the compiler inserts a comparison, and the program stops with a message if they are the same element. A value is taken out of something borrowed with `exchange(&mut place, value)`, which leaves the new value in its place, so a borrowed value is never left empty. Because a borrow cannot be stored, this per-call check is the whole aliasing analysis. Borrows of two different fields of one struct are allowed together. Ownership is tracked per field: moving one field out of an owned struct leaves the other fields usable, and the compiler destroys exactly the fields that are still held. The one borrow that is not a call argument is a name that a `match` pattern binds to a payload inside a borrowed enum or a list element. It lives only until the end of its arm, and during the arm the compiler rejects every assignment, `&mut` borrow, and move of the enum or of anything that contains it, so the payload cannot be freed or replaced while the name exists. Regions and handles are not implemented yet.
 
 This model is validated by the v0.2 and v0.3 milestones in `20-v0.1-scope.md`. If the kill criteria in `00-positioning.md` trigger, the model is revisited.
 
@@ -1379,7 +1388,7 @@ Known limits, to be addressed by later milestones:
 
 ## 9. Status of v0.2
 
-v0.2 meets both of its exit criteria. Seven stages are implemented and covered by `cargo test`: the ownership core, generics, moves out of fields, the growable list, `Option`, `Result`, and `?`, modules, and the JSON parser and hash map written in NEXUS.
+v0.2 meets both of its exit criteria, and the limits that its stages recorded along the way are closed. Seven stages are implemented and covered by `cargo test`: the ownership core, generics, moves out of fields, the growable list, `Option`, `Result`, and `?`, modules, and the JSON parser and hash map written in NEXUS.
 
 Done:
 - `String`, an owned, growable byte string on the heap. `str` remains the type of a literal.
@@ -1389,7 +1398,10 @@ Done:
 - Compile-time rejection of use after move, a move inside a loop, a move out of a borrowed value, writing through a `&` borrow, and two arguments of one call that alias when one of them is `&mut` or a move.
 - The ownership analysis runs on NIR (`compiler/src/own.rs`), after the first verifier pass and before LLVM generation. The verifier runs again on its output.
 - The runtime is now C (`compiler/src/runtime.c`), embedded in the compiler and compiled with each program. With the environment variable `NEXUS_LEAK_CHECK=1`, a program exits with code 102 if it ends with heap memory still allocated. The test suite sets it for every program.
-- Built-in functions: `string_new`, `string_from`, `string_clone`, `string_len`, `string_byte`, `string_eq`, `string_push`, `string_push_str`, `string_append`; `print(&s)` prints a `String`.
+- Built-in functions: `string_new`, `string_from`, `string_clone`, `string_len`, `string_byte`, `string_eq`, `string_push`, `string_push_str`, `string_append`, `string_slice`; `print(&s)` prints a `String`.
+- Numbers and text. `string_push_int` and `string_push_float` append a number; a float is written as the shortest text that reads back as the same number. `string_to_int` and `string_to_float` read a whole string as a number and return an `Option`.
+- Character literals. `'a'` is the byte value of one ASCII character, an integer, so it can be compared with a byte of a string and used as a `match` pattern. The escapes are `\n`, `\t`, `\r`, `\0`, `\\`, `\'`, and `\"`. A float literal may have an exponent without a fraction, as in `1e21`.
+- `equal(&a, &b)` and `hash(&value)` work on every type. They compare and hash a value part by part: the fields of a struct, the variant and payload of an enum, the elements of a list. They are the one operation a type parameter has, so a generic container can use any type as a key. `hash` is never negative, and equal values have equal hashes.
 - Generics by monomorphization. Functions, structs, and enums take type parameters, as in `fn id<T>(x: T) -> T` and `enum Option<T> { Some(T), None }`. The compiler creates one instance for each set of type arguments that the program uses, named like `Option<i32>`.
 - Type arguments are inferred. At a call, a struct literal, or a variant, they come from the argument types and from the type the context expects, as in `let x: Option<i32> = Option.None`. They are written out only in type positions.
 - A generic function is checked once where it is declared, with its type parameters left open. There a type parameter supports no operations and counts as a type that owns memory, so a generic function that compiles is type-correct and memory-safe for every type it is used with. The ownership analysis runs on this open form as well as on the instances.
@@ -1400,32 +1412,40 @@ Done:
 - `Option<T>` and `Result<T, E>` are built in, with the variants `Option.Some(value)`, `Option.None`, `Result.Ok(value)`, and `Result.Err(error)`. They are ordinary generic enums, so `match` and ownership work on them as on any other enum.
 - `value?` gives the value inside `Some` or `Ok`. On `None` or `Err` the function returns that `None` or `Err` at once, after destroying what it still holds. The function must return the same kind, and for a `Result` the same error type.
 - Modules. A program can span several files. `import util.text` loads `util/text.nx` from the directory of the main file, once, however many files import it. A module may import other modules, and two modules may import each other.
-- Each file has its own names. A declaration marked `pub` can be used, by its short name, in the files that import its module; everything else is private to its file, so two modules can use the same private name. An import is not passed on: a file sees only the modules it imports itself. A module cannot see the main file.
-- Compile errors name the file they are in, and a run-time error in a module names the module's file as well as the line.
+- Each file has its own names. A declaration marked `pub` can be used, by its short name, in the files that import its module; everything else is private to its file, so two modules can use the same private name. An import is not passed on unless it is written `pub import`: a file sees only the modules it imports itself. A module cannot see the main file.
+- Compile errors name the file they are in, and a run-time error in a module names the module's file as well as the line. `nexus test` runs the `test_` functions of the main file and of every module it loads.
 - Patterns that leave the value in place. A `match` on an enum that is borrowed, or that is an element of a list, can name a payload that owns memory, as in `Json.Text(s) => print(&s)`. The value is not moved: the name is a borrow of the payload, and it can be written through if the enum can be. Until the arm ends, the enum and everything that contains it cannot be assigned, borrowed with `&mut`, or moved, so the variant cannot change while its payload is in use. A payload of a copied type is still copied.
-- A hash map and a JSON parser written in NEXUS, in `examples/json`. `map.nx` (149 lines) is a generic hash map from `String` keys with insert, find, remove, and growth. `json.nx` (631 lines) parses a whole RFC 8259 document into a tree, with escapes, surrogate pairs, number syntax, a nesting limit, and error positions, and writes a tree back as text. Both use only the safe language: there is no unsafe code in NEXUS to use. `json_test.nx` checks 68 lines of output over valid and invalid documents, and every program runs under the leak check.
-- Tests: 163 compile-and-run tests and 220 expected-error tests in single files, 29 programs with modules in `tests/modules`, of which 18 must be rejected, and 3 programs in `examples/json`. Ownership accounts for 35 and 33 of the single-file tests, generics for 12 and 32, moves out of fields for 11 and 15, lists for 18 and 30, `Option`, `Result`, and `?` for 8 and 13, patterns in place for 7 and 12.
+- A hash map and a JSON parser written in NEXUS, in `examples/json`. `map.nx` (143 lines) is a hash map that is generic in its key and its value, with insert, find, remove, and growth. `json.nx` (517 lines) parses a whole RFC 8259 document into a tree, with escapes, surrogate pairs, a check that strings are valid UTF-8, number syntax, a nesting limit, and error positions, and writes a tree back as text. A number is read to the nearest `f64` and written so that it reads back as the same number. Both use only the safe language: there is no unsafe code in NEXUS to use. `json_test.nx` checks 78 lines of output over valid and invalid documents, and every program runs under the leak check.
+- Tests: 182 compile-and-run tests and 255 expected-error tests in single files, 44 programs with modules in `tests/modules`, of which 26 must be rejected, and 3 programs in `examples/json`. Ownership accounts for 35 and 33 of the single-file tests, generics for 12 and 32, moves out of fields for 11 and 15, lists for 18 and 30, `Option`, `Result`, and `?` for 8 and 13, patterns in place for 7 and 12, character literals, number conversion, `equal`, and `hash` for 6 and 11.
 
-Limits of these stages:
-- a value cannot be moved out of a borrowed struct or enum, so a function that takes `&mut User` cannot take a field and put another back; it assigns the field instead;
-- a borrowed parameter is passed on by writing `&` again, as in `string_len(&s)`;
-- there are no methods, so string operations are free functions;
-- type arguments cannot be written at a call (`id<i32>(x)` is not accepted), and there are no bounds on type parameters, so a generic function cannot compare, print, or copy a value of type `T`;
-- a value that owns memory cannot be moved out of a list with `xs[i]`; it is taken out with `list_pop`, after `list_swap` if it is not the last;
-- two elements of one list cannot be passed to the same call when one is `&mut`, because the compiler does not compare indexes;
-- the element type of `list_new()` comes from the expected type, so a variable needs it written: `let mut xs: List<i32> = list_new()`;
-- `?` does not convert between error types, and it cannot turn an `Option` into a `Result`;
-- `list_pop` stops the program on an empty list instead of returning an `Option`;
-- an imported name cannot be written with its module in front (`text.shout(...)`), so two imports that export the same name cannot both be used in one file; there is no renaming on import and no re-export;
-- every build compiles all files again, and `nexus test` runs only the tests of the file it is given.
+Each limit that an earlier stage recorded has since been closed:
+- Taking a value out of something borrowed. `exchange(&mut place, value)` puts a new value in and returns the old one, so a function that takes `&mut User` can take the name and leave another.
+- Methods. `value.function(args)` is another way to write `function(value, args)`. The value is passed the way the first parameter asks for: borrowed for `&T` and `&mut T`, moved or copied otherwise. Any function can be called this way, as in `names.list_push(name)`.
+- Type arguments at a call, as in `list_new<i32>()` and `id<i64>(5)`. They are still inferred when they are left out.
+- Taking an element out of a list. `list_remove(&mut xs, i)` returns the element at `i` and closes the gap. `list_try_pop(&mut xs)` returns an `Option` instead of stopping the program on an empty list.
+- Two elements of one list in one call, as in `join(&mut xs[i], &xs[j])`. The indexes are compared when the program runs, and the program stops with a message if they are the same element.
+- Errors of different types. In a function that returns `Result<T, AppError>`, `?` on a `Result<U, ParseError>` wraps the error in the one variant of `AppError` that holds a `ParseError`. `ok_or(option, error)` turns an `Option` into a `Result`, so `ok_or(found, error)?` works in a function that returns a `Result`.
+- Names with their module. `shapes.area(...)`, `shapes.Rect { ... }`, the type `shapes.Rect`, and the pattern `shapes.Shape.Dot` name a declaration of the imported module `shapes`. A nested module is named by its last part, and `import geometry.shapes as round` gives it another name. Two imports may export the same name; using it without the module is then an error that says which two modules to choose from. A declaration of the file itself wins over an imported one.
+- Re-export. `pub import shapes` passes the exports of `shapes` on to the files that import this one.
+- Repeated builds. The executable built from a program is kept, and a build of the same program copies it instead of running clang again. On the JSON tests this takes `nexus run` from 0.9 s to 0.1 s. The environment variable `NEXUS_NO_CACHE` turns this off.
+
+- Borrows passed on. A borrowed name is passed to a borrowing parameter as it is, as in `string_len(s)`, and so is a field or an element of the value it refers to, as in `list_len(b.items)`. Writing `&` is still accepted.
+- Type arguments from later use. `let mut xs = list_new()` takes its element type from the statements that use `xs` later in the block, such as `list_push(&mut xs, 1)`. The same holds for any generic call or variant in a `let` without a type.
+- Ordering, copying, and printing any value. `compare(&a, &b)`, `clone(&value)`, and `to_string(&value)` are defined for every type, like `equal` and `hash`, so a generic function can sort, copy, and print values of type `T`. `print(&value)` prints any value, as in `Shape.Many([Point { x: 1, y: 2.5 }])`.
+- Patterns inside patterns. `Result.Err(AppError.Parse(e))` is one pattern. The parser rewrites such a `match` into nested ones, and the check for missing cases covers every level.
+- One compiled unit for every file. A build compiles every source file to its own object file and keeps it. After a change to one file, clang compiles only that file again and the objects are linked. A test in the suite builds the JSON example, changes `map.nx`, and checks that exactly one object file is new.
+
+Limits that remain:
+- type parameters still have no bounds. The five built-in functions work on every type, but a program cannot declare its own operation for all types, and the order that `compare` gives cannot be changed for a type;
+- a type argument is taken from later use only for a `let` without a type, not for a field or an argument;
+- in a `match` with patterns inside patterns, an arm that matches a number needs a `_` arm after it at the same level;
+- the compiler still reads and checks every file on every build; only the work of clang is saved. An instance of a generic function is compiled with the file that declares the function, so a new use of `Map<K, V>` with other types compiles `map.nx` again. clang does not inline across files.
 
 What writing the JSON parser and the hash map showed:
 - The language could not express them at first. Nothing could read a `String` or a list inside a borrowed enum, so a tree could not be walked through a borrow. Patterns that leave the value in place were added for this. The work also found one compiler bug, a value that owns memory and is discarded at the end of a `match` arm.
 - A lookup cannot return a borrow, so `map_find` returns the index of an entry and the caller writes `m.entries[i].value`. This works and stays safe, but it exposes the layout of the map to its users.
 - Reaching a value three levels down in a JSON tree takes three nested `match` expressions, each with arms for the cases that do not apply. `json_number_at` and `json_text_at` shorten the common case by returning copies. This is the main cost of second-class borrows found so far, and v0.3 has to measure it on larger programs.
-- A copied read of part of a `&mut` argument, as in `unlink(&mut m, m.entries[i].hash, i)`, is rejected and has to go into a `let` first, although it would be safe.
-- Keys are `String` only, because a type parameter has no operations, so a generic key cannot be hashed or compared.
-- Bytes are written as numbers (`b == 123` for `{`), because there are no character literals; numbers are turned into text by hand, because there is no formatting; and a string cannot be sliced.
+- Four smaller gaps showed up and are now closed. A copied argument, as in `unlink(&mut m, m.entries[i].hash, i)`, is read before the call, so it may come from a place that another argument borrows with `&mut`. Keys can be of any type, through `equal` and `hash`. Bytes are written as character literals instead of numbers. Numbers are converted by `string_to_float` and `string_push_float`, and a string can be sliced.
 
 Next is v0.3, the test of the thesis, described in section 5.
 

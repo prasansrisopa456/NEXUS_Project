@@ -1,0 +1,31 @@
+fn main() {
+    let mut xs = list_new()
+    let n = list_len(&xs)
+    xs.list_push(2.5)
+    let mut o = Option.None
+    if n > 5 {
+        o = Option.Some(41)
+    }
+    print(n)
+    match o {
+        Option.Some(v) => print(v + 1),
+        Option.None => print("none"),
+    }
+    print(&xs)
+    print(&to_string(&'a'))
+    print(&to_string(&true))
+    let e: List<List<String>> = list_new()
+    print(&e)
+    print(compare(&string_from("ab"), &string_from("abc")))
+    print(compare(&Option.Some(3), &Option.None))
+    print(compare(&list_new<i32>(), &list_new<i32>()))
+}
+// expect: 0
+// expect: none
+// expect: [2.5]
+// expect: 97
+// expect: true
+// expect: []
+// expect: -1
+// expect: -1
+// expect: 0

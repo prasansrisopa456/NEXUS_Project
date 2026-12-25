@@ -1,0 +1,8 @@
+fn id<T>(x: T) -> T {
+    x
+}
+
+fn main() {
+    print(id<Nothing>(1))
+}
+// error: unknown type `Nothing`

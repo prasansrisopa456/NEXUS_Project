@@ -1,0 +1,9 @@
+fn zero() -> i32 {
+    0
+}
+
+fn main() {
+    let x = 1
+    x.zero()
+}
+// error: function `zero` takes no arguments, so it cannot be called on a value

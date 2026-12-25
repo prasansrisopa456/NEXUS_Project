@@ -1,7 +1,0 @@
-import first
-import second
-
-fn main() {
-    run()
-}
-// error: module `second` exports `run`, but that name is already used here by `first.run`

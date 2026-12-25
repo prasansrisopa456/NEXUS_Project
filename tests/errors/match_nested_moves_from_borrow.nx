@@ -1,0 +1,10 @@
+fn pick(r: &Result<i32, Option<String>>) -> String {
+    match r {
+        Result.Err(Option.Some(s)) => s,
+        _ => string_new(),
+    }
+}
+fn main() {
+    print(&pick(&Result.Ok(1)))
+}
+// error: cannot move out of `r` because it is borrowed; pass it on with `&`, or copy the data you need

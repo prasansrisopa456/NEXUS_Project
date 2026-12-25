@@ -1,0 +1,13 @@
+struct Pair {
+    name: String,
+    count: i32,
+}
+
+fn take(p: &mut Pair, name: String) {
+}
+
+fn main() {
+    let mut p = Pair { name: string_new(), count: 0 }
+    take(&mut p, p.name)
+}
+// error: `p` is moved into this call and borrowed by it at the same time

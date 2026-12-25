@@ -217,24 +217,29 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                 while i < b.len() && b[i].is_ascii_digit() {
                     i += 1;
                 }
-                let is_float = b.get(i) == Some(&b'.') && b.get(i + 1).is_some_and(|d| d.is_ascii_digit());
-                if is_float {
+                // A fraction, an exponent, or both make the literal an `f64`.
+                let mut is_float = false;
+                if b.get(i) == Some(&b'.') && b.get(i + 1).is_some_and(|d| d.is_ascii_digit()) {
+                    is_float = true;
                     i += 1;
                     while i < b.len() && b[i].is_ascii_digit() {
                         i += 1;
                     }
-                    if matches!(b.get(i), Some(b'e' | b'E')) {
-                        let mut j = i + 1;
-                        if matches!(b.get(j), Some(b'+' | b'-')) {
+                }
+                if matches!(b.get(i), Some(b'e' | b'E')) {
+                    let mut j = i + 1;
+                    if matches!(b.get(j), Some(b'+' | b'-')) {
+                        j += 1;
+                    }
+                    if b.get(j).is_some_and(|d| d.is_ascii_digit()) {
+                        while j < b.len() && b[j].is_ascii_digit() {
                             j += 1;
                         }
-                        if b.get(j).is_some_and(|d| d.is_ascii_digit()) {
-                            while j < b.len() && b[j].is_ascii_digit() {
-                                j += 1;
-                            }
-                            i = j;
-                        }
+                        is_float = true;
+                        i = j;
                     }
+                }
+                if is_float {
                     let value: f64 = src[start..i].parse().unwrap();
                     out.push(Token { tok: Tok::Float(value), span: Span::new(start, i) });
                 } else {
@@ -243,6 +248,37 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                     };
                     out.push(Token { tok: Tok::Int(value), span: Span::new(start, i) });
                 }
+            }
+            b'\'' => {
+                // A character literal is the byte value of one ASCII
+                // character, as an integer.
+                let (value, len) = match (b.get(i + 1), b.get(i + 2)) {
+                    (Some(b'\\'), Some(escaped)) => {
+                        let value = match escaped {
+                            b'n' => b'\n',
+                            b't' => b'\t',
+                            b'r' => b'\r',
+                            b'0' => 0,
+                            b'\\' => b'\\',
+                            b'\'' => b'\'',
+                            b'"' => b'"',
+                            _ => {
+                                return err(
+                                    Span::new(i + 1, i + 2),
+                                    "unknown escape; use \\n, \\t, \\r, \\0, \\\\, \\' or \\\"",
+                                )
+                            }
+                        };
+                        (value, 2)
+                    }
+                    (Some(&c), _) if c.is_ascii() && c != b'\'' && c != b'\n' => (c, 1),
+                    _ => return err(Span::new(start, start + 1), "a character literal holds one ASCII character, as in 'a'"),
+                };
+                if b.get(i + 1 + len) != Some(&b'\'') {
+                    return err(Span::new(start, start + 1), "a character literal holds one ASCII character, as in 'a'");
+                }
+                i += len + 2;
+                out.push(Token { tok: Tok::Int(value as u128), span: Span::new(start, i) });
             }
             b'"' => {
                 let mut bytes = Vec::new();
@@ -258,9 +294,10 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                             let escaped = match b.get(i + 1) {
                                 Some(b'n') => b'\n',
                                 Some(b't') => b'\t',
+                                Some(b'r') => b'\r',
                                 Some(b'\\') => b'\\',
                                 Some(b'"') => b'"',
-                                _ => return err(Span::new(i, i + 1), "unknown escape; use \\n, \\t, \\\\ or \\\""),
+                                _ => return err(Span::new(i, i + 1), "unknown escape; use \\n, \\t, \\r, \\\\ or \\\""),
                             };
                             bytes.push(escaped);
                             i += 2;

@@ -1,0 +1,5 @@
+import util.text
+
+pub fn four() -> i32 {
+    twice(2)
+}

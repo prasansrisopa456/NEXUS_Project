@@ -1,0 +1,11 @@
+struct User {
+    name: String,
+}
+
+fn take(u: &User) -> String {
+    exchange(&mut u.name, string_new())
+}
+
+fn main() {
+}
+// error: cannot mutably borrow `u` because it is a `&` borrow; the parameter must be `&mut`

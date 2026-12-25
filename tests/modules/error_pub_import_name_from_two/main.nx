@@ -1,0 +1,7 @@
+import shapes
+import circles
+
+fn main() {
+    print(name())
+}
+// error: `name` is exported by both `shapes` and `circles`; write `shapes.name` or `circles.name`

@@ -1,0 +1,5 @@
+fn main() {
+    let s = string_new()
+    let old = exchange(&mut s, string_new())
+}
+// error: cannot mutably borrow `s` because it is not declared with `let mut`

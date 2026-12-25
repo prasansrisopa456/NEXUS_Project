@@ -1,0 +1,5 @@
+fn main() {
+    let mut s = string_new()
+    let old = exchange(&mut s, 5)
+}
+// error: expected `String`, found `i32`

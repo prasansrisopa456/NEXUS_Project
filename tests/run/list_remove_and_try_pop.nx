@@ -1,0 +1,38 @@
+fn main() {
+    let mut xs: List<String> = list_new()
+    list_push(&mut xs, string_from("a"))
+    list_push(&mut xs, string_from("b"))
+    list_push(&mut xs, string_from("c"))
+    list_push(&mut xs, string_from("d"))
+    let b = list_remove(&mut xs, 1)
+    print(&b)
+    print(&list_remove(&mut xs, 0))
+    print(list_len(&xs))
+    print(&xs[0])
+    print(&list_remove(&mut xs, 1))
+    loop {
+        match list_try_pop(&mut xs) {
+            Option.Some(s) => print(&s),
+            Option.None => break,
+        }
+    }
+    print(list_len(&xs))
+    let mut numbers: List<i32> = list_new()
+    match list_try_pop(&mut numbers) {
+        Option.Some(n) => print(n),
+        Option.None => print("empty"),
+    }
+    list_push(&mut numbers, 1)
+    list_push(&mut numbers, 2)
+    list_push(&mut numbers, 3)
+    print(list_remove(&mut numbers, 0) + numbers[0] * 10 + numbers[1] * 100)
+}
+// expect: b
+// expect: a
+// expect: 2
+// expect: c
+// expect: d
+// expect: c
+// expect: 0
+// expect: empty
+// expect: 321

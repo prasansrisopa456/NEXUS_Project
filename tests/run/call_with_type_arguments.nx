@@ -1,0 +1,46 @@
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+fn id<T>(x: T) -> T {
+    x
+}
+
+fn pair<A, B>(a: A, b: B) -> Pair<A, B> {
+    Pair { first: a, second: b }
+}
+
+fn none<T>() -> Option<T> {
+    Option.None
+}
+
+fn main() {
+    let mut xs = list_new<i32>()
+    list_push(&mut xs, 4)
+    print(list_len(&xs))
+    let mut names = list_new<List<String>>()
+    list_push(&mut names, list_new<String>())
+    print(list_len(&names[0]))
+    print(id<i64>(5))
+    let p = pair<i64, f64>(1, 2.5)
+    print(p.first)
+    match none<String>() {
+        Option.Some(s) => print(&s),
+        Option.None => print("none"),
+    }
+    // `<` is still the comparison operator.
+    let a = 1
+    let b = 2
+    print(a < b)
+    print(id<i32>(a) < b)
+    print(a < b && b > (a))
+}
+// expect: 1
+// expect: 0
+// expect: 5
+// expect: 1
+// expect: none
+// expect: true
+// expect: true
+// expect: true

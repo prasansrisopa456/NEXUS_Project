@@ -1,0 +1,9 @@
+import shapes
+
+fn size(c: shapes.Circle) -> i32 {
+    0
+}
+
+fn main() {
+}
+// error: module `shapes` has no public type `Circle`

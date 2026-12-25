@@ -1,0 +1,38 @@
+import shapes
+import circles
+
+fn describe(s: shapes.Shape) -> i32 {
+    match s {
+        shapes.Shape.Box(r) => shapes.area(&r),
+        shapes.Shape.Dot => 0,
+    }
+}
+
+fn rects() -> List<shapes.Rect> {
+    let mut all = list_new<shapes.Rect>()
+    list_push(&mut all, shapes.Rect { width: 2, height: 5 })
+    all
+}
+
+fn main() {
+    // Both modules export `area` and `name`; the module name says which.
+    let r = shapes.Rect { width: 3, height: 4 }
+    print(shapes.area(&r))
+    print(circles.area(2))
+    print(shapes.name())
+    print(circles.name())
+    print(describe(shapes.Shape.Box(r)))
+    print(describe(shapes.Shape.Dot))
+    print(shapes.area(&rects()[0]))
+    // A name that only one module exports needs no module name.
+    let plain = Rect { width: 1, height: 1 }
+    print(shapes.area(&plain))
+}
+// expect: 12
+// expect: 12
+// expect: shapes
+// expect: circles
+// expect: 12
+// expect: 0
+// expect: 10
+// expect: 1

@@ -1,0 +1,5 @@
+import all
+
+fn main() {
+}
+// error: this `pub import` would export `area`, but module `all` already exports another `area`

@@ -1,0 +1,57 @@
+struct Counter {
+    count: i32,
+    name: String,
+}
+
+fn bump(c: &mut Counter) {
+    c.count += 1
+}
+
+fn value(c: &Counter) -> i32 {
+    c.count
+}
+
+fn finish(c: Counter) -> String {
+    c.name
+}
+
+fn add<T>(xs: &mut List<T>, value: T) -> i32 {
+    list_push(&mut xs, value)
+    list_len(&xs)
+}
+
+fn double(n: i32) -> i32 {
+    n * 2
+}
+
+fn total(c: &Counter, extra: i32) -> i32 {
+    // A borrowed parameter is passed on to a method like any value.
+    c.value() + extra
+}
+
+fn main() {
+    let mut c = Counter { count: 0, name: string_from("clicks") }
+    c.bump()
+    c.bump()
+    print(c.value())
+    print(c.total(10))
+    print(c.value().double().double())
+    c.name.string_push_str("!")
+    print(c.name.string_len())
+    let mut xs: List<String> = list_new()
+    print(xs.add(string_from("a")))
+    print(xs.add(c.finish()))
+    xs[1].string_push('?')
+    print(&xs[1])
+    print(3.double())
+    print(string_from("temporary").string_len())
+}
+// expect: 2
+// expect: 12
+// expect: 8
+// expect: 7
+// expect: 1
+// expect: 2
+// expect: clicks!?
+// expect: 6
+// expect: 9

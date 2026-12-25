@@ -1,0 +1,8 @@
+import outer
+
+fn main() {
+    print(twice(8))
+    print(outer.twice(9))
+}
+// expect: 16
+// expect: 18

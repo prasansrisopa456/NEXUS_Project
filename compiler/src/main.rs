@@ -56,11 +56,11 @@ fn main() {
                 },
                 _ => PathBuf::from(Path::new(file).file_stem().unwrap_or_default()),
             };
-            link(&output.llvm, &path);
+            link(&output, &path);
         }
         "run" => {
             let exe = temp_exe();
-            link(&output.llvm, &exe);
+            link(&output, &exe);
             let status = Command::new(&exe).status();
             let _ = std::fs::remove_file(&exe);
             match status {
@@ -79,7 +79,7 @@ fn main() {
 /// the others.
 fn run_tests(output: &nexus::Output) {
     let exe = temp_exe();
-    link(&output.llvm, &exe);
+    link(output, &exe);
     let count = output.tests.len();
     println!("running {count} test{}", if count == 1 { "" } else { "s" });
 
@@ -110,28 +110,28 @@ fn temp_exe() -> PathBuf {
     std::env::temp_dir().join(format!("nexus-run-{}", std::process::id()))
 }
 
-/// Writes the IR to a temporary file and has clang produce an executable.
-fn link(ir: &str, output: &Path) {
-    let ir_path = std::env::temp_dir().join(format!("nexus-{}.ll", std::process::id()));
-    if let Err(error) = std::fs::write(&ir_path, ir) {
-        eprintln!("error: cannot write `{}`: {error}", ir_path.display());
-        exit(1);
+/// The directory that keeps what clang has built, so that a file that
+/// has not changed is not compiled again. With the environment variable
+/// `NEXUS_NO_CACHE` set, it is a directory of this run only.
+fn cache_dir() -> PathBuf {
+    match std::env::var_os("NEXUS_NO_CACHE") {
+        Some(_) => std::env::temp_dir().join(format!("nexus-build-{}", std::process::id())),
+        None => std::env::temp_dir().join("nexus-cache"),
     }
-    let runtime_path = std::env::temp_dir().join(format!("nexus-runtime-{}.c", std::process::id()));
-    if let Err(error) = std::fs::write(&runtime_path, nexus::RUNTIME_C) {
-        eprintln!("error: cannot write `{}`: {error}", runtime_path.display());
-        exit(1);
-    }
-    let result = Command::new("clang")
-        .args(["-O1", "-Wno-override-module"])
-        .arg(&ir_path)
-        .arg(&runtime_path)
-        .arg("-o")
-        .arg(output)
-        .status();
-    let _ = std::fs::remove_file(&ir_path);
-    let _ = std::fs::remove_file(&runtime_path);
-    match result {
+}
+
+/// Where the result of compiling `text` is kept. The name is made of the
+/// length and a hash of everything clang would read.
+fn cached(text: &[&str], extension: &str) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (text, env!("CARGO_PKG_VERSION")).hash(&mut hasher);
+    let length: usize = text.iter().map(|part| part.len()).sum();
+    cache_dir().join(format!("{length:x}-{:016x}.{extension}", hasher.finish()))
+}
+
+fn clang(args: &[&std::ffi::OsStr]) {
+    match Command::new("clang").args(["-O1", "-Wno-override-module"]).args(args).status() {
         Ok(status) if status.success() => {}
         Ok(_) => {
             eprintln!("error: clang rejected the generated code; this is a compiler bug");
@@ -143,3 +143,66 @@ fn link(ir: &str, output: &Path) {
         }
     }
 }
+
+/// Writes `text` to a file of the build directory, unless it is there.
+fn source_file(text: &str, extension: &str) -> PathBuf {
+    let path = cached(&[text], extension);
+    if !path.exists() {
+        if let Err(error) = std::fs::write(&path, text) {
+            eprintln!("error: cannot write `{}`: {error}", path.display());
+            exit(1);
+        }
+    }
+    path
+}
+
+/// The object file of one source text: the one built earlier from the
+/// same text, or a new one from clang.
+fn object(text: &str, extension: &str) -> PathBuf {
+    let path = cached(&[text], "o");
+    if !path.exists() {
+        // Built under another name first, so that a build running at the
+        // same time never sees half a file.
+        let partial = path.with_extension(format!("{}.o", std::process::id()));
+        let source = source_file(text, extension);
+        clang(&["-c".as_ref(), source.as_os_str(), "-o".as_ref(), partial.as_os_str()]);
+        let _ = std::fs::rename(&partial, &path);
+    }
+    path
+}
+
+/// Produces an executable. Every source file of the program is its own
+/// LLVM module. Only the modules whose text has changed since an earlier
+/// build are compiled; the rest, and the runtime, are taken as they were
+/// built then. A program that has not changed at all is only copied.
+fn link(output: &nexus::Output, path: &Path) {
+    let dir = cache_dir();
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        eprintln!("error: cannot create `{}`: {error}", dir.display());
+        exit(1);
+    }
+    let units: Vec<&str> = output.units.iter().map(String::as_str).collect();
+    let whole = cached(&[units.as_slice(), &[nexus::RUNTIME_C]].concat(), "exe");
+    if std::fs::copy(&whole, path).is_err() {
+        let runtime = object(nexus::RUNTIME_C, "c");
+        let mut inputs: Vec<PathBuf> = match units.as_slice() {
+            // One file: clang compiles and links it in one step.
+            [only] => vec![source_file(only, "ll")],
+            many => many.iter().map(|unit| object(unit, "ll")).collect(),
+        };
+        inputs.push(runtime);
+        let partial = whole.with_extension(format!("{}.exe", std::process::id()));
+        let mut args: Vec<&std::ffi::OsStr> = inputs.iter().map(|input| input.as_os_str()).collect();
+        args.extend(["-o".as_ref(), partial.as_os_str()]);
+        clang(&args);
+        let _ = std::fs::rename(&partial, &whole);
+        if let Err(error) = std::fs::copy(&whole, path) {
+            eprintln!("error: cannot write `{}`: {error}", path.display());
+            exit(1);
+        }
+    }
+    if std::env::var_os("NEXUS_NO_CACHE").is_some() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+

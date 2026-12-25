@@ -1,0 +1,46 @@
+struct Box<T> {
+    items: List<T>,
+}
+
+fn count<T>(b: &Box<T>) -> i32 {
+    list_len(b.items)
+}
+
+fn total(xs: &List<i32>) -> i32 {
+    let mut sum = 0
+    let mut i = 0
+    while i < list_len(xs) {
+        sum += xs[i]
+        i += 1
+    }
+    sum
+}
+
+fn fill(xs: &mut List<i32>, n: i32) {
+    if n > 0 {
+        list_push(xs, n)
+        fill(xs, n - 1)
+    }
+    print(total(xs))
+}
+
+fn first_word(r: &Result<String, i32>) -> i32 {
+    match r {
+        Result.Ok(text) => string_len(text),
+        Result.Err(code) => code,
+    }
+}
+
+fn main() {
+    let mut xs = list_new()
+    fill(&mut xs, 3)
+    let b = Box { items: xs }
+    print(count(&b))
+    print(first_word(&Result.Ok(string_from("hello"))))
+}
+// expect: 6
+// expect: 6
+// expect: 6
+// expect: 6
+// expect: 3
+// expect: 5

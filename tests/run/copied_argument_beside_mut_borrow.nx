@@ -1,0 +1,37 @@
+struct Counter {
+    total: i32,
+    step: i32,
+}
+
+fn add(c: &mut Counter, amount: i32) {
+    c.total += amount
+}
+
+fn bump(n: &mut i32, by: i32) {
+    n = n + by
+}
+
+fn set(xs: &mut List<i32>, index: i32, value: i32) {
+    xs[index] = value
+}
+
+fn main() {
+    let mut c = Counter { total: 1, step: 5 }
+    add(&mut c, c.step)
+    add(&mut c, c.total)
+    print(c.total)
+    let mut n = 3
+    bump(&mut n, n)
+    print(n)
+    let mut xs: List<i32> = list_new()
+    list_push(&mut xs, 10)
+    list_push(&mut xs, 20)
+    set(&mut xs, 0, xs[1])
+    list_push(&mut xs, xs[0] + xs[1])
+    print(xs[0])
+    print(xs[2])
+}
+// expect: 12
+// expect: 6
+// expect: 20
+// expect: 40

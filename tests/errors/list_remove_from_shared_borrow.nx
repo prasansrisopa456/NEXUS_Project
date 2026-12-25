@@ -1,0 +1,7 @@
+fn first(xs: &List<String>) -> String {
+    list_remove(&mut xs, 0)
+}
+
+fn main() {
+}
+// error: cannot mutably borrow `xs` because it is a `&` borrow; the parameter must be `&mut`

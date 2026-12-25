@@ -9,19 +9,12 @@ fn show(text: str) {
         Result.Ok(value) => print(&json_write(&value)),
         Result.Err(e) => {
             let mut line = string_from("error at ")
-            append_int(&mut line, e.position)
+            string_push_int(&mut line, e.position as i64)
             string_push_str(&mut line, ": ")
             string_push_str(&mut line, e.message)
             print(&line)
         }
     }
-}
-
-fn append_int(out: &mut String, n: i32) {
-    if n >= 10 {
-        append_int(&mut out, n / 10)
-    }
-    string_push(&mut out, 48 + n % 10)
 }
 
 fn repeat(text: str, count: i32) -> String {
@@ -32,6 +25,23 @@ fn repeat(text: str, count: i32) -> String {
         i += 1
     }
     out
+}
+
+// A JSON string made of the given bytes; -1 means no byte.
+fn with_bytes(a: i32, b: i32, c: i32, d: i32) -> String {
+    let mut text = string_from("\"")
+    string_push(&mut text, a)
+    if b >= 0 {
+        string_push(&mut text, b)
+    }
+    if c >= 0 {
+        string_push(&mut text, c)
+    }
+    if d >= 0 {
+        string_push(&mut text, d)
+    }
+    string_push(&mut text, '"')
+    text
 }
 
 // True if the text is accepted.
@@ -89,11 +99,7 @@ fn main() {
     show("\"\"")
     show("[]")
     show("{}")
-    show(" \t\n [ \n 1 , \t 2 ] \n ")
-    let mut spaced = string_from("[1,")
-    string_push(&mut spaced, 13)
-    string_push_str(&mut spaced, "2]")
-    print(accepts(&spaced))
+    show(" \t\n\r [ \n 1 , \t 2 \r ] \n ")
     show("[[[]],[{}],{\"a\":[{\"b\":null}]}]")
     show("{\"b\":1,\"a\":2,\"c\":3}")
     show("{\"a\":1,\"b\":2,\"a\":3}")
@@ -112,8 +118,20 @@ fn main() {
     show("[0.5, -0.25, 3.14159, 100.001, 0.000001]")
     show("[1e2, 1E2, 1e+2, 12.5e-1, 1e-7, 2.5e20, 1e15]")
     show("[0.1, 0.2, 0.3, 1.1, 99.99]")
-    show("[1.5e308, 2.2250738585072014e-308, 1e-400]")
+    show("[1.7976931348623157e308, 2.2250738585072014e-308, 5e-324, 1e-400]")
     show("[123456789012345678, 0.000000000000000000001234]")
+    show("[0.1234567890123456789, 9007199254740993, 1.0000000000000002]")
+
+    print("-- bytes that are not UTF-8")
+    print(accepts(&with_bytes(195, 169, -1, -1)))
+    print(accepts(&with_bytes(240, 159, 152, 128)))
+    print(accepts(&with_bytes(255, -1, -1, -1)))
+    print(accepts(&with_bytes(195, -1, -1, -1)))
+    print(accepts(&with_bytes(128, -1, -1, -1)))
+    print(accepts(&with_bytes(192, 175, -1, -1)))
+    print(accepts(&with_bytes(224, 128, 128, -1)))
+    print(accepts(&with_bytes(237, 160, 128, -1)))
+    print(accepts(&with_bytes(244, 144, 128, 128)))
 
     print("-- errors")
     show("")
@@ -187,7 +205,6 @@ fn main() {
 // expect: []
 // expect: {}
 // expect: [1,2]
-// expect: true
 // expect: [[[]],[{}],{"a":[{"b":null}]}]
 // expect: {"b":1,"a":2,"c":3}
 // expect: {"a":3,"b":2}
@@ -200,12 +217,23 @@ fn main() {
 // expect: "ภาษาไทย"
 // expect: "\u001f"
 // expect: -- numbers
-// expect: [0,0,7,-12,123456789012345]
-// expect: [0.5,-0.25,3.14159,100.001,1e-6]
-// expect: [100,100,100,1.25,1e-7,2.5e20,1e15]
+// expect: [0,-0,7,-12,123456789012345]
+// expect: [0.5,-0.25,3.14159,100.001,1e-06]
+// expect: [100,100,100,1.25,1e-07,2.5e+20,1e+15]
 // expect: [0.1,0.2,0.3,1.1,99.99]
-// expect: [1.5e308,2.2250738585072e-308,0]
-// expect: [1.23456789012346e17,1.234e-21]
+// expect: [1.7976931348623157e+308,2.2250738585072014e-308,4.94065645841247e-324,0]
+// expect: [1.2345678901234568e+17,1.234e-21]
+// expect: [0.12345678901234568,9007199254740992,1.0000000000000002]
+// expect: -- bytes that are not UTF-8
+// expect: true
+// expect: true
+// expect: false
+// expect: false
+// expect: false
+// expect: false
+// expect: false
+// expect: false
+// expect: false
 // expect: -- errors
 // expect: error at 0: unexpected end of text
 // expect: error at 3: unexpected end of text

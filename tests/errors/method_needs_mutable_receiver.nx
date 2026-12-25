@@ -1,0 +1,9 @@
+fn bump(n: &mut i32) {
+    n = n + 1
+}
+
+fn main() {
+    let x = 1
+    x.bump()
+}
+// error: cannot mutably borrow `x` because it is not declared with `let mut`

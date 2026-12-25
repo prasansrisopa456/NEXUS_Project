@@ -1,0 +1,21 @@
+pub struct Rect {
+    width: i32,
+    height: i32,
+}
+
+pub enum Shape {
+    Box(Rect),
+    Dot,
+}
+
+pub fn area(r: &Rect) -> i32 {
+    r.width * r.height
+}
+
+pub fn name() -> str {
+    "shapes"
+}
+
+fn hidden() -> i32 {
+    1
+}

@@ -1,6 +1,8 @@
 // Runtime support for programs built by the NEXUS bootstrap compiler.
 // The compiler embeds this file and compiles it together with each program.
 
+#include <errno.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -13,6 +15,13 @@ typedef struct {
     int64_t len;
     int64_t cap;
 } NxString;
+
+// A list: `len` elements of one size in one heap block.
+typedef struct {
+    char *data;
+    int64_t len;
+    int64_t cap;
+} NxList;
 
 // Number of heap blocks currently owned by the program.
 static int64_t live_blocks = 0;
@@ -138,6 +147,383 @@ void nxrt_string_append(NxString *s, const NxString *other) {
     append_bytes(s, other->data, other->len);
 }
 
+void nxrt_string_slice(NxString *out, const NxString *s, int32_t start, int32_t end, int32_t line) {
+    if (start < 0 || end < start || end > s->len) {
+        nxrt_panic("string slice out of range", line);
+    }
+    nxrt_string_new(out);
+    append_bytes(out, s->data + start, end - start);
+}
+
+void nxrt_string_push_int(NxString *s, int64_t value) {
+    char text[32];
+    int count = snprintf(text, sizeof text, "%lld", (long long)value);
+    append_bytes(s, text, count);
+}
+
+// Appends the shortest text that reads back as the same number.
+void nxrt_string_push_float(NxString *s, double value) {
+    char text[40];
+    int count = 0;
+    for (int digits = 15; digits <= 17; digits++) {
+        count = snprintf(text, sizeof text, "%.*g", digits, value);
+        if (strtod(text, NULL) == value) {
+            break;
+        }
+    }
+    append_bytes(s, text, count);
+}
+
+// Copies a string into a NUL-terminated buffer if it is made of an
+// optional minus sign and then only the bytes that a number can hold.
+static char *number_text(const NxString *s, char *small, size_t small_size) {
+    char *text = (size_t)s->len < small_size ? small : malloc((size_t)s->len + 1);
+    if (text == NULL) {
+        nxrt_panic("out of memory", 0);
+    }
+    if (s->len > 0) {
+        memcpy(text, s->data, (size_t)s->len);
+    }
+    text[s->len] = '\0';
+    return text;
+}
+
+static bool is_digit(char c) {
+    return c >= '0' && c <= '9';
+}
+
+// Accepts digits with an optional minus sign, fraction and exponent,
+// and nothing else: no spaces, no `inf`, no hexadecimal.
+bool nxrt_string_to_float(const NxString *s, double *out) {
+    char small[64];
+    char *text = number_text(s, small, sizeof small);
+    const char *p = text;
+    bool ok = true;
+    if (*p == '-') {
+        p++;
+    }
+    if (!is_digit(*p)) {
+        ok = false;
+    }
+    while (is_digit(*p)) {
+        p++;
+    }
+    if (ok && *p == '.') {
+        p++;
+        if (!is_digit(*p)) {
+            ok = false;
+        }
+        while (is_digit(*p)) {
+            p++;
+        }
+    }
+    if (ok && (*p == 'e' || *p == 'E')) {
+        p++;
+        if (*p == '+' || *p == '-') {
+            p++;
+        }
+        if (!is_digit(*p)) {
+            ok = false;
+        }
+        while (is_digit(*p)) {
+            p++;
+        }
+    }
+    if (ok && p == text + s->len) {
+        *out = strtod(text, NULL);
+        ok = !isinf(*out);
+    } else {
+        ok = false;
+    }
+    if (text != small) {
+        free(text);
+    }
+    return ok;
+}
+
+bool nxrt_string_to_int(const NxString *s, int64_t *out) {
+    char small[64];
+    char *text = number_text(s, small, sizeof small);
+    const char *p = text;
+    if (*p == '-') {
+        p++;
+    }
+    bool ok = is_digit(*p);
+    while (is_digit(*p)) {
+        p++;
+    }
+    if (ok && p == text + s->len) {
+        errno = 0;
+        *out = strtoll(text, NULL, 10);
+        ok = errno == 0;
+    } else {
+        ok = false;
+    }
+    if (text != small) {
+        free(text);
+    }
+    return ok;
+}
+
+static int64_t hash_bytes(const char *bytes, size_t count) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < count; i++) {
+        h = (h ^ (unsigned char)bytes[i]) * 1099511628211ULL;
+    }
+    return (int64_t)h;
+}
+
+bool nxrt_str_eq(const char *a, const char *b) {
+    return strcmp(a, b) == 0;
+}
+
+int64_t nxrt_str_hash(const char *text) {
+    return hash_bytes(text, strlen(text));
+}
+
+int64_t nxrt_string_hash(const NxString *s) {
+    return hash_bytes(s->data, (size_t)s->len);
+}
+
+// ---- values of any type ----
+//
+// The compiler emits one NxType for every type of the program. The
+// functions below go through a value part by part with its help.
+
+typedef struct NxType NxType;
+
+typedef struct {
+    const char *name;
+    int64_t offset;
+    const NxType *type;
+} NxField;
+
+typedef struct {
+    const char *name;
+    int32_t count;
+    const NxField *fields;
+} NxVariant;
+
+struct NxType {
+    int32_t kind;
+    int64_t size;
+    const char *name;
+    int32_t count;
+    const void *parts;
+    const NxType *element;
+};
+
+enum { NX_I32, NX_I64, NX_F64, NX_BOOL, NX_STR, NX_STRING, NX_LIST, NX_STRUCT, NX_ENUM };
+
+void nxrt_list_new(NxList *out);
+void nxrt_list_push(NxList *list, const void *value, int64_t size);
+
+static int32_t sign(int64_t n) {
+    return n < 0 ? -1 : n > 0 ? 1 : 0;
+}
+
+static int32_t compare_fields(const NxField *fields, int32_t count, const char *a, const char *b);
+
+// -1 if a comes first, 1 if b does, 0 if neither. Strings are ordered
+// by their bytes, a list by its first different element, a struct by
+// its first different field, and an enum by its variant, then its values.
+int32_t nxrt_compare(const NxType *t, const void *a, const void *b) {
+    switch (t->kind) {
+    case NX_I32: {
+        int32_t x = *(const int32_t *)a, y = *(const int32_t *)b;
+        return x < y ? -1 : x > y ? 1 : 0;
+    }
+    case NX_I64: {
+        int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+        return x < y ? -1 : x > y ? 1 : 0;
+    }
+    case NX_F64: {
+        double x = *(const double *)a, y = *(const double *)b;
+        return x < y ? -1 : x > y ? 1 : 0;
+    }
+    case NX_BOOL:
+        return sign((*(const unsigned char *)a & 1) - (*(const unsigned char *)b & 1));
+    case NX_STR:
+        return sign(strcmp(*(const char *const *)a, *(const char *const *)b));
+    case NX_STRING: {
+        const NxString *x = a, *y = b;
+        int64_t shared = x->len < y->len ? x->len : y->len;
+        int order = shared > 0 ? memcmp(x->data, y->data, (size_t)shared) : 0;
+        return order != 0 ? sign(order) : sign(x->len - y->len);
+    }
+    case NX_LIST: {
+        const NxList *x = a, *y = b;
+        int64_t shared = x->len < y->len ? x->len : y->len;
+        for (int64_t i = 0; i < shared; i++) {
+            int32_t order = nxrt_compare(t->element, x->data + i * t->element->size, y->data + i * t->element->size);
+            if (order != 0) {
+                return order;
+            }
+        }
+        return sign(x->len - y->len);
+    }
+    case NX_STRUCT:
+        return compare_fields(t->parts, t->count, a, b);
+    default: {
+        int32_t x = *(const int32_t *)a, y = *(const int32_t *)b;
+        if (x != y) {
+            return x < y ? -1 : 1;
+        }
+        const NxVariant *variant = (const NxVariant *)t->parts + x;
+        return compare_fields(variant->fields, variant->count, a, b);
+    }
+    }
+}
+
+static int32_t compare_fields(const NxField *fields, int32_t count, const char *a, const char *b) {
+    for (int32_t i = 0; i < count; i++) {
+        int32_t order = nxrt_compare(fields[i].type, a + fields[i].offset, b + fields[i].offset);
+        if (order != 0) {
+            return order;
+        }
+    }
+    return 0;
+}
+
+static void clone_fields(const NxField *fields, int32_t count, char *out, const char *in);
+
+// Copies a value together with everything it owns.
+void nxrt_clone(const NxType *t, void *out, const void *in) {
+    switch (t->kind) {
+    case NX_STRING:
+        nxrt_string_clone(out, in);
+        break;
+    case NX_LIST: {
+        const NxList *list = in;
+        int64_t size = t->element->size;
+        char small[64];
+        char *element = size <= (int64_t)sizeof small ? small : malloc((size_t)size);
+        if (element == NULL) {
+            nxrt_panic("out of memory", 0);
+        }
+        nxrt_list_new(out);
+        for (int64_t i = 0; i < list->len; i++) {
+            nxrt_clone(t->element, element, list->data + i * size);
+            nxrt_list_push(out, element, size);
+        }
+        if (element != small) {
+            free(element);
+        }
+        break;
+    }
+    case NX_STRUCT:
+        memcpy(out, in, (size_t)t->size);
+        clone_fields(t->parts, t->count, out, in);
+        break;
+    case NX_ENUM: {
+        memcpy(out, in, (size_t)t->size);
+        const NxVariant *variant = (const NxVariant *)t->parts + *(const int32_t *)in;
+        clone_fields(variant->fields, variant->count, out, in);
+        break;
+    }
+    default:
+        memcpy(out, in, (size_t)t->size);
+    }
+}
+
+static void clone_fields(const NxField *fields, int32_t count, char *out, const char *in) {
+    for (int32_t i = 0; i < count; i++) {
+        nxrt_clone(fields[i].type, out + fields[i].offset, in + fields[i].offset);
+    }
+}
+
+static void show_quoted(NxString *out, const char *bytes, int64_t count) {
+    append_bytes(out, "\"", 1);
+    for (int64_t i = 0; i < count; i++) {
+        if (bytes[i] == '"' || bytes[i] == '\\') {
+            append_bytes(out, "\\", 1);
+        }
+        append_bytes(out, bytes + i, 1);
+    }
+    append_bytes(out, "\"", 1);
+}
+
+// Appends the text of a value. A string inside another value is quoted.
+static void show(const NxType *t, NxString *out, const void *p, bool nested) {
+    switch (t->kind) {
+    case NX_I32:
+        nxrt_string_push_int(out, *(const int32_t *)p);
+        break;
+    case NX_I64:
+        nxrt_string_push_int(out, *(const int64_t *)p);
+        break;
+    case NX_F64:
+        nxrt_string_push_float(out, *(const double *)p);
+        break;
+    case NX_BOOL:
+        nxrt_string_push_str(out, *(const unsigned char *)p & 1 ? "true" : "false");
+        break;
+    case NX_STR: {
+        const char *text = *(const char *const *)p;
+        if (nested) {
+            show_quoted(out, text, (int64_t)strlen(text));
+        } else {
+            nxrt_string_push_str(out, text);
+        }
+        break;
+    }
+    case NX_STRING: {
+        const NxString *s = p;
+        if (nested) {
+            show_quoted(out, s->data, s->len);
+        } else {
+            append_bytes(out, s->data, s->len);
+        }
+        break;
+    }
+    case NX_LIST: {
+        const NxList *list = p;
+        append_bytes(out, "[", 1);
+        for (int64_t i = 0; i < list->len; i++) {
+            if (i > 0) {
+                append_bytes(out, ", ", 2);
+            }
+            show(t->element, out, list->data + i * t->element->size, true);
+        }
+        append_bytes(out, "]", 1);
+        break;
+    }
+    case NX_STRUCT: {
+        const NxField *fields = t->parts;
+        nxrt_string_push_str(out, t->name);
+        nxrt_string_push_str(out, t->count > 0 ? " { " : " {");
+        for (int32_t i = 0; i < t->count; i++) {
+            if (i > 0) {
+                append_bytes(out, ", ", 2);
+            }
+            nxrt_string_push_str(out, fields[i].name);
+            append_bytes(out, ": ", 2);
+            show(fields[i].type, out, (const char *)p + fields[i].offset, true);
+        }
+        nxrt_string_push_str(out, t->count > 0 ? " }" : "}");
+        break;
+    }
+    default: {
+        const NxVariant *variant = (const NxVariant *)t->parts + *(const int32_t *)p;
+        nxrt_string_push_str(out, t->name);
+        append_bytes(out, ".", 1);
+        nxrt_string_push_str(out, variant->name);
+        for (int32_t i = 0; i < variant->count; i++) {
+            append_bytes(out, i == 0 ? "(" : ", ", i == 0 ? 1 : 2);
+            show(variant->fields[i].type, out, (const char *)p + variant->fields[i].offset, true);
+        }
+        if (variant->count > 0) {
+            append_bytes(out, ")", 1);
+        }
+    }
+    }
+}
+
+void nxrt_to_string(const NxType *t, NxString *out, const void *value) {
+    nxrt_string_new(out);
+    show(t, out, value, false);
+}
+
 void nxrt_string_print(const NxString *s) {
     if (s->len > 0) {
         fwrite(s->data, 1, (size_t)s->len, stdout);
@@ -150,11 +536,6 @@ void nxrt_string_print(const NxString *s) {
 // A list keeps its elements in one heap block. The compiler passes the
 // size of an element in bytes; the layout must match `%List` in the
 // generated LLVM IR.
-typedef struct {
-    char *data;
-    int64_t len;
-    int64_t cap;
-} NxList;
 
 void nxrt_list_new(NxList *out) {
     out->data = NULL;
@@ -186,6 +567,17 @@ void nxrt_list_pop(NxList *list, void *out, int64_t size, int32_t line) {
     }
     list->len--;
     memcpy(out, list->data + list->len * size, (size_t)size);
+}
+
+// Takes the element at `index` out and closes the gap.
+void nxrt_list_remove(NxList *list, void *out, int32_t index, int64_t size, int32_t line) {
+    if (index < 0 || index >= list->len) {
+        nxrt_panic("list index out of range", line);
+    }
+    char *at = list->data + index * size;
+    memcpy(out, at, (size_t)size);
+    list->len--;
+    memmove(at, at + size, (size_t)((list->len - index) * size));
 }
 
 int32_t nxrt_list_len(const NxList *list) {

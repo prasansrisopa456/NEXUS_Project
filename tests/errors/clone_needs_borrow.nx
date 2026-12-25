@@ -1,0 +1,6 @@
+fn main() {
+    let s = string_new()
+    let t = clone(s)
+    print(&t)
+}
+// error: this parameter is a borrow; write `&` before the argument

@@ -1,0 +1,7 @@
+fn clone(x: i32) -> i32 {
+    x
+}
+fn main() {
+    print(clone(1))
+}
+// error: function `clone` is a built-in function

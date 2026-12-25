@@ -1,0 +1,12 @@
+fn grow(xs: &mut List<i32>) {
+    list_push(xs, 1)
+}
+fn outer(xs: &List<i32>) {
+    grow(xs)
+}
+fn main() {
+    let mut xs = list_new<i32>()
+    grow(&mut xs)
+    outer(&xs)
+}
+// error: cannot mutably borrow `xs` because it is a `&` borrow; the parameter must be `&mut`

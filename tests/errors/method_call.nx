@@ -2,4 +2,4 @@ fn main() {
     let x = 1
     x.double()
 }
-// error: this expression cannot be called
+// error: unknown function `double`

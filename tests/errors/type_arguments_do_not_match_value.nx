@@ -1,0 +1,8 @@
+fn id<T>(x: T) -> T {
+    x
+}
+
+fn main() {
+    print(id<i64>(string_new()))
+}
+// error: expected `i64`, found `String`
