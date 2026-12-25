@@ -289,6 +289,80 @@ fn shim_flags(c_flags: &[String]) -> Vec<String> {
     flags
 }
 
+/// The name of the function that a `declare` or `define` line of LLVM
+/// IR is about.
+fn ir_name(line: &str) -> Option<&str> {
+    if !line.starts_with("declare ") && !line.starts_with("define ") {
+        return None;
+    }
+    let rest = &line[line.find('@')? + 1..];
+    let end = match rest.strip_prefix('"') {
+        Some(quoted) => quoted.find('"')? + 2,
+        None => rest.find('(')?,
+    };
+    Some(&rest[..end])
+}
+
+/// The C code written for the program, as LLVM IR that can be put into
+/// each module of the program: the C compiler has compiled it, so the
+/// calls are checked and the values are passed the way C passes them,
+/// and the small functions are local to the module, so that they are
+/// put inline where they are called.
+fn shim_ir(shim: &str, c_flags: &[String]) -> String {
+    let source = source_file(shim, "c");
+    let flags = shim_flags(c_flags);
+    let output = Command::new("clang").args(["-O2", "-S", "-emit-llvm", "-o", "-"]).args(&flags).arg(&source).output();
+    let text = match output {
+        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).into_owned(),
+        Ok(output) => {
+            eprint!("{}", String::from_utf8_lossy(&output.stderr));
+            eprintln!("error: {WRONG_DECLARATION}");
+            exit(1);
+        }
+        Err(error) => {
+            eprintln!("error: cannot run `clang`: {error}");
+            exit(1);
+        }
+    };
+    let mut ir = String::new();
+    for line in text.lines() {
+        if ["; ModuleID", "source_filename", "target datalayout", "target triple"].iter().any(|start| line.starts_with(start)) {
+            continue;
+        }
+        let written = ir_name(line).is_some_and(|name| name.starts_with("nxffi_") || name.starts_with("nxcb_"));
+        match line.strip_prefix("define ") {
+            Some(rest) if written => {
+                ir.push_str("define internal ");
+                ir.push_str(rest.strip_prefix("dso_local ").unwrap_or(rest));
+            }
+            _ => ir.push_str(line),
+        }
+        ir.push('\n');
+    }
+    ir
+}
+
+/// One module of the program with the C code written for it. A function
+/// that both declare is declared once, and one that either defines is
+/// not declared by the other.
+fn with_shim(unit: &str, shim: &str) -> String {
+    use std::collections::HashSet;
+    let shim_names: HashSet<&str> = shim.lines().filter_map(ir_name).collect();
+    let defined: HashSet<&str> = unit.lines().filter(|line| line.starts_with("define ")).filter_map(ir_name).collect();
+    let mut out = String::with_capacity(unit.len() + shim.len());
+    let is_declare = |line: &str| line.starts_with("declare ");
+    for line in unit.lines().filter(|line| !(is_declare(line) && ir_name(line).is_some_and(|name| shim_names.contains(name)))) {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str("\n; The C code written to call C functions.\n");
+    for line in shim.lines().filter(|line| !(is_declare(line) && ir_name(line).is_some_and(|name| defined.contains(name)))) {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 fn make_cache_dir() -> PathBuf {
     let dir = cache_dir();
     if let Err(error) = std::fs::create_dir_all(&dir) {
@@ -331,12 +405,20 @@ fn check_declarations(output: &nexus::Output, options: &Options) {
 
 fn link(output: &nexus::Output, path: &Path, options: &Options) {
     let dir = make_cache_dir();
-    let units: Vec<&str> = output.units.iter().map(String::as_str).collect();
     // The C code of the program and the libraries it names are part of
     // what the executable is made of.
     let (package_c, package_link) = package_flags(&output.packages);
     let mut c_flags: Vec<String> = output.include_dirs.iter().chain(&options.include_dirs).map(|dir| format!("-I{dir}")).collect();
     c_flags.extend(package_c);
+    // The code written to call C functions goes into every module.
+    let merged: Vec<String> = match &output.shim {
+        Some(shim) => {
+            let ir = shim_ir(shim, &c_flags);
+            output.units.iter().map(|unit| with_shim(unit, &ir)).collect()
+        }
+        None => output.units.clone(),
+    };
+    let units: Vec<&str> = merged.iter().map(String::as_str).collect();
     let mut link_flags: Vec<String> = options.library_dirs.iter().map(|dir| format!("-L{dir}")).collect();
     link_flags.extend(output.link_args.iter().cloned());
     link_flags.extend(package_link);
@@ -346,13 +428,6 @@ fn link(output: &nexus::Output, path: &Path, options: &Options) {
     for c_path in &output.c_sources {
         let failure = format!("clang rejected the C file `{c_path}`");
         c_files.push((c_path.clone(), preprocessed(c_path, &c_flags, &failure), c_flags.clone(), failure));
-    }
-    if let Some(shim) = &output.shim {
-        // The code written to call C functions through their headers.
-        let failure = WRONG_DECLARATION;
-        let flags = shim_flags(&c_flags);
-        let source = source_file(shim, "c").display().to_string();
-        c_files.push((source.clone(), preprocessed(&source, &flags, failure), flags, failure.to_string()));
     }
     let link_text = link_flags.join(" ");
     let mut parts = units.clone();

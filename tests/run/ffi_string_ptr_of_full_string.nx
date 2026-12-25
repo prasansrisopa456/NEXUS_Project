@@ -1,0 +1,26 @@
+// A string with no room left still ends with a 0 byte for C, and asking
+// twice gives the same address.
+extern "string.h" fn strlen(text: Ptr) -> i64
+
+fn main() {
+    let mut size = 1
+    while size <= 64 {
+        let mut text = string_new()
+        let mut i = 0
+        while i < size {
+            string_push(&mut text, 'a' + i % 26)
+            i = i + 1
+        }
+        let first = string_cstr(&text)
+        let second = string_ptr(&text)
+        assert(first == second)
+        assert(unsafe { strlen(first) } == size as i64)
+        // The string is as it was, and can grow again.
+        assert(string_len(&text) == size)
+        string_push(&mut text, '!')
+        assert(unsafe { strlen(string_cstr(&text)) } == size as i64 + 1)
+        size = size + 1
+    }
+    print("ok")
+}
+// expect: ok

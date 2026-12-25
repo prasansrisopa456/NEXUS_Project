@@ -1,0 +1,8 @@
+fn read<T>(from: Ptr) -> T {
+    unsafe { ptr_get(from) }
+}
+fn main() {
+    let value: i32 = read(ptr_null())
+    print(value)
+}
+// error: type `T` does not implement trait `CType`, which type parameter `T` of function `ptr_get` needs

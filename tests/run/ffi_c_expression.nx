@@ -1,0 +1,34 @@
+// A declaration can give a C expression in place of a function: a
+// constant, a variable, a size, or a call through an address.
+extern "limits.h" fn int_max() -> i32 = "INT_MAX"
+extern "errno.h" fn error_number() -> i32 = "errno"
+extern "errno.h" fn set_error_number(value: i32) = "errno = value"
+extern "stdlib.h" fn size_of_ldiv() -> i64 = "sizeof(ldiv_t)"
+extern "math.h" fn hypotenuse(a: f64, b: f64) -> f64 = "sqrt(a * a + b * b)"
+extern fn low_bits(value: i64, count: i32) -> i64 = "value & ((1LL << count) - 1)"
+
+// The function at an address, called with one number.
+extern fn apply(function: Ptr, value: i32) -> i32 = "((int32_t (*)(int32_t))function)(value)"
+extern "stdlib.h" fn abs(value: i32) -> i32
+
+fn twice(value: i32) -> i32 {
+    value * 2
+}
+
+fn main() {
+    print(unsafe { int_max() })
+    unsafe { set_error_number(7) }
+    print(unsafe { error_number() })
+    print(unsafe { size_of_ldiv() })
+    print(unsafe { hypotenuse(3.0, 4.0) })
+    print(unsafe { low_bits(1023, 4) })
+    print(unsafe { apply(fn_ptr(abs), 0 - 9) })
+    print(unsafe { apply(fn_ptr(twice), 21) })
+}
+// expect: 2147483647
+// expect: 7
+// expect: 16
+// expect: 5
+// expect: 15
+// expect: 9
+// expect: 42

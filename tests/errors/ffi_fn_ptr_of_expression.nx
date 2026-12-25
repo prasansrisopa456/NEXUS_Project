@@ -1,0 +1,5 @@
+extern "limits.h" fn int_max() -> i32 = "INT_MAX"
+fn main() {
+    print(ptr_is_null(fn_ptr(int_max)))
+}
+// error: `int_max` is a C expression, not a function, so it has no address

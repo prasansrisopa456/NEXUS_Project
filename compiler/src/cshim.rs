@@ -11,7 +11,14 @@
 //! - a function that takes or returns a struct. How a struct is passed
 //!   differs from one platform to the next, and the C compiler knows it.
 //!   The generated code passes the address, and the small function
-//!   passes the struct itself.
+//!   passes the struct itself;
+//! - a declaration with a C expression, `= "..."`, which is what the
+//!   small function computes.
+//!
+//! A NEXUS function that C code calls with a struct gets a small C
+//! function the other way round. The driver has the C compiler turn
+//! all of this into LLVM IR and puts it into each module of the
+//! program, so the small functions are put inline where they are used.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -63,22 +70,51 @@ pub fn headers(types: &Types) -> Vec<String> {
     headers
 }
 
-/// The C code for the program, or `None` if every C function is called
-/// directly. `files` and `src` give the place of each declaration, so
-/// that what the C compiler reports names the NEXUS file.
-pub fn generate(types: &Types, files: &[String], src: &str) -> Option<String> {
-    let mut wrapped: BTreeMap<&str, &ExternDecl> = BTreeMap::new();
-    for decl in types.externs.values().filter(|decl| types.wrapped(decl)) {
-        wrapped.entry(decl.symbol.as_str()).or_insert(decl);
+/// A name that C accepts for the NEXUS name `name`.
+pub fn c_name(name: &str) -> String {
+    name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
+}
+
+/// The name of the function that a call of a C function goes to: the
+/// function itself, or the one written here to call it. `key` is the
+/// name the function has in `types.externs`; each call of a function
+/// with `...` has its own.
+pub fn target(types: &Types, key: &str, decl: &ExternDecl) -> String {
+    if !types.wrapped(decl) {
+        decl.symbol.clone()
+    } else if decl.variadic {
+        let extra: Vec<String> = types.fns[key].params[decl.params.len()..].iter().map(|ty| ty.to_string()).collect();
+        format!("nxffi_{}__{}", decl.symbol, extra.join("_"))
+    } else {
+        format!("nxffi_{}", decl.symbol)
     }
-    if wrapped.is_empty() {
+}
+
+/// True for a NEXUS function given to C that takes or returns a struct:
+/// C code calls it through a function written here.
+pub fn struct_callback(types: &Types, name: &str) -> bool {
+    let sig = &types.fns[name];
+    sig.params.iter().chain([&sig.ret]).any(|ty| matches!(ty, Ty::Struct(_)))
+}
+
+/// The C code for the program, or `None` if it needs none. `files` and
+/// `src` give the place of each declaration, so that what the C
+/// compiler reports names the NEXUS file.
+pub fn generate(types: &Types, files: &[String], src: &str) -> Option<String> {
+    let mut wrapped: BTreeMap<String, (&String, &ExternDecl)> = BTreeMap::new();
+    for (key, decl) in types.externs.iter().filter(|(_, decl)| types.wrapped(decl)) {
+        wrapped.entry(target(types, key, decl)).or_insert((key, decl));
+    }
+    let callbacks: Vec<&String> = types.callbacks.iter().filter(|name| struct_callback(types, name)).collect();
+    if wrapped.is_empty() && callbacks.is_empty() {
         return None;
     }
     let mut structs = Structs { types, names: Vec::new(), text: String::new() };
     let mut functions = String::new();
-    for (index, (symbol, decl)) in wrapped.iter().enumerate() {
-        let sig = &types.fns[&decl.name];
-        let by_struct = sig.params.iter().chain([&sig.ret]).any(|ty| matches!(ty, Ty::Struct(_)));
+    for (index, (name, (key, decl))) in wrapped.iter().enumerate() {
+        let sig = &types.fns[*key];
+        let struct_params = sig.params.iter().any(|ty| matches!(ty, Ty::Struct(_)));
+        let struct_ret = matches!(sig.ret, Ty::Struct(_));
         let has_header = decl.links.iter().any(|link| link.ends_with(".h"));
         let c_types: Vec<String> = sig.params.iter().map(|ty| structs.c_type(ty)).collect();
         let c_ret = if sig.ret == Ty::Unit { "void".to_string() } else { structs.c_type(&sig.ret) };
@@ -88,45 +124,98 @@ pub fn generate(types: &Types, files: &[String], src: &str) -> Option<String> {
         let (line, _) = diag::line_col(src, start);
         writeln!(functions, "#line {line} \"{}\"", file.replace('\\', "\\\\").replace('"', "\\\"")).unwrap();
 
-        // What is called: the function as the header declares it, or,
-        // for a struct, the function taken as one with these parameters.
-        let callee = if by_struct {
-            let target = if has_header {
-                symbol.to_string()
+        // A C expression names the parameters as the declaration does.
+        let names: Vec<String> = (0..sig.params.len())
+            .map(|i| match (&decl.expr, decl.params.get(i)) {
+                (Some(_), Some(param)) => param.name.clone(),
+                _ => format!("a{i}"),
+            })
+            .collect();
+        let mut params: Vec<String> = Vec::new();
+        let mut copies = String::new();
+        for ((ty, c_type), name) in sig.params.iter().zip(&c_types).zip(&names) {
+            if matches!(ty, Ty::Struct(_)) {
+                params.push(format!("const {c_type} *{name}_p"));
+                write!(copies, "{c_type} {name} = *{name}_p; ").unwrap();
             } else {
-                writeln!(functions, "extern void nxsym{index}(void) __asm__(NX_TEXT(__USER_LABEL_PREFIX__) \"{symbol}\");").unwrap();
+                params.push(format!("{c_type} {name}"));
+            }
+        }
+
+        // What is computed. A function that a header declares is called
+        // as it is declared, so the C compiler checks the call. A struct
+        // argument has another type than the header gives, and without
+        // a header there is no declaration; then the function is taken
+        // as one with these parameters.
+        let taken_as = decl.expr.is_none() && (struct_params || (struct_ret && !has_header));
+        let call = if let Some(expr) = &decl.expr {
+            format!("({expr})")
+        } else if taken_as {
+            let function = if has_header {
+                decl.symbol.clone()
+            } else {
+                writeln!(functions, "extern void nxsym{index}(void) __asm__(NX_TEXT(__USER_LABEL_PREFIX__) \"{}\");", decl.symbol).unwrap();
                 format!("nxsym{index}")
             };
             let list = if c_types.is_empty() { "void".to_string() } else { c_types.join(", ") };
-            format!("(({c_ret} (*)({list})){target})")
+            format!("(({c_ret} (*)({list})){function})({})", names.join(", "))
         } else {
-            symbol.to_string()
+            format!("{}({})", decl.symbol, names.join(", "))
         };
-
-        let mut params: Vec<String> = Vec::new();
-        let mut args: Vec<String> = Vec::new();
-        for (i, (ty, c_type)) in sig.params.iter().zip(&c_types).enumerate() {
-            if matches!(ty, Ty::Struct(_)) {
-                params.push(format!("const {c_type} *a{i}"));
-                args.push(format!("*a{i}"));
-            } else {
-                params.push(format!("{c_type} a{i}"));
-                args.push(format!("a{i}"));
-            }
-        }
-        let call = format!("{callee}({})", args.join(", "));
         let (ret, body) = match &sig.ret {
             Ty::Unit => ("void".to_string(), format!("{call};")),
             Ty::Struct(_) => {
                 params.push(format!("{c_ret} *out"));
-                ("void".to_string(), format!("*out = {call};"))
+                let body = if taken_as {
+                    format!("*out = {call};")
+                } else {
+                    // The C struct has its own name; it must be as large.
+                    format!(
+                        "__typeof__({call}) result = {call}; _Static_assert(sizeof result == sizeof *out, \"the struct does not have the size of the C struct\"); __builtin_memcpy(out, &result, sizeof result);"
+                    )
+                };
+                ("void".to_string(), body)
             }
             // A result that is an address may point to something `const`.
             Ty::Ptr => (c_ret.clone(), format!("const void *result = {call}; return (void *)result;")),
             _ => (c_ret.clone(), format!("return {call};")),
         };
         let params = if params.is_empty() { "void".to_string() } else { params.join(", ") };
-        writeln!(functions, "{ret} nxffi_{symbol}({params}) {{ {body} }}").unwrap();
+        writeln!(functions, "{ret} {name}({params}) {{ {copies}{body} }}").unwrap();
+    }
+
+    // What C code calls for a NEXUS function with a struct: it passes
+    // the addresses on to the function `nxcbp_...` of the generated code.
+    for name in callbacks {
+        let sig = &types.fns[name];
+        let c_types: Vec<String> = sig.params.iter().map(|ty| structs.c_type(ty)).collect();
+        let c_ret = if sig.ret == Ty::Unit { "void".to_string() } else { structs.c_type(&sig.ret) };
+        let struct_ret = matches!(sig.ret, Ty::Struct(_));
+        let (mut inner, mut outer, mut args) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, (ty, c_type)) in sig.params.iter().zip(&c_types).enumerate() {
+            outer.push(format!("{c_type} a{i}"));
+            if matches!(ty, Ty::Struct(_)) {
+                inner.push(format!("const {c_type} *"));
+                args.push(format!("&a{i}"));
+            } else {
+                inner.push(c_type.clone());
+                args.push(format!("a{i}"));
+            }
+        }
+        if struct_ret {
+            inner.push(format!("{c_ret} *"));
+            args.push("&out".to_string());
+        }
+        let list = |items: &[String]| if items.is_empty() { "void".to_string() } else { items.join(", ") };
+        let c = c_name(name);
+        let inner_ret = if struct_ret { "void" } else { c_ret.as_str() };
+        writeln!(functions, "{inner_ret} nxcbp_{c}({});", list(&inner)).unwrap();
+        let body = match (&sig.ret, struct_ret) {
+            (_, true) => format!("{c_ret} out; nxcbp_{c}({}); return out;", args.join(", ")),
+            (Ty::Unit, _) => format!("nxcbp_{c}({});", args.join(", ")),
+            _ => format!("return nxcbp_{c}({});", args.join(", ")),
+        };
+        writeln!(functions, "{c_ret} nxcb_{c}({}) {{ {body} }}", list(&outer)).unwrap();
     }
 
     let mut out = String::from("// Written by the NEXUS compiler, to call C functions.\n#include <stdbool.h>\n#include <stdint.h>\n");

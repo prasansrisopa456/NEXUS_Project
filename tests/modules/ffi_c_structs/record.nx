@@ -1,0 +1,43 @@
+// A C struct that cannot be written as a NEXUS struct: each field is
+// read and written by a C expression, which the C compiler checks
+// against the header.
+extern "record.h" fn size() -> i64 = "sizeof(struct record)"
+extern "record.c" "record.h" fn record_init(record: Ptr)
+extern "record.h" fn kind(of: Ptr) -> i32 = "((struct record *)of)->kind"
+extern "record.h" fn level(of: Ptr) -> i32 = "((struct record *)of)->level"
+extern "record.h" fn ratio(of: Ptr) -> f64 = "((struct record *)of)->ratio"
+extern "record.h" fn byte(of: Ptr, index: i32) -> i32 = "((struct record *)of)->bytes[index]"
+extern "record.h" fn whole(of: Ptr) -> i32 = "((struct record *)of)->value.whole"
+extern "record.h" fn flag(of: Ptr) -> bool = "((struct record *)of)->flag"
+extern "record.h" fn count(of: Ptr) -> i32 = "((struct record *)of)->count"
+extern "record.h" fn set_count(of: Ptr, value: i32) = "((struct record *)of)->count = value"
+extern "record.h" fn set_level(of: Ptr, value: i32) = "((struct record *)of)->level = value"
+
+extern "stdlib.h" fn malloc(size: i64) -> Ptr
+extern "stdlib.h" fn free(block: Ptr)
+
+pub struct Pair { x: f64, y: f64 }
+
+/// A function of this module that C calls with two structs.
+pub fn sum(a: Pair, b: Pair) -> f64 {
+    a.x + a.y + b.x + b.y
+}
+
+pub fn show() {
+    unsafe {
+        let record = malloc(size())
+        record_init(record)
+        print(kind(record))
+        print(level(record))
+        print(ratio(record))
+        print(byte(record, 3))
+        print(whole(record))
+        print(flag(record))
+        print(count(record))
+        set_count(record, 9)
+        set_level(record, 99)
+        print(count(record))
+        print(level(record))
+        free(record)
+    }
+}

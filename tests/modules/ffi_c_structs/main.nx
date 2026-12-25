@@ -1,0 +1,40 @@
+import record
+
+struct Vec2 { x: f64, y: f64 }
+
+// A struct by value, checked against the header: the expression names
+// the C struct, so the C compiler sees the call as the header has it.
+extern "record.c" "record.h" fn dot(a: Vec2, b: Vec2) -> f64 = "vec2_dot(*(struct vec2 *)&a, *(struct vec2 *)&b)"
+// C calls NEXUS functions that take and return structs.
+extern "record.c" "record.h" fn apply(turn: Ptr, x: f64, y: f64, by: f64) -> Vec2 = "vec2_apply((turner)turn, x, y, by)"
+extern "record.c" "record.h" fn measure(with: Ptr) -> f64 = "vec2_measure((measurer)with)"
+
+fn scaled(from: Vec2, by: f64) -> Vec2 {
+    Vec2 { x: from.x * by, y: from.y * by }
+}
+
+fn cross(a: Vec2, b: Vec2) -> f64 {
+    a.x * b.y - a.y * b.x
+}
+
+fn main() {
+    record.show()
+    print(unsafe { dot(Vec2 { x: 1.0, y: 2.0 }, Vec2 { x: 3.0, y: 4.0 }) })
+    let turned = unsafe { apply(fn_ptr(scaled), 1.5, 2.0, 4.0) }
+    print(&turned)
+    print(unsafe { measure(fn_ptr(cross)) })
+    print(unsafe { measure(fn_ptr(record.sum)) })
+}
+// expect: 107
+// expect: -300
+// expect: 0.25
+// expect: 250
+// expect: 77
+// expect: true
+// expect: 100
+// expect: 9
+// expect: 99
+// expect: 11
+// expect: Vec2 { x: 6, y: 8 }
+// expect: -2
+// expect: 10

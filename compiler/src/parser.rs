@@ -223,8 +223,23 @@ impl Parser {
             return err(self.span(), "a C function has no body here; it is written in C");
         }
         let symbol = decl.name.clone();
+        // `= "C expression"`: what to compute, in place of a call.
+        let expr = if self.eat(&Tok::Eq) {
+            match self.peek().clone() {
+                Tok::Str(text) => {
+                    self.bump();
+                    Some(text)
+                }
+                other => return err(self.span(), format!("expected a C expression in quotes, found {}", other.describe())),
+            }
+        } else {
+            None
+        };
+        if let (Some(span), Some(_)) = (variadic, &expr) {
+            return err(span, "a declaration with a C expression cannot take `...`");
+        }
         let variadic = variadic.is_some();
-        Ok(ExternDecl { name: decl.name, symbol, name_span: decl.name_span, module: 0, public: false, links, variadic, params: decl.params, ret: decl.ret })
+        Ok(ExternDecl { name: decl.name, symbol, name_span: decl.name_span, module: 0, public: false, links, variadic, expr, params: decl.params, ret: decl.ret })
     }
 
     /// `trait Name { fn method(...) -> ... }`: signatures without bodies.

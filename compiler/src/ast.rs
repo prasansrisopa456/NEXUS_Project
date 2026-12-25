@@ -159,6 +159,9 @@ pub struct ExternDecl {
     /// Whether the parameters end with `...`: the function takes any
     /// number of further arguments.
     pub variadic: bool,
+    /// `= "..."` after the signature: a C expression to compute in
+    /// place of a call of a function with this name.
+    pub expr: Option<String>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
 }

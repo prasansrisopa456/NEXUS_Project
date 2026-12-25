@@ -31,6 +31,9 @@ extern fn qsort(base: Ptr, count: i64, size: i64, order: Ptr)        // calls a 
 struct Summary { least: f64, most: f64, mean: f64 }
 extern "ffi.c" fn summarize(values: Ptr, count: i32) -> Summary      // a C file; a struct by value
 
+extern "limits.h" fn int_max() -> i32 = "INT_MAX"                    // a C expression, here a constant
+extern "time.h" fn year(of: Ptr) -> i32 = "((struct tm *)of)->tm_year + 1900"  // a field of a C struct
+
 fn checksum(text: &String) -> i64 {
     unsafe { crc32(0, string_ptr(text), string_len(text)) }
 }
@@ -46,7 +49,7 @@ fn sort(values: &mut List<f64>) {
 }
 ```
 
-From the list above: calling conventions and struct layout are left to the C compiler, which compiles a small function for each call that needs it; callbacks are functions of plain values, named with `fn_ptr`; an opaque handle is a `Ptr`, which NEXUS code can hold and compare, and read only in `unsafe`. Ownership transfer, error mapping, and thread-safety contracts are not expressed: the safe function that wraps a call is where they are kept by hand.
+From the list above: calling conventions and struct layout are left to the C compiler, which compiles a small function for each call that needs it, and the optimizer then puts that function inline; callbacks are functions of plain values, named with `fn_ptr`; an opaque handle is a `Ptr`, which NEXUS code can hold and compare, and read only in `unsafe`. Ownership transfer, error mapping, and thread-safety contracts are not expressed: the safe function that wraps a call is where they are kept by hand.
 
 ## 3. Safety boundary
 

@@ -1,0 +1,4 @@
+extern fn seven() -> i32 = 7
+fn main() {
+}
+// error: expected a C expression in quotes, found

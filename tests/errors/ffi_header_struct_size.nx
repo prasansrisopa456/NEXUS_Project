@@ -1,0 +1,8 @@
+// `ldiv` returns two `long`, which is more than two `i32`.
+struct Div { quot: i32, rem: i32 }
+extern "stdlib.h" fn ldiv(a: i64, b: i64) -> Div
+fn main() {
+    let result = unsafe { ldiv(7, 2) }
+    print(&result)
+}
+// error: the struct does not have the size of the C struct

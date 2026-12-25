@@ -1,0 +1,6 @@
+struct Named { name: String }
+impl CType for Named {
+}
+fn main() {
+}
+// error: `CType` is built in: a type has it when C has the type too, and it cannot be implemented

@@ -5,6 +5,7 @@
 //! `runtime.c`, which is compiled together with the program.
 
 use crate::ast::{BinOp, Mode, Ty, UnOp};
+use crate::cshim;
 use crate::check::{Types, ARENA_FNS, DISTINCT, LIST_FNS, PTR_FNS, SHARED_FNS, VALUE_FNS};
 use crate::nir::*;
 use std::collections::HashMap;
@@ -86,14 +87,34 @@ fn signature(f: &Function, named: bool) -> (String, String) {
     (ret, params.join(", "))
 }
 
-/// The name of the function that a call of a C function goes to: the
-/// function itself, or the one the compiler writes in C to call it.
-fn extern_target(types: &Types, decl: &crate::ast::ExternDecl) -> String {
-    if types.wrapped(decl) {
-        format!("nxffi_{}", decl.symbol)
-    } else {
-        decl.symbol.clone()
+/// The function that the C code written for the NEXUS function `f`
+/// calls: it takes the address of each struct, and the address that
+/// receives a struct result last.
+fn struct_callback(f: &Function) -> String {
+    let mut params: Vec<String> = Vec::new();
+    let mut body = String::new();
+    let mut args: Vec<String> = Vec::new();
+    for (i, local) in f.locals[..f.params].iter().enumerate() {
+        params.push(format!("{} %a{i}", c_param(&local.ty)));
+        if matches!(local.ty, Ty::Struct(_)) {
+            writeln!(body, "  %v{i} = load {}, ptr %a{i}", ll(&local.ty)).unwrap();
+            args.push(format!("{} %v{i}", ll(&local.ty)));
+        } else {
+            args.push(format!("{} %a{i}", ll(&local.ty)));
+        }
     }
+    let (name, c) = (sym(&f.name), cshim::c_name(&f.name));
+    let args = args.join(", ");
+    match &f.ret {
+        Ty::Struct(_) => {
+            params.push("ptr %out".into());
+            let ret = ll(&f.ret);
+            writeln!(body, "  %r = call {ret} @nx.{name}({args})\n  store {ret} %r, ptr %out\n  ret void").unwrap();
+        }
+        Ty::Unit => writeln!(body, "  call void @nx.{name}({args})\n  ret void").unwrap(),
+        other => writeln!(body, "  %r = call {0} @nx.{name}({args})\n  ret {0} %r", ll(other)).unwrap(),
+    }
+    format!("define {} @nxcbp_{c}({}) {{\n{body}}}\n\n", c_ret(&f.ret), params.join(", "))
 }
 
 /// The type of a parameter of a C function, as LLVM writes it.
@@ -133,14 +154,18 @@ fn emit(types: &Types, entry: Option<Entry>, files: &[String], own: &[&Function]
     for function in foreign {
         let (ret, params) = signature(function, false);
         writeln!(functions, "declare {ret} @nx.{}({params})", sym(&function.name)).unwrap();
-        if types.callbacks.contains(&function.name) {
+        if types.callbacks.contains(&function.name) && !cshim::struct_callback(types, &function.name) {
             let (ret, params, _) = callback_signature(function);
             writeln!(functions, "declare {ret} @nxcb.{}({params})", sym(&function.name)).unwrap();
         }
     }
     for function in own {
         functions.push_str(&gen.function(function));
-        if types.callbacks.contains(&function.name) {
+        if types.callbacks.contains(&function.name) && cshim::struct_callback(types, &function.name) {
+            // With a struct, C code calls a function written in C,
+            // which calls this one with the addresses of the structs.
+            functions.push_str(&struct_callback(function));
+        } else if types.callbacks.contains(&function.name) {
             // What C code calls: the same function, with its values
             // passed the way C passes them.
             let (ret, params, args) = callback_signature(function);
@@ -178,15 +203,19 @@ fn emit(types: &Types, entry: Option<Entry>, files: &[String], own: &[&Function]
     // passed to the C function that the compiler writes by its address,
     // and a struct result is written to an address given last.
     let mut declared = std::collections::HashSet::new();
-    for decl in types.externs.values() {
-        let target = extern_target(types, decl);
+    for (key, decl) in &types.externs {
+        let target = cshim::target(types, key, decl);
         // `printf` is declared above, for `print`.
         if target == "printf" || !declared.insert(target.clone()) {
             continue;
         }
-        let sig = &types.fns[&decl.name];
-        let mut params: Vec<String> = sig.params.iter().take(decl.params.len()).map(c_param).collect();
-        if decl.variadic {
+        let sig = &types.fns[key];
+        // A function with `...` that is called directly is declared
+        // with the parameters it always has.
+        let direct = decl.variadic && !types.wrapped(decl);
+        let count = if direct { decl.params.len() } else { sig.params.len() };
+        let mut params: Vec<String> = sig.params.iter().take(count).map(c_param).collect();
+        if direct {
             params.push("...".into());
         }
         if matches!(sig.ret, Ty::Struct(_)) {
@@ -196,9 +225,13 @@ fn emit(types: &Types, entry: Option<Entry>, files: &[String], own: &[&Function]
     }
     // A function that is called through another still has an address.
     for decl in types.externs.values() {
-        if declared.insert(decl.symbol.clone()) && decl.symbol != "printf" {
+        if decl.expr.is_none() && declared.insert(decl.symbol.clone()) && decl.symbol != "printf" {
             writeln!(out, "declare void @{}()", decl.symbol).unwrap();
         }
+    }
+    // The C functions that C code calls for a NEXUS function with a struct.
+    for name in types.callbacks.iter().filter(|name| cshim::struct_callback(types, name)) {
+        writeln!(out, "declare void @nxcb_{}()", cshim::c_name(name)).unwrap();
     }
     for name in RUNTIME_FNS {
         let sig = &types.fns[name];
@@ -974,7 +1007,7 @@ impl<'a> Gen<'a> {
         if let Some(name) = self.strings.get(text) {
             return name.clone();
         }
-        let name = format!("@.str.{}", self.strings.len());
+        let name = format!("@nxs.{}", self.strings.len());
         let mut encoded = String::new();
         for &byte in text.as_bytes() {
             if byte.is_ascii_graphic() && byte != b'"' && byte != b'\\' || byte == b' ' {
@@ -1288,6 +1321,7 @@ impl<'a> Gen<'a> {
             let Some(Operand::Str(target)) = args.first() else { unreachable!("the checker puts the name of the function here") };
             return Some(match self.types.externs.get(target) {
                 Some(decl) => format!("@{}", decl.symbol),
+                None if cshim::struct_callback(self.types, target) => format!("@nxcb_{}", cshim::c_name(target)),
                 None => format!("@nxcb.{}", sym(target)),
             });
         }
@@ -1322,6 +1356,9 @@ impl<'a> Gen<'a> {
         if let Some(decl) = self.types.externs.get(name) {
             // A C function: the values are passed the way C expects them.
             let fixed = decl.params.len();
+            // Called directly, a function with `...` gets what follows
+            // its declared parameters the way C passes it there.
+            let direct = decl.variadic && !self.types.wrapped(decl);
             let mut operands = Vec::new();
             for (index, arg) in args.iter().enumerate() {
                 let (value, ty) = self.operand(f, arg);
@@ -1332,7 +1369,7 @@ impl<'a> Gen<'a> {
                         format!("ptr {slot}")
                     }
                     // After the declared parameters, C takes a `bool` as an `int`.
-                    Ty::Bool if index >= fixed => {
+                    Ty::Bool if direct && index >= fixed => {
                         let wide = self.tmp();
                         self.emit(format!("{wide} = zext i1 {value} to i32"));
                         format!("i32 {wide}")
@@ -1340,8 +1377,8 @@ impl<'a> Gen<'a> {
                     other => format!("{} {value}", c_param(&other)),
                 });
             }
-            let target = extern_target(self.types, decl);
-            let shape = if decl.variadic {
+            let target = cshim::target(self.types, name, decl);
+            let shape = if direct {
                 let declared: Vec<String> = sig.params.iter().take(fixed).map(c_param).chain(["...".to_string()]).collect();
                 format!(" ({})", declared.join(", "))
             } else {

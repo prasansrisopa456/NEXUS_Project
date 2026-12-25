@@ -1,0 +1,44 @@
+// A type parameter with the bound `CType` stands for a type that C has
+// too, so the functions on addresses work on it.
+extern fn malloc(size: i64) -> Ptr
+extern fn free(block: Ptr)
+
+struct Point { x: i32, y: i32 }
+
+fn read<T: CType>(from: Ptr) -> T {
+    unsafe { ptr_get(from) }
+}
+
+fn write<T: CType>(to: Ptr, value: T) {
+    unsafe { ptr_set(to, value) }
+}
+
+/// Puts a value through memory that C gave out.
+fn through<T: CType>(value: T) -> T {
+    let block = unsafe { malloc(64) }
+    write(block, value)
+    let back: T = read(block)
+    unsafe { free(block) }
+    back
+}
+
+fn first<T: CType>(list: &List<T>) -> T {
+    read(list_ptr(list))
+}
+
+fn main() {
+    print(through(42))
+    print(through(2.5))
+    print(through(true))
+    let point = through(Point { x: 3, y: 4 })
+    print(&point)
+    let mut list = list_new()
+    list_push(&mut list, 7 as i64)
+    list_push(&mut list, 8 as i64)
+    print(first(&list))
+}
+// expect: 42
+// expect: 2.5
+// expect: true
+// expect: Point { x: 3, y: 4 }
+// expect: 7

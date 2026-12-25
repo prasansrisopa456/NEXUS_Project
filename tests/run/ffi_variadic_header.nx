@@ -1,0 +1,16 @@
+// With a header, a function that takes `...` is called by the C
+// compiler, which checks the declared parameters.
+extern "stdio.h" fn snprintf(out: Ptr, room: i32, format: str, ...) -> i32
+
+fn main() {
+    let mut text = string_new()
+    let big: i64 = 5000000000
+    unsafe {
+        let wrote = snprintf(string_spare(&mut text, 64), 64, "%d %s %.1f %lld %d", 7, "seven", 7.5, big, true)
+        string_added(&mut text, wrote)
+        let more = snprintf(string_spare(&mut text, 8), 8, "!")
+        string_added(&mut text, more)
+    }
+    print(&text)
+}
+// expect: 7 seven 7.5 5000000000 1!

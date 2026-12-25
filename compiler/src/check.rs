@@ -472,7 +472,11 @@ fn list_fns() -> Vec<FnDecl> {
         name_span: span,
         module: 0,
         public: false,
-        bounds: Vec::new(),
+        // The functions on addresses work on the types that C has too.
+        bounds: match PTR_FNS.contains(&name) {
+            true => vec![Bound { param: "T".to_string(), trait_name: C_TYPE.to_string(), span }],
+            false => Vec::new(),
+        },
         generics: vec!["T".to_string()],
         params,
         ret,
@@ -615,7 +619,7 @@ impl Types {
     pub fn wrapped(&self, decl: &ExternDecl) -> bool {
         let sig = &self.fns[&decl.name];
         let by_struct = sig.params.iter().chain([&sig.ret]).any(|ty| matches!(ty, Ty::Struct(_)));
-        !decl.variadic && (by_struct || decl.links.iter().any(|link| link.ends_with(".h")))
+        by_struct || decl.expr.is_some() || decl.links.iter().any(|link| link.ends_with(".h"))
     }
 
     /// Size and alignment in bytes, matching the layout LLVM gives the
@@ -796,13 +800,6 @@ impl Types {
         if instance.len() > MAX_INSTANCE_NAME {
             return err(span, format!("function `{name}` is used with type arguments that are nested too deeply"));
         }
-        if PTR_FNS.contains(&name) && !self.c_layout(&args[0]) {
-            let message = format!(
-                "`{name}` works on the types that C has too: `i32`, `i64`, `f64`, `bool`, `Ptr`, and structs of these; found `{}`",
-                args[0]
-            );
-            return err(span, message);
-        }
         let decl = &self.generic_fns[name];
         let (params, ret) = (decl.params.clone(), decl.ret.clone());
         let env: Env = decl.generics.iter().cloned().zip(args.iter().cloned()).collect();
@@ -893,6 +890,11 @@ pub const UNSAFE_FNS: [&str; 15] = [
     "ptr_write_u32",
     "ptr_write_f32",
 ];
+
+/// The built-in trait of the types that have the same layout in C: the
+/// numbers, `bool`, `Ptr`, and structs of these. A type parameter with
+/// this bound can be used with the functions on addresses.
+pub const C_TYPE: &str = "CType";
 
 /// Built-in generic functions on addresses. `ptr_to` and `ptr_to_mut`
 /// give the address of a value, and `list_ptr` the address of the first
@@ -1165,6 +1167,9 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
         types.generic_fns.insert(decl.name.clone(), decl);
     }
 
+    // The built-in trait of the types that C has too.
+    let c_type = TraitDecl { name: C_TYPE.to_string(), name_span: Span::default(), module: 0, public: true, methods: Vec::new() };
+    types.traits.insert(c_type.name.clone(), c_type);
     for item in &prog.items {
         let Item::Trait(decl) = item else { continue };
         if types.kinds.contains_key(&decl.name) || types.traits.contains_key(&decl.name) {
@@ -1239,6 +1244,13 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
         if decl.name == "print" || types.fns.contains_key(&decl.name) || types.generic_fns.contains_key(&decl.name) {
             return err(decl.name_span, format!("function `{}` is defined more than once", decl.name));
         }
+        // A C expression is not a function of the program; the function
+        // written for it is named after the declaration.
+        let mut decl = decl.clone();
+        if decl.expr.is_some() {
+            decl.symbol = format!("x_{}", decl.name.replace('.', "__"));
+        }
+        let decl = &decl;
         // Names that the program itself is built from.
         let symbol = decl.symbol.as_str();
         if symbol == "main" || symbol.starts_with("nxrt_") || symbol.starts_with("nxin_") || symbol.starts_with("nxffi_") {
@@ -1295,6 +1307,9 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
         let Some(wanted) = types.traits.get(&decl.trait_name).cloned() else {
             return err(decl.trait_span, format!("unknown trait `{}`", decl.trait_name));
         };
+        if wanted.name == C_TYPE {
+            return err(decl.trait_span, "`CType` is built in: a type has it when C has the type too, and it cannot be implemented");
+        }
         let own = types.member(&decl.ty, &no_types)?;
         if !types.impls.insert((wanted.name.clone(), own.to_string())) {
             return err(decl.trait_span, format!("trait `{}` is implemented for `{own}` more than once", wanted.name));
@@ -1613,14 +1628,17 @@ impl<'a> Checker<'a> {
         let Some(sig) = self.types.fns.get(&target) else {
             return err(span, format!("unknown function `{target}`"));
         };
-        if self.types.externs.contains_key(&target) {
+        if let Some(decl) = self.types.externs.get(&target) {
+            if decl.expr.is_some() {
+                return err(span, format!("`{target}` is a C expression, not a function, so it has no address"));
+            }
             // The address of a C function is the function itself.
             return Ok(target);
         }
-        let plain = |ty: &Ty| matches!(ty, Ty::I32 | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Ptr);
+        let plain = |ty: &Ty| self.types.c_layout(ty);
         if sig.modes.iter().any(|mode| *mode != Mode::Own) || !sig.params.iter().all(plain) || !(sig.ret == Ty::Unit || plain(&sig.ret)) {
             let message = format!(
-                "C code cannot call `{}`; a function for C takes and returns only `i32`, `i64`, `f64`, `bool` and `Ptr`",
+                "C code cannot call `{}`; a function for C takes and returns only `i32`, `i64`, `f64`, `bool`, `Ptr`, and structs of these",
                 describe_sig(&target, sig)
             );
             return err(span, message);
@@ -2179,6 +2197,7 @@ impl<'a> Checker<'a> {
             Ty::Param(name) if name.starts_with('?') => true,
             Ty::Param(name) => self.bounds.iter().any(|bound| bound.param == *name && bound.trait_name == trait_name),
             Ty::Never | Ty::Unknown => true,
+            _ if trait_name == C_TYPE => self.types.c_layout(ty),
             _ => self.types.impls.contains(&(trait_name.to_string(), ty.to_string())),
         }
     }

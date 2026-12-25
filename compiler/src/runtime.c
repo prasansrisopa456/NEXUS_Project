@@ -72,10 +72,7 @@ static void reserve(NxString *s, int64_t extra) {
     if (cap < needed) {
         cap = needed;
     }
-    // One byte more than the capacity, so that there is always room
-    // for the 0 byte that `nxrt_string_ptr` puts after the bytes when C
-    // code asks for them.
-    char *data = realloc(s->data, (size_t)cap + 1);
+    char *data = realloc(s->data, (size_t)cap);
     if (data == NULL) {
         nxrt_panic("out of memory", 0);
     }
@@ -105,12 +102,17 @@ bool nxrt_ptr_is_null(const void *pointer) {
 }
 
 // The bytes of a string, followed by a 0 byte. The pointer is good
-// until the string is changed or destroyed. The 0 is written now, in
-// the byte that every string keeps free after its last one, so that a
-// program that never gives a string to C does not pay for it.
-const char *nxrt_string_ptr(const NxString *s) {
+// until the string is changed or destroyed. The 0 is written now, so
+// that a program that never gives a string to C does not pay for it.
+// A string that is full gets room for it first; that happens once, so
+// a second call does not move the bytes that the first one gave out.
+const char *nxrt_string_ptr(const NxString *shared) {
+    NxString *s = (NxString *)shared;
     if (s->data == NULL) {
         return "";
+    }
+    if (s->len == s->cap) {
+        reserve(s, 1);
     }
     s->data[s->len] = 0;
     return s->data;

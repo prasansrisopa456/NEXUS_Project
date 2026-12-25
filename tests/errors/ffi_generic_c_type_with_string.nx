@@ -1,0 +1,8 @@
+fn read<T: CType>(from: Ptr) -> T {
+    unsafe { ptr_get(from) }
+}
+fn main() {
+    let text: String = read(ptr_null())
+    print(&text)
+}
+// error: type `String` does not implement trait `CType`, which type parameter `T` of function `read` needs
