@@ -111,6 +111,47 @@ The largest programs so far are in `examples/json`: a generic hash map and a JSO
 
 See `docs/20-v0.1-scope.md` for what the compiler supports today and what is still missing.
 
+## Benchmarks
+
+First measurement of the bootstrap compiler against Rust and Go, taken on 2026-12-26. Lower is better. Each number is the median wall-clock time of 10 runs of the whole program, after one run to warm up.
+
+| Benchmark | NEXUS | Rust | Go | NEXUS against Rust | NEXUS against Go |
+|---|---:|---:|---:|---:|---:|
+| `parse`: build a text of 2,000,000 numbers, read it 5 times | 139 ms | 45 ms | 59 ms | 3.06x | 2.35x |
+| `sort`: quicksort of 2,000,000 numbers | 178 ms | 110 ms | 124 ms | 1.62x | 1.44x |
+| `hashmap`: 500,000 inserts, 1,000,000 lookups, every second key removed | 82 ms | 33 ms | 59 ms | 2.45x | 1.39x |
+| `alloc`: 4,000,000 short strings made and released | 250 ms | 149 ms | 117 ms | 1.67x | 2.14x |
+| `graph`: 20,000,000 steps along links between 1,000,000 nodes | 115 ms | 78 ms | 74 ms | 1.47x | 1.56x |
+
+Peak memory:
+
+| Benchmark | NEXUS | Rust | Go |
+|---|---:|---:|---:|
+| `parse` | 16.8 MB | 17.0 MB | 37.1 MB |
+| `sort` | 17.9 MB | 19.1 MB | 45.9 MB |
+| `hashmap` | 39.3 MB | 19.0 MB | 17.2 MB |
+| `alloc` | 2.6 MB | 2.8 MB | 10.3 MB |
+| `graph` | 43.9 MB | 26.2 MB | 43.6 MB |
+
+What the numbers say:
+- NEXUS is slower than Rust on all five programs, by 1.5 to 3.1 times, and slower than Go on all five, by 1.4 to 2.4 times. It is not competitive on speed yet.
+- NEXUS uses about the same memory as Rust on `parse`, `sort`, and `alloc`, and 1.7 to 2.1 times as much on `hashmap` and `graph`. An executable is 37 KB, against 480 KB for Rust and 2.4 MB for Go.
+- `graph` is the test of handles, the third part of the thesis. NEXUS reads every node through a checked `Handle`; the Rust program uses an index into a `Vec`. NEXUS is 47% slower. The limit in `docs/00-positioning.md` is 10 to 15%, so on this measurement the limit is not met.
+- Part of the gap is the compiler, not the language. Every list element, arena value, and string byte is reached by a call into the C runtime that clang cannot inline, and the generated code is built with `-O1`. In a side experiment, building the same LLVM IR and the runtime together with `-O2 -flto` took `graph` from 115 ms to 94 ms (1.21 times Rust) and `sort` from 178 ms to 147 ms. It did not change `parse` or `hashmap`. This experiment is not in the raw data.
+- NEXUS stops the program on integer overflow and Rust in release mode does not, so the NEXUS programs do more checking.
+
+How it was measured:
+- Machine: Apple M4 Max, macOS 27.3.1. NEXUS at commit `6413fa4` with Apple clang 21.0.0 and `-O1`; rustc 1.101.0 with `-C opt-level=3`; Go 1.27.4.
+- The three programs of a benchmark use the same algorithm and must print the same text, or the run fails. The time includes starting the process.
+- `hashmap` is not like for like: NEXUS uses the map written in NEXUS in `examples/json/map.nx`, Rust uses `std::collections::HashMap`, and Go uses its built-in `map`. In `graph`, Go uses pointers and a garbage collector.
+- These are five small programs on one machine. They do not show how a server or a large program behaves.
+
+The sources are in `benchmarks/nexus`, `benchmarks/rust`, and `benchmarks/go`. Every run is in `benchmarks/results/raw.csv`, with build times and executable sizes in `benchmarks/results/summary.md` and the versions in `benchmarks/results/environment.txt`. To repeat the measurement, with `cargo`, `rustc`, `go`, and `clang` installed:
+
+```sh
+python3 benchmarks/run.py
+```
+
 ## Recommended reading order
 
 1. Positioning, then v0.1 scope

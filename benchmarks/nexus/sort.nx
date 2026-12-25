@@ -1,0 +1,48 @@
+// Collections: sorts a list of 2,000,000 numbers with a quicksort
+// written in the program.
+
+fn sort(xs: &mut List<i64>, low: i32, high: i32) {
+    if low >= high {
+        return
+    }
+    let pivot = xs[low + (high - low) / 2]
+    let mut i = low
+    let mut j = high
+    while i <= j {
+        while xs[i] < pivot {
+            i += 1
+        }
+        while xs[j] > pivot {
+            j -= 1
+        }
+        if i <= j {
+            list_swap(xs, i, j)
+            i += 1
+            j -= 1
+        }
+    }
+    sort(xs, low, j)
+    sort(xs, i, high)
+}
+
+fn main() {
+    let n = 2000000
+    let mut xs = list_new()
+    let mut x: i64 = 42
+    let mut i = 0
+    while i < n {
+        x = (x * 1103515245 + 12345) % 2147483648
+        list_push(&mut xs, x)
+        i += 1
+    }
+    sort(&mut xs, 0, n - 1)
+    let mut sum: i64 = 0
+    i = 0
+    while i < n {
+        sum += xs[i] % 1000 * (i % 7) as i64
+        i += 1
+    }
+    print(xs[0])
+    print(xs[n - 1])
+    print(sum)
+}

@@ -1,0 +1,46 @@
+// Collections: a hash map from number to number. 500,000 keys are put
+// in, 1,000,000 are looked up, and half are taken out. The map is
+// `examples/json/map.nx`, written in NEXUS.
+
+import map
+
+fn main() {
+    let n = 500000
+    let mut m = map_new()
+    let mut x: i64 = 42
+    let mut i = 0
+    while i < n {
+        x = (x * 1103515245 + 12345) % 2147483648
+        map_insert(&mut m, x % 1000000, i as i64)
+        i += 1
+    }
+    print(map_len(&m))
+    let mut found = 0
+    let mut sum: i64 = 0
+    i = 0
+    while i < 1000000 {
+        x = (x * 1103515245 + 12345) % 2147483648
+        let key = x % 1000000
+        match map_find(&m, &key) {
+            Option.Some(at) => {
+                found += 1
+                sum += m.entries[at].value
+            }
+            Option.None => {}
+        }
+        i += 1
+    }
+    print(found)
+    print(sum)
+    let mut removed = 0
+    let mut key: i64 = 0
+    while key < 1000000 {
+        match map_remove(&mut m, &key) {
+            Option.Some(value) => removed += 1,
+            Option.None => {}
+        }
+        key += 2
+    }
+    print(removed)
+    print(map_len(&m))
+}

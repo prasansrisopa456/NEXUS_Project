@@ -1,0 +1,40 @@
+// Handles: 1,000,000 nodes in an arena, each with a link to another
+// node. The links are followed 20,000,000 times, and every node visited
+// is changed.
+
+struct Node {
+    value: i64,
+    next: Option<Handle<Node>>,
+}
+
+fn main() {
+    let n = 1000000
+    let mut nodes = arena_new()
+    let mut handles = list_new()
+    let mut i = 0
+    while i < n {
+        list_push(&mut handles, arena_add(&mut nodes, Node { value: i as i64, next: Option.None }))
+        i += 1
+    }
+    let mut x: i64 = 42
+    i = 0
+    while i < n {
+        x = (x * 1103515245 + 12345) % 2147483648
+        nodes[handles[i]].next = Option.Some(handles[(x % n as i64) as i32])
+        i += 1
+    }
+    let mut at = handles[0]
+    let mut sum: i64 = 0
+    let mut step = 0
+    while step < 20000000 {
+        sum += nodes[at].value
+        nodes[at].value += 1
+        match nodes[at].next {
+            Option.Some(next) => at = next,
+            Option.None => {}
+        }
+        step += 1
+    }
+    print(sum)
+    print(nodes[at].value)
+}

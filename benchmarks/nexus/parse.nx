@@ -1,0 +1,36 @@
+// Parsing: builds a text of 2,000,000 numbers, then reads it five times
+// byte by byte.
+
+fn main() {
+    let mut text = string_new()
+    let mut x: i64 = 42
+    let mut i = 0
+    while i < 2000000 {
+        x = (x * 1103515245 + 12345) % 2147483648
+        string_push_int(&mut text, x % 1000000)
+        string_push(&mut text, ' ')
+        i += 1
+    }
+    let n = string_len(&text)
+    let mut sum: i64 = 0
+    let mut count = 0
+    let mut pass = 0
+    while pass < 5 {
+        let mut value: i64 = 0
+        let mut at = 0
+        while at < n {
+            let c = string_byte(&text, at)
+            if c == ' ' {
+                sum += value
+                value = 0
+                count += 1
+            } else {
+                value = value * 10 + (c - '0') as i64
+            }
+            at += 1
+        }
+        pass += 1
+    }
+    print(sum)
+    print(count)
+}

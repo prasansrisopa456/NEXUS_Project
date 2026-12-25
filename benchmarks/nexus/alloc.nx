@@ -1,0 +1,25 @@
+// Allocation: 200 rounds, each makes 20,000 short strings in a list and
+// releases them all. 4,000,000 strings in total.
+
+fn main() {
+    let mut total: i64 = 0
+    let mut round = 0
+    while round < 200 {
+        let mut words = list_new()
+        let mut i = 0
+        while i < 20000 {
+            let mut word = string_new()
+            string_push_int(&mut word, (i * 7 + round) as i64)
+            string_push_str(&mut word, "-item")
+            list_push(&mut words, word)
+            i += 1
+        }
+        i = 0
+        while i < 20000 {
+            total += string_len(&words[i]) as i64
+            i += 1
+        }
+        round += 1
+    }
+    print(total)
+}
