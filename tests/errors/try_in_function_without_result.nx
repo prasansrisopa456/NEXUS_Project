@@ -1,0 +1,8 @@
+fn find() -> Option<i32> {
+    Option.Some(1)
+}
+
+fn main() {
+    let n = find()?
+}
+// error: `?` on an `Option` needs the function to return an `Option`, but it returns `()`

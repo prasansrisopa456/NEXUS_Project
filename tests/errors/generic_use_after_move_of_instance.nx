@@ -1,8 +1,3 @@
-enum Option<T> {
-    Some(T),
-    None,
-}
-
 fn take(o: Option<String>) {
 }
 
@@ -11,4 +6,4 @@ fn main() {
     take(o)
     take(o)
 }
-// error: `o` was moved on line 11 and cannot be used here
+// error: `o` was moved on line 6 and cannot be used here

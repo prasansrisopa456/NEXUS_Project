@@ -1,0 +1,89 @@
+fn digit(s: &String, index: i32) -> Option<i32> {
+    if index >= string_len(&s) {
+        return Option.None
+    }
+    let byte = string_byte(&s, index)
+    if byte < 48 || byte > 57 {
+        return Option.None
+    }
+    Option.Some(byte - 48)
+}
+
+fn parse(text: str) -> Result<i32, String> {
+    let s = string_from(text)
+    let mut value = 0
+    let mut i = 0
+    if string_len(&s) == 0 {
+        return Result.Err(string_from("empty"))
+    }
+    while i < string_len(&s) {
+        match digit(&s, i) {
+            Option.Some(d) => value = value * 10 + d,
+            Option.None => {
+                let mut message = string_from("not a number: ")
+                string_append(&mut message, &s)
+                return Result.Err(message)
+            }
+        }
+        i = i + 1
+    }
+    Result.Ok(value)
+}
+
+struct Size {
+    width: i32,
+    height: i32,
+}
+
+fn area(w: str, h: str) -> Result<i32, String> {
+    let size = Size { width: parse(w)?, height: parse(h)? }
+    Result.Ok(size.width * size.height)
+}
+
+fn total(a: str, b: str, c: str) -> Result<i32, String> {
+    Result.Ok(parse(a)? + parse(b)? * parse(c)?)
+}
+
+fn sum_all(count: i32, text: str) -> Result<i32, String> {
+    let mut total = 0
+    let mut i = 0
+    while i < count {
+        total = total + parse(text)?
+        i = i + 1
+    }
+    Result.Ok(total)
+}
+
+fn positive(text: str) -> Result<bool, String> {
+    if parse(text)? > 0 {
+        return Result.Ok(true)
+    }
+    Result.Ok(false)
+}
+
+fn show(r: Result<i32, String>) {
+    match r {
+        Result.Ok(n) => print(n),
+        Result.Err(message) => print(&message),
+    }
+}
+
+fn main() {
+    show(area("3", "4"))
+    show(area("3", "four"))
+    show(total("1", "2", "3"))
+    show(total("1", "b", "c"))
+    show(sum_all(4, "25"))
+    show(sum_all(4, "?"))
+    match positive("7") {
+        Result.Ok(flag) => print(flag),
+        Result.Err(message) => print(&message),
+    }
+}
+// expect: 12
+// expect: not a number: four
+// expect: 7
+// expect: not a number: b
+// expect: 100
+// expect: not a number: ?
+// expect: true

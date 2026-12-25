@@ -374,6 +374,22 @@ fn builtins() -> Vec<(&'static str, FnSig)> {
     ]
 }
 
+/// Declarations of the built-in generic enums `Option` and `Result`.
+/// `?` relies on their shape: the first variant holds the value.
+fn prelude() -> Vec<Item> {
+    let span = Span::default();
+    let named = |name: &str| TypeExpr::Named(name.to_string(), Vec::new(), span);
+    let variant = |name: &str, payload: Vec<TypeExpr>| VariantDecl { name: name.to_string(), payload, span };
+    let decl = |name: &str, generics: &[&str], variants: Vec<VariantDecl>| {
+        let generics = generics.iter().map(|name| name.to_string()).collect();
+        Item::Enum(EnumDecl { name: name.to_string(), name_span: span, generics, variants })
+    };
+    vec![
+        decl("Option", &["T"], vec![variant("Some", vec![named("T")]), variant("None", vec![])]),
+        decl("Result", &["T", "E"], vec![variant("Ok", vec![named("T")]), variant("Err", vec![named("E")])]),
+    ]
+}
+
 /// Checks a program. With `tests` set, the program is checked as a test
 /// file: `main` is optional and every `test_` function must be callable
 /// without arguments.
@@ -382,6 +398,7 @@ fn builtins() -> Vec<(&'static str, FnSig)> {
 /// replaced by its instances.
 pub fn check(prog: &mut Program, tests: bool) -> std::result::Result<Checked, Vec<Diag>> {
     let mut diags = Vec::new();
+    prog.items.splice(0..0, prelude());
     let mut types = match collect(prog, tests) {
         Ok(types) => types,
         Err(diag) => return Err(vec![diag]),
@@ -484,6 +501,9 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
             return err(span, format!("`{name}` is a built-in type and cannot be redefined"));
         }
         if types.kinds.insert(name.clone(), (is_struct, generics.len())).is_some() {
+            if name == "Option" || name == "Result" {
+                return err(span, format!("`{name}` is a built-in type and cannot be redefined"));
+            }
             return err(span, format!("type `{name}` is defined more than once"));
         }
     }
@@ -1078,6 +1098,36 @@ impl<'a> Checker<'a> {
                 Ok(if op.is_arith() { operand } else { Ty::Bool })
             }
             ExprKind::Borrow { .. } => err(span, "a borrow (`&`) can only be written as a function argument"),
+            ExprKind::Try(inner) => {
+                let ty = self.check_expr(inner, None)?;
+                let ret = self.ret.clone();
+                let of = |ty: &Ty| match ty {
+                    Ty::Enum(instance) => self.types.instances.get(instance).filter(|(name, _)| name == "Option" || name == "Result").cloned(),
+                    _ => None,
+                };
+                let Some((kind, args)) = of(&ty) else {
+                    return err(inner.span, format!("`?` can only be used on an `Option` or a `Result`, found `{ty}`"));
+                };
+                match of(&ret) {
+                    Some((ret_kind, ret_args)) if ret_kind == kind => {
+                        if kind == "Result" && args[1] != ret_args[1] {
+                            let message = format!(
+                                "`?` would return an error of type `{}`, but the function returns `{ret}`",
+                                args[1]
+                            );
+                            return err(span, message);
+                        }
+                    }
+                    _ => {
+                        let article = if kind == "Option" { "an" } else { "a" };
+                        let message = format!(
+                            "`?` on {article} `{kind}` needs the function to return {article} `{kind}`, but it returns `{ret}`"
+                        );
+                        return err(span, message);
+                    }
+                }
+                Ok(args[0].clone())
+            }
             ExprKind::Index(base, index) => {
                 let base_ty = self.check_expr(base, None)?;
                 let Ty::List(element) = base_ty else {

@@ -1,0 +1,70 @@
+fn digit(s: &String, index: i32) -> Option<i32> {
+    if index >= string_len(&s) {
+        return Option.None
+    }
+    let byte = string_byte(&s, index)
+    if byte < 48 || byte > 57 {
+        return Option.None
+    }
+    Option.Some(byte - 48)
+}
+
+fn parse(text: str) -> Result<i32, String> {
+    let s = string_from(text)
+    let mut value = 0
+    let mut i = 0
+    if string_len(&s) == 0 {
+        return Result.Err(string_from("empty"))
+    }
+    while i < string_len(&s) {
+        match digit(&s, i) {
+            Option.Some(d) => value = value * 10 + d,
+            Option.None => {
+                let mut message = string_from("not a number: ")
+                string_append(&mut message, &s)
+                return Result.Err(message)
+            }
+        }
+        i = i + 1
+    }
+    Result.Ok(value)
+}
+
+fn describe(text: str) -> Result<String, String> {
+    let n = parse(text)?
+    let mut out = string_from("n=")
+    string_push(&mut out, 48 + n % 10)
+    Result.Ok(out)
+}
+
+fn code(n: i32) -> Result<i32, i32> {
+    if n > 2 {
+        return Result.Err(n * 100)
+    }
+    Result.Ok(n)
+}
+
+fn codes() -> Result<bool, i32> {
+    let a = code(1)?
+    let b = code(2)?
+    let c = code(a + b)?
+    Result.Ok(c > 0)
+}
+
+fn main() {
+    match describe("15") {
+        Result.Ok(s) => print(&s),
+        Result.Err(message) => print(&message),
+    }
+    match describe("1x") {
+        Result.Ok(s) => print(&s),
+        Result.Err(message) => print(&message),
+    }
+    match codes() {
+        Result.Ok(flag) => print(flag),
+        Result.Err(n) => print(n),
+    }
+}
+// expect: n=5
+// expect: not a number: 1x
+// expect: 300

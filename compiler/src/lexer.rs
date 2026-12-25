@@ -32,6 +32,7 @@ pub enum Tok {
     RParen,
     LBracket,
     RBracket,
+    Question,
     LBrace,
     RBrace,
     Comma,
@@ -99,6 +100,7 @@ impl Tok {
             Tok::LParen => "(",
             Tok::RParen => ")",
             Tok::LBracket => "[",
+            Tok::Question => "?",
             Tok::RBracket => "]",
             Tok::LBrace => "{",
             Tok::RBrace => "}",
@@ -154,6 +156,7 @@ fn ends_statement(tok: &Tok) -> bool {
             | Tok::Return
             | Tok::RParen
             | Tok::RBracket
+            | Tok::Question
             | Tok::RBrace
     )
 }
@@ -293,6 +296,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                         let tok = match c {
                             b'(' => Tok::LParen,
                             b')' => Tok::RParen,
+                            b'?' => Tok::Question,
                             b'[' => Tok::LBracket,
                             b']' => Tok::RBracket,
                             b'{' => Tok::LBrace,

@@ -1,0 +1,8 @@
+fn value() -> Option<i32> {
+    let n = 5
+    Option.Some(n?)
+}
+
+fn main() {
+}
+// error: `?` can only be used on an `Option` or a `Result`, found `i32`

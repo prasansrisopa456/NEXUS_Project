@@ -1,0 +1,48 @@
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+fn both<A, B>(a: Option<A>, b: Option<B>) -> Option<Pair<A, B>> {
+    Option.Some(Pair { first: a?, second: b? })
+}
+
+fn flatten<T>(o: Option<Option<T>>) -> Option<T> {
+    o?
+}
+
+fn ok_or<T, E>(o: Option<T>, error: E) -> Result<T, E> {
+    match o {
+        Option.Some(value) => Result.Ok(value),
+        Option.None => Result.Err(error),
+    }
+}
+
+fn first_ok<T, E>(a: Result<T, E>, b: Result<T, E>) -> Result<Pair<T, T>, E> {
+    Result.Ok(Pair { first: a?, second: b? })
+}
+
+fn main() {
+    match both(Option.Some(1), Option.Some(string_from("one"))) {
+        Option.Some(p) => print(&p.second),
+        Option.None => print("none"),
+    }
+    let missing: Option<String> = Option.None
+    match both(Option.Some(string_from("dropped")), missing) {
+        Option.Some(p) => print(&p.first),
+        Option.None => print("none"),
+    }
+    match flatten(Option.Some(Option.Some(7))) {
+        Option.Some(n) => print(n),
+        Option.None => print("none"),
+    }
+    let absent: Option<i32> = Option.None
+    match first_ok(ok_or(Option.Some(2), string_from("unused")), ok_or(absent, string_from("second is missing"))) {
+        Result.Ok(p) => print(p.first + p.second),
+        Result.Err(message) => print(&message),
+    }
+}
+// expect: one
+// expect: none
+// expect: 7
+// expect: second is missing

@@ -421,6 +421,11 @@ impl Parser {
                     let span = expr.span.to(end);
                     expr = Expr::new(ExprKind::Index(Box::new(expr), Box::new(index)), span);
                 }
+                Tok::Question => {
+                    let end = self.bump().span;
+                    let span = expr.span.to(end);
+                    expr = Expr::new(ExprKind::Try(Box::new(expr)), span);
+                }
                 Tok::Dot => {
                     self.bump();
                     let (name, end) = self.ident("a field or variant name")?;

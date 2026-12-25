@@ -1,0 +1,4 @@
+fn main() {
+    let o: Option<i32> = Option.Nothing
+}
+// error: enum `Option` has no variant `Nothing`

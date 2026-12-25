@@ -1,0 +1,12 @@
+fn find() -> Option<i32> {
+    Option.Some(1)
+}
+
+fn run() -> Option<String> {
+    let s: String = find()?
+    Option.Some(s)
+}
+
+fn main() {
+}
+// error: expected `String`, found `i32`

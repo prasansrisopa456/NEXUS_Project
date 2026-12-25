@@ -1,0 +1,8 @@
+fn run(o: &Option<String>) -> Option<i32> {
+    let s = o?
+    Option.Some(string_len(&s))
+}
+
+fn main() {
+}
+// error: cannot move out of `o` because it is borrowed

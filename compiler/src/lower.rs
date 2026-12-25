@@ -542,8 +542,50 @@ impl<'a> Builder<'a> {
                 None
             }
             ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, ty, span),
+            ExprKind::Try(inner) => {
+                // Variant 0 is `Some` or `Ok`; variant 1 is `None` or `Err`.
+                let value = self.expr(inner)?;
+                let subject = self.temp(&inner.ty);
+                self.assign(span, subject.clone(), Rvalue::Use(value));
+                let tag = self.temp(&Ty::I32);
+                self.assign(span, tag.clone(), Rvalue::Tag(subject.clone()));
+                let (good, bad) = (self.new_block(), self.new_block());
+                self.terminate(span, Terminator::Switch { value: Operand::Copy(tag), cases: vec![(0, good)], default: bad });
+
+                // Leave the function, passing an `Err` value on.
+                self.current = bad;
+                let (Ty::Enum(source), Ty::Enum(target)) = (&inner.ty, self.ret.clone()) else {
+                    unreachable!("checked: `?` is used on an Option or Result in a function that returns one")
+                };
+                let mut args = Vec::new();
+                if let Some(error_ty) = types.enums[source].variants[1].1.first() {
+                    let error = self.take_payload(&subject, 1, error_ty, span);
+                    args.push(error);
+                }
+                let result = self.temp(&self.ret.clone());
+                self.assign(span, result.clone(), Rvalue::Enum { name: target, variant: 1, args });
+                let result = self.read(result, &self.ret.clone());
+                self.return_value(span, result);
+
+                self.current = good;
+                Some(self.take_payload(&subject, 0, ty, span))
+            }
             ExprKind::Call { .. } | ExprKind::Borrow { .. } => unreachable!("resolved by the checker"),
         }
+    }
+
+    /// Moves the single payload value of a variant out of an enum that
+    /// the function owns, into a new temporary.
+    fn take_payload(&mut self, subject: &Place, variant: usize, ty: &Ty, span: Span) -> Operand {
+        let mut source = subject.clone();
+        source.path.push(Proj::Payload { variant, index: 0 });
+        let part = self.read(source, ty);
+        let out = self.temp(ty);
+        self.assign(span, out.clone(), Rvalue::Use(part));
+        if self.types.needs_drop(ty) {
+            self.push(span, StmtKind::MarkMoved(subject.clone()));
+        }
+        self.read(out, ty)
     }
 
     fn finish_branch(&mut self, span: Span, result: &Option<Place>, value: Option<Operand>, end: BlockId) {

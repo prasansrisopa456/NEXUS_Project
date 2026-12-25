@@ -1,0 +1,8 @@
+fn run(xs: &mut List<Option<String>>) -> Option<i32> {
+    let s = xs[0]?
+    Option.Some(string_len(&s))
+}
+
+fn main() {
+}
+// error: cannot move a value out of a list

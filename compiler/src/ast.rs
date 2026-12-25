@@ -239,6 +239,9 @@ pub enum ExprKind {
     Field(Box<Expr>, String),
     /// Element of a list: `list[index]`.
     Index(Box<Expr>, Box<Expr>),
+    /// `value?`: the value inside `Some` or `Ok`; otherwise the function
+    /// returns the `None` or the `Err` at once.
+    Try(Box<Expr>),
     StructLit { name: String, fields: Vec<(String, Expr, Span)> },
     If { cond: Box<Expr>, then: Block, els: Option<Box<Expr>> },
     While { cond: Box<Expr>, body: Block },

@@ -1,0 +1,36 @@
+fn half(n: i32) -> Option<i32> {
+    if n % 2 == 0 {
+        Option.Some(n / 2)
+    } else {
+        Option.None
+    }
+}
+
+fn quarter(n: i32) -> Option<i32> {
+    let h = half(n)?
+    half(h)
+}
+
+fn eighth(n: i32) -> Option<i32> {
+    Option.Some(half(half(half(n)?)?)?)
+}
+
+fn show(o: Option<i32>) {
+    match o {
+        Option.Some(n) => print(n),
+        Option.None => print("none"),
+    }
+}
+
+fn main() {
+    show(quarter(12))
+    show(quarter(6))
+    show(quarter(5))
+    show(eighth(40))
+    show(eighth(20))
+}
+// expect: 3
+// expect: none
+// expect: none
+// expect: 5
+// expect: none

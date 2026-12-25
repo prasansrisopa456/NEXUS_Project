@@ -1,0 +1,11 @@
+fn load() -> Result<i32, String> {
+    Result.Ok(1)
+}
+
+fn run() -> Option<i32> {
+    Option.Some(load()?)
+}
+
+fn main() {
+}
+// error: `?` on a `Result` needs the function to return a `Result`, but it returns `Option<i32>`

@@ -1,0 +1,11 @@
+fn find() -> Option<i32> {
+    Option.Some(1)
+}
+
+fn run() -> Result<i32, String> {
+    Result.Ok(find()?)
+}
+
+fn main() {
+}
+// error: `?` on an `Option` needs the function to return an `Option`, but it returns `Result<i32, String>`

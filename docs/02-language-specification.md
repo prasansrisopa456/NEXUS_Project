@@ -57,7 +57,8 @@ Rules fixed by the v0.2 implementation so far:
 - type arguments of a call, struct literal, or variant are inferred and are not written; a variant without values, such as `Option.None`, takes them from the expected type;
 - a type parameter has no operations of its own: a value of type `T` can be moved, passed on, stored, and returned;
 - the target of `as` is a plain type name, so `a as i32 < b` is a comparison;
-- `List<T>` is the built-in growable list, and `xs[i]` names its element at index `i`, an `i32` counted from zero.
+- `List<T>` is the built-in growable list, and `xs[i]` names its element at index `i`, an `i32` counted from zero;
+- `Option<T>` and `Result<T, E>` are built-in enums, and `value?` unwraps a `Some` or an `Ok` and otherwise returns the `None` or the `Err` from the function.
 
 ## 4. Mutability
 

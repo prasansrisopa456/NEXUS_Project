@@ -1,0 +1,12 @@
+fn show(o: &Option<String>) {
+}
+
+fn run(o: Option<String>) -> Option<i32> {
+    let s = o?
+    show(&o)
+    Option.Some(string_len(&s))
+}
+
+fn main() {
+}
+// error: `o` was moved on line 5 and cannot be used here

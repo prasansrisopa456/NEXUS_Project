@@ -1,0 +1,12 @@
+enum Maybe {
+    Yes(i32),
+    No,
+}
+
+fn value(m: Maybe) -> Option<i32> {
+    Option.Some(m?)
+}
+
+fn main() {
+}
+// error: `?` can only be used on an `Option` or a `Result`, found `Maybe`

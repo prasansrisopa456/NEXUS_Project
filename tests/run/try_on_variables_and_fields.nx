@@ -1,0 +1,50 @@
+struct Slot {
+    label: String,
+    value: Option<String>,
+}
+
+fn take(s: Slot) -> Option<String> {
+    let mut text = s.value?
+    string_append(&mut text, &s.label)
+    Option.Some(text)
+}
+
+fn length(o: Option<String>) -> Option<i32> {
+    let held = o
+    let text = held?
+    Option.Some(string_len(&text))
+}
+
+fn peek(o: &Option<i32>) -> Option<i32> {
+    let n = o?
+    Option.Some(n + 1)
+}
+
+fn show(o: Option<i32>) {
+    match o {
+        Option.Some(n) => print(n),
+        Option.None => print("none"),
+    }
+}
+
+fn main() {
+    match take(Slot { label: string_from("!"), value: Option.Some(string_from("full")) }) {
+        Option.Some(s) => print(&s),
+        Option.None => print("none"),
+    }
+    match take(Slot { label: string_from("!"), value: Option.None }) {
+        Option.Some(s) => print(&s),
+        Option.None => print("none"),
+    }
+    show(length(Option.Some(string_from("four"))))
+    show(length(Option.None))
+    let o = Option.Some(1)
+    show(peek(&o))
+    show(peek(&o))
+}
+// expect: full!
+// expect: none
+// expect: 4
+// expect: none
+// expect: 2
+// expect: 2

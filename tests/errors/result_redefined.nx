@@ -1,0 +1,7 @@
+struct Result {
+    code: i32,
+}
+
+fn main() {
+}
+// error: `Result` is a built-in type and cannot be redefined

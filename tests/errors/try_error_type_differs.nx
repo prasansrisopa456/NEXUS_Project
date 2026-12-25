@@ -1,0 +1,11 @@
+fn load() -> Result<i32, String> {
+    Result.Ok(1)
+}
+
+fn run() -> Result<i32, i32> {
+    Result.Ok(load()?)
+}
+
+fn main() {
+}
+// error: `?` would return an error of type `String`, but the function returns `Result<i32, i32>`
