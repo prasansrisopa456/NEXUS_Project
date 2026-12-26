@@ -286,13 +286,60 @@ fn fetch_from_proxy(proxy: &str, path: &str, version: &str, dir: &Path) -> Resul
 
 /// Runs `git` and gives what it printed, or what it said went wrong.
 fn git(args: &[&str]) -> Result<String, String> {
+    use std::io::Read;
+    use std::process::Stdio;
     // No question is asked at a terminal: a repository that needs a
     // password is a repository that is not there.
-    let output = Command::new("git").args(args).env("GIT_TERMINAL_PROMPT", "0").output().map_err(|error| format!("cannot run `git`: {error}"))?;
-    match output.status.success() {
-        true => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
-        false => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
+    let mut child = Command::new("git")
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("cannot run `git`: {error}"))?;
+    // What it prints is read while it runs, so that it never waits for
+    // a reader, and it is stopped if it takes longer than the limit.
+    let read = |mut pipe: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = pipe.read_to_end(&mut text);
+            String::from_utf8_lossy(&text).into_owned()
+        })
+    };
+    let printed = read(Box::new(child.stdout.take().expect("the output is a pipe")));
+    let said = read(Box::new(child.stderr.take().expect("the errors are a pipe")));
+    let limit = git_seconds();
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if start.elapsed().as_secs() < limit => std::thread::sleep(std::time::Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let (printed, said) = (printed.join().unwrap_or_default(), said.join().unwrap_or_default());
+    match status {
+        Some(status) if status.success() => Ok(printed),
+        Some(_) => Err(said.trim().to_string()),
+        None => Err(format!("`git` did not finish in {limit} seconds and was stopped")),
     }
+}
+
+/// How long one run of `git` may take: `NEXUS_GIT_SECONDS`, or 120.
+fn git_seconds() -> u64 {
+    std::env::var("NEXUS_GIT_SECONDS").ok().and_then(|text| text.parse().ok()).filter(|seconds| *seconds > 0).unwrap_or(120)
+}
+
+/// The number of files of a directory and below, and their bytes.
+pub fn weight_of(dir: &Path) -> (usize, u64) {
+    let names = files(dir).unwrap_or_default();
+    let bytes = names.iter().filter_map(|file| std::fs::metadata(dir.join(file)).ok()).map(|data| data.len()).sum();
+    (names.len(), bytes)
 }
 
 /// The repositories that a package may be in, the longest first, each

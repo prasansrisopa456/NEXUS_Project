@@ -1,0 +1,36 @@
+# /etc/systemd/system/nexus-pkg.service
+#
+# `nexus serve` for pkg.nexus-lang.dev, as a user that owns nothing but
+# its cache. It needs `git` to fetch packages.
+[Unit]
+Description=NEXUS package site and proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=nexus-pkg
+Group=nexus-pkg
+Environment=NEXUS_HOME=/var/lib/nexus-pkg
+Environment=NEXUS_GIT_SECONDS=60
+ExecStart=/usr/local/bin/nexus serve --addr 127.0.0.1:8080 --behind-proxy --max-mb 20 --max-files 2000 --fetches 30 --fetches-each 6
+Restart=on-failure
+RestartSec=2
+
+# What the service may touch.
+StateDirectory=nexus-pkg
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryMax=512M
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target

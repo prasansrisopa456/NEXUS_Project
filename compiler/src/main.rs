@@ -79,20 +79,36 @@ fn main() {
         return;
     }
     if command == "serve" {
-        // `nexus serve [--addr host:port] [--hosts a,b | any]`.
+        // `nexus serve [--addr host:port] [--hosts a,b | any]
+        // [--max-mb n] [--max-files n] [--fetches n] [--fetches-each n]
+        // [--behind-proxy]`.
         let (mut address, mut hosts) = ("127.0.0.1:8080".to_string(), nexus::serve::HOSTS.to_string());
+        let mut limits = nexus::serve::Limits::default();
+        let fail = || -> ! {
+            eprintln!("error: after `nexus serve` come `--addr <host:port>`, `--hosts <a,b>` or `--hosts any`, `--max-mb <n>`, `--max-files <n>`, `--fetches <n>`, `--fetches-each <n>`, and `--behind-proxy`\n\n{USAGE}");
+            exit(2)
+        };
         let mut rest = args[1..].iter();
         while let Some(flag) = rest.next() {
-            match (flag.as_str(), rest.next()) {
-                ("--addr", Some(value)) => address = value.clone(),
-                ("--hosts", Some(value)) => hosts = value.clone(),
-                _ => {
-                    eprintln!("error: after `nexus serve` comes `--addr <host:port>` and `--hosts <a,b>` or `--hosts any`\n\n{USAGE}");
-                    exit(2);
-                }
+            if flag == "--behind-proxy" {
+                limits.forwarded = true;
+                continue;
+            }
+            let Some(value) = rest.next() else { fail() };
+            let number = || value.parse::<u64>().ok().filter(|number| *number > 0).unwrap_or_else(|| fail());
+            match flag.as_str() {
+                "--addr" => address = value.clone(),
+                "--hosts" => hosts = value.clone(),
+                "--max-mb" => limits.bytes = number() * 1024 * 1024,
+                "--max-files" => limits.files = number() as usize,
+                "--fetches" => limits.fetches = number() as usize,
+                "--fetches-each" => limits.fetches_of_one = number() as usize,
+                _ => fail(),
             }
         }
-        if let Err(message) = nexus::serve::Server::new(&hosts).run(&address) {
+        let mut server = nexus::serve::Server::new(&hosts);
+        server.limits = limits;
+        if let Err(message) = server.run(&address) {
             eprint!("{message}");
             exit(1);
         }

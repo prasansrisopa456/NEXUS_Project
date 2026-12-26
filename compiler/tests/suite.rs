@@ -392,18 +392,30 @@ fn serve_shows_packages_and_is_a_proxy() {
     };
     let kit = remote.join("someone/kit");
     write(kit.join("nexus.mod"), "module example.test/someone/kit\n");
-    let lib = "// A kit. <script>alert(1)</script>\n\n// Gives `1`, & nothing else.\npub fn one() -> i32 { 1 }\n\npub fn root(x: f64) -> f64 { unsafe { sqrt(x) } }\nextern \"math.h\" fn sqrt(x: f64) -> f64\n";
+    let lib = "// A kit. <script>alert(1)</script>\n\n// Gives `1`, & nothing else.\npub fn one() -> i32 { 1 }\n\npub fn size(x: i32) -> i32 { unsafe { abs(x) } }\nextern \"stdlib.h\" fn abs(x: i32) -> i32\n";
     write(kit.join("lib.nx"), lib);
     write(kit.join("words/count.nx"), "pub fn two() -> i32 { 2 }\n");
     git(&kit, &["init", "-q"]);
     git(&kit, &["add", "-A"]);
     git(&kit, &["commit", "-q", "-m", "one"]);
     git(&kit, &["tag", "v1.2.0"]);
+    // A package with more files than the server is told to keep.
+    let big = remote.join("someone/big");
+    write(big.join("nexus.mod"), "module example.test/someone/big\n");
+    for number in 0..8 {
+        write(big.join(format!("part{number}.nx")), "pub fn one() -> i32 { 1 }\n");
+    }
+    git(&big, &["init", "-q"]);
+    git(&big, &["add", "-A"]);
+    git(&big, &["commit", "-q", "-m", "one"]);
+    git(&big, &["tag", "v1.0.0"]);
 
+    // A function of the C library itself, so that nothing has to be
+    // named to the linker on any system.
     // The server reads `https://example.test/` from the directory. Port 0
     // is a free port, which the first line it prints names.
     let mut server = Command::new(env!("CARGO_BIN_EXE_nexus"))
-        .args(["serve", "--addr", "127.0.0.1:0", "--hosts", "example.test"])
+        .args(["serve", "--addr", "127.0.0.1:0", "--hosts", "example.test", "--max-files", "5", "--fetches-each", "5"])
         .env("NEXUS_HOME", scratch.join("server"))
         .env("GIT_CONFIG_COUNT", "1")
         .env("GIT_CONFIG_KEY_0", format!("url.file://{}/.insteadOf", remote.display()))
@@ -429,7 +441,7 @@ fn serve_shows_packages_and_is_a_proxy() {
             "nexus get example.test/someone/kit@v1.2.0",
             "<pre><code>pub fn one() -&gt; i32</code></pre>\n<p>Gives <code>1</code>, &amp; nothing else.</p>",
             "import \"example.test/someone/kit/words/count\"",
-            "1 <code>unsafe</code> block (lib.nx); C code: math.h",
+            "1 <code>unsafe</code> block (lib.nx); C code: stdlib.h",
             "&lt;script&gt;alert(1)&lt;/script&gt;",
             "Content-Security-Policy: default-src 'none'",
         ] {
@@ -440,16 +452,24 @@ fn serve_shows_packages_and_is_a_proxy() {
         assert!(get("/example.test/someone/kit/@v/list").ends_with("\r\n\r\nv1.2.0\n"));
         for (target, status) in [
             ("/other.test/someone/kit", "403"),
-            ("/example.test/someone/nothing", "404"),
             ("/example.test/someone/kit@nightly", "400"),
             ("/example.test/someone/kit/@v/v1.2.0/file/../../../../etc/passwd", "404"),
             ("/example.test/someone/kit/@v/v1.2.0/file/%2e%2e/%2e%2e/nexus.mod", "404"),
-            ("/example.test/someone/kit/@v/v9.9.9.files", "404"),
             ("/%zz", "400"),
+            // The page above was two fetches, the versions and the
+            // version, and the list of versions a third. These are the
+            // fourth and the fifth of this client.
+            ("/example.test/someone/big/@v/v1.0.0.files", "413"),
+            ("/example.test/someone/nothing", "404"),
+            // The sixth in a minute is refused before anything is fetched.
+            ("/example.test/someone/kit/@v/v9.9.9.files", "429"),
+            // What is in the cache is not a fetch.
+            ("/example.test/someone/kit@v1.2.0", "200"),
         ] {
             let answer = get(target);
             assert!(answer.starts_with(&format!("HTTP/1.1 {status}")), "{target}: {answer}");
         }
+        assert!(!scratch.join("server/pkg/example.test/someone/big@v1.0.0").exists(), "a version that is too large is not kept");
 
         // A client with the proxy and without the repositories.
         let app = scratch.join("app");

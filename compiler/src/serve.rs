@@ -22,8 +22,9 @@
 //! that sends something else.
 //!
 //! It answers `GET` over HTTP/1.1 and nothing more: no TLS, which a
-//! server in front of it provides, and no limit on what a repository
-//! may weigh. It fetches only from the hosts it is told to.
+//! server in front of it provides. It fetches only from the hosts it
+//! is told to, a package of a size it is told to accept, and so many
+//! new versions in a minute, for everyone and for one client.
 
 use crate::package::{self, Package};
 use crate::{doc, fetch};
@@ -41,9 +42,36 @@ pub const HOSTS: &str = "github.com,gitlab.com,codeberg.org,bitbucket.org";
 /// How many requests are answered at one time.
 const BUSY: usize = 64;
 
+/// What the server refuses to do too much of.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    /// The most that one version may weigh, in bytes and in files.
+    pub bytes: u64,
+    pub files: usize,
+    /// How many versions are fetched in a minute, for all clients and
+    /// for one.
+    pub fetches: usize,
+    pub fetches_of_one: usize,
+    /// Whether the client is the last address in `X-Forwarded-For`,
+    /// which is so behind a server that adds TLS, and not the peer.
+    pub forwarded: bool,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits { bytes: 20 * 1024 * 1024, files: 2000, fetches: 30, fetches_of_one: 6, forwarded: false }
+    }
+}
+
 pub struct Server {
     /// The hosts that a package may be fetched from; `None` for any.
     pub hosts: Option<Vec<String>>,
+    pub limits: Limits,
+    /// The fetches of the last minute: when, and for which client.
+    recent: Mutex<Vec<(std::time::Instant, String)>>,
+    /// The versions of a repository as it was last asked, and when:
+    /// for a minute the answer is given again without asking.
+    lists: Mutex<BTreeMap<String, (std::time::Instant, Vec<String>)>>,
     /// Held while a version is fetched, so that two requests for one
     /// version do not write it at the same time.
     fetching: Mutex<()>,
@@ -79,7 +107,7 @@ impl Server {
             "any" => None,
             hosts => Some(hosts.split(',').map(|host| host.trim().to_string()).filter(|host| !host.is_empty()).collect()),
         };
-        Server { hosts, fetching: Mutex::new(()), busy: AtomicUsize::new(0) }
+        Server { hosts, limits: Limits::default(), recent: Mutex::new(Vec::new()), lists: Mutex::new(BTreeMap::new()), fetching: Mutex::new(()), busy: AtomicUsize::new(0) }
     }
 
     /// Answers requests on `address` until the process is stopped.
@@ -117,16 +145,27 @@ impl Server {
             }
         }
         let head = String::from_utf8_lossy(&head);
+        // Who asks: the peer, or behind another server the address that
+        // that server saw and added last.
+        let peer = stream.peer_addr().map(|address| address.ip().to_string()).unwrap_or_default();
+        let forwarded = head.lines().skip(1).find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("x-forwarded-for").then(|| value.rsplit(',').next().unwrap_or("").trim().to_string())
+        });
+        let client = match (self.limits.forwarded, forwarded) {
+            (true, Some(address)) if !address.is_empty() => address,
+            _ => peer,
+        };
         let mut words = head.lines().next().unwrap_or("").split(' ');
         let answer = match (words.next(), words.next()) {
-            (Some("GET"), Some(target)) => self.answer(target),
+            (Some("GET"), Some(target)) => self.answer(target, &client),
             (Some(_), Some(_)) => Answer::text("405 Method Not Allowed", "this server answers GET\n".to_string()),
             _ => Answer::text("400 Bad Request", "not a request\n".to_string()),
         };
         let _ = send(&stream, &answer);
     }
 
-    fn answer(&self, target: &str) -> Answer {
+    fn answer(&self, target: &str, client: &str) -> Answer {
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let Some(path) = decode(path) else {
             return Answer::problem("400 Bad Request", "the address has a `%` that is not followed by two hex digits");
@@ -142,18 +181,18 @@ impl Server {
             };
         }
         if let Some((package, rest)) = path.split_once("/@v/") {
-            return self.proxy(package, rest);
+            return self.proxy(package, rest, client);
         }
         let (package, version) = match path.rsplit_once('@') {
             Some((package, version)) => (package, Some(version)),
             None => (path, None),
         };
-        self.documentation(package, version)
+        self.documentation(package, version, client)
     }
 
     /// The directory of a version in the cache, fetched if it is not
     /// there yet.
-    fn version(&self, path: &str, version: &str) -> Result<PathBuf, Answer> {
+    fn version(&self, path: &str, version: &str, client: &str) -> Result<PathBuf, Answer> {
         self.allowed(path)?;
         if package::version_of(version).is_none() {
             return Err(Answer::problem("400 Bad Request", "a version is written `v1.2.0`"));
@@ -162,10 +201,34 @@ impl Server {
         if !dir.join(package::FILE).is_file() {
             let _held = self.fetching.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if !dir.join(package::FILE).is_file() {
+                self.may_fetch(client)?;
                 fetch::fetch_direct(path, version, &dir).map_err(|error| Answer::problem("404 Not Found", &error))?;
+                let (files, bytes) = fetch::weight_of(&dir);
+                if files > self.limits.files || bytes > self.limits.bytes {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    let message = format!(
+                        "`{path}` {version} has {files} files and {bytes} bytes; this server keeps a version of at most {} files and {} bytes",
+                        self.limits.files, self.limits.bytes
+                    );
+                    return Err(Answer::problem("413 Content Too Large", &message));
+                }
             }
         }
         Ok(dir)
+    }
+
+    /// Counts a fetch for a client, or refuses it if the last minute
+    /// had too many.
+    fn may_fetch(&self, client: &str) -> Result<(), Answer> {
+        let mut recent = self.recent.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = std::time::Instant::now();
+        recent.retain(|(when, _)| now.duration_since(*when).as_secs() < 60);
+        let of_one = recent.iter().filter(|(_, who)| who == client).count();
+        if recent.len() >= self.limits.fetches || of_one >= self.limits.fetches_of_one {
+            return Err(Answer::problem("429 Too Many Requests", "this server has fetched as many new versions as it does in a minute; ask again in a minute"));
+        }
+        recent.push((now, client.to_string()));
+        Ok(())
     }
 
     /// Refuses a path that is not one, and a host that is not served.
@@ -182,21 +245,35 @@ impl Server {
         }
     }
 
-    fn proxy(&self, path: &str, rest: &str) -> Answer {
+    fn proxy(&self, path: &str, rest: &str, client: &str) -> Answer {
         if let Err(answer) = self.allowed(path) {
             return answer;
         }
         if rest == "list" {
             // The versions of the repository, and those that are only
             // in the cache because the repository lost them.
-            let mut versions = fetch::versions_direct(path).unwrap_or_default();
+            let known = self.lists.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(path).filter(|(when, _)| when.elapsed().as_secs() < 60).map(|(_, versions)| versions.clone());
+            let mut versions = match known {
+                Some(versions) => versions,
+                None => {
+                    // Asking the repository counts as a fetch.
+                    if let Err(answer) = self.may_fetch(client) {
+                        return answer;
+                    }
+                    let versions = fetch::versions_direct(path).unwrap_or_default();
+                    let mut lists = self.lists.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    lists.retain(|_, (when, _)| when.elapsed().as_secs() < 60);
+                    lists.insert(path.to_string(), (std::time::Instant::now(), versions.clone()));
+                    versions
+                }
+            };
             versions.extend(cached().remove(path).unwrap_or_default());
             versions.sort_by_key(|version| package::version_of(version));
             versions.dedup();
             return Answer::text("200 OK", versions.iter().map(|version| format!("{version}\n")).collect());
         }
         if let Some(version) = rest.strip_suffix(".files") {
-            let dir = match self.version(path, version) {
+            let dir = match self.version(path, version, client) {
                 Ok(dir) => dir,
                 Err(answer) => return answer,
             };
@@ -206,7 +283,7 @@ impl Server {
             };
         }
         if let Some((version, file)) = rest.split_once("/file/") {
-            let dir = match self.version(path, version) {
+            let dir = match self.version(path, version, client) {
                 Ok(dir) => dir,
                 Err(answer) => return answer,
             };
@@ -221,7 +298,7 @@ impl Server {
         Answer::problem("404 Not Found", "after `/@v/` comes `list`, `<version>.files`, or `<version>/file/<file>`")
     }
 
-    fn documentation(&self, path: &str, version: Option<&str>) -> Answer {
+    fn documentation(&self, path: &str, version: Option<&str>, client: &str) -> Answer {
         if let Err(answer) = self.allowed(path) {
             return answer;
         }
@@ -232,13 +309,18 @@ impl Server {
             // only for a package that is new to this server.
             None => match known.last() {
                 Some(version) => version.clone(),
-                None => match fetch::latest_direct(path) {
-                    Ok(version) => version,
-                    Err(error) => return Answer::problem("404 Not Found", &error),
-                },
+                None => {
+                    if let Err(answer) = self.may_fetch(client) {
+                        return answer;
+                    }
+                    match fetch::latest_direct(path) {
+                        Ok(version) => version,
+                        Err(error) => return Answer::problem("404 Not Found", &error),
+                    }
+                }
             },
         };
-        let dir = match self.version(path, &version) {
+        let dir = match self.version(path, &version, client) {
             Ok(dir) => dir,
             Err(answer) => return answer,
         };
@@ -424,6 +506,24 @@ mod tests {
             assert!(server.allowed(bad).is_err(), "{bad}");
         }
         assert!(Server::new("any").allowed("evil.test/someone/kit").is_ok());
+    }
+
+    #[test]
+    fn fetches_in_a_minute() {
+        let mut server = Server::new("any");
+        server.limits.fetches = 5;
+        server.limits.fetches_of_one = 2;
+        assert!(server.may_fetch("10.0.0.1").is_ok());
+        assert!(server.may_fetch("10.0.0.1").is_ok());
+        assert!(server.may_fetch("10.0.0.1").is_err(), "one client has its own limit");
+        assert!(server.may_fetch("10.0.0.2").is_ok());
+        assert!(server.may_fetch("10.0.0.3").is_ok());
+        assert!(server.may_fetch("10.0.0.4").is_ok());
+        assert!(server.may_fetch("10.0.0.5").is_err(), "and all of them have one together");
+        // What is older than a minute no longer counts.
+        let long_ago = std::time::Instant::now().checked_sub(Duration::from_secs(61)).unwrap();
+        server.recent.lock().unwrap().iter_mut().for_each(|(when, _)| *when = long_ago);
+        assert!(server.may_fetch("10.0.0.1").is_ok());
     }
 
     #[test]
