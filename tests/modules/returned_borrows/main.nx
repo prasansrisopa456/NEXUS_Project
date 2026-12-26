@@ -1,0 +1,18 @@
+import people
+
+fn main() {
+    let mut all: List<people.Person> = list_new()
+    list_push(&mut all, people.person("Mali"))
+    list_push(&mut all, people.person("Somchai"))
+    list_push(&mut all, people.person("Nok"))
+    let found = longest(&all)
+    print(people.name_of(found))
+    print(string_len(name_of(longest(&all))))
+    people.visits(&mut all[1]) += 2
+    let count = visits(&mut all[1])
+    count += 1
+    print(all[1].visits)
+}
+// expect: Somchai
+// expect: 7
+// expect: 3

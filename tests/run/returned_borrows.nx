@@ -1,0 +1,272 @@
+// A function can return a borrow of something that a borrowed parameter
+// refers to: `-> &T` or `-> &mut T`. The caller uses the result where the
+// value is, without a copy.
+
+struct User {
+    name: String,
+    age: i32,
+    tags: List<String>,
+}
+
+enum Shape {
+    Named(String),
+    Plain,
+}
+
+fn make() -> User {
+    User { name: string_from("Somchai"), age: 30, tags: list_new() }
+}
+
+// The value that ends the body is the borrow.
+fn name_of(user: &User) -> &String {
+    &user.name
+}
+
+fn age_of(user: &mut User) -> &mut i32 {
+    &mut user.age
+}
+
+fn tag(user: &mut User, index: i32) -> &mut String {
+    &mut user.tags[index]
+}
+
+// In a branch, `return` gives the borrow back.
+fn longer(a: &String, b: &String) -> &String {
+    if string_len(a) >= string_len(b) {
+        return a
+    }
+    b
+}
+
+// A part of a string or a list can be returned too.
+fn rest(text: &String) -> &String {
+    &text[1..]
+}
+
+fn middle(list: &List<i32>) -> &List<i32> {
+    &list[1..list_len(list) - 1]
+}
+
+// What a call returns can be returned again.
+fn rest_twice(text: &String) -> &String {
+    rest(rest(text))
+}
+
+fn first<T>(list: &List<T>) -> &T {
+    &list[0]
+}
+
+fn at<T>(list: &mut List<T>, index: i32) -> &mut T {
+    &mut list[index]
+}
+
+fn same<T>(value: &T) -> &T {
+    value
+}
+
+fn find(list: &List<String>, wanted: &String) -> &String {
+    let mut i = 0
+    while i < list_len(list) {
+        if equal(&list[i], wanted) {
+            return &list[i]
+        }
+        i += 1
+    }
+    wanted
+}
+
+fn last(list: &List<String>, from: i32) -> &String {
+    if from + 1 == list_len(list) {
+        return &list[from]
+    }
+    last(list, from + 1)
+}
+
+// A name that a pattern gives to a value inside a borrowed enum.
+fn label(shape: &Shape, other: &String) -> &String {
+    match shape {
+        Shape.Named(name) => return name,
+        Shape.Plain => return other,
+    }
+}
+
+fn inside(shape: &mut Shape) -> &mut Shape {
+    shape
+}
+
+fn in_arena(arena: &Arena<String>, handle: Handle<String>) -> &String {
+    &arena[handle]
+}
+
+fn in_shared(owner: &Shared<User>) -> &String {
+    &(*owner).name
+}
+
+// A part of the program's own text.
+fn word(index: i32, names: &List<String>) -> &String {
+    if index == 0 {
+        return &"zero"[0..]
+    }
+    &names[index]
+}
+
+fn main() {
+    let mut user = make()
+    list_push(&mut user.tags, string_from("a"))
+    list_push(&mut user.tags, string_from("bb"))
+
+    // The name is a borrow: no copy of the string is made.
+    let name = name_of(&user)
+    print(name)
+    print(string_len(name))
+
+    // After the last use of the name, the value can change again.
+    string_push_str(&mut user.name, "!")
+    print(name_of(&user))
+
+    // A `&mut` result is a place that can be written to.
+    age_of(&mut user) += 1
+    print(user.age)
+    let age = age_of(&mut user)
+    age = 50
+    print(user.age)
+    let changed = tag(&mut user, 1)
+    string_push_str(changed, "?")
+    print(&user.tags[1])
+
+    // With `let mut` or a type, the name holds a copy of the value.
+    let mut copy = age_of(&mut user)
+    copy += 1
+    let fixed: i32 = age_of(&mut user)
+    user.age = 7
+    print(copy)
+    print(fixed)
+    print(user.age)
+
+    // The result is used in an expression, and the value can then change.
+    user.age = string_len(name_of(&user))
+    print(user.age)
+    if string_len(name_of(&user)) > 3 {
+        string_push_str(&mut user.name, "!")
+    }
+    print(&user.name)
+
+    let other = string_from("Prasan-longer")
+    print(longer(&user.name, &other))
+    print(rest_twice(&other))
+    print(rest(&other[7..]))
+    let tail = rest(&other)
+    print(&tail[0..5])
+    print(string_len(rest(tail)))
+
+    let mut numbers: List<i32> = list_new()
+    let mut i = 0
+    while i < 6 {
+        list_push(&mut numbers, i * 10)
+        i += 1
+    }
+    let inner = middle(&numbers)
+    print(list_len(inner))
+    print(inner[0] + inner[3])
+    print(middle(middle(&numbers)))
+    print(first(&numbers) + first(inner))
+    at(&mut numbers, 0) += 5
+    let slot = at(&mut numbers, 5)
+    slot = 1
+    print(numbers[0] + numbers[5])
+
+    print(first(&user.tags))
+    print(same(&user).age)
+    print(same(&user.name))
+    print(same(&user.name[0..3]))
+    print(find(&user.tags, &other))
+    let wanted = string_from("a")
+    print(find(&user.tags, &wanted))
+    print(last(&user.tags, 0))
+    print(word(0, &user.tags))
+    print(word(1, &user.tags))
+
+    let mut shape = Shape.Named(string_from("circle"))
+    print(label(&shape, &other))
+    match inside(&mut shape) {
+        Shape.Named(text) => string_push_str(text, "s"),
+        Shape.Plain => {},
+    }
+    let seen = inside(&mut shape)
+    match seen {
+        Shape.Named(text) => print(text),
+        Shape.Plain => {},
+    }
+    seen = Shape.Plain
+    print(label(&shape, &other))
+
+    let mut arena: Arena<String> = arena_new()
+    let handle = arena_add(&mut arena, string_from("in an arena"))
+    print(in_arena(&arena, handle))
+    arena_add(&mut arena, string_from("more"))
+    print(string_len(in_arena(&arena, handle)))
+
+    // Another owner of a shared value keeps the value it had.
+    let mut owner = shared_new(make())
+    let second = clone(&owner)
+    print(in_shared(&owner))
+    (*owner).name = string_from("changed")
+    print(in_shared(&owner))
+    print(in_shared(&second))
+
+    // A borrow of a temporary lasts as long as its name.
+    let temporary = name_of(&make())
+    print(temporary)
+
+    // A borrow made in a loop ends with each turn.
+    let mut turn = 0
+    while turn < 2 {
+        let now = name_of(&user)
+        print(string_len(now))
+        string_push_str(&mut user.name, "+")
+        turn += 1
+    }
+    print(&user)
+}
+// expect: Somchai
+// expect: 7
+// expect: Somchai!
+// expect: 31
+// expect: 50
+// expect: bb?
+// expect: 51
+// expect: 50
+// expect: 7
+// expect: 8
+// expect: Somchai!!
+// expect: Prasan-longer
+// expect: asan-longer
+// expect: onger
+// expect: rasan
+// expect: 11
+// expect: 4
+// expect: 50
+// expect: [20, 30]
+// expect: 10
+// expect: 6
+// expect: a
+// expect: 8
+// expect: Somchai!!
+// expect: Som
+// expect: Prasan-longer
+// expect: a
+// expect: bb?
+// expect: zero
+// expect: bb?
+// expect: circle
+// expect: circles
+// expect: Prasan-longer
+// expect: in an arena
+// expect: 11
+// expect: Somchai
+// expect: changed
+// expect: Somchai
+// expect: Somchai
+// expect: 9
+// expect: 10
+// expect: User { name: "Somchai!!++", age: 8, tags: ["a", "bb?"] }

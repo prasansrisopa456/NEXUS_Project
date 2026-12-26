@@ -1,0 +1,34 @@
+struct User {
+    name: String,
+    age: i32,
+}
+
+enum Shape {
+    Named(String),
+    Plain,
+}
+
+fn make() -> User { User { name: string_from("Somchai"), age: 3 } }
+fn name_of(user: &User) -> &String { &user.name }
+fn name_mut(user: &mut User) -> &mut String { &mut user.name }
+fn rest(text: &String) -> &String { &text[1..] }
+fn pick(shape: &Shape) -> &Shape { shape }
+fn pick_mut(shape: &mut Shape) -> &mut Shape { shape }
+fn rename(user: &mut User) { user.name = string_from("x") }
+fn take(user: User) {}
+
+// `second` is the only way to the value while it is used, so the value
+// cannot be reached through `first`.
+fn main() {
+    let mut shape = Shape.Named(string_from("circle"))
+    let first = pick_mut(&mut shape)
+    let second = pick_mut(first)
+    match first {
+        Shape.Named(text) => {
+            second = Shape.Plain
+            print(text)
+        },
+        Shape.Plain => {},
+    }
+}
+// error: cannot borrow `first` here, because `second` borrows from it and is used later

@@ -44,6 +44,10 @@ fn main() {
             show_option("host", http.header(&request, "HOST"))
             show_option("note", http.header(&request, "x-note"))
             show_option("missing", http.header(&request, "Accept"))
+            // The same without a copy of the value.
+            let fallback = string_from("(fallback)")
+            show("host again", http.header_or(&request, "host", &fallback))
+            show("missing again", http.header_or(&request, "Accept", &fallback))
             show_option("name", http.query_value(&request, "name"))
             show_option("empty", http.query_value(&request, "empty"))
             show_option("flag", http.query_value(&request, "flag"))
@@ -133,6 +137,8 @@ fn main() {
 // expect: host: example
 // expect: note: two  words
 // expect: missing: (none)
+// expect: host again: example
+// expect: missing again: (fallback)
 // expect: name: Jürgen M
 // expect: empty: (empty)
 // expect: flag: (empty)

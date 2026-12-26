@@ -1,0 +1,50 @@
+// A constant can be a struct of numbers, `bool`s, `str`s and structs.
+struct Point { x: i32, y: i32 }
+struct Limits { head: i32, body: i64, ratio: f64, strict: bool, name: str }
+struct Window { origin: Point, size: Point, title: str }
+
+const ORIGIN: Point = Point { x: 0, y: 0 }
+const UNIT: Point = Point { y: 1, x: 1 }
+const LIMITS: Limits = Limits { head: 8 * 1024, body: 1024 * 1024, ratio: 0.5, strict: true, name: "default" }
+const WINDOW: Window = Window { origin: ORIGIN, size: Point { x: 640, y: 480 }, title: "main" }
+const WIDTH: i32 = WINDOW.size.x
+const AREA: i32 = WIDTH * WINDOW.size.y
+const CORNER: Point = Point { x: WINDOW.origin.x + WIDTH, y: UNIT.y }
+
+fn distance(a: &Point, b: &Point) -> i32 {
+    (b.x - a.x) + (b.y - a.y)
+}
+
+fn main() {
+    print(&ORIGIN)
+    print(UNIT.x + UNIT.y)
+    print(LIMITS.head)
+    print(LIMITS.body)
+    print(LIMITS.ratio)
+    print(LIMITS.strict)
+    print(LIMITS.name)
+    print(&WINDOW)
+    print(WIDTH)
+    print(AREA)
+    print(&CORNER)
+    print(distance(&ORIGIN, &CORNER))
+    // Each use is a value of its own.
+    let mut point = UNIT
+    point.x = 9
+    print(point.x)
+    print(UNIT.x)
+}
+// expect: Point { x: 0, y: 0 }
+// expect: 2
+// expect: 8192
+// expect: 1048576
+// expect: 0.5
+// expect: true
+// expect: default
+// expect: Window { origin: Point { x: 0, y: 0 }, size: Point { x: 640, y: 480 }, title: "main" }
+// expect: 640
+// expect: 307200
+// expect: Point { x: 640, y: 1 }
+// expect: 641
+// expect: 9
+// expect: 1

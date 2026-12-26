@@ -38,24 +38,70 @@ struct Scope {
     borrows: HashSet<String>,
 }
 
+/// What a lock forbids, and for how much of the value.
+#[derive(Clone, Copy, PartialEq)]
+enum LockKind {
+    /// What contains the place keeps its shape; the place itself may change.
+    Inside,
+    /// So does the place itself.
+    Whole,
+    /// A borrow that a call returned may refer to the place, to a part of
+    /// it or to what contains it: none of them is written to, borrowed
+    /// with `&mut` or moved.
+    Shared,
+    /// The same for a `&mut` borrow that a call returned, which is the
+    /// only way to the value: it is not borrowed with `&` either.
+    Exclusive,
+}
+
+/// Who holds a lock.
+#[derive(Clone)]
+enum Holder {
+    /// A pattern of an enclosing `match` arm.
+    Pattern,
+    /// `let name = &place`.
+    Let(String),
+    /// A borrow that a call returned, under its name if it has one.
+    Call(Option<String>),
+}
+
+#[derive(Clone)]
+struct Lock {
+    place: Place,
+    kind: LockKind,
+    holder: Holder,
+}
+
+/// A local that holds the borrow a call returned.
+struct Bound {
+    /// The places it may refer to, each with the lock that keeps it valid.
+    sources: Vec<Lock>,
+    /// True if all of them belong to the caller of this function, so
+    /// that the borrow can be returned.
+    escapable: bool,
+}
+
 struct Builder<'a> {
     types: &'a Types,
     src: &'a str,
     ret: Ty,
+    ret_mode: Mode,
+    params: usize,
+    /// The locals that hold a borrow a call returned.
+    bound: HashMap<LocalId, Bound>,
     locals: Vec<nir::Local>,
     blocks: Vec<(Vec<nir::Stmt>, Option<(Terminator, Span)>)>,
     current: BlockId,
     scopes: Vec<Scope>,
     /// (continue target, break target, scope depth at loop entry).
     loops: Vec<(BlockId, BlockId, usize)>,
-    /// Enums whose payload a pattern of an enclosing `match` arm refers
-    /// to. They keep their variant until the arm ends.
-    /// The flag is false for a name that stands for a whole value: the
-    /// value itself may then change, but not what contains it.
-    /// A `let` that borrows locks what contains the value in the same
-    /// way, up to the last statement of its block that uses the name;
-    /// such a lock has the name.
-    locks: Vec<(Place, bool, Option<String>)>,
+    /// The places that cannot change now. A pattern of an enclosing
+    /// `match` arm locks the enum whose payload it refers to, until the
+    /// arm ends. A `let` that borrows locks what contains the value, up
+    /// to the last statement of its block that uses the name. A borrow
+    /// that a call returned locks what it was made from: up to the last
+    /// use of its name, or to the end of the statement if it has none.
+    locks: Vec<Lock>,
     diags: Vec<Diag>,
 }
 
@@ -119,6 +165,9 @@ impl<'a> Builder<'a> {
             types,
             src,
             ret: types.fns[&decl.name].ret.clone(),
+            ret_mode: types.fns[&decl.name].ret_mode,
+            params: decl.params.len(),
+            bound: HashMap::new(),
             locals: Vec::new(),
             blocks: vec![(Vec::new(), None)],
             current: 0,
@@ -141,7 +190,7 @@ impl<'a> Builder<'a> {
 
         let end = end_of(decl.body.span);
         match self.block(&decl.body) {
-            Some(value) if self.ret.has_value() => self.return_value(end, value),
+            Some(value) if self.ret.has_value() && self.ret_mode == Mode::Own => self.return_value(end, value),
             _ if !self.ret.has_value() => {
                 self.drop_scopes(0, end);
                 self.terminate(end, Terminator::Return(None));
@@ -161,6 +210,7 @@ impl<'a> Builder<'a> {
             name: decl.name.clone(),
             params: decl.params.len(),
             ret: self.ret,
+            ret_mode: self.ret_mode,
             locals: self.locals,
             blocks: prune(blocks),
         };
@@ -201,17 +251,29 @@ impl<'a> Builder<'a> {
         scope.names.insert(name.to_string(), local);
     }
 
-    /// The name that a place expression starts from, if a `let` made
-    /// that name by borrowing.
+    /// True for a call of a function that returns a borrow.
+    fn borrow_call(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::FnCall { name, .. } => self.types.fns[name].ret_mode != Mode::Own,
+            _ => false,
+        }
+    }
+
+    /// What a place expression starts from, if that is a borrow which a
+    /// value cannot be moved out of: a name that a `let` made by
+    /// borrowing, or a call that returns a borrow.
     fn through_borrow(&self, expr: &Expr) -> Option<String> {
         let mut root = expr;
         while let ExprKind::Field(base, _) | ExprKind::Index(base, _) | ExprKind::Deref(base) | ExprKind::Slice { base, .. } = &root.kind {
             root = base;
         }
+        if let (true, ExprKind::FnCall { name, .. }) = (self.borrow_call(root), &root.kind) {
+            return Some(format!("what `{name}` returns"));
+        }
         let ExprKind::Ident(name) = &root.kind else { return None };
         for scope in self.scopes.iter().rev() {
             if scope.borrows.contains(name) {
-                return Some(name.clone());
+                return Some(format!("`{name}`"));
             }
             if scope.aliases.contains_key(name) || scope.names.contains_key(name) {
                 return None;
@@ -233,26 +295,56 @@ impl<'a> Builder<'a> {
         None
     }
 
-    /// Reports a write to, a `&mut` borrow of, or a move of an enum that
-    /// a pattern of an enclosing `match` arm refers into, or of something
-    /// that contains it. Such a change could replace the variant while
-    /// its payload is still in use.
+    /// Reports a write to, a borrow of, or a move of a place that is
+    /// locked: an enum that a pattern of an enclosing `match` arm refers
+    /// into, whose variant such a change could replace while its payload
+    /// is still in use, or a value that a borrow still in use was made
+    /// from. `verb` is "assign to", "mutably borrow", "borrow" or "move".
     fn check_lock(&mut self, place: &Place, verb: &str, span: Span) -> bool {
         let same = |x: &Proj, y: &Proj| x == y || matches!((x, y), (Proj::Index(_), Proj::Index(_)));
-        let lock = self.locks.iter().find(|(lock, itself, _)| {
-            lock.local == place.local
-                && (place.path.len() < lock.path.len() || (*itself && place.path.len() == lock.path.len()))
-                && place.path.iter().zip(&lock.path).all(|(x, y)| same(x, y))
+        // Two elements or parts of one list may be the same memory.
+        let part = |proj: &Proj| matches!(proj, Proj::Index(_) | Proj::Range(..));
+        let reads = verb == "borrow";
+        let lock = self.locks.iter().find(|lock| {
+            let held = &lock.place;
+            if held.local != place.local {
+                return false;
+            }
+            let contains = || place.path.iter().zip(&held.path).all(|(x, y)| same(x, y));
+            let overlaps = || place.path.iter().zip(&held.path).all(|(x, y)| same(x, y) || (part(x) && part(y)));
+            match lock.kind {
+                LockKind::Inside => !reads && place.path.len() < held.path.len() && contains(),
+                LockKind::Whole => !reads && place.path.len() <= held.path.len() && contains(),
+                LockKind::Shared => !reads && overlaps(),
+                LockKind::Exclusive => overlaps(),
+            }
         });
-        let Some((_, _, by_let)) = lock else { return true };
-        let why = match by_let {
-            Some(name) => format!("`{name}` borrows a value inside it and is used later"),
-            None => "a pattern of this `match` arm refers to a value inside it".to_string(),
+        let Some(lock) = lock else { return true };
+        let why = match &lock.holder {
+            Holder::Let(name) => format!("`{name}` borrows a value inside it and is used later"),
+            Holder::Pattern => "a pattern of this `match` arm refers to a value inside it".to_string(),
+            Holder::Call(Some(name)) => format!("`{name}` borrows from it and is used later"),
+            Holder::Call(None) => "a borrow that a call returned may refer to it and is still in use".to_string(),
         };
         let name = self.locals[place.local].name.clone();
         let what = if name.is_empty() { "this value".to_string() } else { format!("`{name}`") };
         self.error(span, format!("cannot {verb} {what} here, because {why}"));
         false
+    }
+
+    /// Ends the borrows that calls returned while a value was worked
+    /// out, back to `mark`. The value is read first if it comes from a
+    /// place, so that it no longer depends on them.
+    fn settle(&mut self, mark: usize, operand: Operand, ty: &Ty, span: Span) -> Operand {
+        if self.locks.len() <= mark {
+            return operand;
+        }
+        let operand = match operand {
+            Operand::Copy(_) => self.materialize(span, operand, ty),
+            other => other,
+        };
+        self.locks.truncate(mark);
+        operand
     }
 
     /// Emits drops for every scope from `from` outwards-in, without closing them.
@@ -272,8 +364,9 @@ impl<'a> Builder<'a> {
         let refers_inside = match &value {
             Some(Operand::Move(_)) => true,
             Some(Operand::Copy(place)) => {
+                // A borrow that a call returned may refer to a value of this scope.
                 let root = &self.locals[place.local];
-                self.types.needs_drop(&root.ty) && !root.by_ref
+                (self.types.needs_drop(&root.ty) && !root.by_ref) || self.bound.contains_key(&place.local)
             }
             _ => false,
         };
@@ -359,10 +452,8 @@ impl<'a> Builder<'a> {
             return None;
         }
         if root.by_ref {
-            let message = format!(
-                "cannot move out of `{}` because it is borrowed; pass it on with `&`, or copy the data you need",
-                root.name
-            );
+            let what = if root.name.is_empty() { "this value".to_string() } else { format!("`{}`", root.name) };
+            let message = format!("cannot move out of {what} because it is borrowed; pass it on with `&`, or copy the data you need");
             self.error(span, message);
             return None;
         }
@@ -390,7 +481,9 @@ impl<'a> Builder<'a> {
     }
 
     fn operand_before(&mut self, expr: &Expr, later: &[&Expr]) -> Option<Operand> {
+        let mark = self.locks.len();
         let operand = self.expr(expr)?;
+        let operand = self.settle(mark, operand, &expr.ty, expr.span);
         let reads_place = matches!(operand, Operand::Copy(_) | Operand::Move(_));
         if reads_place && later.iter().any(|other| !is_simple(other)) {
             return Some(self.materialize(expr.span, operand, &expr.ty));
@@ -398,30 +491,28 @@ impl<'a> Builder<'a> {
         Some(operand)
     }
 
-    /// Lowers call arguments: values for by-value parameters, addresses for
-    /// `&` and `&mut` parameters.
     /// Before a place inside a `Shared` value is written to, the owner is
     /// made the only one, so that no other owner sees the change.
-    fn make_unique(&mut self, span: Span, expr: &Expr, place: &Place) {
-        fn shared(expr: &Expr, out: &mut Vec<Ty>) {
-            match &expr.kind {
-                ExprKind::Field(base, _) | ExprKind::Index(base, _) => shared(base, out),
-                ExprKind::Deref(base) => {
-                    shared(base, out);
-                    out.push(expr.ty.clone());
+    fn make_unique(&mut self, span: Span, place: &Place) {
+        let mut ty = self.locals[place.local].ty.clone();
+        for (index, proj) in place.path.iter().enumerate() {
+            let next = match (proj, &ty) {
+                (Proj::Field(field), Ty::Struct(name)) => self.types.structs[name].fields[*field].1.clone(),
+                (Proj::Payload { variant, index }, Ty::Enum(name)) => self.types.enums[name].variants[*variant].1[*index].clone(),
+                (Proj::Index(_), Ty::List(element) | Ty::Arena(element)) => (**element).clone(),
+                (Proj::Deref, Ty::Shared(value)) => {
+                    let owner = Place { local: place.local, path: place.path[..index].to_vec() };
+                    self.push(span, StmtKind::Call(format!("shared_unique<{value}>"), vec![Operand::Borrow(owner, true)]));
+                    (**value).clone()
                 }
-                _ => {}
-            }
-        }
-        let mut values = Vec::new();
-        shared(expr, &mut values);
-        let at = place.path.iter().enumerate().filter(|(_, proj)| **proj == Proj::Deref).map(|(index, _)| index);
-        for (index, value) in at.zip(values) {
-            let owner = Place { local: place.local, path: place.path[..index].to_vec() };
-            self.push(span, StmtKind::Call(format!("shared_unique<{value}>"), vec![Operand::Borrow(owner, true)]));
+                _ => return,
+            };
+            ty = next;
         }
     }
 
+    /// Lowers call arguments: values for by-value parameters, addresses for
+    /// `&` and `&mut` parameters.
     fn call_args(&mut self, args: &[Expr]) -> Option<Vec<Operand>> {
         let all: Vec<&Expr> = args.iter().collect();
         let borrows_mutably = args.iter().any(|arg| matches!(arg.kind, ExprKind::Borrow { mutable: true, .. }));
@@ -430,11 +521,12 @@ impl<'a> Builder<'a> {
             let operand = match &arg.kind {
                 ExprKind::Borrow { mutable, expr } => {
                     let place = self.place(expr)?;
-                    if *mutable && !self.check_lock(&place, "mutably borrow", arg.span) {
+                    let verb = if *mutable { "mutably borrow" } else { "borrow" };
+                    if !self.check_lock(&place, verb, arg.span) {
                         return None;
                     }
                     if *mutable {
-                        self.make_unique(arg.span, expr, &place);
+                        self.make_unique(arg.span, &place);
                     }
                     Operand::Borrow(place, *mutable)
                 }
@@ -449,6 +541,21 @@ impl<'a> Builder<'a> {
                 }
             };
             out.push(operand);
+        }
+        // A later argument may be a borrow that a call returned, made
+        // from what an earlier argument borrows or moves. The function
+        // would then get the same value twice, so the earlier arguments
+        // are checked again now that every borrow has been made.
+        for (operand, arg) in out.iter().zip(args) {
+            let allowed = match operand {
+                Operand::Borrow(place, true) => self.check_lock(place, "mutably borrow", arg.span),
+                Operand::Borrow(place, false) => self.check_lock(place, "borrow", arg.span),
+                Operand::Move(place) => self.check_lock(place, "move", arg.span),
+                _ => true,
+            };
+            if !allowed {
+                return None;
+            }
         }
         // Two elements of one list may be borrowed together if one of them
         // is `&mut`, as long as they are different elements. Their indexes
@@ -487,11 +594,14 @@ impl<'a> Builder<'a> {
                 place.path.push(Proj::Deref);
                 Some(place)
             }
+            ExprKind::FnCall { name, args } if self.borrow_call(expr) => self.bind_call(name, args, &expr.ty, expr.span),
             ExprKind::Slice { base, start, end } => {
                 let mut place = self.place(base)?;
                 // The indexes are fixed here; they are checked when the place is used.
                 let fixed = |builder: &mut Self, bound: &Expr| {
+                    let mark = builder.locks.len();
                     let value = builder.expr(bound)?;
+                    let value = builder.settle(mark, value, &Ty::I32, bound.span);
                     let slot = builder.raw_local("", Ty::I32, false);
                     builder.assign(bound.span, Place::local(slot), Rvalue::Use(value));
                     Some(slot)
@@ -514,7 +624,9 @@ impl<'a> Builder<'a> {
             ExprKind::Index(base, index) => {
                 let mut place = self.place(base)?;
                 // The index is fixed here; the bounds check happens when the place is used.
+                let mark = self.locks.len();
                 let value = self.expr(index)?;
+                let value = self.settle(mark, value, &index.ty, index.span);
                 let slot = self.raw_local("", index.ty.clone(), false);
                 self.assign(index.span, Place::local(slot), Rvalue::Use(value));
                 place.path.push(Proj::Index(slot));
@@ -530,12 +642,76 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Calls a function that returns a borrow. The result is a local
+    /// that holds the borrow: the places rooted at it are what the
+    /// borrow refers to. What the borrow may have been made from is
+    /// locked until the statement ends; a `let` that names the borrow
+    /// keeps the locks for as long as the name is used.
+    fn bind_call(&mut self, name: &str, args: &[Expr], ty: &Ty, span: Span) -> Option<Place> {
+        let returns_mut = self.types.fns[name].ret_mode == Mode::Mut;
+        let operands = self.call_args(args)?;
+        let mut sources = Vec::new();
+        let mut escapable = true;
+        for operand in &operands {
+            // A `&mut` borrow can only come from a `&mut` parameter.
+            let Operand::Borrow(place, mutable) = operand else { continue };
+            if returns_mut && !*mutable {
+                continue;
+            }
+            let kind = if returns_mut { LockKind::Exclusive } else { LockKind::Shared };
+            sources.push(Lock { place: place.clone(), kind, holder: Holder::Call(None) });
+            match self.bound.get(&place.local) {
+                Some(bound) => {
+                    sources.extend(bound.sources.iter().cloned());
+                    escapable &= bound.escapable;
+                }
+                None => escapable &= place.local < self.params && self.locals[place.local].by_ref,
+            }
+        }
+        let local = self.raw_local("", ty.clone(), true);
+        self.assign(span, Place::local(local), Rvalue::Call(name.to_string(), operands));
+        self.locks.extend(sources.iter().cloned());
+        self.bound.insert(local, Bound { sources, escapable });
+        Some(Place::local(local))
+    }
+
+    /// Returns a borrow: `place` is what the function gives back.
+    fn return_borrow(&mut self, inner: &Expr, mutable: bool, span: Span) {
+        let Some(place) = self.place(inner) else { return };
+        let root = &self.locals[place.local];
+        // A part of a `str` is a part of the program's own text.
+        let of_str = matches!(&inner.kind, ExprKind::Slice { base, .. } if base.ty == Ty::Str);
+        let stays = match self.bound.get(&place.local) {
+            Some(bound) => bound.escapable,
+            None => root.by_ref && place.local < self.params,
+        };
+        if !stays && !of_str {
+            let what = if root.name.is_empty() { "this value".to_string() } else { format!("`{}`", root.name) };
+            let why = match self.bound.contains_key(&place.local) {
+                true => "it may refer to a value that ends with this function",
+                false => "it ends with this function",
+            };
+            let message = format!("cannot return a borrow of {what}, because {why}; a returned borrow comes from a `&` or `&mut` parameter");
+            self.error(span, message);
+            return;
+        }
+        let verb = if mutable { "mutably borrow" } else { "borrow" };
+        if !self.check_lock(&place, verb, span) {
+            return;
+        }
+        if mutable {
+            self.make_unique(span, &place);
+        }
+        self.drop_scopes(0, span);
+        self.terminate(span, Terminator::Return(Some(Operand::Borrow(place, mutable))));
+    }
+
     fn block(&mut self, block: &Block) -> Option<Operand> {
         self.scopes.push(Scope::default());
         let locks = self.locks.len();
         // The locks of the borrows of this block, each with the index
         // of the last statement that uses the name.
-        let mut held: Vec<((Place, bool, Option<String>), usize)> = Vec::new();
+        let mut held: Vec<(Lock, usize)> = Vec::new();
         for (index, stmt) in block.stmts.iter().enumerate() {
             held.retain(|(_, last)| *last >= index);
             self.locks.truncate(locks);
@@ -549,12 +725,13 @@ impl<'a> Builder<'a> {
                         self.declare(name, None);
                         continue;
                     };
-                    if *mutable && place.path.contains(&Proj::Deref) {
-                        let message = "a `let` cannot borrow a value inside a `Shared` with `&mut`, because another owner could be made while the name is in use; pass it to a function with `&mut`";
-                        self.error(*span, message);
-                    }
                     if *mutable {
                         self.check_lock(&place, "mutably borrow", *span);
+                    }
+                    // The local that holds a borrow a call returned is
+                    // known by the name it is given.
+                    if place.path.is_empty() && self.bound.contains_key(&place.local) && self.locals[place.local].name.is_empty() {
+                        self.locals[place.local].name = name.clone();
                     }
                     // The borrow is in use up to the last statement that
                     // names it, or up to a `let` that declares the name again.
@@ -577,7 +754,14 @@ impl<'a> Builder<'a> {
                         last = Some(block.stmts.len());
                     }
                     if let Some(last) = last {
-                        held.push(((place.clone(), false, Some(name.clone())), last));
+                        held.push((Lock { place: place.clone(), kind: LockKind::Inside, holder: Holder::Let(name.clone()) }, last));
+                        // A borrow that a call returned stays valid for
+                        // as long as the name is used.
+                        if let Some(bound) = self.bound.get(&place.local) {
+                            for source in &bound.sources {
+                                held.push((Lock { holder: Holder::Call(Some(name.clone())), ..source.clone() }, last));
+                            }
+                        }
                     }
                     let scope = self.scopes.last_mut().unwrap();
                     scope.names.remove(name);
@@ -603,7 +787,9 @@ impl<'a> Builder<'a> {
             }
         }
         self.locks.truncate(locks);
-        self.locks.extend(held.into_iter().map(|(lock, _)| lock));
+        // The value that ends the block comes after every statement.
+        let last = block.stmts.len();
+        self.locks.extend(held.into_iter().filter(|(_, until)| *until >= last).map(|(lock, _)| lock));
         let (value, ty) = match &block.tail {
             Some(tail) => (self.expr(tail), tail.ty.clone()),
             None => (None, Ty::Unit),
@@ -629,7 +815,7 @@ impl<'a> Builder<'a> {
                 }
                 if types.needs_drop(ty) {
                     if let Some(name) = self.through_borrow(expr) {
-                        let message = format!("cannot move out of `{name}` because it is a borrow; pass it on with `&`, or `clone` the value");
+                        let message = format!("cannot move out of {name} because it is a borrow; pass it on with `&`, or `clone` the value");
                         self.error(span, message);
                         return None;
                     }
@@ -762,6 +948,16 @@ impl<'a> Builder<'a> {
                 self.current = end;
                 Some(self.read(result, ty))
             }
+            ExprKind::FnCall { .. } if self.borrow_call(expr) => {
+                // The value that the returned borrow refers to is read.
+                if let (true, Some(what)) = (types.needs_drop(ty), self.through_borrow(expr)) {
+                    let message = format!("cannot move out of {what} because it is a borrow; pass it on with `&`, or `clone` the value");
+                    self.error(span, message);
+                    return None;
+                }
+                let place = self.place(expr)?;
+                self.value_of(place, ty, span)
+            }
             ExprKind::FnCall { name, args } => {
                 let mut args = self.call_args(args)?;
                 let stored = if name.starts_with("shared_new<") { 0 } else { 1 };
@@ -818,7 +1014,9 @@ impl<'a> Builder<'a> {
                 Some(self.read(temp, ty))
             }
             ExprKind::If { cond, then, els } => {
-                let cond = self.expr(cond)?;
+                let mark = self.locks.len();
+                let value = self.expr(cond)?;
+                let cond = self.settle(mark, value, &Ty::Bool, cond.span);
                 let result = if ty.has_value() { Some(self.temp(ty)) } else { None };
                 let (then_block, end) = (self.new_block(), self.new_block());
                 let else_block = if els.is_some() { self.new_block() } else { end };
@@ -841,7 +1039,9 @@ impl<'a> Builder<'a> {
                 self.current = head;
                 // Temporaries made by the condition are dropped every iteration.
                 self.scopes.push(Scope::default());
+                let mark = self.locks.len();
                 let value = self.expr(cond).map(|value| self.materialize(cond.span, value, &Ty::Bool));
+                self.locks.truncate(mark);
                 self.close_scope(None, &Ty::Unit, cond.span);
                 if let Some(value) = value {
                     self.terminate(cond.span, Terminator::Branch { cond: value, then: body_block, els: end });
@@ -871,6 +1071,11 @@ impl<'a> Builder<'a> {
                 self.goto(span, if matches!(expr.kind, ExprKind::Break) { end } else { head });
                 None
             }
+            ExprKind::Return(Some(value)) if matches!(value.kind, ExprKind::Borrow { .. }) => {
+                let ExprKind::Borrow { mutable, expr: inner } = &value.kind else { unreachable!() };
+                self.return_borrow(inner, *mutable, span);
+                None
+            }
             ExprKind::Return(value) => {
                 let value = match value {
                     Some(value) => self.expr(value),
@@ -886,12 +1091,21 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Block(block) | ExprKind::Unsafe(block) => self.block(block),
             ExprKind::Assign { op, target, value } => {
-                let value = self.expr(value)?;
+                let mark = self.locks.len();
+                let operand = self.expr(value)?;
+                let value = self.settle(mark, operand, &value.ty, value.span);
                 let place = self.place(target)?;
                 if !self.check_lock(&place, "assign to", span) {
                     return None;
                 }
-                self.make_unique(span, target, &place);
+                // The place may be a borrow that a call made from the
+                // value that is assigned.
+                if let Operand::Move(source) = &value {
+                    if !self.check_lock(&source.clone(), "move", span) {
+                        return None;
+                    }
+                }
+                self.make_unique(span, &place);
                 if types.needs_drop(&target.ty) {
                     // Take the new value first, then destroy the old one.
                     let value = self.materialize(span, value, &target.ty);
@@ -978,12 +1192,19 @@ impl<'a> Builder<'a> {
         // `value` is the scrutinee as an operand, for other types.
         // A value that owns memory and is borrowed, or sits in a list,
         // stays where it is: an arm that names it refers to it there.
-        let is_place = matches!(scrutinee.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Deref(_));
+        let is_place = matches!(scrutinee.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Deref(_))
+            || self.borrow_call(scrutinee);
+        let mark = self.locks.len();
         let mut stays = None;
         if is_place && types.needs_drop(scrutinee_ty) {
             let place = self.place(scrutinee)?;
             let in_list = place.path.iter().any(|proj| matches!(proj, Proj::Index(_) | Proj::Deref));
             if in_list || self.locals[place.local].by_ref || self.through_borrow(scrutinee).is_some() {
+                // The arms refer into the value, which a `&mut` borrow
+                // that a call returned may be the only way to.
+                if !self.check_lock(&place, "borrow", scrutinee.span) {
+                    return None;
+                }
                 stays = Some(place);
             }
         }
@@ -1000,6 +1221,7 @@ impl<'a> Builder<'a> {
             }
             Ty::I32 | Ty::I64 | Ty::Bool => {
                 let value = self.expr(scrutinee)?;
+                let value = self.settle(mark, value, scrutinee_ty, scrutinee.span);
                 (None, Some(value.clone()), Some(value))
             }
             _ => (None, self.expr(scrutinee), None),
@@ -1039,12 +1261,11 @@ impl<'a> Builder<'a> {
         for (arm, block) in arms.iter().zip(&arm_blocks) {
             self.current = *block;
             self.scopes.push(Scope::default());
-            let mut locked = false;
+            let locks = self.locks.len();
             match &arm.pat {
                 Pattern::Binding(name) if stays.is_some() => {
                     let place = stays.clone().unwrap();
-                    self.locks.push((place.clone(), false, None));
-                    locked = true;
+                    self.locks.push(Lock { place: place.clone(), kind: LockKind::Inside, holder: Holder::Pattern });
                     let scope = self.scopes.last_mut().unwrap();
                     scope.aliases.insert(name.clone(), place);
                     if borrowed {
@@ -1075,9 +1296,13 @@ impl<'a> Builder<'a> {
                     let owning = bindings.iter().zip(payload).any(|(name, ty)| name.is_some() && types.needs_drop(ty));
                     let in_place = owning && stays.is_some();
                     let moves = owning && !in_place;
+                    // Taking the enum apart moves its values away, which
+                    // a borrow that a call returned may still refer to.
+                    if moves {
+                        self.check_lock(&base, "move", arm.span);
+                    }
                     if in_place {
-                        self.locks.push((base.clone(), true, None));
-                        locked = true;
+                        self.locks.push(Lock { place: base.clone(), kind: LockKind::Whole, holder: Holder::Pattern });
                     }
                     for (i, (binding, field_ty)) in bindings.iter().zip(payload).enumerate() {
                         let mut source = base.clone();
@@ -1107,9 +1332,7 @@ impl<'a> Builder<'a> {
                 _ => {}
             }
             let body = self.expr(&arm.body);
-            if locked {
-                self.locks.pop();
-            }
+            self.locks.truncate(locks);
             let body = self.close_scope(body, &arm.body.ty, arm.body.span);
             self.finish_branch(span, &result, body, end);
         }

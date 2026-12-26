@@ -1,0 +1,8 @@
+fn main() {
+    let mut words: List<String> = list_new()
+    list_push(&mut words, string_from("a"))
+    let part = &words[0..1]
+    let taken = part[0]
+    print(&taken)
+}
+// error: cannot move out of `part` because it is a borrow; pass it on with `&`, or `clone` the value

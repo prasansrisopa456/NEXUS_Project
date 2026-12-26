@@ -1,5 +1,0 @@
-fn main() {
-    let text = "hello"
-    print(&text[0..2])
-}
-// error: `[start..end]` takes a part of a `String`, found `str`

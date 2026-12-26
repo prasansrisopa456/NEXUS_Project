@@ -68,11 +68,17 @@ static void reserve(NxString *s, int64_t extra) {
     if (needed <= s->cap) {
         return;
     }
-    int64_t cap = s->cap < 8 ? 8 : s->cap * 2;
-    if (cap < needed) {
-        cap = needed;
+    // The block has one byte more than the capacity, for the 0 byte
+    // that `string_ptr` writes after the text. It is always there, so
+    // that giving the string to C code never moves its bytes: a part
+    // of the string that is borrowed somewhere else stays where it is.
+    // The size of the block doubles, so the capacity is one less than
+    // a power of two.
+    int64_t size = s->cap < 7 ? 8 : (s->cap + 1) * 2;
+    if (size < needed + 1) {
+        size = needed + 1;
     }
-    char *data = realloc(s->data, (size_t)cap);
+    char *data = realloc(s->data, (size_t)size);
     if (data == NULL) {
         nxrt_panic("out of memory", 0);
     }
@@ -80,7 +86,7 @@ static void reserve(NxString *s, int64_t extra) {
         live_blocks++;
     }
     s->data = data;
-    s->cap = cap;
+    s->cap = size - 1;
 }
 
 static void append_bytes(NxString *s, const char *bytes, int64_t count) {
@@ -102,23 +108,20 @@ bool nxrt_ptr_is_null(const void *pointer) {
 }
 
 // The bytes of a string, followed by a 0 byte. The pointer is good
-// until the string is changed or destroyed. The 0 is written now, so
-// that a program that never gives a string to C does not pay for it.
-// A string that is full gets room for it first; that happens once, so
-// a second call does not move the bytes that the first one gave out.
+// until the string is changed or destroyed. The 0 is written now, in
+// the byte that every string has after its capacity, so the string
+// itself is not changed: it is only borrowed here.
 const char *nxrt_string_ptr(const NxString *shared) {
     NxString *s = (NxString *)shared;
     if (s->data == NULL) {
         return "";
     }
-    // A part of a string, `&text[a..b]`, has a capacity below zero. It
-    // is followed by the rest of the string and not by a 0 byte, and
-    // nothing may be written after it.
-    if (s->cap < 0) {
+    // A part of a string, `&text[a..b]`, has the capacity -1. It is
+    // followed by the rest of the string and not by a 0 byte, and
+    // nothing may be written after it. A whole string that a function
+    // returned a borrow of has the capacity -2, and its spare byte.
+    if (s->cap == -1) {
         return s->data;
-    }
-    if (s->len == s->cap) {
-        reserve(s, 1);
     }
     s->data[s->len] = 0;
     return s->data;
@@ -130,7 +133,7 @@ const char *nxrt_string_cstr(const NxString *s, int32_t line) {
     if (s->len > 0 && memchr(s->data, 0, (size_t)s->len) != NULL) {
         nxrt_panic("the string has a 0 byte in it, so C code would read only a part of it", line);
     }
-    if (s->cap < 0 && s->data != NULL) {
+    if (s->cap == -1 && s->data != NULL) {
         nxrt_panic("a part of a string has no 0 byte after it; copy it with `string_slice` for C code that needs one", line);
     }
     return nxrt_string_ptr(s);
@@ -255,6 +258,16 @@ void nxrt_string_push_str(NxString *s, const char *text) {
 
 void nxrt_string_append(NxString *s, const NxString *other) {
     append_bytes(s, other->data, other->len);
+}
+
+// Whether a character starts at `index`, if the string is UTF-8: the
+// byte there does not continue a character. The end of the string
+// counts as a start, so that a part may end there.
+bool nxrt_string_is_char_start(const NxString *s, int32_t index, int32_t line) {
+    if (index < 0 || index > s->len) {
+        nxrt_panic("string index out of range", line);
+    }
+    return index == s->len || ((unsigned char)s->data[index] & 0xC0) != 0x80;
 }
 
 void nxrt_string_slice(NxString *out, const NxString *s, int32_t start, int32_t end, int32_t line) {

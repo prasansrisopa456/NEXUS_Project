@@ -56,11 +56,9 @@ impl<'a> Verifier<'a> {
                 let params: Vec<&Ty> = f.locals.iter().take(f.params).map(|local| &local.ty).collect();
                 let by_ref: Vec<bool> = f.locals.iter().take(f.params).map(|local| local.by_ref).collect();
                 let expected_by_ref: Vec<bool> = sig.modes.iter().map(|mode| *mode != Mode::Own).collect();
-                if sig.ret != f.ret || params != sig.params.iter().collect::<Vec<_>>() || by_ref != expected_by_ref {
+                let same_result = sig.ret == f.ret && sig.ret_mode == f.ret_mode;
+                if !same_result || params != sig.params.iter().collect::<Vec<_>>() || by_ref != expected_by_ref {
                     errors.push("does not match its declared signature".to_string());
-                }
-                if f.locals.iter().skip(f.params).any(|local| local.by_ref) {
-                    errors.push("has a by-reference local that is not a parameter".to_string());
                 }
             }
         }
@@ -82,8 +80,11 @@ impl<'a> Verifier<'a> {
     fn operand(&self, operand: &Operand) -> Check<Ty> {
         match operand {
             Operand::Borrow(..) => return Err("a borrow can only be a call or print operand".into()),
-            Operand::Copy(place) | Operand::Move(place) if place.path.iter().any(|proj| matches!(proj, Proj::Range(..))) => {
-                return Err(format!("`{place}` is a part of a string, which can only be borrowed"));
+            Operand::Copy(place) | Operand::Move(place) if matches!(place.path.last(), Some(Proj::Range(..))) => {
+                return Err(format!("`{place}` is a part of a string or a list, which can only be borrowed"));
+            }
+            Operand::Move(place) if place.path.iter().any(|proj| matches!(proj, Proj::Range(..))) => {
+                return Err(format!("`{place}` is moved out of a part of a list"));
             }
             Operand::Copy(place) => {
                 let ty = self.function.place_ty(self.types, place)?;
@@ -207,6 +208,16 @@ impl<'a> Verifier<'a> {
         match &stmt.kind {
             StmtKind::Assign(place, rvalue) => {
                 let target = self.function.place_ty(self.types, place)?;
+                // The borrow that a call returns is stored in a local of
+                // its own, which holds the address.
+                let borrow = match rvalue {
+                    Rvalue::Call(name, _) => self.types.fns.get(name).is_some_and(|sig| sig.ret_mode != Mode::Own),
+                    _ => false,
+                };
+                let holds = self.function.locals.get(place.local).is_some_and(|local| local.by_ref);
+                if borrow && !(holds && place.path.is_empty() && place.local >= self.function.params) {
+                    return Err(format!("`{place}` cannot hold the borrow that the call returns"));
+                }
                 expect("assigned value", &target, &self.rvalue(rvalue)?)
             }
             // Two indexes of a list, or two handles of an arena.
@@ -292,7 +303,18 @@ impl<'a> Verifier<'a> {
             }
             Terminator::Return(value) => {
                 let ret = &self.function.ret;
+                let ret_mode = self.function.ret_mode;
                 match value {
+                    Some(Operand::Borrow(place, mutable)) if ret_mode != Mode::Own => {
+                        if *mutable != (ret_mode == Mode::Mut) {
+                            return Err("returns a borrow of the wrong kind".to_string());
+                        }
+                        if *mutable && place.path.iter().any(|proj| matches!(proj, Proj::Range(..))) {
+                            return Err("returns a part of a string or a list with `&mut`".to_string());
+                        }
+                        expect("returned borrow", ret, &self.function.place_ty(self.types, place)?)
+                    }
+                    Some(_) if ret_mode != Mode::Own => Err("returns a value, expected a borrow".to_string()),
                     Some(value) => expect("returned value", ret, &self.operand(value)?),
                     None if ret.has_value() => Err(format!("returns nothing, expected `{ret}`")),
                     None => Ok(()),
@@ -310,7 +332,7 @@ mod tests {
 
     fn types() -> Types {
         let mut types = Types::default();
-        types.fns.insert("f".into(), FnSig { params: vec![Ty::I32], modes: vec![Mode::Own], ret: Ty::I32 });
+        types.fns.insert("f".into(), FnSig { params: vec![Ty::I32], modes: vec![Mode::Own], ret: Ty::I32, ret_mode: Mode::Own });
         types
     }
 
@@ -318,7 +340,7 @@ mod tests {
     fn function(blocks: Vec<Block>) -> Module {
         let local = |name: &str, ty| Local { name: name.into(), ty, by_ref: false };
         let locals = vec![local("n", Ty::I32), local("", Ty::Bool), local("s", Ty::String)];
-        Module { functions: vec![Function { name: "f".into(), params: 1, ret: Ty::I32, locals, blocks }] }
+        Module { functions: vec![Function { name: "f".into(), params: 1, ret: Ty::I32, ret_mode: Mode::Own, locals, blocks }] }
     }
 
     fn block(stmts: Vec<StmtKind>, term: Terminator) -> Block {

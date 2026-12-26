@@ -1,0 +1,6 @@
+trait Named {
+    fn name(self: &Self) -> &String
+}
+
+fn main() {}
+// error: a method of a trait cannot return a borrow

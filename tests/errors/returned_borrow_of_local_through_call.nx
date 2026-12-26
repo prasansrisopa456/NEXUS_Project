@@ -1,0 +1,26 @@
+struct User {
+    name: String,
+    age: i32,
+}
+
+enum Shape {
+    Named(String),
+    Plain,
+}
+
+fn make() -> User { User { name: string_from("Somchai"), age: 3 } }
+fn name_of(user: &User) -> &String { &user.name }
+fn name_mut(user: &mut User) -> &mut String { &mut user.name }
+fn rest(text: &String) -> &String { &text[1..] }
+fn pick(shape: &Shape) -> &Shape { shape }
+fn pick_mut(shape: &mut Shape) -> &mut Shape { shape }
+fn rename(user: &mut User) { user.name = string_from("x") }
+fn take(user: User) {}
+
+fn bad(user: &User) -> &String {
+    let other = make()
+    name_of(&other)
+}
+
+fn main() {}
+// error: cannot return a borrow of this value, because it may refer to a value that ends with this function; a returned borrow comes from a `&` or `&mut` parameter

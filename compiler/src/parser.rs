@@ -184,6 +184,9 @@ impl Parser {
             }
             let mut end = self.expect(Tok::RParen)?;
             let ret = if self.eat(&Tok::Arrow) {
+                if self.peek() == &Tok::Amp {
+                    return err(self.span(), "a function value cannot return a borrow");
+                }
                 let ret = self.parse_type()?;
                 end = ret.span();
                 Some(Box::new(ret))
@@ -274,6 +277,9 @@ impl Parser {
         if !decl.generics.is_empty() {
             return err(decl.name_span, "a C function cannot have type parameters");
         }
+        if decl.ret_mode != Mode::Own {
+            return err(decl.name_span, "a C function cannot return a borrow; it returns a `Ptr`");
+        }
         if self.peek() == &Tok::LBrace {
             return err(self.span(), "a C function has no body here; it is written in C");
         }
@@ -312,6 +318,9 @@ impl Parser {
             if !decl.generics.is_empty() {
                 return err(decl.name_span, "a method of a trait cannot have type parameters");
             }
+            if decl.ret_mode != Mode::Own {
+                return err(decl.name_span, "a method of a trait cannot return a borrow");
+            }
             if self.peek() == &Tok::LBrace {
                 return err(self.span(), "a method of a trait has no body; the body is written in each `impl`");
             }
@@ -344,6 +353,9 @@ impl Parser {
             let decl = self.parse_fn()?;
             if !decl.generics.is_empty() {
                 return err(decl.name_span, "a method of a trait cannot have type parameters");
+            }
+            if decl.ret_mode != Mode::Own {
+                return err(decl.name_span, "a method of a trait cannot return a borrow");
             }
             methods.push(decl);
         }
@@ -394,9 +406,14 @@ impl Parser {
             }
         }
         self.expect(Tok::RParen)?;
-        let ret = if self.eat(&Tok::Arrow) { Some(self.parse_type()?) } else { None };
+        let (ret_mode, ret) = if self.eat(&Tok::Arrow) {
+            let mode = self.parse_mode();
+            (mode, Some(self.parse_type()?))
+        } else {
+            (Mode::Own, None)
+        };
         let body = Block { stmts: Vec::new(), tail: None, span: name_span };
-        Ok((FnDecl { name, name_span, module: 0, public: false, generics, bounds, params, ret, body }, variadic))
+        Ok((FnDecl { name, name_span, module: 0, public: false, generics, bounds, params, ret, ret_mode, body }, variadic))
     }
 
     fn parse_struct(&mut self) -> Result<StructDecl> {

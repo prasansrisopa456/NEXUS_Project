@@ -1,0 +1,11 @@
+fn rest(text: &String) -> &String {
+    &text[1..]
+}
+
+fn main() {
+    let text = string_from("a")
+    print(rest(&text))
+    print(rest(rest(&text)))
+}
+// expect: 
+// panic: string slice out of range (line 2)

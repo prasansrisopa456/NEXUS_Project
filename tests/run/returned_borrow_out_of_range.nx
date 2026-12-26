@@ -1,0 +1,9 @@
+fn first(list: &List<String>) -> &String {
+    &list[0]
+}
+
+fn main() {
+    let list: List<String> = list_new()
+    print(first(&list))
+}
+// panic: list index out of range (line 2)

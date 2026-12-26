@@ -1,0 +1,6 @@
+fn bad(index: i32) -> &String {
+    &"text"[index..]
+}
+
+fn main() {}
+// error: function `bad` returns a borrow, so it needs a `&` or `&mut` parameter that the borrow comes from

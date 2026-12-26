@@ -23,6 +23,9 @@ pub struct FnSig {
     /// How each parameter is passed; same length as `params`.
     pub modes: Vec<Mode>,
     pub ret: Ty,
+    /// `Shared` or `Mut` for a function that returns a borrow of
+    /// something that a borrowed parameter refers to.
+    pub ret_mode: Mode,
 }
 
 impl FnSig {
@@ -31,7 +34,15 @@ impl FnSig {
             params: params.iter().map(|(ty, _)| ty.clone()).collect(),
             modes: params.iter().map(|(_, mode)| *mode).collect(),
             ret,
+            ret_mode: Mode::Own,
         }
+    }
+
+    /// True if the function gets the address of a place of the caller
+    /// to write a part of a string or a list to: a part is made where it
+    /// is taken, so one that is returned needs a place that stays.
+    pub fn part_slot(&self) -> bool {
+        self.ret_mode == Mode::Shared && matches!(self.ret, Ty::String | Ty::List(_))
     }
 }
 
@@ -99,6 +110,29 @@ pub enum Const {
     Float(f64),
     Bool(bool),
     Str(String),
+    /// A struct: its name, and its fields in the order of the declaration.
+    Struct(String, Vec<(String, Const)>),
+}
+
+impl Const {
+    /// The constant as an expression of the type `ty`, as the checker
+    /// would have left it.
+    fn expr(&self, ty: &Ty, types: &Types, span: Span) -> Expr {
+        let kind = match self {
+            Const::Int(number) => ExprKind::Int(*number),
+            Const::Float(number) => ExprKind::Float(*number),
+            Const::Bool(value) => ExprKind::Bool(*value),
+            Const::Str(text) => ExprKind::Str(text.clone()),
+            Const::Struct(name, fields) => {
+                let declared = &types.structs[name].fields;
+                let fields = fields.iter().zip(declared).map(|((field, value), (_, ty))| (field.clone(), value.expr(ty, types, span), span));
+                ExprKind::StructLit { name: name.clone(), fields: fields.collect() }
+            }
+        };
+        let mut expr = Expr::new(kind, span);
+        expr.ty = ty.clone();
+        expr
+    }
 }
 
 /// The name under which a call of a function value of type `ty` is
@@ -524,6 +558,7 @@ fn list_fns() -> Vec<FnDecl> {
         generics: vec!["T".to_string()],
         params,
         ret,
+        ret_mode: Mode::Own,
         body: Block { stmts: Vec::new(), tail: None, span },
     };
     vec![
@@ -622,7 +657,12 @@ fn describe_sig(name: &str, sig: &FnSig) -> String {
             Mode::Mut => format!("&mut {ty}"),
         })
         .collect();
-    let ret = if sig.ret == Ty::Unit { String::new() } else { format!(" -> {}", sig.ret) };
+    let borrow = match sig.ret_mode {
+        Mode::Own => "",
+        Mode::Shared => "&",
+        Mode::Mut => "&mut ",
+    };
+    let ret = if sig.ret == Ty::Unit { String::new() } else { format!(" -> {borrow}{}", sig.ret) };
     format!("fn {name}({}){ret}", params.join(", "))
 }
 
@@ -868,9 +908,9 @@ impl Types {
             return err(span, format!("function `{name}` is used with type arguments that are nested too deeply"));
         }
         let decl = &self.generic_fns[name];
-        let (params, ret) = (decl.params.clone(), decl.ret.clone());
+        let decl = decl.clone();
         let env: Env = decl.generics.iter().cloned().zip(args.iter().cloned()).collect();
-        let sig = self.fn_sig(&params, &ret, &env)?;
+        let sig = self.decl_sig(&decl, &env)?;
         self.fns.insert(instance.clone(), sig);
         if name == "list_try_pop" {
             // Its expansion calls these two.
@@ -894,27 +934,42 @@ impl Types {
             return err(decl.name_span, format!("the value of constant `{name}` needs the value of `{name}` itself"));
         }
         let declared = self.resolve(&decl.ty, &Env::new())?;
-        if !matches!(declared, Ty::I32 | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str) {
-            let message = format!("a constant can be an `i32`, `i64`, `f64`, `bool` or `str`, not `{declared}`");
+        if !self.const_type(&declared) {
+            let message = format!("a constant can be an `i32`, `i64`, `f64`, `bool`, `str` or a struct of these, not `{declared}`");
             return err(decl.ty.span(), message);
         }
         stack.push(name.to_string());
-        let (found, value) = self.const_value(&decl.value, decl.module, stack)?;
+        let value = self.const_of_type(&decl.value, &declared, decl.module, stack)?;
         stack.pop();
-        // A whole number that is written out takes the type of the constant.
+        self.consts.insert(name.to_string(), (declared.clone(), value.clone()));
+        Ok((declared, value))
+    }
+
+    /// True for a type that a constant can have.
+    fn const_type(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::I32 | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str => true,
+            Ty::Struct(name) => self.structs[name].fields.iter().all(|(_, ty)| self.const_type(ty)),
+            _ => false,
+        }
+    }
+
+    /// Works out an expression of a constant that has to have the type `wanted`.
+    fn const_of_type(&mut self, expr: &Expr, wanted: &Ty, module: usize, stack: &mut Vec<String>) -> Result<Const> {
+        let (found, value) = self.const_value(expr, module, stack)?;
+        // A whole number that is written out takes the type that is wanted.
         let found = match found {
-            Ty::Unknown if declared.is_int() => declared.clone(),
+            Ty::Unknown if wanted.is_int() => wanted.clone(),
             Ty::Unknown => Ty::I32,
             other => other,
         };
-        if found != declared {
-            return err(decl.value.span, format!("expected `{declared}`, found `{found}`"));
+        if found != *wanted {
+            return err(expr.span, format!("expected `{wanted}`, found `{found}`"));
         }
         if let Const::Int(number) = &value {
-            Self::const_fits(*number, &declared, decl.value.span)?;
+            Self::const_fits(*number, wanted, expr.span)?;
         }
-        self.consts.insert(name.to_string(), (declared.clone(), value.clone()));
-        Ok((declared, value))
+        Ok(value)
     }
 
     fn const_fits(number: i128, ty: &Ty, span: Span) -> Result<()> {
@@ -943,11 +998,34 @@ impl Types {
                 }
                 self.constant(&full, stack)
             }
+            ExprKind::StructLit { name, fields } => {
+                let Some(info) = self.structs.get(name).cloned() else {
+                    return err(span, format!("`{name}` is not a struct without type parameters, so it cannot be a constant"));
+                };
+                let mut values = Vec::new();
+                for (field, ty) in &info.fields {
+                    let mut given = fields.iter().filter(|(given, _, _)| given == field);
+                    let (Some((_, value, _)), None) = (given.next(), given.next()) else {
+                        return err(span, format!("this constant has to give field `{field}` of struct `{name}` once"));
+                    };
+                    values.push((field.clone(), self.const_of_type(value, ty, module, stack)?));
+                }
+                if let Some((unknown, _, at)) = fields.iter().find(|(given, _, _)| !info.fields.iter().any(|(field, _)| field == given)) {
+                    return err(*at, format!("struct `{name}` has no field `{unknown}`"));
+                }
+                Ok((Ty::Struct(name.clone()), Const::Struct(name.clone(), values)))
+            }
+            // A field of a constant struct.
+            ExprKind::Field(base, name) if !matches!(&base.kind, ExprKind::Ident(qualifier) if self.names.is_qualifier(module, qualifier)) => {
+                let (ty, value) = self.const_value(base, module, stack)?;
+                let (Ty::Struct(struct_name), Const::Struct(_, values)) = (&ty, value) else { return not_constant() };
+                let Some(index) = values.iter().position(|(field, _)| field == name) else {
+                    return err(span, format!("struct `{struct_name}` has no field `{name}`"));
+                };
+                Ok((self.structs[struct_name].fields[index].1.clone(), values[index].1.clone()))
+            }
             ExprKind::Field(base, name) => {
                 let ExprKind::Ident(qualifier) = &base.kind else { return not_constant() };
-                if !self.names.is_qualifier(module, qualifier) {
-                    return not_constant();
-                }
                 let full = self.names.full(module, &format!("{qualifier}.{name}"), span, "constant")?;
                 if !self.const_decls.contains_key(&full) {
                     return not_constant();
@@ -1094,7 +1172,33 @@ impl Types {
             None => Ty::Unit,
             Some(ty) => self.resolve(ty, env)?,
         };
-        Ok(FnSig { params: tys, modes: params.iter().map(|param| param.mode).collect(), ret })
+        Ok(FnSig { params: tys, modes: params.iter().map(|param| param.mode).collect(), ret, ret_mode: Mode::Own })
+    }
+
+    /// The signature of a function of the program. One that returns a
+    /// borrow returns it from what a borrowed parameter refers to.
+    fn decl_sig(&mut self, decl: &FnDecl, env: &Env) -> Result<FnSig> {
+        let mut sig = self.fn_sig(&decl.params, &decl.ret, env)?;
+        sig.ret_mode = decl.ret_mode;
+        let span = decl.ret.as_ref().map_or(decl.name_span, |ret| ret.span());
+        match decl.ret_mode {
+            Mode::Own => {}
+            _ if !sig.ret.has_value() => return err(span, "a borrow of `()` cannot be returned"),
+            Mode::Shared if sig.modes.iter().all(|mode| *mode == Mode::Own) => {
+                let message = format!(
+                    "function `{}` returns a borrow, so it needs a `&` or `&mut` parameter that the borrow comes from",
+                    decl.name
+                );
+                return err(span, message);
+            }
+            Mode::Mut if !sig.modes.contains(&Mode::Mut) => {
+                let message =
+                    format!("function `{}` returns `&mut`, so it needs a `&mut` parameter that the borrow comes from", decl.name);
+                return err(span, message);
+            }
+            _ => {}
+        }
+        Ok(sig)
     }
 }
 
@@ -1151,6 +1255,7 @@ fn builtins(option_float: Ty, option_int: Ty) -> Vec<(&'static str, FnSig)> {
         ("string_clone", FnSig::builtin(&[(string(), Shared)], string())),
         ("string_len", FnSig::builtin(&[(string(), Shared)], Ty::I32)),
         ("string_byte", FnSig::builtin(&[(string(), Shared), (Ty::I32, Own)], Ty::I32)),
+        ("string_is_char_start", FnSig::builtin(&[(string(), Shared), (Ty::I32, Own)], Ty::Bool)),
         ("string_eq", FnSig::builtin(&[(string(), Shared), (string(), Shared)], Ty::Bool)),
         ("string_push", FnSig::builtin(&[(string(), Mut), (Ty::I32, Own)], Ty::Unit)),
         ("string_push_str", FnSig::builtin(&[(string(), Mut), (Ty::Str, Own)], Ty::Unit)),
@@ -1261,7 +1366,7 @@ pub fn check(prog: &mut Program, tests: bool) -> std::result::Result<Checked, Ve
             continue;
         }
         let env: Env = decl.generics.iter().map(|name| (name.clone(), Ty::Param(name.clone()))).collect();
-        match open.fn_sig(&decl.params, &decl.ret, &env) {
+        match open.decl_sig(decl, &env) {
             Ok(sig) => {
                 open.fns.insert(decl.name.clone(), sig);
                 open_fns.push((decl.clone(), env));
@@ -1335,6 +1440,8 @@ fn check_fn(types: &mut Types, decl: &mut FnDecl, env: Env) -> Result<()> {
         module,
         scopes: vec![HashMap::new()],
         ret: sig.ret.clone(),
+        ret_mode: sig.ret_mode,
+        tail_borrow: sig.ret_mode != Mode::Own,
         loops: Vec::new(),
         solving: Default::default(),
         infer_failed: Default::default(),
@@ -1460,7 +1567,7 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
             types.generic_fns.insert(decl.name.clone(), decl.clone());
             continue;
         }
-        let sig = types.fn_sig(&decl.params, &decl.ret, &no_types)?;
+        let sig = types.decl_sig(decl, &no_types)?;
         if decl.name == "main" {
             main_span = Some(decl.name_span);
             if !sig.params.is_empty() {
@@ -1641,6 +1748,11 @@ struct Checker<'a> {
     /// Variable name -> (type, declared with `let mut`, how it was passed).
     scopes: Vec<HashMap<String, (Ty, bool, Mode)>>,
     ret: Ty,
+    /// `Shared` or `Mut` if the function returns a borrow.
+    ret_mode: Mode,
+    /// Set until the body of such a function is entered: the value that
+    /// ends the body is the borrow it returns.
+    tail_borrow: bool,
     /// One entry per enclosing loop; true once a `break` targets it.
     loops: Vec<bool>,
     /// Set while the code after a `let` is read to find out a type that
@@ -1803,6 +1915,10 @@ impl<'a> Checker<'a> {
         if sig.ret == Ty::Unit || body_ty == Ty::Never {
             return Ok(());
         }
+        if let (true, Some(tail)) = (sig.ret_mode != Mode::Own, &decl.body.tail) {
+            let message = "a function that returns a borrow returns it with `return &place` from each branch";
+            return err(tail.span, message);
+        }
         match &decl.body.tail {
             Some(tail) => self.unify(&sig.ret, &body_ty, tail.span),
             None => err(
@@ -1823,6 +1939,32 @@ impl<'a> Checker<'a> {
 
     fn check_block_inner(&mut self, block: &mut Block, expected: Option<&Ty>) -> Result<Ty> {
         let mut diverges = false;
+        if std::mem::take(&mut self.tail_borrow) {
+            // The value that ends the body of a function that returns a
+            // borrow is that borrow. An `if` or a `match` there has to
+            // return from each branch.
+            let branches = |kind: &ExprKind| {
+                matches!(
+                    kind,
+                    ExprKind::If { .. }
+                        | ExprKind::Match { .. }
+                        | ExprKind::While { .. }
+                        | ExprKind::Loop { .. }
+                        | ExprKind::Block(_)
+                        | ExprKind::Unsafe(_)
+                        | ExprKind::Return(_)
+                )
+            };
+            if let Some(tail) = block.tail.take() {
+                block.tail = Some(match branches(&tail.kind) {
+                    true => tail,
+                    false => {
+                        let span = tail.span;
+                        Box::new(Expr::new(ExprKind::Return(Some(tail)), span))
+                    }
+                });
+            }
+        }
         for index in 0..block.stmts.len() {
             let (before, rest) = block.stmts.split_at_mut(index + 1);
             match &mut before[index] {
@@ -1839,12 +1981,13 @@ impl<'a> Checker<'a> {
                         return err(ty.span(), "a `let` that borrows takes its type from the value; remove the type");
                     }
                     let inner_ty = self.check_borrowed(inner, None)?;
-                    if !matches!(inner.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Deref(_) | ExprKind::Slice { .. }) {
+                    let is_place = matches!(inner.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Deref(_) | ExprKind::Slice { .. });
+                    if !is_place && self.borrow_root(inner).is_none() {
                         let message = "`let` can borrow a variable, a field, an element or a part of a string; store this value in a variable first";
                         return err(inner.span, message);
                     }
                     if writes && matches!(inner.kind, ExprKind::Slice { .. }) {
-                        return err(inner.span, "a part of a string cannot be changed; `&mut` takes the whole string");
+                        return err(inner.span, "a part of a string or a list cannot be changed; `&mut` takes the whole value");
                     }
                     if writes {
                         self.check_mutable(inner, "mutably borrow")?;
@@ -1877,6 +2020,20 @@ impl<'a> Checker<'a> {
                         self.unify(declared, &init_ty, init.span)?;
                     }
                     diverges |= init_ty == Ty::Never;
+                    // The borrow that a call returns stays a borrow under
+                    // its new name. With `let mut` or a type, the name is
+                    // a variable that holds a copy of the value.
+                    let borrowed = match (&init.kind, *mutable, ty.is_some()) {
+                        (ExprKind::FnCall { .. }, false, false) => self.borrow_root(init),
+                        _ => None,
+                    };
+                    if let Some(mode) = borrowed {
+                        let inner = Expr { ty: init_ty.clone(), ..Expr::new(std::mem::replace(&mut init.kind, ExprKind::Bool(false)), init.span) };
+                        init.kind = ExprKind::Borrow { mutable: mode == Mode::Mut, expr: Box::new(inner) };
+                        *var_ty = init_ty.clone();
+                        self.scopes.last_mut().unwrap().insert(name.clone(), (init_ty, false, mode));
+                        continue;
+                    }
                     *var_ty = declared.unwrap_or(init_ty);
                     self.declare(name, var_ty.clone(), *mutable);
                 }
@@ -1965,18 +2122,22 @@ impl<'a> Checker<'a> {
             return self.check_expr(inner, expected);
         };
         let ty = self.check_borrowed(base, None)?;
-        if ty != Ty::String {
-            return err(base.span, format!("`[start..end]` takes a part of a `String`, found `{ty}`"));
-        }
-        if !matches!(base.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Deref(_) | ExprKind::Slice { .. }) {
-            return err(base.span, "a part can be taken of a string in a variable, a field or an element; store this string in a variable first");
+        // A part of a `str` is read like a part of a `String`.
+        let part = match &ty {
+            Ty::String | Ty::Str => Ty::String,
+            Ty::List(_) => ty.clone(),
+            other => return err(base.span, format!("`[start..end]` takes a part of a `String`, a `str` or a list, found `{other}`")),
+        };
+        let is_place = matches!(base.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Deref(_) | ExprKind::Slice { .. });
+        if !is_place && ty != Ty::Str {
+            return err(base.span, "a part can be taken of a value in a variable, a field or an element; store this value in a variable first");
         }
         for bound in [start, end].into_iter().flatten() {
             let ty = self.check_expr(bound, Some(&Ty::I32))?;
             self.unify(&Ty::I32, &ty, bound.span)?;
         }
-        inner.ty = Ty::String;
-        Ok(Ty::String)
+        inner.ty = part.clone();
+        Ok(part)
     }
 
     /// A name that is not a variable, used as a value: a constant, which
@@ -1984,12 +2145,7 @@ impl<'a> Checker<'a> {
     fn named_value(&mut self, expr: &mut Expr, name: &str) -> Result<Option<Ty>> {
         let full = self.types.names.full(self.module, name, expr.span, "name")?;
         if let Some((ty, value)) = self.types.consts.get(&full).cloned() {
-            expr.kind = match value {
-                Const::Int(number) => ExprKind::Int(number),
-                Const::Float(number) => ExprKind::Float(number),
-                Const::Bool(value) => ExprKind::Bool(value),
-                Const::Str(text) => ExprKind::Str(text),
-            };
+            expr.kind = value.expr(&ty, self.types, expr.span).kind;
             return Ok(Some(ty));
         }
         let no_value = |why: &str| err(expr.span, format!("`{full}` {why}; to have it as a value, write a function that calls it"));
@@ -2003,6 +2159,9 @@ impl<'a> Checker<'a> {
             return no_value("is a C function, which can be called only inside `unsafe`");
         }
         let Some(sig) = self.types.fns.get(&full).cloned() else { return Ok(None) };
+        if sig.ret_mode != Mode::Own {
+            return err(expr.span, format!("`{full}` returns a borrow, so it cannot be a value"));
+        }
         let ty = Ty::Fn(sig.modes.into_iter().zip(sig.params).collect(), Box::new(sig.ret));
         self.types.fn_types.insert(ty.to_string(), ty.clone());
         expr.kind = ExprKind::FnRef(full);
@@ -2020,6 +2179,7 @@ impl<'a> Checker<'a> {
             params: std::iter::once(ty.clone()).chain(tys).collect(),
             modes: std::iter::once(Mode::Own).chain(modes).collect(),
             ret: (**ret).clone(),
+            ret_mode: Mode::Own,
         };
         self.types.fns.insert(value_call(&ty), sig);
         self.types.fn_types.insert(ty.to_string(), ty.clone());
@@ -2030,14 +2190,85 @@ impl<'a> Checker<'a> {
     /// True for a name that is itself a borrow, and for a field, an
     /// element or a part of the value it refers to.
     fn passed_on(&self, arg: &Expr) -> bool {
-        let mut root = arg;
+        self.borrow_root(arg).is_some()
+    }
+
+    /// The value that a place expression starts from: a variable, or a
+    /// call.
+    fn root(expr: &Expr) -> &Expr {
+        let mut root = expr;
         while let ExprKind::Field(base, _) | ExprKind::Index(base, _) | ExprKind::Deref(base) | ExprKind::Slice { base, .. } = &root.kind {
             root = base;
         }
-        match &root.kind {
-            ExprKind::Ident(name) => self.lookup(name).is_some_and(|(_, _, mode)| *mode != Mode::Own),
-            _ => false,
+        root
+    }
+
+    /// How the value that a place expression starts from is borrowed, if
+    /// it is: a name that is a borrow, or a call that returns one. A call
+    /// is known only after it has been checked.
+    fn borrow_root(&self, expr: &Expr) -> Option<Mode> {
+        let mode = match &Self::root(expr).kind {
+            ExprKind::Ident(name) => self.lookup(name)?.2,
+            ExprKind::FnCall { name, .. } => self.types.fns.get(name)?.ret_mode,
+            _ => Mode::Own,
+        };
+        (mode != Mode::Own).then_some(mode)
+    }
+
+    /// Checks the value of a `return` in a function that returns a
+    /// borrow, and writes it as `&place` or `&mut place`.
+    fn check_returned_borrow(&mut self, value: &mut Expr) -> Result<()> {
+        let ret = self.ret.clone();
+        let span = value.span;
+        let wants_mut = self.ret_mode == Mode::Mut;
+        let sigil = |mutable: bool| if mutable { "&mut" } else { "&" };
+        if let ExprKind::Borrow { mutable, .. } = &value.kind {
+            if *mutable != wants_mut {
+                return err(span, format!("this function returns `{}`, found `{}`", sigil(wants_mut), sigil(*mutable)));
+            }
+        } else {
+            // A borrow is returned as it is: a name that is one, what a
+            // call returns, or something inside either.
+            let inner = Expr::new(std::mem::replace(&mut value.kind, ExprKind::Bool(false)), span);
+            value.kind = ExprKind::Borrow { mutable: wants_mut, expr: Box::new(inner) };
+            let ExprKind::Borrow { expr: inner, .. } = &mut value.kind else { unreachable!() };
+            let ty = self.check_borrowed(inner, Some(&ret))?;
+            if ty == Ty::Never {
+                // The value never arrives, so nothing is returned here.
+                let inner = std::mem::replace(&mut **inner, Expr::new(ExprKind::Bool(false), span));
+                *value = Expr { ty: Ty::Never, ..inner };
+                return Ok(());
+            }
+            if self.borrow_root(inner).is_none() {
+                let sigil = if wants_mut { "&mut " } else { "&" };
+                let message = format!("this function returns a borrow; write `{sigil}place`, where the place is reached through a borrowed parameter");
+                return err(span, message);
+            }
+            return self.finish_returned_borrow(value, ty);
         }
+        let ExprKind::Borrow { expr: inner, .. } = &mut value.kind else { unreachable!() };
+        let ty = self.check_borrowed(inner, Some(&ret))?;
+        let is_place = matches!(inner.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Deref(_) | ExprKind::Slice { .. });
+        if !is_place && self.borrow_root(inner).is_none() {
+            return err(inner.span, "this value ends with the function, so a borrow of it cannot be returned; return the value itself");
+        }
+        self.finish_returned_borrow(value, ty)
+    }
+
+    fn finish_returned_borrow(&mut self, value: &mut Expr, ty: Ty) -> Result<()> {
+        let ret = self.ret.clone();
+        let ExprKind::Borrow { mutable, expr: inner } = &mut value.kind else { unreachable!() };
+        self.unify(&ret, &ty, inner.span)?;
+        if *mutable {
+            if matches!(inner.kind, ExprKind::Slice { .. }) {
+                return err(inner.span, "a part of a string or a list cannot be changed; `&mut` takes the whole value");
+            }
+            self.check_mutable(inner, "mutably borrow")?;
+            self.written_through(inner)?;
+        }
+        inner.ty = ty.clone();
+        value.ty = ty;
+        Ok(())
     }
 
     /// Checks one argument against the way its parameter is passed.
@@ -2058,6 +2289,27 @@ impl<'a> Checker<'a> {
             let inner = Expr::new(std::mem::replace(&mut arg.kind, ExprKind::Bool(false)), arg_span);
             arg.kind = ExprKind::Borrow { mutable: wants_mut, expr: Box::new(inner) };
         }
+        // So is the borrow that a call returns, and what is inside it.
+        if matches!(Self::root(arg).kind, ExprKind::Call { .. }) {
+            let ty = self.check_borrowed(arg, expected)?;
+            if self.borrow_root(arg).is_none() {
+                return err(arg_span, format!("this parameter is a borrow; write `{}` before the argument", sigil(wants_mut)));
+            }
+            if let Some(expected) = expected {
+                self.unify(expected, &ty, arg_span)?;
+            }
+            if wants_mut {
+                if matches!(arg.kind, ExprKind::Slice { .. }) {
+                    return err(arg_span, "a part of a string or a list cannot be changed; `&mut` takes the whole value");
+                }
+                self.check_mutable(arg, "mutably borrow")?;
+                self.written_through(arg)?;
+            }
+            let inner = Expr { ty: ty.clone(), ..Expr::new(std::mem::replace(&mut arg.kind, ExprKind::Bool(false)), arg_span) };
+            arg.kind = ExprKind::Borrow { mutable: wants_mut, expr: Box::new(inner) };
+            arg.ty = ty.clone();
+            return Ok((ty, arg_span));
+        }
         let ExprKind::Borrow { mutable, expr: inner } = &mut arg.kind else {
             return err(arg_span, format!("this parameter is a borrow; write `{}` before the argument", sigil(wants_mut)));
         };
@@ -2075,9 +2327,10 @@ impl<'a> Checker<'a> {
             self.unify(expected, &ty, inner.span)?;
         }
         if wants_mut && matches!(inner.kind, ExprKind::Slice { .. }) {
-            return err(inner.span, "a part of a string cannot be changed; `&mut` takes the whole string");
+            return err(inner.span, "a part of a string or a list cannot be changed; `&mut` takes the whole value");
         }
-        if wants_mut && matches!(inner.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Deref(_)) {
+        let is_place = matches!(inner.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Deref(_));
+        if wants_mut && (is_place || self.borrow_root(inner).is_some()) {
             self.check_mutable(inner, "mutably borrow")?;
             self.written_through(inner)?;
         }
@@ -2310,7 +2563,22 @@ impl<'a> Checker<'a> {
                         expr.kind = ExprKind::Print(Box::new(arg));
                         return Ok(Ty::Unit);
                     }
-                    let ty = self.check_expr(&mut arg, None)?;
+                    let ty = self.check_borrowed(&mut arg, None)?;
+                    let by_value = matches!(ty, Ty::I32 | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::Never);
+                    if !by_value && self.borrow_root(&arg).is_some() {
+                        // What a call returned as a borrow is printed as one.
+                        if ty != Ty::String {
+                            self.types.instantiate_fn("to_string", vec![ty.clone()], span)?;
+                        }
+                        let span = arg.span;
+                        arg.ty = ty.clone();
+                        arg = Expr { ty, ..Expr::new(ExprKind::Borrow { mutable: false, expr: Box::new(arg) }, span) };
+                        expr.kind = ExprKind::Print(Box::new(arg));
+                        return Ok(Ty::Unit);
+                    }
+                    if matches!(arg.kind, ExprKind::Slice { .. }) {
+                        return err(arg.span, "a part of a string or a list can only be borrowed; write `&` before it");
+                    }
                     if ty == Ty::String {
                         return err(arg.span, "`print` would consume this `String`; write `print(&...)` to borrow it");
                     }
@@ -2833,7 +3101,7 @@ impl<'a> Checker<'a> {
             ExprKind::Borrow { .. } => {
                 err(span, "a borrow (`&`) can only be written as a function argument or as the value of a `let`")
             }
-            ExprKind::Slice { .. } => err(span, "a part of a string can only be borrowed; write `&` before it, or copy it with `string_slice`"),
+            ExprKind::Slice { .. } => err(span, "a part of a string or a list can only be borrowed; write `&` before it"),
             ExprKind::FnRef(name) => {
                 let sig = self.types.fns[name.as_str()].clone();
                 Ok(Ty::Fn(sig.modes.into_iter().zip(sig.params).collect(), Box::new(sig.ret)))
@@ -2985,6 +3253,7 @@ impl<'a> Checker<'a> {
             ExprKind::Return(value) => {
                 let ret = self.ret.clone();
                 match value {
+                    Some(value) if self.ret_mode != Mode::Own => self.check_returned_borrow(value)?,
                     Some(value) => {
                         let ty = self.check_expr(value, Some(&ret))?;
                         self.unify(&ret, &ty, value.span)?;
@@ -3071,6 +3340,13 @@ impl<'a> Checker<'a> {
             // Writing to a shared value changes this owner only, so the
             // owner has to be a place that can be written to.
             ExprKind::Deref(base) => self.check_mutable(base, verb),
+            ExprKind::FnCall { name, .. } => match self.types.fns.get(name).map(|sig| sig.ret_mode) {
+                Some(Mode::Mut) => Ok(()),
+                Some(Mode::Shared) => {
+                    err(target.span, format!("cannot {verb} what `{name}` returns because it is a `&` borrow; the function must return `&mut`"))
+                }
+                _ => err(target.span, format!("cannot {verb} this expression")),
+            },
             _ => err(target.span, format!("cannot {verb} this expression")),
         }
     }
@@ -3079,7 +3355,7 @@ impl<'a> Checker<'a> {
     /// through a borrow or through a list element.
     fn stays_in_place(&self, expr: &Expr) -> bool {
         match &expr.kind {
-            ExprKind::Ident(name) => self.lookup(name).is_some_and(|(_, _, mode)| *mode != Mode::Own),
+            ExprKind::Ident(_) | ExprKind::FnCall { .. } => self.borrow_root(expr).is_some(),
             ExprKind::Field(base, _) => self.stays_in_place(base),
             ExprKind::Index(..) | ExprKind::Deref(_) | ExprKind::Slice { .. } => true,
             _ => false,

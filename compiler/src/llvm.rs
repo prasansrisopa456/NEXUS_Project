@@ -79,6 +79,11 @@ pub fn generate_units(module: &Module, types: &Types, entry: Entry, files: &[Str
         .collect()
 }
 
+/// True if a function with this result gets a place for a part.
+fn part_slot(ret_mode: Mode, ret: &Ty) -> bool {
+    ret_mode == Mode::Shared && matches!(ret, Ty::String | Ty::List(_))
+}
+
 /// The types and parameter list of a function, as LLVM writes them.
 fn signature(f: &Function, named: bool) -> (String, String) {
     let params: Vec<String> = f.locals[..f.params]
@@ -94,7 +99,19 @@ fn signature(f: &Function, named: bool) -> (String, String) {
             }
         })
         .collect();
-    let ret = if f.ret.has_value() { ll(&f.ret) } else { "void".to_string() };
+    let mut params = params;
+    // A function that returns a borrow returns an address. For a string
+    // or a list it also gets the address of a place of the caller, where
+    // it writes what it returns: that may be a part, which is made in
+    // the function and ends with it.
+    if part_slot(f.ret_mode, &f.ret) {
+        params.push(if named { "ptr %part".to_string() } else { "ptr".to_string() });
+    }
+    let ret = match f.ret_mode {
+        Mode::Own if f.ret.has_value() => ll(&f.ret),
+        Mode::Own => "void".to_string(),
+        _ => "ptr".to_string(),
+    };
     (ret, params.join(", "))
 }
 
@@ -527,7 +544,7 @@ const INLINED_FNS: [&str; 3] = ["string_len", "string_byte", "string_push"];
 
 /// Built-in functions implemented by the C runtime as `nxrt_<name>`. A
 /// `String` result is written through an extra first pointer argument.
-const RUNTIME_FNS: [&str; 33] = [
+const RUNTIME_FNS: [&str; 34] = [
     "str_len",
     "str_byte",
     "string_new",
@@ -535,6 +552,7 @@ const RUNTIME_FNS: [&str; 33] = [
     "string_clone",
     "string_len",
     "string_byte",
+    "string_is_char_start",
     "string_eq",
     "string_push",
     "string_push_str",
@@ -565,7 +583,7 @@ const RUNTIME_FNS: [&str; 33] = [
 
 /// Runtime functions that can trap take the source line as a last argument.
 fn takes_line(name: &str) -> bool {
-    matches!(name, "str_byte" | "string_byte" | "string_push" | "string_slice" | "string_spare" | "string_added" | "string_from_ptr" | "string_from_bytes" | "string_cstr")
+    matches!(name, "str_byte" | "string_byte" | "string_is_char_start" | "string_push" | "string_slice" | "string_spare" | "string_added" | "string_from_ptr" | "string_from_bytes" | "string_cstr")
 }
 
 /// LLVM return type of a runtime function, or `None` if it returns nothing
@@ -1133,14 +1151,28 @@ impl<'a> Gen<'a> {
                     ptr = out;
                     ty = (**element).clone();
                 }
-                (Proj::Range(start, end), Ty::String) => {
-                    // A part of a string is a string of its own that owns
-                    // nothing: the address of its first byte, its length,
+                (Proj::Range(start, end), Ty::String | Ty::Str | Ty::List(_)) => {
+                    // A part is a value of its own that owns nothing: the
+                    // address of its first byte or element, its length,
                     // and a capacity below zero, which marks it as a part.
-                    let (data, len_at, len, first, from) = (self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp());
-                    self.emit(format!("{data} = load ptr, ptr {ptr}"));
-                    self.emit(format!("{len_at} = getelementptr inbounds %String, ptr {ptr}, i32 0, i32 1"));
-                    self.emit(format!("{len} = load i64, ptr {len_at}"));
+                    let (data, len) = (self.tmp(), self.tmp());
+                    let (shape, stride, what) = match &ty {
+                        Ty::List(element) => ("%List", size_of(element), "list"),
+                        _ => ("%String", "1".to_string(), "string"),
+                    };
+                    if ty == Ty::Str {
+                        // A `str` is the address of bytes that end with a 0 byte.
+                        let short = self.tmp();
+                        self.emit(format!("{data} = load ptr, ptr {ptr}"));
+                        self.emit(format!("{short} = call i32 @nxrt_str_len(ptr {data})"));
+                        self.emit(format!("{len} = sext i32 {short} to i64"));
+                    } else {
+                        let len_at = self.tmp();
+                        self.emit(format!("{data} = load ptr, ptr {ptr}"));
+                        self.emit(format!("{len_at} = getelementptr inbounds {shape}, ptr {ptr}, i32 0, i32 1"));
+                        self.emit(format!("{len} = load i64, ptr {len_at}"));
+                    }
+                    let (first, from) = (self.tmp(), self.tmp());
                     self.emit(format!("{first} = load i32, ptr %l{start}"));
                     self.emit(format!("{from} = sext i32 {first} to i64"));
                     let to = match end {
@@ -1159,17 +1191,21 @@ impl<'a> Gen<'a> {
                     self.emit(format!("{either} = or i1 {low}, {back}"));
                     self.emit(format!("{bad} = or i1 {either}, {high}"));
                     let line = self.line;
-                    self.trap_if(&bad, "string slice out of range", line);
-                    let view = self.slot("%String");
-                    let (bytes, count, count_at, cap_at) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
-                    self.emit(format!("{bytes} = getelementptr inbounds i8, ptr {data}, i64 {from}"));
+                    self.trap_if(&bad, &format!("{what} slice out of range"), line);
+                    let view = self.slot(shape);
+                    let (offset, bytes, count, count_at, cap_at) = (self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                    self.emit(format!("{offset} = mul i64 {from}, {stride}"));
+                    self.emit(format!("{bytes} = getelementptr inbounds i8, ptr {data}, i64 {offset}"));
                     self.emit(format!("{count} = sub i64 {to}, {from}"));
                     self.emit(format!("store ptr {bytes}, ptr {view}"));
-                    self.emit(format!("{count_at} = getelementptr inbounds %String, ptr {view}, i32 0, i32 1"));
+                    self.emit(format!("{count_at} = getelementptr inbounds {shape}, ptr {view}, i32 0, i32 1"));
                     self.emit(format!("store i64 {count}, ptr {count_at}"));
-                    self.emit(format!("{cap_at} = getelementptr inbounds %String, ptr {view}, i32 0, i32 2"));
+                    self.emit(format!("{cap_at} = getelementptr inbounds {shape}, ptr {view}, i32 0, i32 2"));
                     self.emit(format!("store i64 -1, ptr {cap_at}"));
                     ptr = view;
+                    if ty == Ty::Str {
+                        ty = Ty::String;
+                    }
                 }
                 (Proj::Index(index), Ty::Arena(element)) => {
                     // The runtime checks the handle and returns the value's address.
@@ -1498,6 +1534,10 @@ impl<'a> Gen<'a> {
         if runtime && takes_line(name) {
             operands.push(format!("i32 {line}"));
         }
+        if !runtime && sig.part_slot() {
+            let slot = self.slot(&ll(&sig.ret));
+            operands.push(format!("ptr {slot}"));
+        }
         let target = if INLINED_FNS.contains(&name) {
             format!("@nxin_{name}")
         } else if runtime {
@@ -1505,6 +1545,7 @@ impl<'a> Gen<'a> {
         } else { format!("@nx.{}", sym(name)) };
         let ret = match runtime {
             true => runtime_ret(&sig.ret),
+            false if sig.ret_mode != Mode::Own => Some("ptr".to_string()),
             false if sig.ret.has_value() => Some(ll(&sig.ret)),
             false => None,
         };
@@ -1574,6 +1615,14 @@ impl<'a> Gen<'a> {
     }
 
     fn assign(&mut self, f: &Function, place: &Place, rvalue: &Rvalue, line: usize) {
+        // The borrow that a call returns: the local holds the address.
+        if let Rvalue::Call(name, args) = rvalue {
+            if self.types.fns[name].ret_mode != Mode::Own {
+                let address = self.call(f, name, args, line, None).expect("a function that returns a borrow returns an address");
+                self.emit(format!("store ptr {address}, ptr %l{}", place.local));
+                return;
+            }
+        }
         // Operands are read before the destination is written, so a value
         // may be built from parts of the place it is assigned to.
         let value = match rvalue {
@@ -1678,6 +1727,28 @@ let converts = matches!(name.as_str(), "string_to_float" | "string_to_int")
                     write!(arms, " {t} {case}, label %bb{target}").unwrap();
                 }
                 self.emit(format!("switch {t} {value}, label %bb{default} [{arms} ]"));
+            }
+            Terminator::Return(Some(Operand::Borrow(place, _))) => {
+                let (address, ty) = self.place(f, place);
+                if part_slot(f.ret_mode, &f.ret) {
+                    let (shape, header) = (ll(&ty), self.tmp());
+                    self.emit(format!("{header} = load {shape}, ptr {address}"));
+                    self.emit(format!("store {shape} {header}, ptr %part"));
+                    // What the caller gets is a copy of the header, and
+                    // the memory must never be made larger through it,
+                    // which would leave the value it came from behind.
+                    // So it has a capacity below zero: -1 if it is a
+                    // part, and -2 if it is a whole string or list.
+                    let (cap_at, cap, part, marked) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                    self.emit(format!("{cap_at} = getelementptr inbounds {shape}, ptr %part, i32 0, i32 2"));
+                    self.emit(format!("{cap} = load i64, ptr {cap_at}"));
+                    self.emit(format!("{part} = icmp slt i64 {cap}, 0"));
+                    self.emit(format!("{marked} = select i1 {part}, i64 {cap}, i64 -2"));
+                    self.emit(format!("store i64 {marked}, ptr {cap_at}"));
+                    self.emit("ret ptr %part".into());
+                } else {
+                    self.emit(format!("ret ptr {address}"));
+                }
             }
             Terminator::Return(Some(value)) => {
                 let (value, ty) = self.operand(f, value);

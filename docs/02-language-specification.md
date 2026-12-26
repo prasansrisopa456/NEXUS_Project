@@ -172,6 +172,20 @@ fn rename(user: &mut User) {
 fn apply(f: fn(i32) -> i32, n: i32) -> i32 {   // a function as a value
     f(n)
 }
+
+fn name_of(user: &User) -> &String {       // a borrow of what a borrowed parameter refers to
+    &user.name
+}
+
+fn first_word(text: &String) -> &String {  // a part can be returned too
+    &text[0..word_end(text)]
+}
+
+fn greet(user: &mut User) {
+    let name = name_of(user)               // `name` is a borrow; `user` cannot change while it is used
+    print(name)
+    age_of(user) += 1                      // a `&mut` result is a place
+}
 ```
 
-A name made by `let name = &place` is not a value: it cannot be stored, returned, or moved from. A function value holds no values of its own; it is not a closure. The details and the limits are in `20-v0.1-scope.md`, section 10.
+A name made by `let name = &place`, or from a call that returns a borrow, is not a value: it cannot be stored in a struct, put in an `Option`, or moved from. A function returns a borrow only of something that one of its borrowed parameters refers to, which is what "not returned beyond its source" means here; the signature names no lifetime, and the caller treats the result as a borrow of every borrowed argument. A function value holds no values of its own; it is not a closure. The details and the limits are in `20-v0.1-scope.md`, section 10.

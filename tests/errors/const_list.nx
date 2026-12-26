@@ -1,0 +1,6 @@
+const NONE: List<i32> = list_new()
+
+fn main() {
+    print(list_len(&NONE))
+}
+// error: a constant can be an `i32`, `i64`, `f64`, `bool`, `str` or a struct of these, not `List<i32>`

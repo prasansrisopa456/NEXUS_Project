@@ -1,0 +1,6 @@
+fn bad(a: &String) -> &String {
+    print(a)
+}
+
+fn main() {}
+// error: this function returns a borrow; write `&place`, where the place is reached through a borrowed parameter

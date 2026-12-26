@@ -1,0 +1,28 @@
+pub struct Person {
+    name: String,
+    visits: i32,
+}
+
+pub fn person(name: str) -> Person {
+    Person { name: string_from(name), visits: 0 }
+}
+
+pub fn name_of(person: &Person) -> &String {
+    &person.name
+}
+
+pub fn visits(person: &mut Person) -> &mut i32 {
+    &mut person.visits
+}
+
+pub fn longest(people: &List<Person>) -> &Person {
+    let mut best = 0
+    let mut i = 1
+    while i < list_len(people) {
+        if string_len(&people[i].name) > string_len(&people[best].name) {
+            best = i
+        }
+        i += 1
+    }
+    &people[best]
+}

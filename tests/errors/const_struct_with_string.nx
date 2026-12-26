@@ -1,0 +1,8 @@
+struct User { name: String, age: i32 }
+
+const NOBODY: User = User { name: string_new(), age: 0 }
+
+fn main() {
+    print(NOBODY.age)
+}
+// error: a constant can be an `i32`, `i64`, `f64`, `bool`, `str` or a struct of these, not `User`

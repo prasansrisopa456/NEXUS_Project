@@ -1,0 +1,67 @@
+// Giving a string to C code never moves its bytes, so a part of it, or
+// a borrow of it that a function returned, stays good.
+
+struct User {
+    name: String,
+}
+
+fn name_of(user: &User) -> &String {
+    &user.name
+}
+
+fn same(text: &String) -> &String {
+    text
+}
+
+fn rest(text: &String) -> &String {
+    &text[1..]
+}
+
+// The callee gets a part of a string and the string itself.
+fn both(part: &String, whole: &String) -> bool {
+    let address = string_ptr(whole)
+    print(part)
+    address == string_ptr(whole)
+}
+
+// A string that is exactly full.
+fn full() -> String {
+    let mut text = string_new()
+    let mut i = 0
+    while i < 15 {
+        string_push(&mut text, 97 + i)
+        i += 1
+    }
+    text
+}
+
+fn main() {
+    let text = full()
+    print(both(&text[2..], &text))
+    unsafe { print(ptr_read_u8(ptr_offset(string_cstr(&text), 15))) }
+
+    let user = User { name: full() }
+    let name = name_of(&user)
+    let address = string_ptr(name)
+    print(&user.name)
+    print(address == string_ptr(&user.name))
+    // A whole string that a function returned has its 0 byte for C.
+    unsafe { print(string_cstr(name) == address) }
+    print(name)
+
+    let empty = string_new()
+    unsafe { print(ptr_read_u8(string_cstr(same(&empty)))) }
+    unsafe { print(ptr_read_u8(ptr_offset(string_cstr(same(same(&text))), 15))) }
+    // A part that a function returned has none.
+    unsafe { print(ptr_read_u8(string_cstr(rest(same(&text))))) }
+}
+// expect: cdefghijklmno
+// expect: true
+// expect: 0
+// expect: abcdefghijklmno
+// expect: true
+// expect: true
+// expect: abcdefghijklmno
+// expect: 0
+// expect: 0
+// panic: a part of a string has no 0 byte after it; copy it with `string_slice` for C code that needs one (line 56)

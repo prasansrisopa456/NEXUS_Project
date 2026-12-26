@@ -1,0 +1,8 @@
+struct Point { x: i32, y: i32 }
+
+const ORIGIN: Point = Point { x: 0 }
+
+fn main() {
+    print(ORIGIN.x)
+}
+// error: this constant has to give field `y` of struct `Point` once

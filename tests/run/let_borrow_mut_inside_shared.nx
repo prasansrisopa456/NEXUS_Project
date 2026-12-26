@@ -1,0 +1,45 @@
+// `let name = &mut` into a `Shared` value. Each write through the name
+// first makes the owner the only one, so an owner that was made after
+// the `let` does not see the change.
+struct Point { x: i32, y: i32 }
+
+fn raise(n: &mut i32) { n += 100 }
+
+fn main() {
+    let mut point = shared_new(Point { x: 1, y: 2 })
+    let inside = &mut (*point).x
+    inside = 5
+    print((*point).x)
+
+    let other = clone(&point)
+    print(shared_count(&point))
+    inside = 6
+    raise(inside)
+    print((*point).x)
+    print((*other).x)
+    print(shared_count(&point))
+
+    let mut words = shared_new(string_from("one"))
+    let text = &mut *words
+    let kept = clone(&words)
+    string_push_str(text, " two")
+    print(text)
+    print(&*kept)
+
+    let mut lists: Shared<List<i32>> = shared_new(list_new())
+    let list = &mut *lists
+    list_push(list, 1)
+    let before = clone(&lists)
+    list_push(list, 2)
+    print(list_len(list))
+    print(list_len(&*before))
+}
+// expect: 5
+// expect: 2
+// expect: 106
+// expect: 5
+// expect: 1
+// expect: one two
+// expect: one
+// expect: 2
+// expect: 1

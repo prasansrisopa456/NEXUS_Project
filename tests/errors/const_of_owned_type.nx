@@ -3,4 +3,4 @@ const NAME: String = "nexus"
 fn main() {
     print(NAME)
 }
-// error: a constant can be an `i32`, `i64`, `f64`, `bool` or `str`, not `String`
+// error: a constant can be an `i32`, `i64`, `f64`, `bool`, `str` or a struct of these, not `String`

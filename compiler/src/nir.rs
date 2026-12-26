@@ -10,7 +10,7 @@
 //! (`own.rs`) then checks every use and removes the drops of values that
 //! have been moved away.
 
-use crate::ast::{BinOp, Ty, UnOp};
+use crate::ast::{BinOp, Mode, Ty, UnOp};
 use crate::check::Types;
 use crate::diag::Span;
 use std::fmt;
@@ -28,6 +28,8 @@ pub struct Local {
     pub ty: Ty,
     /// True for a `&` or `&mut` parameter: the local holds the address of a
     /// value owned by the caller, and places rooted at it refer to that value.
+    /// True also for a local that holds the borrow a call returned: the
+    /// call is assigned to the local, which stores the address.
     pub by_ref: bool,
 }
 
@@ -36,6 +38,9 @@ pub struct Function {
     /// The first `params` locals are the parameters.
     pub params: usize,
     pub ret: Ty,
+    /// `Shared` or `Mut` if the function returns a borrow: its `return`
+    /// then has a borrow of a place as its operand.
+    pub ret_mode: Mode,
     pub locals: Vec<Local>,
     /// Block 0 is the entry block.
     pub blocks: Vec<Block>,
@@ -59,11 +64,11 @@ pub enum Proj {
     Index(LocalId),
     /// The value that a `Shared<T>` points to.
     Deref,
-    /// A part of a `String`: the bytes from the first index up to the
-    /// second, or up to the end. The locals hold the indexes, as `i32`;
-    /// a part out of range traps when the place is used. It is always
-    /// the last projection of a place, and the place is only borrowed
-    /// with `&`.
+    /// A part of a `String`, a `str` or a list: the bytes or elements
+    /// from the first index up to the second, or up to the end. The
+    /// locals hold the indexes, as `i32`; a part out of range traps when
+    /// the place is used. A place with a part in it is never written
+    /// to, and the part itself is only borrowed with `&`.
     Range(LocalId, Option<LocalId>),
 }
 
@@ -211,9 +216,11 @@ impl Function {
                     self.locals.get(*index).filter(|local| local.ty == Ty::I32).map(|_| (**element).clone())
                 }
                 (Proj::Deref, Ty::Shared(element)) => Some((**element).clone()),
-                (Proj::Range(start, end), Ty::String) => {
+                (Proj::Range(start, end), Ty::String | Ty::Str | Ty::List(_)) => {
                     let is_index = |local: &LocalId| self.locals.get(*local).is_some_and(|local| local.ty == Ty::I32);
-                    (is_index(start) && end.iter().all(is_index)).then_some(Ty::String)
+                    // A part of a `str` is read as a `String`.
+                    let part = if ty == Ty::Str { Ty::String } else { ty.clone() };
+                    (is_index(start) && end.iter().all(is_index)).then_some(part)
                 }
                 (Proj::Index(index), Ty::Arena(element)) => {
                     self.locals.get(*index).filter(|local| local.ty == Ty::Handle(element.clone())).map(|_| (**element).clone())
@@ -336,7 +343,12 @@ impl fmt::Display for Function {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let shown = |local: &Local| format!("{}{}", if local.by_ref { "&" } else { "" }, local.ty);
         let params: Vec<String> = (0..self.params).map(|i| format!("_{i}: {}", shown(&self.locals[i]))).collect();
-        writeln!(f, "fn {}({}) -> {} {{", self.name, params.join(", "), self.ret)?;
+        let borrow = match self.ret_mode {
+            Mode::Own => "",
+            Mode::Shared => "&",
+            Mode::Mut => "&mut ",
+        };
+        writeln!(f, "fn {}({}) -> {borrow}{} {{", self.name, params.join(", "), self.ret)?;
         for (i, local) in self.locals.iter().enumerate() {
             let note = if local.name.is_empty() { String::new() } else { format!("  // {}", local.name) };
             writeln!(f, "    let _{i}: {}{note}", shown(local))?;

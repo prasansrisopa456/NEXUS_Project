@@ -1,0 +1,6 @@
+fn bad(a: &String, b: &String, first: bool) -> &String {
+    if first { a } else { b }
+}
+
+fn main() {}
+// error: a function that returns a borrow returns it with `return &place` from each branch

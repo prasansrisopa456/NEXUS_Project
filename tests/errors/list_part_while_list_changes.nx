@@ -1,0 +1,8 @@
+fn main() {
+    let mut numbers: List<i32> = list_new()
+    list_push(&mut numbers, 1)
+    let part = &numbers[0..1]
+    list_push(&mut numbers, 2)
+    print(list_len(part))
+}
+// error: cannot mutably borrow `numbers` here, because `part` borrows a value inside it and is used later

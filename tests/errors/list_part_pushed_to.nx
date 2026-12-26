@@ -1,0 +1,7 @@
+fn main() {
+    let mut numbers: List<i32> = list_new()
+    list_push(&mut numbers, 1)
+    list_push(&mut numbers[0..1], 2)
+    print(list_len(&numbers))
+}
+// error: a part of a string or a list cannot be changed; `&mut` takes the whole value

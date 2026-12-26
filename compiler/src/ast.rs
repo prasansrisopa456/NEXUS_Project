@@ -252,6 +252,9 @@ pub struct FnDecl {
     pub bounds: Vec<Bound>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
+    /// `-> &T` or `-> &mut T`: the result is a borrow of something that
+    /// a borrowed parameter refers to.
+    pub ret_mode: Mode,
     pub body: Block,
 }
 

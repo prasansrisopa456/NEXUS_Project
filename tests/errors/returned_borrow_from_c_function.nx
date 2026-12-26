@@ -1,0 +1,4 @@
+extern fn getenv(name: Ptr) -> &i32
+
+fn main() {}
+// error: a C function cannot return a borrow; it returns a `Ptr`

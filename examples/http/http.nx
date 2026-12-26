@@ -133,6 +133,21 @@ pub fn header(request: &Request, name: str) -> Option<String> {
     Option.None
 }
 
+/// The value of a header of the request, where it is: no copy is made.
+/// `missing` is returned for a header that the request does not have. A
+/// borrow cannot be inside an `Option`, so the caller says what stands
+/// for "not there".
+pub fn header_or(request: &Request, name: str, missing: &String) -> &String {
+    let mut i = 0
+    while i < list_len(&request.headers) {
+        if same_name(&request.headers[i].name, name) {
+            return &request.headers[i].value
+        }
+        i += 1
+    }
+    missing
+}
+
 /// The value of `name` in the query of the request, such as
 /// `a=1&b=two`, decoded.
 pub fn query_value(request: &Request, name: str) -> Option<String> {
@@ -431,18 +446,15 @@ pub fn body_length(request: &Request) -> Result<i32, i32> {
 
 /// Whether the connection stays open after the answer to `request`.
 pub fn keeps_open(request: &Request) -> bool {
-    match header(request, "Connection") {
-        Option.Some(value) => {
-            if same_name(&value, "close") {
-                false
-            } else if same_name(&value, "keep-alive") {
-                true
-            } else {
-                request.minor == 1
-            }
-        }
+    let none = string_new()
+    let value = header_or(request, "Connection", &none)
+    if same_name(value, "close") {
+        false
+    } else if same_name(value, "keep-alive") {
+        true
+    } else {
         // HTTP/1.1 keeps the connection unless told otherwise.
-        Option.None => request.minor == 1,
+        request.minor == 1
     }
 }
 
@@ -512,13 +524,9 @@ pub fn serve(client: net.Connection, handler: fn(&Request) -> Response) {
         }
         // A client may wait for a go-ahead before it sends a body.
         if length > 0 && string_len(&buffer) < end + length {
-            match header(&request, "Expect") {
-                Option.Some(value) => {
-                    if same_name(&value, "100-continue") {
-                        net.write(&client, &string_from("HTTP/1.1 100 Continue\r\n\r\n"))
-                    }
-                }
-                Option.None => {}
+            let none = string_new()
+            if same_name(header_or(&request, "Expect", &none), "100-continue") {
+                net.write(&client, &string_from("HTTP/1.1 100 Continue\r\n\r\n"))
             }
         }
         while string_len(&buffer) < end + length {
