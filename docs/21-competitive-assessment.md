@@ -1,6 +1,6 @@
 # 21 — Competitive Assessment
 
-**Status:** initial assessment, written before any implementation. Revisit after the v0.3 evaluation in `20-v0.1-scope.md`.
+**Status:** initial assessment, written before any implementation. The v0.3 evaluation is now in `22-v0.3-evaluation.md`; this document has not been revisited in its light yet.
 
 ## 1. Summary
 
