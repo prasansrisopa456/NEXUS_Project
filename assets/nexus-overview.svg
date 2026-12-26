@@ -44,31 +44,36 @@
 <rect x="280" y="360" width="560" height="110" rx="18" fill="#141a29" stroke="#232b3f" stroke-width="1"/>
 <text x="300" y="388" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#f1f5f9" text-anchor="start">Time against Rust</text>
 <text x="820" y="388" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#6b7790" text-anchor="end">lower is better  ·  Apple M4 Max</text>
-<text x="300" y="424" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="800" fill="#4ade80" text-anchor="start">0.71x</text>
-<rect x="300" y="434" width="88" height="6" rx="3" fill="#232b3f"/>
-<rect x="300" y="434" width="45" height="6" rx="3" fill="#4ade80"/>
-<rect x="363" y="431" width="1.5" height="12" fill="#a8b3c7"/>
+<text x="300" y="424" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="800" fill="#4ade80" text-anchor="start">0.75x</text>
+<rect x="300" y="434" width="72" height="6" rx="3" fill="#232b3f"/>
+<rect x="300" y="434" width="39" height="6" rx="3" fill="#4ade80"/>
+<rect x="351" y="431" width="1.5" height="12" fill="#a8b3c7"/>
 <text x="300" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="400" fill="#a8b3c7" text-anchor="start">hashmap</text>
-<text x="406" y="424" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="800" fill="#4ade80" text-anchor="start">0.87x</text>
-<rect x="406" y="434" width="88" height="6" rx="3" fill="#232b3f"/>
-<rect x="406" y="434" width="55" height="6" rx="3" fill="#4ade80"/>
-<rect x="469" y="431" width="1.5" height="12" fill="#a8b3c7"/>
-<text x="406" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="400" fill="#a8b3c7" text-anchor="start">alloc</text>
-<text x="512" y="424" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="800" fill="#4ade80" text-anchor="start">0.97x</text>
-<rect x="512" y="434" width="88" height="6" rx="3" fill="#232b3f"/>
-<rect x="512" y="434" width="61" height="6" rx="3" fill="#4ade80"/>
-<rect x="575" y="431" width="1.5" height="12" fill="#a8b3c7"/>
-<text x="512" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="400" fill="#a8b3c7" text-anchor="start">graph</text>
-<text x="618" y="424" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="800" fill="#f59e0b" text-anchor="start">1.09x</text>
-<rect x="618" y="434" width="88" height="6" rx="3" fill="#232b3f"/>
-<rect x="618" y="434" width="69" height="6" rx="3" fill="#f59e0b"/>
-<rect x="681" y="431" width="1.5" height="12" fill="#a8b3c7"/>
-<text x="618" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="400" fill="#a8b3c7" text-anchor="start">sort</text>
-<text x="724" y="424" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="800" fill="#f59e0b" text-anchor="start">1.29x</text>
-<rect x="724" y="434" width="88" height="6" rx="3" fill="#232b3f"/>
-<rect x="724" y="434" width="81" height="6" rx="3" fill="#f59e0b"/>
-<rect x="787" y="431" width="1.5" height="12" fill="#a8b3c7"/>
-<text x="724" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="400" fill="#a8b3c7" text-anchor="start">parse</text>
+<text x="388" y="424" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="800" fill="#4ade80" text-anchor="start">0.89x</text>
+<rect x="388" y="434" width="72" height="6" rx="3" fill="#232b3f"/>
+<rect x="388" y="434" width="46" height="6" rx="3" fill="#4ade80"/>
+<rect x="439" y="431" width="1.5" height="12" fill="#a8b3c7"/>
+<text x="388" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="400" fill="#a8b3c7" text-anchor="start">alloc</text>
+<text x="476" y="424" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="800" fill="#4ade80" text-anchor="start">0.89x</text>
+<rect x="476" y="434" width="72" height="6" rx="3" fill="#232b3f"/>
+<rect x="476" y="434" width="46" height="6" rx="3" fill="#4ade80"/>
+<rect x="527" y="431" width="1.5" height="12" fill="#a8b3c7"/>
+<text x="476" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="400" fill="#a8b3c7" text-anchor="start">graph</text>
+<text x="564" y="424" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="800" fill="#f59e0b" text-anchor="start">1.08x</text>
+<rect x="564" y="434" width="72" height="6" rx="3" fill="#232b3f"/>
+<rect x="564" y="434" width="56" height="6" rx="3" fill="#f59e0b"/>
+<rect x="615" y="431" width="1.5" height="12" fill="#a8b3c7"/>
+<text x="564" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="400" fill="#a8b3c7" text-anchor="start">sort</text>
+<text x="652" y="424" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="800" fill="#f59e0b" text-anchor="start">1.28x</text>
+<rect x="652" y="434" width="72" height="6" rx="3" fill="#232b3f"/>
+<rect x="652" y="434" width="66" height="6" rx="3" fill="#f59e0b"/>
+<rect x="703" y="431" width="1.5" height="12" fill="#a8b3c7"/>
+<text x="652" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="400" fill="#a8b3c7" text-anchor="start">parse</text>
+<text x="740" y="424" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="800" fill="#f59e0b" text-anchor="start">1.31x</text>
+<rect x="740" y="434" width="72" height="6" rx="3" fill="#232b3f"/>
+<rect x="740" y="434" width="67" height="6" rx="3" fill="#f59e0b"/>
+<rect x="791" y="431" width="1.5" height="12" fill="#a8b3c7"/>
+<text x="740" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="400" fill="#a8b3c7" text-anchor="start">churn</text>
 <rect x="280" y="484" width="273" height="132" rx="18" fill="#141a29" stroke="#232b3f" stroke-width="1"/>
 <text x="300" y="528" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="25" font-weight="800" fill="#4ade80" text-anchor="start">Checked handles</text>
 <text x="300" y="556" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#a8b3c7" text-anchor="start">Arena&lt;T&gt; owns, Handle&lt;T&gt; names.</text>

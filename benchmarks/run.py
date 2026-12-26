@@ -24,7 +24,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-BENCHMARKS = ["parse", "sort", "hashmap", "alloc", "graph"]
+BENCHMARKS = ["parse", "sort", "hashmap", "alloc", "graph", "churn"]
 LANGUAGES = ["nexus", "rust", "go"]
 
 

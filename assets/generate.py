@@ -130,13 +130,13 @@ def overview():
     card(280, 360, 560, 110)
     body.append(text(300, 388, "Time against Rust", 14, white, 600))
     body.append(text(820, 388, "lower is better  ·  Apple M4 Max", 12, dim, anchor="end"))
-    ratios = [("hashmap", 0.71), ("alloc", 0.87), ("graph", 0.97), ("sort", 1.09), ("parse", 1.29)]
+    ratios = [("hashmap", 0.75), ("alloc", 0.89), ("graph", 0.89), ("sort", 1.08), ("parse", 1.28), ("churn", 1.31)]
     for index, (name, ratio) in enumerate(ratios):
-        x = 300 + index * 106
-        body.append(text(x, 424, f"{ratio:.2f}x", 21, green if ratio < 1 else amber, 800))
-        body.append(rect(x, 434, 88, 6, "#232b3f", 3))
-        body.append(rect(x, 434, round(88 * ratio / 1.4), 6, green if ratio < 1 else amber, 3))
-        body.append(f'<rect x="{x + round(88 / 1.4)}" y="431" width="1.5" height="12" fill="{soft}"/>')
+        x = 300 + index * 88
+        body.append(text(x, 424, f"{ratio:.2f}x", 20, green if ratio < 1 else amber, 800))
+        body.append(rect(x, 434, 72, 6, "#232b3f", 3))
+        body.append(rect(x, 434, round(72 * ratio / 1.4), 6, green if ratio < 1 else amber, 3))
+        body.append(f'<rect x="{x + round(72 / 1.4)}" y="431" width="1.5" height="12" fill="{soft}"/>')
         body.append(text(x, 458, name, 12.5, soft, family=MONO))
 
     card(280, 484, 273, 132)

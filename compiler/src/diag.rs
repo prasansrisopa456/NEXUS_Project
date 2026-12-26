@@ -46,6 +46,40 @@ pub fn line_col(src: &str, offset: usize) -> (usize, usize) {
     (line, before[line_start..].chars().count() + 1)
 }
 
+/// The file and the line of every position in `src`, found once, so
+/// that asking for the line of a position does not read the text from
+/// its start every time.
+pub struct Lines {
+    /// Where each line starts, with the index of its file and its
+    /// number within that file, in the order of the text.
+    starts: Vec<(usize, usize, usize)>,
+}
+
+impl Lines {
+    pub fn new(src: &str) -> Lines {
+        let mut starts = vec![(0, 0, 1)];
+        let (mut file, mut line) = (0, 1);
+        for (at, c) in src.char_indices() {
+            if c == FILE_SEPARATOR {
+                file += 1;
+                line = 1;
+                starts.push((at + c.len_utf8(), file, line));
+            } else if c == '\n' {
+                line += 1;
+                starts.push((at + 1, file, line));
+            }
+        }
+        Lines { starts }
+    }
+
+    /// What `file_index` and `line_col` give for this position.
+    pub fn file_and_line(&self, offset: usize) -> (usize, usize) {
+        let after = self.starts.partition_point(|&(start, _, _)| start <= offset);
+        let (_, file, line) = self.starts[after - 1];
+        (file, line)
+    }
+}
+
 /// Formats a diagnostic with the offending source line and a caret marker.
 /// `src` is the text of every file, joined by `FILE_SEPARATOR`.
 pub fn render(d: &Diag, files: &[String], src: &str) -> String {

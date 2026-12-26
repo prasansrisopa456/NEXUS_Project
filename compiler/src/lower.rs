@@ -7,16 +7,17 @@
 
 use crate::ast::*;
 use crate::check::{value_call, Types, DISTINCT};
-use crate::diag::{file_index, line_col, Diag, Span};
+use crate::diag::{Diag, Lines, Span};
 use crate::nir::{self, BlockId, LocalId, Operand, Place, Proj, Rvalue, StmtKind, Terminator};
 use std::collections::{HashMap, HashSet};
 
 pub fn lower(prog: &Program, types: &Types, src: &str) -> (nir::Module, Vec<Diag>) {
     let mut functions = Vec::new();
     let mut diags = Vec::new();
+    let lines = Lines::new(src);
     for item in &prog.items {
         if let Item::Fn(decl) = item {
-            let (function, mut found) = Builder::new(types, src, decl).build(decl);
+            let (function, mut found) = Builder::new(types, &lines, decl).build(decl);
             functions.push(function);
             diags.append(&mut found);
         }
@@ -83,7 +84,7 @@ struct Bound {
 
 struct Builder<'a> {
     types: &'a Types,
-    src: &'a str,
+    lines: &'a Lines,
     ret: Ty,
     ret_mode: Mode,
     params: usize,
@@ -160,10 +161,10 @@ fn end_of(span: Span) -> Span {
 }
 
 impl<'a> Builder<'a> {
-    fn new(types: &'a Types, src: &'a str, decl: &FnDecl) -> Builder<'a> {
+    fn new(types: &'a Types, lines: &'a Lines, decl: &FnDecl) -> Builder<'a> {
         Builder {
             types,
-            src,
+            lines,
             ret: types.fns[&decl.name].ret.clone(),
             ret_mode: types.fns[&decl.name].ret_mode,
             params: decl.params.len(),
@@ -409,7 +410,8 @@ impl<'a> Builder<'a> {
 
     fn push(&mut self, span: Span, kind: StmtKind) {
         // A line in an imported module also carries the index of its file.
-        let line = file_index(self.src, span.start) * nir::LINES_PER_FILE + line_col(self.src, span.start).0;
+        let (file, line) = self.lines.file_and_line(span.start);
+        let line = file * nir::LINES_PER_FILE + line;
         self.blocks[self.current].0.push(nir::Stmt { kind, line, span });
     }
 

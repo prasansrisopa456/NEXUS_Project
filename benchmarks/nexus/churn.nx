@@ -1,0 +1,37 @@
+// Values that come and go: 200,000 values stay in an arena while
+// 5,000,000 times one of them is removed, another is read through its
+// handle, and a new one is added in the place that became free.
+
+struct Item {
+    id: i64,
+    weight: i64,
+}
+
+fn main() {
+    let live = 200000
+    let mut items = arena_new()
+    let mut handles = list_new()
+    let mut i = 0
+    while i < live {
+        list_push(&mut handles, arena_add(&mut items, Item { id: i as i64, weight: (i % 7) as i64 }))
+        i += 1
+    }
+    let mut x: i64 = 42
+    let mut sum: i64 = 0
+    let mut step = 0
+    while step < 5000000 {
+        x = (x * 1103515245 + 12345) % 2147483648
+        let at = (x % live as i64) as i32
+        let old = arena_remove(&mut items, handles[at])
+        sum += old.id
+        x = (x * 1103515245 + 12345) % 2147483648
+        let other = (x % live as i64) as i32
+        if other != at {
+            sum += items[handles[other]].weight
+        }
+        handles[at] = arena_add(&mut items, Item { id: old.id + 1, weight: old.weight })
+        step += 1
+    }
+    print(sum)
+    print(arena_len(&items))
+}

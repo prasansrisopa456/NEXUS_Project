@@ -542,15 +542,17 @@ entry:
   %len = load i32, ptr %lenp, !tbaa !1000003
   %capp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 2
   %cap = load i32, ptr %capp, !tbaa !1000003
+  %countp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 4
+  %padded = add i64 %size, 15
+  %stride = and i64 %padded, -8
   %nofree = icmp slt i32 %free, 0
+  br i1 %nofree, label %end, label %again
+end:
   %room = icmp slt i32 %len, %cap
-  %fast = and i1 %nofree, %room
-  br i1 %fast, label %in, label %slow
+  br i1 %room, label %in, label %slow
 in:
   ; A slot that was never used, at the end: generation 1, marked full.
   %data = load ptr, ptr %arena, !tbaa !1000003
-  %padded = add i64 %size, 15
-  %stride = and i64 %padded, -8
   %wide = zext i32 %len to i64
   %offset = mul i64 %wide, %stride
   %slot = getelementptr inbounds i8, ptr %data, i64 %offset
@@ -561,16 +563,60 @@ in:
   call void @llvm.memcpy.p0.p0.i64(ptr %at, ptr %value, i64 %size, i1 false)
   %next = add i32 %len, 1
   store i32 %next, ptr %lenp, !tbaa !1000003
-  %countp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 4
   %count = load i32, ptr %countp, !tbaa !1000003
   %more = add i32 %count, 1
   store i32 %more, ptr %countp, !tbaa !1000003
   %handle = or i64 %wide, 4294967296
   ret i64 %handle
+again:
+  ; The first slot of the list of free ones: it keeps the generation
+  ; that it was given when its value was removed.
+  %adata = load ptr, ptr %arena, !tbaa !1000003
+  %awide = zext i32 %free to i64
+  %aoffset = mul i64 %awide, %stride
+  %aslot = getelementptr inbounds i8, ptr %adata, i64 %aoffset
+  %ageneration = load i32, ptr %aslot, !tbaa !1000003
+  %alinkp = getelementptr inbounds i8, ptr %aslot, i64 4
+  %afollowing = load i32, ptr %alinkp, !tbaa !1000003
+  store i32 %afollowing, ptr %freep, !tbaa !1000003
+  store i32 -2, ptr %alinkp, !tbaa !1000003
+  %aat = getelementptr inbounds i8, ptr %aslot, i64 8
+  call void @llvm.memcpy.p0.p0.i64(ptr %aat, ptr %value, i64 %size, i1 false)
+  %acount = load i32, ptr %countp, !tbaa !1000003
+  %amore = add i32 %acount, 1
+  store i32 %amore, ptr %countp, !tbaa !1000003
+  %ahigh = zext i32 %ageneration to i64
+  %ashifted = shl i64 %ahigh, 32
+  %ahandle = or i64 %ashifted, %awide
+  ret i64 %ahandle
 slow:
-  ; A slot to use again, or no room: the runtime does it.
+  ; No room: the runtime makes the arena larger.
   %result = call i64 @nxrt_arena_add(ptr %arena, ptr %value, i64 %size)
   ret i64 %result
+}
+
+; Takes the value of a handle out of an arena, into `out`. The slot gets
+; the next generation, so that the handle names nothing from now on, and
+; becomes the first of the list of free slots.
+define internal void @nxin_arena_remove(ptr %arena, ptr %out, i64 %handle, i64 %size, i32 %line) alwaysinline {
+entry:
+  %value = call ptr @nxin_arena_at(ptr %arena, i64 %handle, i64 %size, i32 %line)
+  call void @llvm.memcpy.p0.p0.i64(ptr %out, ptr %value, i64 %size, i1 false)
+  %slot = getelementptr inbounds i8, ptr %value, i64 -8
+  %generation = load i32, ptr %slot, !tbaa !1000003
+  %later = add i32 %generation, 1
+  store i32 %later, ptr %slot, !tbaa !1000003
+  %freep = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 3
+  %free = load i32, ptr %freep, !tbaa !1000003
+  %linkp = getelementptr inbounds i8, ptr %value, i64 -4
+  store i32 %free, ptr %linkp, !tbaa !1000003
+  %index = trunc i64 %handle to i32
+  store i32 %index, ptr %freep, !tbaa !1000003
+  %countp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 4
+  %count = load i32, ptr %countp, !tbaa !1000003
+  %fewer = add i32 %count, -1
+  store i32 %fewer, ptr %countp, !tbaa !1000003
+  ret void
 }
 
 define internal i32 @nxin_arena_len(ptr %arena) alwaysinline {
@@ -1417,7 +1463,7 @@ impl<'a> Gen<'a> {
                 }
                 "arena_remove" => {
                     let (handle, _) = self.operand(f, &args[1]);
-                    self.emit(format!("call void @nxrt_arena_remove(ptr {arena}, ptr {out}, i64 {handle}, i64 {element}, i32 {line})"));
+                    self.emit(format!("call void @nxin_arena_remove(ptr {arena}, ptr {out}, i64 {handle}, i64 {element}, i32 {line})"));
                 }
                 "arena_has" => {
                     let (handle, _) = self.operand(f, &args[1]);

@@ -1,8 +1,8 @@
 date: 2026-12-26
-machine: x86_64, AMD EPYC 9V74 80-Core Processor
+machine: x86_64, AMD EPYC 7763 64-Core Processor
 system: Linux 7.0.0-1024-azure
-nexus: commit c1f44bb, clang -O2
+nexus: commit e857d6b, clang -O2
 clang: Ubuntu clang version 21.1.8 (6ubuntu1)
 rust: rustc 1.100.1 (20ddd0171 2026-11-25), -C opt-level=3
-go: go version go1.26.12 linux/amd64
+go: go version go1.27.5 linux/amd64
 runs: 1 to warm up, then 10; the summary gives the median
