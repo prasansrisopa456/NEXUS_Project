@@ -1,0 +1,133 @@
+// One way to do the task of tutorial/inventory.nx. Look at it after you
+// have tried, not before.
+
+// The stock of a small shop.
+struct Item {
+    name: String,
+    count: i32,
+    price: i32,
+}
+
+// A bundle is sold as one thing and is made of items of the catalog.
+struct Bundle {
+    name: String,
+    parts: List<Handle<Item>>,
+}
+
+// Step 1. Adds an item to the end of the stock.
+fn add(stock: &mut List<Item>, name: str, count: i32, price: i32) {
+    list_push(stock, Item { name: string_from(name), count: count, price: price })
+}
+
+// Step 1. The value of everything in stock: count times price, summed.
+fn value(stock: &List<Item>) -> i32 {
+    let mut sum = 0
+    for item in &stock { sum += item.count * item.price }
+    sum
+}
+
+// Step 2. The item with this name, where it is in the stock.
+fn find(stock: &List<Item>, name: &String) -> Option<&Item> {
+    for item in &stock {
+        if string_eq(&item.name, name) { return Option.Some(item) }
+    }
+    return Option.None
+}
+
+// Step 2. Adds `more` to the count of the item with this name.
+// Returns false if there is no such item.
+fn restock(stock: &mut List<Item>, name: &String, more: i32) -> bool {
+    for item in &mut stock {
+        if string_eq(&item.name, name) {
+            item.count += more
+            return true
+        }
+    }
+    false
+}
+
+// Step 3. Takes the item with this name out of the stock and gives it
+// to the caller.
+fn take(stock: &mut List<Item>, name: &String) -> Option<Item> {
+    let mut at = -1
+    for i, item in &stock {
+        if string_eq(&item.name, name) {
+            at = i
+            break
+        }
+    }
+    if at < 0 { return Option.None }
+    Option.Some(list_remove(stock, at))
+}
+
+// Step 4. The price of a bundle: the prices of its parts, summed. A
+// part that is no longer in the catalog counts as 0.
+fn bundle_price(catalog: &Arena<Item>, bundle: &Bundle) -> i32 {
+    let mut sum = 0
+    for part in &bundle.parts {
+        if arena_has(catalog, part) { sum += catalog[part].price }
+    }
+    sum
+}
+
+fn test_step_1() {
+    let mut stock: List<Item> = list_new()
+    assert(value(&stock) == 0)
+    add(&mut stock, "tea", 3, 40)
+    add(&mut stock, "cup", 2, 100)
+    assert(list_len(&stock) == 2)
+    assert(value(&stock) == 320)
+}
+
+fn test_step_2() {
+    let mut stock: List<Item> = list_new()
+    add(&mut stock, "tea", 3, 40)
+    add(&mut stock, "cup", 2, 100)
+    let cup = string_from("cup")
+    let pot = string_from("pot")
+    match find(&stock, &cup) {
+        Option.Some(item) => assert(item.count == 2),
+        Option.None => assert(false),
+    }
+    match find(&stock, &pot) {
+        Option.Some(item) => assert(false),
+        Option.None => assert(true),
+    }
+    assert(restock(&mut stock, &cup, 5))
+    assert(!restock(&mut stock, &pot, 5))
+    assert(value(&stock) == 820)
+}
+
+fn test_step_3() {
+    let mut stock: List<Item> = list_new()
+    add(&mut stock, "tea", 3, 40)
+    add(&mut stock, "cup", 2, 100)
+    add(&mut stock, "pot", 1, 300)
+    let cup = string_from("cup")
+    match take(&mut stock, &cup) {
+        Option.Some(item) => {
+            assert(item.price == 100)
+            assert(string_eq(&item.name, &cup))
+        },
+        Option.None => assert(false),
+    }
+    assert(list_len(&stock) == 2)
+    assert(value(&stock) == 420)
+    match take(&mut stock, &cup) {
+        Option.Some(item) => assert(false),
+        Option.None => assert(true),
+    }
+}
+
+fn test_step_4() {
+    let mut catalog: Arena<Item> = arena_new()
+    let tea = arena_add(&mut catalog, Item { name: string_from("tea"), count: 3, price: 40 })
+    let cup = arena_add(&mut catalog, Item { name: string_from("cup"), count: 2, price: 100 })
+    let mut set = Bundle { name: string_from("tea set"), parts: list_new() }
+    list_push(&mut set.parts, tea)
+    list_push(&mut set.parts, cup)
+    list_push(&mut set.parts, cup)
+    assert(bundle_price(&catalog, &set) == 240)
+    let gone = arena_remove(&mut catalog, tea)
+    assert(bundle_price(&catalog, &set) == 200)
+}
