@@ -534,6 +534,45 @@ define internal zeroext i1 @nxin_arena_has(ptr %arena, i64 %handle, i64 %size) a
   ret i1 %present
 }
 
+define internal i64 @nxin_arena_add(ptr %arena, ptr %value, i64 %size) alwaysinline {
+entry:
+  %freep = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 3
+  %free = load i32, ptr %freep
+  %lenp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 1
+  %len = load i32, ptr %lenp
+  %capp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 2
+  %cap = load i32, ptr %capp
+  %nofree = icmp slt i32 %free, 0
+  %room = icmp slt i32 %len, %cap
+  %fast = and i1 %nofree, %room
+  br i1 %fast, label %in, label %slow
+in:
+  ; A slot that was never used, at the end: generation 1, marked full.
+  %data = load ptr, ptr %arena
+  %padded = add i64 %size, 15
+  %stride = and i64 %padded, -8
+  %wide = zext i32 %len to i64
+  %offset = mul i64 %wide, %stride
+  %slot = getelementptr inbounds i8, ptr %data, i64 %offset
+  store i32 1, ptr %slot
+  %linkp = getelementptr inbounds i8, ptr %slot, i64 4
+  store i32 -2, ptr %linkp
+  %at = getelementptr inbounds i8, ptr %slot, i64 8
+  call void @llvm.memcpy.p0.p0.i64(ptr %at, ptr %value, i64 %size, i1 false)
+  %next = add i32 %len, 1
+  store i32 %next, ptr %lenp
+  %countp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 4
+  %count = load i32, ptr %countp
+  %more = add i32 %count, 1
+  store i32 %more, ptr %countp
+  %handle = or i64 %wide, 4294967296
+  ret i64 %handle
+slow:
+  ; A slot to use again, or no room: the runtime does it.
+  %result = call i64 @nxrt_arena_add(ptr %arena, ptr %value, i64 %size)
+  ret i64 %result
+}
+
 define internal i32 @nxin_arena_len(ptr %arena) alwaysinline {
   %countp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 4
   %count = load i32, ptr %countp
@@ -1346,7 +1385,7 @@ impl<'a> Gen<'a> {
                         unreachable!("lowering stores the new value in a local")
                     };
                     let (value, _) = self.place(f, value);
-                    self.emit(format!("{result} = call i64 @nxrt_arena_add(ptr {arena}, ptr {value}, i64 {element})"));
+                    self.emit(format!("{result} = call i64 @nxin_arena_add(ptr {arena}, ptr {value}, i64 {element})"));
                     return Some(result);
                 }
                 "arena_remove" => {

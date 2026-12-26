@@ -473,6 +473,9 @@ typedef struct {
 
 enum { NX_FULL = -2 };
 
+
+static char *arena_block(char *old, size_t old_bytes, size_t bytes);
+
 static int64_t stride(int64_t size) {
     return (int64_t)sizeof(NxSlot) + ((size + 7) & ~(int64_t)7);
 }
@@ -644,7 +647,7 @@ void nxrt_clone(const NxType *t, void *out, const void *in) {
         if (arena->data == NULL) {
             break;
         }
-        copy->data = malloc((size_t)(arena->cap * stride(size)));
+        copy->data = arena_block(NULL, 0, (size_t)(arena->cap * stride(size)));
         if (copy->data == NULL) {
             nxrt_panic("out of memory", 0);
         }
@@ -899,6 +902,37 @@ void nxrt_list_free(NxList *list) {
 
 // ---- arenas ----
 
+// The memory of an arena starts at a multiple of 64 bytes, the size of
+// a line of the cache. `malloc` gives a large block an address that is
+// 16 past a multiple of 4096, and a slot of 32 bytes then lies across
+// two lines half of the time. A walk over a few hundred values needs
+// half as many lines again, which is the difference between fitting in
+// the first cache and not on some processors.
+//
+// The block that `malloc` gave is larger by what the alignment needs,
+// and its address is kept in the word before the memory of the arena.
+// It grows with `realloc`, which for a large block moves no bytes.
+static char *arena_block(char *old, size_t old_bytes, size_t bytes) {
+    char *old_raw = old == NULL ? NULL : ((char **)old)[-1];
+    size_t old_offset = old == NULL ? 0 : (size_t)(old - old_raw);
+    char *raw = realloc(old_raw, bytes + 64 + sizeof(char *));
+    if (raw == NULL) {
+        return NULL;
+    }
+    char *data = (char *)(((uintptr_t)raw + sizeof(char *) + 63) & ~(uintptr_t)63);
+    // The values are where they were in the block; that is where they
+    // belong unless the new block is aligned differently.
+    if (old != NULL && raw + old_offset != data) {
+        memmove(data, raw + old_offset, old_bytes);
+    }
+    ((char **)data)[-1] = raw;
+    return data;
+}
+
+static void arena_release(char *data) {
+    free(((char **)data)[-1]);
+}
+
 void nxrt_arena_new(NxArena *out) {
     out->data = NULL;
     out->len = 0;
@@ -919,7 +953,7 @@ int64_t nxrt_arena_add(NxArena *arena, const void *value, int64_t size) {
                 nxrt_panic("arena is full", 0);
             }
             int32_t cap = arena->cap < 4 ? 4 : arena->cap * 2;
-            char *data = realloc(arena->data, (size_t)(cap * stride(size)));
+            char *data = arena_block(arena->data, (size_t)(arena->cap * stride(size)), (size_t)(cap * stride(size)));
             if (data == NULL) {
                 nxrt_panic("out of memory", 0);
             }
@@ -988,7 +1022,7 @@ void nxrt_arena_free(NxArena *arena, int64_t size, void (*drop)(void *)) {
             drop(slot + 1);
         }
     }
-    free(arena->data);
+    arena_release(arena->data);
     live_blocks--;
 }
 

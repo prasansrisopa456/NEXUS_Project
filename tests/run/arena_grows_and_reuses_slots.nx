@@ -1,0 +1,58 @@
+// An arena that grows many times keeps every value where its handle
+// says, through removals, slots that are used again, and a copy.
+struct Item {
+    number: i64,
+    name: String,
+}
+
+fn name_of(number: i32) -> String {
+    let mut name = string_from("item-")
+    string_push_int(&mut name, number as i64)
+    name
+}
+
+fn main() {
+    let mut items = arena_new()
+    let mut handles = list_new()
+    let mut i = 0
+    while i < 5000 {
+        list_push(&mut handles, arena_add(&mut items, Item { number: i as i64, name: name_of(i) }))
+        i += 1
+    }
+    // Every third value goes, and its slot is used again.
+    i = 0
+    while i < 5000 {
+        let gone = arena_remove(&mut items, handles[i])
+        handles[i] = arena_add(&mut items, Item { number: gone.number + 100000, name: name_of(i + 100000) })
+        i += 3
+    }
+    // More values, so that the arena grows again after slots were reused.
+    i = 5000
+    while i < 20000 {
+        list_push(&mut handles, arena_add(&mut items, Item { number: i as i64, name: name_of(i) }))
+        i += 1
+    }
+    let copy = clone(&items)
+    let mut sum: i64 = 0
+    let mut same = 0
+    i = 0
+    while i < 20000 {
+        sum += items[handles[i]].number
+        if equal(&items[handles[i]].name, &copy[handles[i]].name) {
+            same += 1
+        }
+        i += 1
+    }
+    print(sum)
+    print(same)
+    print(arena_len(&items))
+    print(&items[handles[3]].name)
+    print(&items[handles[4]].name)
+    print(&copy[handles[19999]].name)
+}
+// expect: 366690000
+// expect: 20000
+// expect: 20000
+// expect: item-100003
+// expect: item-4
+// expect: item-19999
