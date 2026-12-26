@@ -1,0 +1,5 @@
+fn main() {
+    const LIMIT: i32 = 1
+    print(LIMIT)
+}
+// error: a constant is declared outside functions; inside one, write `let`

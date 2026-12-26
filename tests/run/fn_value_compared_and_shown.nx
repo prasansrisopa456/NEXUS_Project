@@ -1,0 +1,31 @@
+// Two function values are equal if they are the same function. A
+// function value is shown as its type.
+fn double(n: i32) -> i32 { n * 2 }
+fn add_one(n: i32) -> i32 { n + 1 }
+fn length(text: &String) -> i32 { string_len(text) }
+
+struct Step { name: str, run: fn(i32) -> i32 }
+
+fn main() {
+    let f = double
+    print(f == double)
+    print(f != double)
+    print(f == add_one)
+    print(&f)
+    print(&length)
+    let step = Step { name: "double", run: double }
+    print(&step)
+    let other = Step { name: "double", run: double }
+    print(equal(&step, &other))
+    print(equal(&step, &Step { name: "double", run: add_one }))
+    print(hash(&step) == hash(&other))
+}
+// expect: true
+// expect: false
+// expect: false
+// expect: fn(i32) -> i32
+// expect: fn(&String) -> i32
+// expect: Step { name: "double", run: fn(i32) -> i32 }
+// expect: true
+// expect: false
+// expect: true

@@ -4,7 +4,7 @@
 
 extern "net.c" "pthread" fn net_listen(port: i32) -> i32
 extern "net.c" "pthread" fn net_port(fd: i32) -> i32
-extern "net.c" "pthread" fn net_serve(listener: i32, entry: Ptr)
+extern "net.c" "pthread" fn net_serve(listener: i32, entry: Ptr, context: Ptr)
 extern "net.c" "pthread" fn net_stop()
 extern "net.c" "pthread" fn net_read(fd: i32, out: Ptr, room: i32) -> i32
 extern "net.c" "pthread" fn net_write(fd: i32, data: Ptr, len: i32) -> i32
@@ -42,13 +42,14 @@ pub fn port(listener: &Listener) -> i32 {
 
 /// Accepts connections until `stop` is called. Each connection gets a
 /// thread of its own, which calls `entry` with the number of the
-/// connection. `entry` is `fn_ptr` of a function that takes one `i32`
-/// and returns nothing.
+/// connection and with `context`. `entry` is `fn_ptr` of a function
+/// that takes an `i32` and a `Ptr` and returns nothing.
 ///
 /// The threads share nothing that NEXUS owns: a NEXUS program has no
-/// global values, and each call of `entry` has its own.
-pub fn serve(listener: Listener, entry: Ptr) {
-    unsafe { net_serve(listener.fd, entry) }
+/// global values, and each call of `entry` has its own. `context` is
+/// an address that every thread gets, such as `fn_to_ptr` of a function.
+pub fn serve(listener: Listener, entry: Ptr, context: Ptr) {
+    unsafe { net_serve(listener.fd, entry, context) }
 }
 
 /// Makes `serve` return, once the connections that are open have ended.

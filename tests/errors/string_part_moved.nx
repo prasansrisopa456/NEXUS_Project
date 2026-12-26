@@ -1,0 +1,8 @@
+fn consume(text: String) -> i32 { string_len(&text) }
+
+fn main() {
+    let text = string_from("hello")
+    let part = &text[0..2]
+    print(consume(part))
+}
+// error: cannot move out of `part` because it is a borrow; pass it on with `&`, or `clone` the value

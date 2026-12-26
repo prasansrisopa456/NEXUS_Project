@@ -1,0 +1,5 @@
+fn main() {
+    let name = &string_from("a")
+    print(name)
+}
+// error: `let` can borrow a variable, a field, an element or a part of a string; store this value in a variable first

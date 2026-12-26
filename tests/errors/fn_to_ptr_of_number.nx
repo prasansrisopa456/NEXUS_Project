@@ -1,0 +1,4 @@
+fn main() {
+    print(ptr_is_null(fn_to_ptr(1)))
+}
+// error: `fn_to_ptr` takes a function value, found `i32`

@@ -1,0 +1,77 @@
+// Borrows by `let` in generic code, and of values of every kind.
+struct Pair<A, B> { first: A, second: B }
+
+fn longest<T>(items: &List<T>, measure: fn(&T) -> i32) -> i32 {
+    let mut best = 0
+    let mut i = 0
+    while i < list_len(items) {
+        let item = &items[i]
+        let size = measure(item)
+        if size > best {
+            best = size
+        }
+        i = i + 1
+    }
+    best
+}
+
+fn swap_in(pair: &mut Pair<String, String>) {
+    let first = &mut pair.first
+    let second = &mut pair.second
+    let kept = clone(first)
+    first = clone(second)
+    second = kept
+}
+
+// The old value of a place, which a new one takes the place of.
+fn replace_first<A, B>(pair: &mut Pair<A, B>, value: A) -> A {
+    let first = &mut pair.first
+    exchange(first, value)
+}
+
+fn size(text: &String) -> i32 { string_len(text) }
+
+fn main() {
+    let mut words: List<String> = list_new()
+    list_push(&mut words, string_from("a"))
+    list_push(&mut words, string_from("abc"))
+    print(longest(&words, size))
+
+    let mut pair = Pair { first: string_from("left"), second: string_from("right") }
+    swap_in(&mut pair)
+    print(&pair.first)
+    print(&pair.second)
+    print(&replace_first(&mut pair, string_from("new")))
+    print(&pair.first)
+
+    let shared = shared_new(string_from("shared text"))
+    let inside = &*shared
+    print(inside)
+    print(&inside[7..])
+
+    let mut arena: Arena<String> = arena_new()
+    let handle = arena_add(&mut arena, string_from("in an arena"))
+    let value = &mut arena[handle]
+    string_push(value, '!')
+    print(value)
+
+    let mut option = Option.Some(string_from("maybe"))
+    let seen = &mut option
+    match seen {
+        Option.Some(text) => string_push(text, '?'),
+        Option.None => {}
+    }
+    match seen {
+        Option.Some(text) => print(text),
+        Option.None => print("none"),
+    }
+}
+// expect: 3
+// expect: right
+// expect: left
+// expect: right
+// expect: new
+// expect: shared text
+// expect: text
+// expect: in an arena!
+// expect: maybe?

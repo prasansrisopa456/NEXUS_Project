@@ -9,4 +9,4 @@ fn main() {
     let mut o = Option.Some(1)
     fill(&mut o, 2)
 }
-// error: cannot assign to `old` because the value it was matched in cannot be changed here
+// error: cannot assign to `old` because the value it refers to cannot be changed here

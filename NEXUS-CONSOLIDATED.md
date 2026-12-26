@@ -286,6 +286,28 @@ struct Cache {
 
 The `&` notation is illustrative. The rules are defined in `04-memory-safety.md`, and no lifetime annotations appear in source code.
 
+What the bootstrap compiler has of this, beyond borrows as call arguments (v0.3):
+
+```nexus
+const MAX_HEAD: i32 = 8 * 1024             // a constant, worked out by the compiler
+
+fn version(head: &String, at: i32, end: i32) -> i32 {
+    let text = &head[at..end]              // a part of a string, borrowed without a copy
+    if string_len(text) == 8 { 1 } else { 0 }
+}
+
+fn rename(user: &mut User) {
+    let name = &mut user.name              // another name for the place, until its last use
+    string_push_str(name, " II")
+}
+
+fn apply(f: fn(i32) -> i32, n: i32) -> i32 {   // a function as a value
+    f(n)
+}
+```
+
+A name made by `let name = &place` is not a value: it cannot be stored, returned, or moved from. A function value holds no values of its own; it is not a closure. The details and the limits are in `20-v0.1-scope.md`, section 10.
+
 ---
 
 # 03 — Type System
@@ -390,6 +412,8 @@ Proposed model (ADR-001): unique ownership with moves, second-class borrows, and
 The v0.2 compiler implements the first part of this model: moves, deterministic destruction, and second-class borrows passed as call arguments. Within one call, a `&mut` argument may not overlap another borrowed argument, and a moved argument may not overlap a borrowed one. An argument that is copied is read before the call, so it does not count. Two elements of one list, as in `join(&mut xs[i], &xs[j])`, are allowed together: their indexes are only known when the program runs, so the compiler inserts a comparison, and the program stops with a message if they are the same element. A value is taken out of something borrowed with `exchange(&mut place, value)`, which leaves the new value in its place, so a borrowed value is never left empty. Because a borrow cannot be stored, this per-call check is the whole aliasing analysis. Borrows of two different fields of one struct are allowed together. Ownership is tracked per field: moving one field out of an owned struct leaves the other fields usable, and the compiler destroys exactly the fields that are still held. The one borrow that is not a call argument is a name that a `match` pattern binds to a payload inside a borrowed enum or a list element. It lives only until the end of its arm, and during the arm the compiler rejects every assignment, `&mut` borrow, and move of the enum or of anything that contains it, so the payload cannot be freed or replaced while the name exists. Regions and handles are not implemented yet.
 
 The v0.3 compiler adds the regions: `Arena<T>` owns values and `Handle<T>` names them. A handle is not a borrow. It can be stored and copied, and each use is checked against the generation number of its slot, so a handle to a removed value stops the program instead of reading freed memory. While a value of an arena is borrowed for a call or bound by a pattern, the arena cannot be changed, by the same rules as for list elements. `Shared<T>` is the reference-counted type: its owners share one value, and a write gives the writer its own copy first when there are other owners. No owner changes what another reads, so sharing does not break the aliasing rule, and no cycle of shared values can be built.
+
+A borrow can also be the value of a `let`: `let name = &user.name` gives the place another name. This is not a first-class reference. The name cannot be stored, returned, or moved from, it has no type that can be written, and it cannot leave its block, so there is still nothing for a lifetime to describe. Between the `let` and the last statement that uses the name, the compiler rejects every assignment, `&mut` borrow, and move of what contains the place, which is the rule that pattern names already had. `&text[start..end]` borrows a part of a string in the same way; the part is a pointer and a length on the stack of the caller, read-only, and it is built again from the string each time the name is used, so it cannot outlive or outrun the string. A function value, `fn(i32) -> i32`, is the address of a function of the program and holds no values, so it borrows nothing and owns nothing.
 
 This model is validated by the v0.2 and v0.3 milestones in `20-v0.1-scope.md`. If the kill criteria in `00-positioning.md` trigger, the model is revisited.
 
@@ -940,6 +964,8 @@ fn sort(values: &mut List<f64>) {
 ```
 
 From the list above: calling conventions and struct layout are left to the C compiler, which compiles a small function for each call that needs it, and the optimizer then puts that function inline; callbacks are functions of plain values, named with `fn_ptr`; an opaque handle is a `Ptr`, which NEXUS code can hold and compare, and read only in `unsafe`. Ownership transfer, error mapping, and thread-safety contracts are not expressed: the safe function that wraps a call is where they are kept by hand.
+
+A function of the program that C code only carries, and does not call, goes through as an address: `fn_to_ptr(handler)` gives a `Ptr`, and `unsafe { ptr_to_fn(address) }` takes the function back where its type is written. The HTTP server gives the function that answers requests to its threads this way. A borrowed part of a string, `&text[a..b]`, has an address and a length for C code, from `string_ptr` and `string_len`, but no 0 byte after it, so `string_cstr` refuses it.
 
 ## 3. Safety boundary
 
@@ -1500,7 +1526,7 @@ v0.3 is in progress. It is done in stages, in this order:
 2. a reference-counted shared type — done;
 3. traits — done, with static dispatch;
 4. the C FFI — done;
-5. the HTTP/1.1 server — done;
+5. the HTTP/1.1 server — done, and the four gaps in the language that it showed are closed;
 6. Linux x86-64 as a second platform;
 7. the benchmarks against Rust and Go — first measurement done, see below;
 8. the written evaluation against the kill criteria.
@@ -1600,20 +1626,22 @@ Limits:
 This is the first exit criterion of v0.3: a small HTTP/1.1 server, written in safe NEXUS except for the FFI layer. It is in `examples/http`, and `nexus run examples/http/server.nx` starts it.
 
 Done:
-- `http.nx` (543 lines) is HTTP, with no `unsafe` in it. It reads the request line and the headers with limits on their size, decodes `%XX` in the path and the query, reads a body with `Content-Length`, answers `Expect: 100-continue`, answers `HEAD` without a body, keeps a connection open for the next request, and reads requests that were sent before the answer to the one before. A request that is not HTTP as the server reads it gets the status that says how, 400, 408, 413, 414, 431, 501, or 505, and the connection is closed. Two `Content-Length` headers that differ, a line that ends without `\r\n`, a header with a space before the colon, and a `%00` in the path are refused.
-- `net.nx` (106 lines) and `net.c` (139 lines) are the FFI layer: a listening socket, reading and writing a connection, the time, and a thread for every connection. Every `unsafe` block of the server is in `net.nx`. A silent connection is closed after 5 seconds.
-- `server.nx` (169 lines) is a program on top: five paths, with a query, a request body, a 404, and a 405 with `Allow`. A program gives the server a type that implements the trait `Handler`, and `http.serve` is generic in it, so the call of the handler is a direct call.
+- `http.nx` (542 lines) is HTTP. It reads the request line and the headers with limits on their size, decodes `%XX` in the path and the query, reads a body with `Content-Length`, answers `Expect: 100-continue`, answers `HEAD` without a body, keeps a connection open for the next request, and reads requests that were sent before the answer to the one before. A request that is not HTTP as the server reads it gets the status that says how, 400, 408, 413, 414, 431, 501, or 505, and the connection is closed. Two `Content-Length` headers that differ, a line that ends without `\r\n`, a header with a space before the colon, and a `%00` in the path are refused.
+- `net.nx` (107 lines) and `net.c` (141 lines) are the FFI layer: a listening socket, reading and writing a connection, the time, and a thread for every connection. The `unsafe` blocks of the server are in `net.nx`, except one in `http.nx`: the thread of a connection takes back the function that answers requests, which went through the C code as an address. A silent connection is closed after 5 seconds.
+- `server.nx` (190 lines) is a program on top: five paths, with a query, a request body, a 404, and a 405 with `Allow`. A program gives the server a function, `http.run(listener, answer)`, and the function that a thread runs is in the library.
 - Each connection has a thread of its own. The threads share nothing that NEXUS owns, and nothing in the language had to change for that: a NEXUS program has no global values, a function given to C with `fn_ptr` takes only plain values, and every value has one owner. The runtime needed one change: the count of live blocks for the leak check is now atomic, which the `alloc` benchmark does not notice (131 ms before and after).
 - Checked with the sanitizers of clang: the server was built with `-fsanitize=thread` and with `-fsanitize=address`, and served 4,000 requests from 16 clients at once and 500 bodies of 270 KB with no report. The sanitizers see the runtime and the C layer, not the code generated from NEXUS. The new environment variable `NEXUS_CLANG_FLAGS` gives such options to every run of clang.
 - Tests: `http_test.nx` checks 52 lines of output of the reader and the writer without a connection, 24 of them heads that are right or wrong in one way each. A test with real connections starts the server and sends requests that are right, requests that are wrong, three requests on one connection, two requests at once, a body in two parts, a body of one megabyte, and 400 requests from 8 clients at once while another client stays silent; then it stops the server, which must end with every block released. The suite has 10 tests.
-- A first look at speed, not a benchmark: on the machine of stage 7, `ab` with 16 clients gets about 160,000 answers a second on connections that stay open and about 38,000 a second with a new connection for each. After 220,000 requests the server uses 1.8 MB. The executable is 96 KB.
+- A first look at speed, not a benchmark: on the machine of stage 7, `ab` with 16 clients gets about 180,000 answers a second on connections that stay open and about 38,000 a second with a new connection for each. The executable is 96 KB.
 
-What writing it showed about the language:
-- a borrow cannot be kept in a local, so `let query = &request.query` is an error, and the code that works on one field became a function that takes the field. That happened three times in 700 lines;
-- there are no views of a string. `string_slice` copies, so the head of each request is copied once to be read, and what remains in the buffer is copied after each request;
-- there are no function values, so the server cannot be given a function. A trait and a generic function do it, and the function that a thread runs is written in the program, not in the library, because `fn_ptr` does not take an instance of a generic function;
-- there are no constants, so a limit is a function that returns a number;
+What writing it showed about the language, as the server was first written:
+- a borrow could not be kept in a local, so `let query = &request.query` was an error, and the code that works on one field became a function that takes the field. That happened three times in 700 lines;
+- there were no views of a string. `string_slice` copies, so the head of each request was copied once to be read;
+- there were no function values, so the server could not be given a function. A trait and a generic function did it, and the function that a thread runs was written in the program, not in the library, because `fn_ptr` does not take an instance of a generic function;
+- there were no constants, so a limit was a function that returned a number;
 - every one of these was a small detour, and none needed `unsafe`. Once the compiler accepted the server, it answered every request of the first trial correctly, and the tests written afterwards found no bug in it. That is one program, written by the author of the compiler.
+
+The four gaps are closed, and the server now uses what closed them. The next section says how.
 
 Limits:
 - a body sent in chunks is not read; the answer is 501. There is no TLS, no compression, and no HTTP/2;
@@ -1621,6 +1649,28 @@ Limits:
 - the number of threads is not limited, and the only timeout is the 5 seconds of silence. This is a server for a test, not for the open internet;
 - a run-time error in the code of one connection, such as an integer overflow, ends the whole server;
 - a response is built in memory before it is sent, and a request body is at most 1 MB.
+
+### After stage 5: constants, borrows in a `let`, parts of a string, function values
+
+Done:
+- **Constants.** `const MAX_HEAD: i32 = 8 * 1024` at the top of a file, with `pub` for other modules, which can also write `module.NAME`. The type is `i32`, `i64`, `f64`, `bool`, or `str`. The value is made of literals, operators, casts between numbers, and other constants, and the compiler works it out: an overflow, a division by zero, and a constant that needs itself are compile errors. A use of the name is replaced by the value, so a constant costs nothing when the program runs.
+- **Borrows in a `let`.** `let name = &user.name` and `let tag = &mut user.tags[i]` give a place another name. The name is passed to a `&` or `&mut` parameter as it is, read, and, with `&mut`, assigned to. It is still second-class: it cannot be stored in a struct, returned, or moved from, and it has no type that can be written. So there are still no lifetimes. The rule that keeps it safe is the one that `match` patterns already had: from the `let` to the last statement of the block that uses the name, the compiler rejects an assignment to, a `&mut` borrow of, and a move of anything that *contains* the place. A list cannot shrink under a borrowed element, and an enum cannot change its variant under a borrowed payload. The value itself can still change through another name, and the borrow sees the change: the name stands for the place, and is not a copy of an address. The index of `&list[i]` is fixed at the `let` and checked at each use.
+- **Parts of a string.** `&text[start..end]`, `&text[start..]`, `&text[..end]` borrow a part of a `String` without a copy, as a call argument or in a `let`. A function that takes `&String` reads the part like any string, so nothing in a library changes: `parse_head(&buffer[..end])`. A part is always borrowed with `&`, never `&mut`, and never moved; `clone` and `string_slice` make a string of its own from it. The range is checked when the part is used, and a range out of bounds stops the program. A part of a part is a part. For C code, `string_ptr` gives the address of the first byte, and `string_cstr` stops the program, because no 0 byte follows a part.
+- **Function values.** The name of a function is a value of the type `fn(i32, &String) -> bool`: it goes into a variable, a parameter, a result, a field, a list, and a variant, and it is called like a function, also as `table.steps[i].run(value)`. A generic function can take a function over its type parameters, as in `map<T, U>(items: &List<T>, f: fn(&T) -> U)`. A function value is the address of the function: 8 bytes, copied freely, with nothing to destroy. It holds no values of its own, so it is not a closure. Two are equal if they are the same function, and `print` shows the type. `fn_to_ptr(f)` gives the address as a `Ptr`, and `unsafe { ptr_to_fn(address) }` takes it back where the type is written; that is how a function travels through C code that starts a thread.
+- The server uses all four. Its limits are constants. `http.run(listener, answer)` takes the function that answers, and the function that each thread runs moved from the program into `http.nx`; the trait `Handler` is gone. The pages of `server.nx` are a table of functions. The head of a request is parsed in the buffer it was read into, the version and the parts of the query are looked at in place, and the three functions that existed only to borrow one field are gone or take a part. In the same rough measurement as before, one run of `ab`, connections that stay open got about 180,000 answers a second where they got about 160,000.
+- Tests: 11 new programs in `tests/run`, 52 new programs that must be rejected in `tests/errors`, and 3 new directories in `tests/modules`. The suite has 217, 385, and 57 of them. The five benchmarks are unchanged.
+
+What was found while doing it:
+- a pattern could have moved a payload out through a borrowed name. `let seen = &shape` followed by `match seen { Shape.Named(name) => consume(name) }` took the string out of an enum that was only borrowed, which the ownership analysis did not see because the enum itself was owned by the function. A name that a pattern binds through a borrow is now a borrow too. It was found by reading the checker against the lowering while writing the tests that attack the feature, not by a program that uses it, and it has a test now;
+- the first rule kept a borrow in force until the end of its block, which rejected a correct program as soon as it was a page long. The rule now ends with the last use of the name, which the compiler finds by looking at the statements of the block; it needed no analysis of control flow, because a borrow cannot leave its block.
+
+Limits:
+- a function value cannot hold values, so a handler has no state of its own; state that the program needs has to come from the request or from C. Closures are not planned before the evaluation;
+- a built-in function, a C function, and a generic function cannot be a value; a function that calls it can;
+- a constant cannot be a `String`, a struct, or a list, cannot be declared inside a function, and cannot be used as a pattern of a `match`;
+- a borrow in a `let` cannot be `&mut` to a value inside a `Shared`, because another owner could be made while the name is in use;
+- a part can be taken of a `String` only, not of a `str` or of a list, and only by bytes: the compiler does not check that a part starts and ends between characters;
+- there is still no function that returns a borrow or a part. `http.header` still returns a copy of the value it finds. That is the second-class rule itself, not a gap in the compiler, and it is one of the things the evaluation has to weigh.
 
 ### Stage 7: benchmarks
 

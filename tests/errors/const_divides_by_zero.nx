@@ -1,0 +1,7 @@
+const NONE: i32 = 0
+const RATIO: i32 = 10 / NONE
+
+fn main() {
+    print(RATIO)
+}
+// error: this constant divides by zero

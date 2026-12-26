@@ -1,0 +1,6 @@
+import limits
+
+fn main() {
+    print(limits.STOP)
+}
+// error: module `limits` has no public name `STOP`

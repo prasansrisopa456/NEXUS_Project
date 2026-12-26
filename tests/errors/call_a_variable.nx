@@ -2,4 +2,4 @@ fn main() {
     let f = 1
     f()
 }
-// error: `f` is a variable, not a function
+// error: `f` is a variable of type `i32`, not a function

@@ -1,0 +1,7 @@
+fn double(n: i32) -> i32 { n * 2 }
+
+fn main() {
+    let f = double
+    print(f(1, 2))
+}
+// error: this function value takes 1 argument, but 2 were given

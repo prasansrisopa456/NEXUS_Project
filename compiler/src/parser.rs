@@ -38,8 +38,12 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program> {
             Tok::Ident(word) if word == "trait" => items.push(Item::Trait(TraitDecl { public, ..parser.parse_trait()? })),
             Tok::Ident(word) if word == "impl" && !public => items.push(Item::Impl(parser.parse_impl()?)),
             Tok::Ident(word) if word == "extern" => items.push(Item::Extern(ExternDecl { public, ..parser.parse_extern()? })),
+            Tok::Ident(word) if word == "const" => items.push(Item::Const(ConstDecl { public, ..parser.parse_const()? })),
             other => {
-                return err(parser.span(), format!("expected `fn`, `struct`, `enum`, `trait`, `impl` or `extern`, found {}", other.describe()))
+                return err(
+                    parser.span(),
+                    format!("expected `fn`, `struct`, `enum`, `trait`, `impl`, `extern` or `const`, found {}", other.describe()),
+                )
             }
         }
     }
@@ -108,6 +112,12 @@ impl Parser {
         }
     }
 
+    /// True at `..`: two dots with nothing between them.
+    fn at_range(&self) -> bool {
+        let (first, second) = (&self.toks[self.pos], self.toks.get(self.pos + 1));
+        first.tok == Tok::Dot && second.is_some_and(|second| second.tok == Tok::Dot && second.span.start == first.span.end)
+    }
+
     fn skip_newlines(&mut self) {
         while self.peek() == &Tok::Newline {
             self.bump();
@@ -136,7 +146,52 @@ impl Parser {
 
     // ---- items ----
 
+    /// `const NAME: type = value`.
+    fn parse_const(&mut self) -> Result<ConstDecl> {
+        self.bump();
+        let (name, name_span) = self.ident("a name for the constant")?;
+        if self.peek() != &Tok::Colon {
+            return err(self.span(), format!("a constant is written with its type, as in `const {name}: i32 = 10`"));
+        }
+        self.bump();
+        let ty = self.parse_type()?;
+        self.expect(Tok::Eq)?;
+        let value = self.parse_expr()?;
+        Ok(ConstDecl { name, name_span, module: 0, public: false, ty, value })
+    }
+
+    /// A parameter type with the way it is passed: `T`, `&T` or `&mut T`.
+    fn parse_mode(&mut self) -> Mode {
+        match (self.eat(&Tok::Amp), self.eat(&Tok::Mut)) {
+            (true, true) => Mode::Mut,
+            (true, false) => Mode::Shared,
+            (false, _) => Mode::Own,
+        }
+    }
+
     fn parse_type(&mut self) -> Result<TypeExpr> {
+        // `fn(i32, &String) -> bool`: the type of a function value.
+        if self.peek() == &Tok::Fn {
+            let start = self.bump().span;
+            self.expect(Tok::LParen)?;
+            let mut params = Vec::new();
+            while self.peek() != &Tok::RParen {
+                let mode = self.parse_mode();
+                params.push((mode, self.parse_type()?));
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            let mut end = self.expect(Tok::RParen)?;
+            let ret = if self.eat(&Tok::Arrow) {
+                let ret = self.parse_type()?;
+                end = ret.span();
+                Some(Box::new(ret))
+            } else {
+                None
+            };
+            return Ok(TypeExpr::Fn(params, ret, start.to(end)));
+        }
         if self.peek() == &Tok::LParen {
             let start = self.bump().span;
             let end = self.expect(Tok::RParen)?;
@@ -331,11 +386,7 @@ impl Parser {
             }
             let (pname, span) = self.ident("a parameter name")?;
             self.expect(Tok::Colon)?;
-            let mode = match (self.eat(&Tok::Amp), self.eat(&Tok::Mut)) {
-                (true, true) => Mode::Mut,
-                (true, false) => Mode::Shared,
-                (false, _) => Mode::Own,
-            };
+            let mode = self.parse_mode();
             let ty = self.parse_type()?;
             params.push(Param { name: pname, ty, mode, span });
             if !self.eat(&Tok::Comma) {
@@ -438,6 +489,9 @@ impl Parser {
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt> {
+        if matches!(self.peek(), Tok::Ident(word) if word == "const") && matches!(self.peek_at(1), Tok::Ident(_)) {
+            return err(self.span(), "a constant is declared outside functions; inside one, write `let`");
+        }
         if self.peek() != &Tok::Let {
             return Ok(Stmt::Expr(self.parse_expr_or_assign()?));
         }
@@ -609,16 +663,29 @@ impl Parser {
                 }
                 Tok::LBracket => {
                     self.bump();
-                    let index = self.parse_expr_free(false)?;
+                    let first = if self.at_range() { None } else { Some(Box::new(self.parse_expr_free(false)?)) };
+                    if self.at_range() {
+                        // `text[start..end]`: a part of a string.
+                        self.bump();
+                        self.bump();
+                        let last = if self.peek() == &Tok::RBracket { None } else { Some(Box::new(self.parse_expr_free(false)?)) };
+                        let end = self.expect(Tok::RBracket)?;
+                        let span = expr.span.to(end);
+                        expr = Expr::new(ExprKind::Slice { base: Box::new(expr), start: first, end: last }, span);
+                        continue;
+                    }
                     let end = self.expect(Tok::RBracket)?;
                     let span = expr.span.to(end);
-                    expr = Expr::new(ExprKind::Index(Box::new(expr), Box::new(index)), span);
+                    let index = first.expect("an index is read when no `..` comes first");
+                    expr = Expr::new(ExprKind::Index(Box::new(expr), index), span);
                 }
                 Tok::Question => {
                     let end = self.bump().span;
                     let span = expr.span.to(end);
                     expr = Expr::new(ExprKind::Try(Box::new(expr)), span);
                 }
+                // `..` ends the first index of `text[start..end]`.
+                Tok::Dot if self.at_range() => return Ok(expr),
                 Tok::Dot => {
                     self.bump();
                     let (name, end) = self.ident("a field or variant name")?;

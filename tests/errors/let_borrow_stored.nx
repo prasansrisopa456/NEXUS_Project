@@ -1,0 +1,9 @@
+struct Holder { text: String }
+
+fn main() {
+    let text = string_from("a")
+    let name = &text
+    let holder = Holder { text: name }
+    print(&holder.text)
+}
+// error: cannot move out of `name` because it is a borrow; pass it on with `&`, or `clone` the value

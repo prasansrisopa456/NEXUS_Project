@@ -1,0 +1,8 @@
+const WIDE: i64 = 1
+const SMALL: i32 = 2
+const SUM: i64 = WIDE + SMALL
+
+fn main() {
+    print(SUM)
+}
+// error: operator `+` needs both sides to have the same type, found `i64` and `i32`

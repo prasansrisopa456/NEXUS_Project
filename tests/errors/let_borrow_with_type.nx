@@ -1,0 +1,6 @@
+fn main() {
+    let text = string_from("a")
+    let name: String = &text
+    print(name)
+}
+// error: a `let` that borrows takes its type from the value; remove the type

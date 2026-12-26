@@ -1,0 +1,7 @@
+fn double(n: i32) -> i32 { n * 2 }
+fn apply(f: fn(i64) -> i64, n: i64) -> i64 { f(n) }
+
+fn main() {
+    print(apply(double, 1))
+}
+// error: expected `fn(i64) -> i64`, found `fn(i32) -> i32`

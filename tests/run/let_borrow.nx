@@ -1,0 +1,118 @@
+// `let name = &place` gives a place another name until the block ends.
+// The name is not a value: it cannot be stored, returned or moved from.
+struct Point { x: i32, y: i32 }
+struct User { name: String, at: Point, tags: List<String> }
+enum Shape { Circle(i32), Named(String) }
+
+fn length(text: &String) -> i32 { string_len(text) }
+fn shout(text: &mut String) { string_push(text, '!') }
+fn area(shape: &Shape) -> i32 {
+    match shape {
+        Shape.Circle(r) => 3 * r * r,
+        Shape.Named(name) => string_len(name),
+    }
+}
+
+fn first_tag_length(user: &User) -> i32 {
+    // A borrow of a part of a borrowed value.
+    let tags = &user.tags
+    let first = &tags[0]
+    length(first)
+}
+
+fn rename(user: &mut User) {
+    let name = &mut user.name
+    string_push_str(name, " II")
+    shout(name)
+}
+
+fn main() {
+    let mut user = User { name: string_from("Ada"), at: Point { x: 1, y: 2 }, tags: list_new() }
+    list_push(&mut user.tags, string_from("first"))
+    list_push(&mut user.tags, string_from("second"))
+
+    // Read through a borrow.
+    let name = &user.name
+    print(name)
+    print(length(name))
+    print(string_len(name))
+
+    // Write through a `&mut` borrow.
+    let at = &mut user.at
+    at.x = at.x + 10
+    at.y += 1
+    print(user.at.x + user.at.y)
+
+    // An element of a list.
+    let tag = &mut user.tags[1]
+    shout(tag)
+    print(tag)
+    print(&user.tags[1])
+    print(first_tag_length(&user))
+
+    // The whole value can be replaced through the name.
+    let number = &mut user.at.x
+    number = 100
+    print(user.at.x)
+    let whole = &mut user.tags[0]
+    whole = string_from("replaced")
+    print(&user.tags[0])
+
+    rename(&mut user)
+    print(&user.name)
+
+    // A borrow in a loop names a new element each time round.
+    let mut total = 0
+    let mut i = 0
+    while i < list_len(&user.tags) {
+        let each = &user.tags[i]
+        total = total + string_len(each)
+        i = i + 1
+    }
+    print(total)
+
+    // A match on a borrow leaves the value where it is.
+    let shape = Shape.Named(string_from("box"))
+    let seen = &shape
+    print(area(seen))
+    match seen {
+        Shape.Named(text) => print(text),
+        Shape.Circle(_) => print("circle"),
+    }
+    print(area(&shape))
+
+    // The value is seen as it is now, not as it was at the `let`.
+    let mut count = 1
+    let now = &count
+    count = 2
+    print(now)
+
+    // A later `let` with the same name hides the borrow.
+    let name = 7
+    print(name)
+
+    // A block has its own borrows.
+    {
+        let inner = &mut user.at
+        inner.x = 0
+    }
+    user.at = Point { x: 5, y: 5 }
+    print(user.at.x)
+}
+// expect: Ada
+// expect: 3
+// expect: 3
+// expect: 14
+// expect: second!
+// expect: second!
+// expect: 5
+// expect: 100
+// expect: replaced
+// expect: Ada II!
+// expect: 15
+// expect: 3
+// expect: box
+// expect: 3
+// expect: 2
+// expect: 7
+// expect: 5

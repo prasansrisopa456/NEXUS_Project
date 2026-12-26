@@ -1,0 +1,6 @@
+fn main() {
+    let mut text = string_from("hello")
+    string_push(&mut text[0..2], '!')
+    print(&text)
+}
+// error: a part of a string cannot be changed; `&mut` takes the whole string

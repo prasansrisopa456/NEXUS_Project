@@ -59,6 +59,12 @@ pub enum Proj {
     Index(LocalId),
     /// The value that a `Shared<T>` points to.
     Deref,
+    /// A part of a `String`: the bytes from the first index up to the
+    /// second, or up to the end. The locals hold the indexes, as `i32`;
+    /// a part out of range traps when the place is used. It is always
+    /// the last projection of a place, and the place is only borrowed
+    /// with `&`.
+    Range(LocalId, Option<LocalId>),
 }
 
 /// A storage location: a local, or a part of one.
@@ -82,6 +88,8 @@ pub enum Operand {
     Move(Place),
     /// Address of a place, passed to a `&` or `&mut` parameter.
     Borrow(Place, bool),
+    /// The function with this name, as a value.
+    Fn(String),
     Int(i128, Ty),
     Float(f64),
     Bool(bool),
@@ -203,6 +211,10 @@ impl Function {
                     self.locals.get(*index).filter(|local| local.ty == Ty::I32).map(|_| (**element).clone())
                 }
                 (Proj::Deref, Ty::Shared(element)) => Some((**element).clone()),
+                (Proj::Range(start, end), Ty::String) => {
+                    let is_index = |local: &LocalId| self.locals.get(*local).is_some_and(|local| local.ty == Ty::I32);
+                    (is_index(start) && end.iter().all(is_index)).then_some(Ty::String)
+                }
                 (Proj::Index(index), Ty::Arena(element)) => {
                     self.locals.get(*index).filter(|local| local.ty == Ty::Handle(element.clone())).map(|_| (**element).clone())
                 }
@@ -216,6 +228,10 @@ impl Function {
     pub fn operand_ty(&self, types: &Types, operand: &Operand) -> Result<Ty, String> {
         match operand {
             Operand::Copy(place) | Operand::Move(place) | Operand::Borrow(place, _) => self.place_ty(types, place),
+            Operand::Fn(name) => {
+                let sig = types.fns.get(name).ok_or_else(|| format!("unknown function `{name}`"))?;
+                Ok(Ty::Fn(sig.modes.iter().copied().zip(sig.params.iter().cloned()).collect(), Box::new(sig.ret.clone())))
+            }
             Operand::Int(_, ty) => Ok(ty.clone()),
             Operand::Float(_) => Ok(Ty::F64),
             Operand::Bool(_) => Ok(Ty::Bool),
@@ -239,6 +255,8 @@ impl fmt::Display for Place {
                 Proj::Payload { variant, index } => write!(f, ".<{variant}>.{index}")?,
                 Proj::Index(local) => write!(f, "[_{local}]")?,
                 Proj::Deref => write!(f, ".*")?,
+                Proj::Range(start, Some(end)) => write!(f, "[_{start}.._{end}]")?,
+                Proj::Range(start, None) => write!(f, "[_{start}..]")?,
             }
         }
         Ok(())
@@ -252,6 +270,7 @@ impl fmt::Display for Operand {
             Operand::Move(place) => write!(f, "move {place}"),
             Operand::Borrow(place, false) => write!(f, "&{place}"),
             Operand::Borrow(place, true) => write!(f, "&mut {place}"),
+            Operand::Fn(name) => write!(f, "fn {name}"),
             Operand::Int(value, ty) => write!(f, "{value}_{ty}"),
             Operand::Float(value) => write!(f, "{value:?}"),
             Operand::Bool(value) => write!(f, "{value}"),

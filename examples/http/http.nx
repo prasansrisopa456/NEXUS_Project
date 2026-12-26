@@ -1,5 +1,7 @@
-// HTTP/1.1, written in NEXUS with no `unsafe`: reading a request,
-// writing a response, and the loop that serves one connection.
+// HTTP/1.1, written in NEXUS: reading a request, writing a response,
+// and the loop that serves one connection. The one `unsafe` block is
+// where a thread takes back the function that answers requests, which
+// went through the C code that starts the threads as an address.
 //
 // What it does: request line and headers with size limits, bodies with
 // `Content-Length`, `Expect: 100-continue`, `HEAD`, connections that
@@ -32,19 +34,13 @@ pub struct Response {
     body: String,
 }
 
-/// What a program gives the server: the answer to a request.
-pub trait Handler {
-    fn handle(self: &Self, request: &Request) -> Response
-}
-
 // The limits on what a client can make the server keep in memory.
-fn max_head() -> i32 {
-    8192
-}
+const MAX_HEAD: i32 = 8 * 1024
+const MAX_BODY: i32 = 1024 * 1024
+// The longest target of a request, such as `/hello?name=NEXUS`.
+const MAX_TARGET: i32 = 4096
 
-fn max_body() -> i32 {
-    1048576
-}
+const PLAIN_TEXT: str = "text/plain; charset=utf-8"
 
 // ---- responses ----
 
@@ -59,7 +55,7 @@ pub fn respond(status: i32, content_type: str, body: String) -> Response {
 pub fn text(status: i32, line: str) -> Response {
     let mut body = string_from(line)
     string_push(&mut body, '\n')
-    respond(status, "text/plain; charset=utf-8", body)
+    respond(status, PLAIN_TEXT, body)
 }
 
 /// A response that says only what its status means.
@@ -101,9 +97,10 @@ pub fn write_response(response: &Response, keep: bool, with_body: bool) -> Strin
     string_push_str(&mut out, "\r\n")
     let mut i = 0
     while i < list_len(&response.headers) {
-        string_append(&mut out, &response.headers[i].name)
+        let header = &response.headers[i]
+        string_append(&mut out, &header.name)
         string_push_str(&mut out, ": ")
-        string_append(&mut out, &response.headers[i].value)
+        string_append(&mut out, &header.value)
         string_push_str(&mut out, "\r\n")
         i += 1
     }
@@ -127,21 +124,19 @@ pub fn write_response(response: &Response, keep: bool, with_body: bool) -> Strin
 pub fn header(request: &Request, name: str) -> Option<String> {
     let mut i = 0
     while i < list_len(&request.headers) {
-        if same_name(&request.headers[i].name, name) {
-            return Option.Some(string_clone(&request.headers[i].value))
+        let header = &request.headers[i]
+        if same_name(&header.name, name) {
+            return Option.Some(string_clone(&header.value))
         }
         i += 1
     }
     Option.None
 }
 
-/// The value of `name` in the query of the request, decoded.
+/// The value of `name` in the query of the request, such as
+/// `a=1&b=two`, decoded.
 pub fn query_value(request: &Request, name: str) -> Option<String> {
-    value_in(&request.query, name)
-}
-
-// The value of `name` in a query such as `a=1&b=two`.
-fn value_in(query: &String, name: str) -> Option<String> {
+    let query = &request.query
     let len = string_len(query)
     let mut start = 0
     while start < len {
@@ -153,23 +148,23 @@ fn value_in(query: &String, name: str) -> Option<String> {
         while equals < end && string_byte(query, equals) != '=' {
             equals += 1
         }
-        if same_bytes(query, start, equals, name) {
+        if same_bytes(&query[start..equals], name) {
             let from = if equals < end { equals + 1 } else { end }
-            return decode(query, from, end, true)
+            return decode(&query[from..end], true)
         }
         start = end + 1
     }
     Option.None
 }
 
-// Whether the bytes of `text` from `start` to `end` are `name`.
-fn same_bytes(text: &String, start: i32, end: i32, name: str) -> bool {
-    if end - start != str_len(name) {
+// Whether the bytes of `text` are `name`.
+fn same_bytes(text: &String, name: str) -> bool {
+    if string_len(text) != str_len(name) {
         return false
     }
     let mut i = 0
-    while i < end - start {
-        if string_byte(text, start + i) != str_byte(name, i) {
+    while i < string_len(text) {
+        if string_byte(text, i) != str_byte(name, i) {
             return false
         }
         i += 1
@@ -207,12 +202,13 @@ fn hex(byte: i32) -> i32 {
     }
 }
 
-// The bytes of `text` from `start` to `end` with `%XX` decoded, and in a
-// query also `+` as a space. `None` for a `%` that is not followed by
-// two hex digits, and for a decoded 0 byte.
-fn decode(text: &String, start: i32, end: i32, in_query: bool) -> Option<String> {
+// The bytes of `text` with `%XX` decoded, and in a query also `+` as a
+// space. `None` for a `%` that is not followed by two hex digits, and
+// for a decoded 0 byte.
+fn decode(text: &String, in_query: bool) -> Option<String> {
     let mut out = string_new()
-    let mut i = start
+    let end = string_len(text)
+    let mut i = 0
     while i < end {
         let byte = string_byte(text, i)
         if byte == '%' {
@@ -306,24 +302,25 @@ pub fn parse_head(head: &String) -> Result<Request, i32> {
     if at == target || at >= end || string_byte(head, at) != ' ' || string_byte(head, target) != '/' {
         return Result.Err(400)
     }
-    if at - target > 4096 {
+    if at - target > MAX_TARGET {
         return Result.Err(414)
     }
     let mut question = target
     while question < at && string_byte(head, question) != '?' {
         question += 1
     }
-    let path = match decode(head, target, question, false) {
+    let path = match decode(&head[target..question], false) {
         Option.Some(path) => path,
         Option.None => return Result.Err(400),
     }
     let query = if question < at { string_slice(head, question + 1, at) } else { string_new() }
-    let version = string_slice(head, at + 1, end)
-    let minor = if string_eq(&version, &string_from("HTTP/1.1")) {
+    // The version is looked at where it is, without a copy.
+    let version = &head[at + 1..end]
+    let minor = if same_bytes(version, "HTTP/1.1") {
         1
-    } else if string_eq(&version, &string_from("HTTP/1.0")) {
+    } else if same_bytes(version, "HTTP/1.0") {
         0
-    } else if string_len(&version) == 8 && same_bytes(&version, 0, 5, "HTTP/") {
+    } else if string_len(version) == 8 && same_bytes(&version[..5], "HTTP/") {
         return Result.Err(505)
     } else {
         return Result.Err(400)
@@ -408,8 +405,9 @@ pub fn body_length(request: &Request) -> Result<i32, i32> {
     let mut length: i64 = 0 - 1
     let mut i = 0
     while i < list_len(&request.headers) {
-        if same_name(&request.headers[i].name, "Content-Length") {
-            let number = match whole_number(&request.headers[i].value) {
+        let header = &request.headers[i]
+        if same_name(&header.name, "Content-Length") {
+            let number = match whole_number(&header.value) {
                 Option.Some(number) => number,
                 Option.None => return Result.Err(400),
             }
@@ -425,7 +423,7 @@ pub fn body_length(request: &Request) -> Result<i32, i32> {
     if length < 0 {
         return Result.Ok(0)
     }
-    if length > max_body() as i64 {
+    if length > MAX_BODY as i64 {
         return Result.Err(413)
     }
     Result.Ok(length as i32)
@@ -456,16 +454,29 @@ fn refuse(to: &net.Connection, status: i32) {
     net.write(to, &write_response(&response, false, true))
 }
 
+/// Accepts connections until `net.stop` is called, and answers every
+/// request with `handler`. Each connection has a thread of its own.
+pub fn run(listener: net.Listener, handler: fn(&Request) -> Response) {
+    net.serve(listener, fn_ptr(on_connection), fn_to_ptr(handler))
+}
+
+// What the thread of a connection runs. `context` is the handler that
+// `run` was given.
+fn on_connection(fd: i32, context: Ptr) {
+    let handler: fn(&Request) -> Response = unsafe { ptr_to_fn(context) }
+    serve(net.connection(fd), handler)
+}
+
 /// Serves the requests of one connection, one after the other, until
 /// the client closes it, asks for it to be closed, or sends something
 /// that is not HTTP.
-pub fn serve<H: Handler>(client: net.Connection, handler: &H) {
+pub fn serve(client: net.Connection, handler: fn(&Request) -> Response) {
     // What has been read and not yet used.
     let mut buffer = string_new()
     loop {
         let mut end = head_end(&buffer, 0)
         while end < 0 {
-            if string_len(&buffer) > max_head() {
+            if string_len(&buffer) > MAX_HEAD {
                 refuse(&client, 431)
                 return
             }
@@ -481,11 +492,11 @@ pub fn serve<H: Handler>(client: net.Connection, handler: &H) {
             }
             end = head_end(&buffer, looked)
         }
-        if end > max_head() {
+        if end > MAX_HEAD {
             refuse(&client, 431)
             return
         }
-        let mut request = match parse_head(&string_slice(&buffer, 0, end)) {
+        let mut request = match parse_head(&buffer[..end]) {
             Result.Ok(request) => request,
             Result.Err(status) => {
                 refuse(&client, status)
@@ -522,8 +533,8 @@ pub fn serve<H: Handler>(client: net.Connection, handler: &H) {
         buffer = string_slice(&buffer, end + length, string_len(&buffer))
 
         let keep = keeps_open(&request)
-        let response = handler.handle(&request)
-        let with_body = !string_eq(&request.method, &string_from("HEAD"))
+        let response = handler(&request)
+        let with_body = !same_bytes(&request.method, "HEAD")
         if !net.write(&client, &write_response(&response, keep, with_body)) || !keep {
             return
         }

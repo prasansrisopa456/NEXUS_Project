@@ -1,0 +1,4 @@
+fn main() {
+    print(&string_from("hello")[0..2])
+}
+// error: a part can be taken of a string in a variable, a field or an element; store this string in a variable first

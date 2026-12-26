@@ -1,0 +1,15 @@
+enum Shape { Circle(i32), Named(String) }
+
+fn main() {
+    let mut shapes: List<Shape> = list_new()
+    list_push(&mut shapes, Shape.Named(string_from("box")))
+    let first = &shapes[0]
+    match first {
+        Shape.Named(name) => {
+            shapes[0] = Shape.Circle(1)
+            print(name)
+        }
+        Shape.Circle(_) => {}
+    }
+}
+// error: cannot assign to `shapes` here, because a pattern of this `match` arm refers to a value inside it

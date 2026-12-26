@@ -15,4 +15,4 @@ fn mark(j: &Json) {
 fn main() {
     mark(&Json.Null)
 }
-// error: cannot mutably borrow `s` because the value it was matched in cannot be changed here
+// error: cannot mutably borrow `s` because the value it refers to cannot be changed here

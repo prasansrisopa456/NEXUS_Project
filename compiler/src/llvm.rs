@@ -43,17 +43,28 @@ pub fn generate_units(module: &Module, types: &Types, entry: Entry, files: &[Str
             let own: Vec<&Function> = module.functions.iter().filter(|f| unit_of(f) == unit).collect();
             // The functions of other files that this one calls.
             let mut called: Vec<&str> = Vec::new();
-            for stmt in own.iter().flat_map(|f| &f.blocks).flat_map(|block| &block.stmts) {
-                match &stmt.kind {
-                    StmtKind::Call(name, args) | StmtKind::Assign(_, Rvalue::Call(name, args)) => {
-                        called.push(name);
-                        // A function whose address is taken is used here too.
-                        if let ("fn_ptr", Some(Operand::Str(target))) = (name.as_str(), args.first()) {
-                            called.push(target);
+            for block in own.iter().flat_map(|f| &f.blocks) {
+                let mut operands: Vec<&Operand> = block.term.operand().into_iter().collect();
+                for stmt in &block.stmts {
+                    match &stmt.kind {
+                        StmtKind::Call(name, args) | StmtKind::Assign(_, Rvalue::Call(name, args)) => {
+                            called.push(name);
+                            // A function whose address is taken is used here too.
+                            if let ("fn_ptr", Some(Operand::Str(target))) = (name.as_str(), args.first()) {
+                                called.push(target);
+                            }
+                            operands.extend(args);
                         }
+                        StmtKind::Assign(_, rvalue) => operands.extend(rvalue.operands()),
+                        StmtKind::Print(operand) => operands.push(operand),
+                        StmtKind::Drop(_) | StmtKind::MarkMoved(_) => {}
                     }
-                    _ => {}
                 }
+                // So is a function that is used as a value.
+                called.extend(operands.into_iter().filter_map(|operand| match operand {
+                    Operand::Fn(name) => Some(name.as_str()),
+                    _ => None,
+                }));
             }
             let entry = if unit == 0 { entry.take() } else { None };
             match &entry {
@@ -570,6 +581,8 @@ fn runtime_ret(ret: &Ty) -> Option<String> {
 /// Turns the name of an instance of a generic declaration, such as
 /// `Pair<i32, String>`, into a name that LLVM accepts.
 fn sym(name: &str) -> String {
+    // The type of a function value, as in `List<fn(&i32) -> bool>`.
+    let name = name.replace(" -> ", "$T").replace("&mut ", "$M").replace('&', "$B").replace('(', "$P").replace(')', "$Q");
     name.replace('<', "$L").replace('>', "$R").replace(", ", "$C")
 }
 
@@ -654,7 +667,7 @@ fn hash_code(ty: &Ty, p: &str, id: &str, out: &mut String) -> String {
                 )
                 .unwrap(),
                 Ty::Str => writeln!(out, "  {result} = call i64 @nxrt_str_hash(ptr %{id}.v)").unwrap(),
-                Ty::Ptr => writeln!(out, "  {result} = ptrtoint ptr %{id}.v to i64").unwrap(),
+                Ty::Ptr | Ty::Fn(..) => writeln!(out, "  {result} = ptrtoint ptr %{id}.v to i64").unwrap(),
                 _ => writeln!(out, "  {result} = add i64 %{id}.v, 0").unwrap(),
             }
         }
@@ -885,7 +898,7 @@ fn ll(ty: &Ty) -> String {
         Ty::List(_) => "%List".into(),
         Ty::Arena(_) => "%Arena".into(),
         Ty::Handle(_) => "i64".into(),
-        Ty::Shared(_) | Ty::Ptr => "ptr".into(),
+        Ty::Shared(_) | Ty::Ptr | Ty::Fn(..) => "ptr".into(),
         Ty::Struct(name) => format!("%S.{}", sym(name)),
         Ty::Enum(name) => format!("%E.{}", sym(name)),
         Ty::Unit | Ty::Never | Ty::Unknown | Ty::Param(_) => unreachable!("the verifier rejects values without storage"),
@@ -940,6 +953,11 @@ impl<'a> Gen<'a> {
             describe(&mut out, &Ty::Arena(Box::new(element.clone())), 9, "null", 0, "null", &of(element));
         }
         describe(&mut out, &Ty::Ptr, 12, "null", 0, "null", "null");
+        // A function value is an address too.
+        for ty in types.fn_types.values() {
+            let label = self.cstr(&ty.to_string());
+            describe(&mut out, ty, 12, &label, 0, "null", "null");
+        }
         for element in types.shareds.values() {
             describe(&mut out, &Ty::Shared(Box::new(element.clone())), 11, "null", 0, "null", &of(element));
         }
@@ -1115,6 +1133,44 @@ impl<'a> Gen<'a> {
                     ptr = out;
                     ty = (**element).clone();
                 }
+                (Proj::Range(start, end), Ty::String) => {
+                    // A part of a string is a string of its own that owns
+                    // nothing: the address of its first byte, its length,
+                    // and a capacity below zero, which marks it as a part.
+                    let (data, len_at, len, first, from) = (self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                    self.emit(format!("{data} = load ptr, ptr {ptr}"));
+                    self.emit(format!("{len_at} = getelementptr inbounds %String, ptr {ptr}, i32 0, i32 1"));
+                    self.emit(format!("{len} = load i64, ptr {len_at}"));
+                    self.emit(format!("{first} = load i32, ptr %l{start}"));
+                    self.emit(format!("{from} = sext i32 {first} to i64"));
+                    let to = match end {
+                        Some(end) => {
+                            let (last, to) = (self.tmp(), self.tmp());
+                            self.emit(format!("{last} = load i32, ptr %l{end}"));
+                            self.emit(format!("{to} = sext i32 {last} to i64"));
+                            to
+                        }
+                        None => len.clone(),
+                    };
+                    let (low, back, high, either, bad) = (self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                    self.emit(format!("{low} = icmp slt i64 {from}, 0"));
+                    self.emit(format!("{back} = icmp slt i64 {to}, {from}"));
+                    self.emit(format!("{high} = icmp sgt i64 {to}, {len}"));
+                    self.emit(format!("{either} = or i1 {low}, {back}"));
+                    self.emit(format!("{bad} = or i1 {either}, {high}"));
+                    let line = self.line;
+                    self.trap_if(&bad, "string slice out of range", line);
+                    let view = self.slot("%String");
+                    let (bytes, count, count_at, cap_at) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                    self.emit(format!("{bytes} = getelementptr inbounds i8, ptr {data}, i64 {from}"));
+                    self.emit(format!("{count} = sub i64 {to}, {from}"));
+                    self.emit(format!("store ptr {bytes}, ptr {view}"));
+                    self.emit(format!("{count_at} = getelementptr inbounds %String, ptr {view}, i32 0, i32 1"));
+                    self.emit(format!("store i64 {count}, ptr {count_at}"));
+                    self.emit(format!("{cap_at} = getelementptr inbounds %String, ptr {view}, i32 0, i32 2"));
+                    self.emit(format!("store i64 -1, ptr {cap_at}"));
+                    ptr = view;
+                }
                 (Proj::Index(index), Ty::Arena(element)) => {
                     // The runtime checks the handle and returns the value's address.
                     let (value, out) = (self.tmp(), self.tmp());
@@ -1139,6 +1195,10 @@ impl<'a> Gen<'a> {
                 let out = self.tmp();
                 self.emit(format!("{out} = load {}, ptr {ptr}", ll(&ty)));
                 (out, ty)
+            }
+            Operand::Fn(name) => {
+                let ty = f.operand_ty(self.types, operand).expect("the verifier checks that the function exists");
+                (format!("@nx.{}", sym(name)), ty)
             }
             Operand::Int(value, ty) => (value.to_string(), ty.clone()),
             Operand::Float(value) => (format!("0x{:016X}", value.to_bits()), Ty::F64),
@@ -1352,6 +1412,27 @@ impl<'a> Gen<'a> {
                     None
                 }
             };
+        }
+        if name.starts_with("call ") {
+            // A call of a function value: the address comes first.
+            let (target, _) = self.operand(f, &args[0]);
+            let mut operands = Vec::new();
+            for arg in &args[1..] {
+                if let Operand::Borrow(place, _) = arg {
+                    let (ptr, _) = self.place(f, place);
+                    operands.push(format!("ptr {ptr}"));
+                } else {
+                    let (value, ty) = self.operand(f, arg);
+                    operands.push(format!("{} {value}", ll(&ty)));
+                }
+            }
+            if !sig.ret.has_value() {
+                self.emit(format!("call void {target}({})", operands.join(", ")));
+                return None;
+            }
+            let result = self.tmp();
+            self.emit(format!("{result} = call {} {target}({})", ll(&sig.ret), operands.join(", ")));
+            return Some(result);
         }
         if let Some(decl) = self.types.externs.get(name) {
             // A C function: the values are passed the way C expects them.
@@ -1698,7 +1779,9 @@ let converts = matches!(name.as_str(), "string_to_float" | "string_to_int")
                 let t = ll(to);
                 format!("call {t} @llvm.fptosi.sat.{t}.f64(double {v})")
             }
-            _ => unreachable!("the verifier rejects non-numeric casts"),
+            // A function value and a `Ptr` are the same address.
+            (Ty::Ptr | Ty::Fn(..), Ty::Ptr | Ty::Fn(..)) => return v.to_string(),
+            _ => unreachable!("the verifier rejects other casts"),
         };
         let out = self.tmp();
         self.emit(format!("{out} = {instruction}"));

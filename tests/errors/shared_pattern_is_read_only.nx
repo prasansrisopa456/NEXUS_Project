@@ -6,4 +6,4 @@ fn main() {
         Shape.Dot => {}
     }
 }
-// error: cannot mutably borrow `name` because the value it was matched in cannot be changed here
+// error: cannot mutably borrow `name` because the value it refers to cannot be changed here

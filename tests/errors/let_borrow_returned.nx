@@ -1,0 +1,11 @@
+fn pick(texts: &List<String>) -> String {
+    let first = &texts[0]
+    first
+}
+
+fn main() {
+    let mut texts: List<String> = list_new()
+    list_push(&mut texts, string_from("a"))
+    print(&pick(&texts))
+}
+// error: cannot move out of `first` because it is a borrow; pass it on with `&`, or `clone` the value

@@ -58,21 +58,23 @@ int32_t net_port(int32_t fd) {
 
 struct start {
     int fd;
-    void (*entry)(int32_t);
+    void (*entry)(int32_t, void *);
+    void *context;
 };
 
 static void *run(void *argument) {
     struct start start = *(struct start *)argument;
     free(argument);
-    start.entry(start.fd);
+    start.entry(start.fd, start.context);
     close(start.fd);
     atomic_fetch_sub(&threads, 1);
     return NULL;
 }
 
 // Accepts connections until `net_stop` is called, and calls `entry` for
-// each in a thread of its own. Returns when every thread has ended.
-void net_serve(int32_t listener, void (*entry)(int32_t)) {
+// each in a thread of its own, with `context` as it was given here.
+// Returns when every thread has ended.
+void net_serve(int32_t listener, void (*entry)(int32_t, void *), void *context) {
     while (!atomic_load(&stopping)) {
         struct pollfd wait = {listener, POLLIN, 0};
         if (poll(&wait, 1, 50) <= 0) continue;
@@ -87,7 +89,7 @@ void net_serve(int32_t listener, void (*entry)(int32_t)) {
             close(fd);
             continue;
         }
-        *start = (struct start){fd, entry};
+        *start = (struct start){fd, entry, context};
         atomic_fetch_add(&threads, 1);
         if (pthread_create(&thread, NULL, run, start) != 0) {
             atomic_fetch_sub(&threads, 1);

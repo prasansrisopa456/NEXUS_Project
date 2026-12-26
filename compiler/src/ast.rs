@@ -30,6 +30,10 @@ pub enum Ty {
     /// An address for C code, written `Ptr`. NEXUS code cannot read
     /// what it points to.
     Ptr,
+    /// A function of the program as a value, written `fn(i32, &String) -> bool`.
+    /// It is the address of the function: it is copied freely, owns
+    /// nothing, and holds no values of its own.
+    Fn(Vec<(Mode, Ty)>, Box<Ty>),
     /// The name of a value in an `Arena<T>`, written `Handle<T>`. It is
     /// copied freely and owns nothing; using it is checked when the
     /// program runs.
@@ -73,6 +77,21 @@ impl fmt::Display for Ty {
             Ty::Arena(element) => write!(f, "Arena<{element}>"),
             Ty::Handle(element) => write!(f, "Handle<{element}>"),
             Ty::Shared(element) => write!(f, "Shared<{element}>"),
+            Ty::Fn(params, ret) => {
+                let params: Vec<String> = params
+                    .iter()
+                    .map(|(mode, ty)| match mode {
+                        Mode::Own => ty.to_string(),
+                        Mode::Shared => format!("&{ty}"),
+                        Mode::Mut => format!("&mut {ty}"),
+                    })
+                    .collect();
+                write!(f, "fn({})", params.join(", "))?;
+                if **ret != Ty::Unit {
+                    write!(f, " -> {ret}")?;
+                }
+                Ok(())
+            }
             Ty::Unknown => write!(f, "?"),
         }
     }
@@ -82,13 +101,15 @@ impl fmt::Display for Ty {
 pub enum TypeExpr {
     /// A type name with its type arguments, as in `Option<i32>`.
     Named(String, Vec<TypeExpr>, Span),
+    /// The type of a function value: `fn(i32, &String) -> bool`.
+    Fn(Vec<(Mode, TypeExpr)>, Option<Box<TypeExpr>>, Span),
     Unit(Span),
 }
 
 impl TypeExpr {
     pub fn span(&self) -> Span {
         match self {
-            TypeExpr::Named(_, _, span) | TypeExpr::Unit(span) => *span,
+            TypeExpr::Named(_, _, span) | TypeExpr::Fn(_, _, span) | TypeExpr::Unit(span) => *span,
         }
     }
 }
@@ -142,6 +163,7 @@ pub enum Item {
     Trait(TraitDecl),
     Impl(ImplDecl),
     Extern(ExternDecl),
+    Const(ConstDecl),
 }
 
 /// `extern fn name(...) -> ...`: a function written in C. `links` are
@@ -202,6 +224,18 @@ pub struct Bound {
     pub param: String,
     pub trait_name: String,
     pub span: Span,
+}
+
+/// `const NAME: type = value`: a name for a value that is known when
+/// the program is compiled.
+#[derive(Clone, Debug)]
+pub struct ConstDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub module: usize,
+    pub public: bool,
+    pub ty: TypeExpr,
+    pub value: Expr,
 }
 
 #[derive(Clone, Debug)]
@@ -363,8 +397,13 @@ pub enum ExprKind {
     Deref(Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Cast(Box<Expr>, TypeExpr),
-    /// `&place` or `&mut place`; valid only as a call argument.
+    /// `&place` or `&mut place`: a call argument, or the value of a
+    /// `let`, which then gives the place another name.
     Borrow { mutable: bool, expr: Box<Expr> },
+    /// `text[start..end]`: a part of a `String`, which can only be
+    /// borrowed. Without `start` it begins at the first byte, without
+    /// `end` it goes to the last one.
+    Slice { base: Box<Expr>, start: Option<Box<Expr>>, end: Option<Box<Expr>> },
     /// Unresolved call; the checker replaces it with `FnCall`, `Print` or `EnumCtor`.
     /// `type_args` are the types written in `name<i32>(...)`.
     Call { callee: Box<Expr>, type_args: Vec<TypeExpr>, args: Vec<Expr> },
@@ -388,6 +427,10 @@ pub enum ExprKind {
 
     // Produced by the type checker.
     FnCall { name: String, args: Vec<Expr> },
+    /// The function with this name, as a value.
+    FnRef(String),
+    /// A call of a function value.
+    CallValue { callee: Box<Expr>, args: Vec<Expr> },
     Print(Box<Expr>),
     EnumCtor { enum_name: String, variant: usize, args: Vec<Expr> },
 }

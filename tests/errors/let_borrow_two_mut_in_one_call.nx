@@ -1,0 +1,10 @@
+fn join(a: &mut String, b: &mut String) { string_append(a, b) }
+
+fn main() {
+    let mut text = string_from("a")
+    let first = &mut text
+    let second = &mut text
+    join(first, second)
+    print(&text)
+}
+// error: `text` is borrowed with `&mut` and used by another argument of the same call

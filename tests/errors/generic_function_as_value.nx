@@ -5,4 +5,4 @@ fn id<T>(x: T) -> T {
 fn main() {
     let f = id
 }
-// error: `id` is a function; call it with `id(...)`
+// error: `id` has type parameters, so it is not one function; to have it as a value, write a function that calls it

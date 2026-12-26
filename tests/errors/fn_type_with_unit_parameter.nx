@@ -1,0 +1,6 @@
+fn run(f: fn(()) -> i32) -> i32 { 1 }
+
+fn main() {
+    print(1)
+}
+// error: `()` cannot be used as the type of a field or parameter

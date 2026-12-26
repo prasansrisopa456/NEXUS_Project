@@ -1,0 +1,7 @@
+fn length(text: &String) -> i32 { string_len(text) }
+fn consume(f: fn(String) -> i32) -> i32 { f(string_from("a")) }
+
+fn main() {
+    print(consume(length))
+}
+// error: expected `fn(String) -> i32`, found `fn(&String) -> i32`

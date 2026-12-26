@@ -1,0 +1,4 @@
+fn main() {
+    print((1 + 2)(3))
+}
+// error: this expression has the type `i32` and cannot be called

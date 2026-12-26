@@ -116,6 +116,7 @@ fn load(file: &str, src: &str) -> Result<Sources, String> {
                 ast::Item::Enum(decl) => decl.module = index,
                 ast::Item::Trait(decl) => decl.module = index,
                 ast::Item::Extern(decl) => decl.module = index,
+                ast::Item::Const(decl) => decl.module = index,
                 ast::Item::Impl(decl) => {
                     decl.module = index;
                     decl.methods.iter_mut().for_each(|method| method.module = index);

@@ -1,0 +1,8 @@
+fn main() {
+    let mut texts: List<String> = list_new()
+    list_push(&mut texts, string_from("a"))
+    let first = &texts[0]
+    list_push(&mut texts, string_from("b"))
+    print(first)
+}
+// error: cannot mutably borrow `texts` here, because `first` borrows a value inside it and is used later

@@ -17,8 +17,9 @@
 //!    value, drops it on those paths, so that after the join it is
 //!    uniformly gone.
 //!
-//! Borrows exist only as call arguments, so they end when the call returns
-//! and need no lifetime tracking. After this pass every value is destroyed
+//! A borrow is a call argument, which ends when the call returns, or a
+//! name that `let` or a pattern gives to a place, which lowering has
+//! replaced by the place itself. Neither needs lifetime tracking. After this pass every value is destroyed
 //! exactly once on every path, with no run-time flags.
 
 use crate::ast::Ty;

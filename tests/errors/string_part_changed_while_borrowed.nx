@@ -1,0 +1,7 @@
+fn main() {
+    let mut text = string_from("hello")
+    let part = &text[0..2]
+    string_push(&mut text, '!')
+    print(part)
+}
+// error: cannot mutably borrow `text` here, because `part` borrows a value inside it and is used later

@@ -1,0 +1,6 @@
+const LIMIT: i32 = 1.5
+
+fn main() {
+    print(LIMIT)
+}
+// error: expected `i32`, found `f64`

@@ -1,0 +1,9 @@
+struct Point { x: i32, y: i32 }
+
+fn main() {
+    let mut point = shared_new(Point { x: 1, y: 2 })
+    let inside = &mut (*point).x
+    inside = 5
+    print((*point).x)
+}
+// error: a `let` cannot borrow a value inside a `Shared` with `&mut`, because another owner could be made while the name is in use; pass it to a function with `&mut`

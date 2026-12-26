@@ -1,0 +1,6 @@
+import limits
+
+fn main() {
+    print(STEP)
+}
+// error: `STEP` is private to module `limits`; declare it with `pub` to use it here

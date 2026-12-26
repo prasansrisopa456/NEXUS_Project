@@ -1,0 +1,8 @@
+fn consume(text: String) -> i32 { string_len(&text) }
+
+fn main() {
+    let text = string_from("a")
+    let name = &text
+    print(consume(name))
+}
+// error: cannot move out of `name` because it is a borrow; pass it on with `&`, or `clone` the value

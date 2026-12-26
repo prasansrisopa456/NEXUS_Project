@@ -82,6 +82,9 @@ impl<'a> Verifier<'a> {
     fn operand(&self, operand: &Operand) -> Check<Ty> {
         match operand {
             Operand::Borrow(..) => return Err("a borrow can only be a call or print operand".into()),
+            Operand::Copy(place) | Operand::Move(place) if place.path.iter().any(|proj| matches!(proj, Proj::Range(..))) => {
+                return Err(format!("`{place}` is a part of a string, which can only be borrowed"));
+            }
             Operand::Copy(place) => {
                 let ty = self.function.place_ty(self.types, place)?;
                 if self.types.needs_drop(&ty) {
@@ -120,6 +123,9 @@ impl<'a> Verifier<'a> {
             let found = match (mode, arg) {
                 (Mode::Own, _) => self.operand(arg)?,
                 (_, Operand::Borrow(place, mutable)) if *mutable == (mode == Mode::Mut) => {
+                    if *mutable && place.path.iter().any(|proj| matches!(proj, Proj::Range(..))) {
+                        return Err(format!("{what} borrows a part of a string with `&mut`"));
+                    }
                     self.function.place_ty(self.types, place)?
                 }
                 _ => return Err(format!("{what} must be a borrow of the right kind")),
@@ -151,7 +157,7 @@ impl<'a> Verifier<'a> {
                 }
                 let valid = match op {
                     BinOp::And | BinOp::Or => return Err("logical operators must be lowered to branches".into()),
-                    BinOp::Eq | BinOp::Ne => left.is_numeric() || left == Ty::Bool || matches!(left, Ty::Handle(_) | Ty::Ptr),
+                    BinOp::Eq | BinOp::Ne => left.is_numeric() || left == Ty::Bool || matches!(left, Ty::Handle(_) | Ty::Ptr | Ty::Fn(..)),
                     _ => left.is_numeric(),
                 };
                 if !valid {
@@ -161,7 +167,9 @@ impl<'a> Verifier<'a> {
             }
             Rvalue::Cast(operand, to) => {
                 let from = self.operand(operand)?;
-                if from.is_numeric() && to.is_numeric() {
+                // A function value and a `Ptr` are both an address.
+                let address = |ty: &Ty| matches!(ty, Ty::Ptr | Ty::Fn(..));
+                if (from.is_numeric() && to.is_numeric()) || (address(&from) && address(to)) {
                     Ok(to.clone())
                 } else {
                     Err(format!("cannot cast `{from}` to `{to}`"))

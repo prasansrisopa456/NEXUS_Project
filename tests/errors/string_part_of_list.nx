@@ -1,0 +1,6 @@
+fn main() {
+    let mut numbers: List<i32> = list_new()
+    list_push(&mut numbers, 1)
+    print(list_len(&numbers[0..1]))
+}
+// error: `[start..end]` takes a part of a `String`, found `List<i32>`

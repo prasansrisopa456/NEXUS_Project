@@ -1,0 +1,7 @@
+fn double(n: i32) -> i32 { n * 2 }
+
+fn main() {
+    let f: fn(i32) -> i32 = ptr_to_fn(fn_to_ptr(double))
+    print(f(1))
+}
+// error: `ptr_to_fn` trusts what C code did; call it inside `unsafe { ... }`

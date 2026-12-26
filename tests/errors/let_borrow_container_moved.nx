@@ -1,0 +1,11 @@
+struct User { name: String, age: i32 }
+
+fn keep(user: User) -> i32 { user.age }
+
+fn main() {
+    let user = User { name: string_from("a"), age: 1 }
+    let name = &user.name
+    print(keep(user))
+    print(name)
+}
+// error: cannot move `user` here, because `name` borrows a value inside it and is used later

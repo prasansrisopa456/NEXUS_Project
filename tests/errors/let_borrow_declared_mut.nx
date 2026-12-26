@@ -1,0 +1,6 @@
+fn main() {
+    let text = string_from("a")
+    let mut name = &text
+    print(name)
+}
+// error: a borrow is another name for a value, so it cannot be `let mut`; write `let name = &mut ...` to change the value through it

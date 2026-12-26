@@ -153,3 +153,25 @@ struct Cache {
 ```
 
 The `&` notation is illustrative. The rules are defined in `04-memory-safety.md`, and no lifetime annotations appear in source code.
+
+What the bootstrap compiler has of this, beyond borrows as call arguments (v0.3):
+
+```nexus
+const MAX_HEAD: i32 = 8 * 1024             // a constant, worked out by the compiler
+
+fn version(head: &String, at: i32, end: i32) -> i32 {
+    let text = &head[at..end]              // a part of a string, borrowed without a copy
+    if string_len(text) == 8 { 1 } else { 0 }
+}
+
+fn rename(user: &mut User) {
+    let name = &mut user.name              // another name for the place, until its last use
+    string_push_str(name, " II")
+}
+
+fn apply(f: fn(i32) -> i32, n: i32) -> i32 {   // a function as a value
+    f(n)
+}
+```
+
+A name made by `let name = &place` is not a value: it cannot be stored, returned, or moved from. A function value holds no values of its own; it is not a closure. The details and the limits are in `20-v0.1-scope.md`, section 10.

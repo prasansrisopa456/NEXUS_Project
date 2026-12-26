@@ -1,0 +1,9 @@
+fn consume(text: String) -> i32 { string_len(&text) }
+
+fn main() {
+    let text = string_from("a")
+    let name = &text
+    print(consume(text))
+    print(name)
+}
+// error: `text` was moved on line 6 and cannot be used here

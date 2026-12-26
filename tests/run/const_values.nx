@@ -1,0 +1,60 @@
+// Constants: names for values that are known when the program is compiled.
+const KILOBYTE: i32 = 1024
+const BUFFER: i32 = 4 * KILOBYTE
+const LOWEST: i32 = -2147483648
+const WIDE: i64 = 5000000000
+const NEGATIVE: i64 = -(WIDE + 1)
+const HALF: f64 = 1.0 / 2.0
+const THIRD: f64 = (BUFFER as f64) / 3.0
+const ROUNDED: i32 = THIRD as i32
+const GREETING: str = "hello"
+const DEBUG: bool = false
+const VERBOSE: bool = !DEBUG && BUFFER >= 4096
+const REMAINDER: i32 = (BUFFER + 7) % 10
+
+fn room(used: i32) -> i32 {
+    BUFFER - used
+}
+
+fn main() {
+    print(KILOBYTE)
+    print(BUFFER)
+    print(LOWEST)
+    print(WIDE)
+    print(NEGATIVE)
+    print(HALF)
+    print(ROUNDED)
+    print(GREETING)
+    print(DEBUG)
+    print(VERBOSE)
+    print(REMAINDER)
+    print(room(96))
+    // A variable with the name of a constant hides it.
+    let BUFFER = 1
+    print(BUFFER)
+    let wide: i64 = WIDE + 1
+    print(wide)
+    if VERBOSE {
+        print(str_len(GREETING))
+    }
+    match KILOBYTE {
+        1024 => print("a kilobyte"),
+        _ => print("something else"),
+    }
+}
+// expect: 1024
+// expect: 4096
+// expect: -2147483648
+// expect: 5000000000
+// expect: -5000000001
+// expect: 0.5
+// expect: 1365
+// expect: hello
+// expect: false
+// expect: true
+// expect: 3
+// expect: 4000
+// expect: 1
+// expect: 5000000001
+// expect: 5
+// expect: a kilobyte

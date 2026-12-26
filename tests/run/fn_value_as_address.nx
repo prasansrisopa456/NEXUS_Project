@@ -1,0 +1,25 @@
+// A function value is the address of its function, so it can be given
+// to C code as a `Ptr` and taken back. Only the program knows what
+// function an address is, so taking it back is `unsafe`.
+fn double(n: i32) -> i32 { n * 2 }
+fn length(text: &String) -> i32 { string_len(text) }
+
+fn call_through(address: Ptr, n: i32) -> i32 {
+    let f: fn(i32) -> i32 = unsafe { ptr_to_fn(address) }
+    f(n)
+}
+
+fn main() {
+    let address = fn_to_ptr(double)
+    print(ptr_is_null(address))
+    print(call_through(address, 21))
+    let measure = length
+    let kept = fn_to_ptr(measure)
+    let again: fn(&String) -> i32 = unsafe { ptr_to_fn(kept) }
+    print(again(&string_from("four")))
+    print(fn_to_ptr(double) == address)
+}
+// expect: false
+// expect: 42
+// expect: 4
+// expect: true

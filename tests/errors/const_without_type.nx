@@ -1,0 +1,6 @@
+const LIMIT = 1
+
+fn main() {
+    print(LIMIT)
+}
+// error: a constant is written with its type, as in `const LIMIT: i32 = 10`

@@ -1,0 +1,9 @@
+struct User { name: String, age: i32 }
+
+fn main() {
+    let mut user = User { name: string_from("a"), age: 1 }
+    let name = &user.name
+    user = User { name: string_from("b"), age: 2 }
+    print(name)
+}
+// error: cannot assign to `user` here, because `name` borrows a value inside it and is used later

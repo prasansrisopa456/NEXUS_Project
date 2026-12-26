@@ -1,0 +1,8 @@
+fn size() -> i32 { 4 }
+
+const BUFFER: i32 = size() * 2
+
+fn main() {
+    print(BUFFER)
+}
+// error: the value of a constant is made of literals, operators and other constants only

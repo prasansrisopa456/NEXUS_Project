@@ -1,0 +1,19 @@
+// A borrow of a list element names the element at that index. If the
+// list has become shorter when the name is used, the program stops.
+fn main() {
+    let mut numbers: List<i32> = list_new()
+    list_push(&mut numbers, 1)
+    list_push(&mut numbers, 2)
+    {
+        let last = &numbers[1]
+        print(last)
+    }
+    let index = 1
+    let gone = list_pop(&mut numbers)
+    print(gone)
+    let last = &numbers[index]
+    print(last)
+}
+// expect: 2
+// expect: 2
+// panic: list index out of range (line 15)

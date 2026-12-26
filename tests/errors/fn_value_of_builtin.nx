@@ -1,0 +1,5 @@
+fn main() {
+    let f = string_len
+    print(f(&string_from("a")))
+}
+// error: `string_len` is a built-in function; to have it as a value, write a function that calls it

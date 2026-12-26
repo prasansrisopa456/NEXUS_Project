@@ -1,0 +1,13 @@
+enum Shape { Circle(i32), Named(String) }
+
+fn consume(text: String) -> i32 { string_len(&text) }
+
+fn main() {
+    let shape = Shape.Named(string_from("box"))
+    let seen = &shape
+    match seen {
+        Shape.Named(name) => print(consume(name)),
+        Shape.Circle(_) => {}
+    }
+}
+// error: cannot move out of `name` because it is a borrow; pass it on with `&`, or `clone` the value

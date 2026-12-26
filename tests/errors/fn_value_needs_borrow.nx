@@ -1,0 +1,8 @@
+fn length(text: &String) -> i32 { string_len(text) }
+
+fn main() {
+    let f = length
+    let text = string_from("a")
+    print(f(text))
+}
+// error: this parameter is a borrow; write `&` before the argument

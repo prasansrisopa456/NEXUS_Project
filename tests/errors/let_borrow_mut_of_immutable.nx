@@ -1,0 +1,7 @@
+fn main() {
+    let text = string_from("a")
+    let name = &mut text
+    string_push(name, 'b')
+    print(&text)
+}
+// error: cannot mutably borrow `text` because it is not declared with `let mut`

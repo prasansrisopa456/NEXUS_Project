@@ -1,0 +1,8 @@
+const LIMIT: i32 = 1
+
+fn LIMIT() -> i32 { 2 }
+
+fn main() {
+    print(LIMIT)
+}
+// error: `LIMIT` is defined more than once

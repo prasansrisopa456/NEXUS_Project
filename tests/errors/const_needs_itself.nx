@@ -1,0 +1,7 @@
+const FIRST: i32 = SECOND + 1
+const SECOND: i32 = FIRST + 1
+
+fn main() {
+    print(FIRST)
+}
+// error: the value of constant `FIRST` needs the value of `FIRST` itself

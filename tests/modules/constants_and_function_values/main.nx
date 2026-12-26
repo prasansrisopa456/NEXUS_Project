@@ -1,0 +1,37 @@
+import limits
+
+const MAX_USERS: i32 = 7
+const DOUBLE: i32 = 2 * limits.MAX_USERS
+
+fn apply(f: fn(i32) -> i32, n: i32) -> i32 { f(n) }
+fn own_rule(n: i32) -> i32 { n + MAX_USERS }
+
+fn main() {
+    // The constant of this file wins over the imported one.
+    print(MAX_USERS)
+    print(limits.MAX_USERS)
+    print(NAME)
+    print(NEXT)
+    print(DOUBLE)
+    // A function of a module as a value.
+    print(apply(clamp, 250))
+    print(apply(limits.clamp, 50))
+    let f = limits.clamp
+    print(f(101))
+    print(limits.halver()(9))
+    let rule = Rule { name: "own", check: own_rule }
+    print(run(&rule, 1))
+    let imported = limits.Rule { name: "clamp", check: limits.clamp }
+    print(imported.check(1000))
+}
+// expect: 7
+// expect: 100
+// expect: limits
+// expect: 105
+// expect: 200
+// expect: 100
+// expect: 50
+// expect: 100
+// expect: 4
+// expect: 8
+// expect: 100

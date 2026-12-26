@@ -1,0 +1,7 @@
+extern fn abs(value: i32) -> i32
+
+fn main() {
+    let f = abs
+    print(f(-1))
+}
+// error: `abs` is a C function, which can be called only inside `unsafe`; to have it as a value, write a function that calls it

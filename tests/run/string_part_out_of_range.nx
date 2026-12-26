@@ -1,0 +1,8 @@
+fn main() {
+    let text = string_from("hello")
+    let end = 9
+    print(&text[1..3])
+    print(&text[2..end])
+}
+// expect: el
+// panic: string slice out of range (line 5)

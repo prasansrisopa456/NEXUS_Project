@@ -1,0 +1,19 @@
+pub const MAX_USERS: i32 = 100
+pub const NAME: str = "limits"
+const STEP: i32 = 5
+pub const NEXT: i32 = MAX_USERS + STEP
+
+pub fn clamp(n: i32) -> i32 {
+    if n > MAX_USERS { MAX_USERS } else { n }
+}
+
+fn half(n: i32) -> i32 { n / 2 }
+
+// A private function can leave the module as a value.
+pub fn halver() -> fn(i32) -> i32 { half }
+
+pub struct Rule { name: str, check: fn(i32) -> i32 }
+
+pub fn run(rule: &Rule, n: i32) -> i32 {
+    rule.check(n)
+}

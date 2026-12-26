@@ -111,6 +111,12 @@ const char *nxrt_string_ptr(const NxString *shared) {
     if (s->data == NULL) {
         return "";
     }
+    // A part of a string, `&text[a..b]`, has a capacity below zero. It
+    // is followed by the rest of the string and not by a 0 byte, and
+    // nothing may be written after it.
+    if (s->cap < 0) {
+        return s->data;
+    }
     if (s->len == s->cap) {
         reserve(s, 1);
     }
@@ -123,6 +129,9 @@ const char *nxrt_string_ptr(const NxString *shared) {
 const char *nxrt_string_cstr(const NxString *s, int32_t line) {
     if (s->len > 0 && memchr(s->data, 0, (size_t)s->len) != NULL) {
         nxrt_panic("the string has a 0 byte in it, so C code would read only a part of it", line);
+    }
+    if (s->cap < 0 && s->data != NULL) {
+        nxrt_panic("a part of a string has no 0 byte after it; copy it with `string_slice` for C code that needs one", line);
     }
     return nxrt_string_ptr(s);
 }
@@ -708,6 +717,11 @@ static void show(const NxType *t, NxString *out, const void *p, bool nested) {
         break;
     }
     case NX_PTR: {
+        // A function value is shown as its type.
+        if (t->name != NULL) {
+            nxrt_string_push_str(out, t->name);
+            break;
+        }
         char text[32];
         snprintf(text, sizeof text, "Ptr(%p)", *(void *const *)p);
         nxrt_string_push_str(out, text);

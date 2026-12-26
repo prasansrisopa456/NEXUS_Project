@@ -1,0 +1,142 @@
+// A function of the program is a value: it can be kept in a variable,
+// passed to a function, returned, and stored in a struct or a list.
+fn double(n: i32) -> i32 { n * 2 }
+fn add_one(n: i32) -> i32 { n + 1 }
+fn negate(n: i32) -> i32 { -n }
+
+fn apply(f: fn(i32) -> i32, n: i32) -> i32 {
+    f(n)
+}
+
+fn twice(f: fn(i32) -> i32, n: i32) -> i32 {
+    f(f(n))
+}
+
+fn pick(name: str) -> fn(i32) -> i32 {
+    if equal(&name, &"double") { double } else { add_one }
+}
+
+fn compose(first: fn(i32) -> i32, second: fn(i32) -> i32, n: i32) -> i32 {
+    second(first(n))
+}
+
+// Parameters keep the way they are passed.
+fn length(text: &String) -> i32 { string_len(text) }
+fn shout(text: &mut String) { string_push(text, '!') }
+fn greeting() -> String { string_from("hello") }
+fn hello() { print("hello from a function value") }
+
+fn measure(f: fn(&String) -> i32, text: &String) -> i32 { f(text) }
+fn change(f: fn(&mut String), text: &mut String) { f(text) }
+
+struct Step { name: str, run: fn(i32) -> i32 }
+
+struct Table { steps: List<Step> }
+
+fn run_all(table: &Table, start: i32) -> i32 {
+    let mut value = start
+    let mut i = 0
+    while i < list_len(&table.steps) {
+        value = table.steps[i].run(value)
+        i = i + 1
+    }
+    value
+}
+
+// A generic function can take a function over its type parameter.
+fn map<T, U>(items: &List<T>, f: fn(&T) -> U) -> List<U> {
+    let mut out: List<U> = list_new()
+    let mut i = 0
+    while i < list_len(items) {
+        list_push(&mut out, f(&items[i]))
+        i = i + 1
+    }
+    out
+}
+
+fn square(n: &i32) -> i32 { n * n }
+fn describe(n: &i32) -> String {
+    let mut text = string_from("#")
+    string_push_int(&mut text, n as i64)
+    text
+}
+
+enum Action { Run(fn(i32) -> i32), Skip }
+
+fn act(action: Action, n: i32) -> i32 {
+    match action {
+        Action.Run(f) => f(n),
+        Action.Skip => n,
+    }
+}
+
+fn main() {
+    let f = double
+    print(f(21))
+    print(apply(add_one, 1))
+    print(apply(f, 5))
+    print(twice(double, 3))
+    print(pick("double")(10))
+    print(pick("other")(10))
+    print(compose(double, negate, 4))
+
+    let mut g: fn(i32) -> i32 = negate
+    print(g(1))
+    g = add_one
+    print(g(1))
+
+    let mut text = greeting()
+    print(measure(length, &text))
+    change(shout, &mut text)
+    print(&text)
+    let make = greeting
+    print(&make())
+    let say = hello
+    say()
+
+    let mut table = Table { steps: list_new() }
+    list_push(&mut table.steps, Step { name: "double", run: double })
+    list_push(&mut table.steps, Step { name: "add_one", run: add_one })
+    list_push(&mut table.steps, Step { name: "negate", run: negate })
+    print(run_all(&table, 5))
+    print(table.steps[1].name)
+
+    let mut numbers: List<i32> = list_new()
+    list_push(&mut numbers, 2)
+    list_push(&mut numbers, 3)
+    let squares = map(&numbers, square)
+    print(squares[0] + squares[1])
+    let names = map(&numbers, describe)
+    print(&names[1])
+
+    print(act(Action.Run(double), 8))
+    print(act(Action.Skip, 8))
+
+    let mut fns: List<fn(i32) -> i32> = list_new()
+    list_push(&mut fns, double)
+    list_push(&mut fns, add_one)
+    print(fns[0](fns[1](1)))
+    let copies = clone(&fns)
+    print(copies[1](41))
+}
+// expect: 42
+// expect: 2
+// expect: 10
+// expect: 12
+// expect: 20
+// expect: 11
+// expect: -8
+// expect: -1
+// expect: 2
+// expect: 5
+// expect: hello!
+// expect: hello
+// expect: hello from a function value
+// expect: -11
+// expect: add_one
+// expect: 13
+// expect: #3
+// expect: 16
+// expect: 8
+// expect: 4
+// expect: 42

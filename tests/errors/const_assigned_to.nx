@@ -1,0 +1,6 @@
+const LIMIT: i32 = 1
+
+fn main() {
+    LIMIT = 2
+}
+// error: cannot assign to `LIMIT` because it is a constant

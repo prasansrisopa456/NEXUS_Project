@@ -1,0 +1,7 @@
+fn double(n: i32) -> i32 { n * 2 }
+
+fn main() {
+    let f = unsafe { ptr_to_fn(fn_to_ptr(double)) }
+    print(f(1))
+}
+// error: `ptr_to_fn` needs to know the type of the function; write it on the `let`, as in `let f: fn(i32) -> i32 = unsafe { ptr_to_fn(address) }`
