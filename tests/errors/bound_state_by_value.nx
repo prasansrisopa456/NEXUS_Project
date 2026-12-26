@@ -1,0 +1,9 @@
+struct Counter { step: i32 }
+fn add_step(c: &Counter, x: i32) -> i32 { x + c.step }
+fn change(c: &mut Counter, x: i32) -> i32 { c.step = x; x }
+fn take(c: Counter, x: i32) -> i32 { x + c.step }
+fn double(x: i32) -> i32 { x * 2 }
+fn make() -> Bound<fn(i32) -> i32> { bound(double) }
+fn first<T>(x: &T, y: i32) -> i32 { y }
+fn main() { let f = bind(Counter { step: 1 }, take); print(f(1)) }
+// error: `bind` takes a function whose first parameter is a `&` borrow of the state, as in `fn(&State, i32) -> i32`, found `fn(Counter, i32) -> i32`

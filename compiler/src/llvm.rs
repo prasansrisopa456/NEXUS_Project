@@ -331,6 +331,9 @@ declare void @nxrt_list_free(ptr)
 declare void @nxrt_list_remove(ptr, ptr, i32, i64, i32)
 declare void @nxrt_arena_new(ptr)
 declare ptr @nxrt_shared_new(ptr, i64)
+declare ptr @nxrt_bound_new(ptr, i64, ptr, ptr, i64)
+declare void @nxrt_bound_drop(ptr)
+declare ptr @nxrt_bound_share(ptr)
 declare void @nxrt_shared_release(ptr, ptr)
 declare void @nxrt_shared_unique(ptr, ptr, ptr)
 declare i64 @nxrt_arena_add(ptr, ptr, i64)
@@ -612,6 +615,7 @@ fn drop_fn(types: &Types, ty: &Ty) -> String {
         Ty::List(_) => "@nxrt_list_free".into(),
         Ty::Arena(element) => format!("@nxdrop.A.{}", sym(&element.to_string())),
         Ty::Shared(element) => format!("@nxdrop.R.{}", sym(&element.to_string())),
+        Ty::Bound(_) => "@nxrt_bound_drop".into(),
         Ty::Struct(name) => format!("@nxdrop.S.{}", sym(name)),
         Ty::Enum(name) => format!("@nxdrop.E.{}", sym(name)),
         other => unreachable!("`{other}` owns nothing"),
@@ -685,7 +689,7 @@ fn hash_code(ty: &Ty, p: &str, id: &str, out: &mut String) -> String {
                 )
                 .unwrap(),
                 Ty::Str => writeln!(out, "  {result} = call i64 @nxrt_str_hash(ptr %{id}.v)").unwrap(),
-                Ty::Ptr | Ty::Fn(..) => writeln!(out, "  {result} = ptrtoint ptr %{id}.v to i64").unwrap(),
+                Ty::Ptr | Ty::Fn(..) | Ty::Bound(_) => writeln!(out, "  {result} = ptrtoint ptr %{id}.v to i64").unwrap(),
                 _ => writeln!(out, "  {result} = add i64 %{id}.v, 0").unwrap(),
             }
         }
@@ -916,7 +920,7 @@ fn ll(ty: &Ty) -> String {
         Ty::List(_) => "%List".into(),
         Ty::Arena(_) => "%Arena".into(),
         Ty::Handle(_) => "i64".into(),
-        Ty::Shared(_) | Ty::Ptr | Ty::Fn(..) => "ptr".into(),
+        Ty::Shared(_) | Ty::Bound(_) | Ty::Ptr | Ty::Fn(..) => "ptr".into(),
         Ty::Struct(name) => format!("%S.{}", sym(name)),
         Ty::Enum(name) => format!("%E.{}", sym(name)),
         Ty::Unit | Ty::Never | Ty::Unknown | Ty::Param(_) => unreachable!("the verifier rejects values without storage"),
@@ -978,6 +982,11 @@ impl<'a> Gen<'a> {
         }
         for element in types.shareds.values() {
             describe(&mut out, &Ty::Shared(Box::new(element.clone())), 11, "null", 0, "null", &of(element));
+        }
+        // A function with its state is shown as its type.
+        for ty in types.bound_types.values() {
+            let label = self.cstr(&ty.to_string());
+            describe(&mut out, ty, 13, &label, 0, "null", "null");
         }
         for element in types.handles.values() {
             describe(&mut out, &Ty::Handle(Box::new(element.clone())), 10, "null", 0, "null", "null");
@@ -1449,6 +1458,86 @@ impl<'a> Gen<'a> {
                 }
             };
         }
+        if name.starts_with("bind<") || name.starts_with("bound<") {
+            // A block that holds the function and, after it, the state.
+            let result = self.tmp();
+            if let [state, function] = args {
+                let (Operand::Copy(state) | Operand::Move(state)) = state else {
+                    unreachable!("lowering stores the state in a local")
+                };
+                let (value, ty) = self.place(f, state);
+                let (code, _) = self.operand(f, function);
+                let drop = if self.types.needs_drop(&ty) { drop_fn(self.types, &ty) } else { "null".to_string() };
+                let size = size_of(&ty);
+                self.emit(format!("{result} = call ptr @nxrt_bound_new(ptr {value}, i64 {size}, ptr {code}, ptr {drop}, i64 0)"));
+            } else {
+                let (code, _) = self.operand(f, &args[0]);
+                self.emit(format!("{result} = call ptr @nxrt_bound_new(ptr null, i64 0, ptr {code}, ptr null, i64 1)"));
+            }
+            return Some(result);
+        }
+        if name.starts_with("bound_to_ptr<") {
+            let Operand::Borrow(owner, _) = &args[0] else { unreachable!("a function with state is borrowed here") };
+            let (slot, _) = self.place(f, owner);
+            let result = self.tmp();
+            self.emit(format!("{result} = load ptr, ptr {slot}"));
+            return Some(result);
+        }
+        if name.starts_with("ptr_to_bound<") {
+            let (address, _) = self.operand(f, &args[0]);
+            let result = self.tmp();
+            self.emit(format!("{result} = call ptr @nxrt_bound_share(ptr {address})"));
+            return Some(result);
+        }
+        if name.starts_with("call ") && matches!(sig.params[0], Ty::Bound(_)) {
+            // A call of a function with its state. The block has the
+            // number of owners, the function, what destroys the state,
+            // whether there is no state, and then the state.
+            let Operand::Borrow(owner, _) = &args[0] else { unreachable!("a function with state is borrowed for the call") };
+            let (slot, _) = self.place(f, owner);
+            let (block, code_at, code, plain_at, plain, state, stateless) =
+                (self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp());
+            self.emit(format!("{block} = load ptr, ptr {slot}"));
+            self.emit(format!("{code_at} = getelementptr inbounds i8, ptr {block}, i64 8"));
+            self.emit(format!("{code} = load ptr, ptr {code_at}"));
+            self.emit(format!("{plain_at} = getelementptr inbounds i8, ptr {block}, i64 24"));
+            self.emit(format!("{plain} = load i64, ptr {plain_at}"));
+            self.emit(format!("{state} = getelementptr inbounds i8, ptr {block}, i64 32"));
+            self.emit(format!("{stateless} = icmp ne i64 {plain}, 0"));
+            let mut operands = Vec::new();
+            for arg in &args[1..] {
+                if let Operand::Borrow(place, _) = arg {
+                    let (ptr, _) = self.place(f, place);
+                    operands.push(format!("ptr {ptr}"));
+                } else {
+                    let (value, ty) = self.operand(f, arg);
+                    operands.push(format!("{} {value}", ll(&ty)));
+                }
+            }
+            let with_state: Vec<String> = std::iter::once(format!("ptr {state}")).chain(operands.iter().cloned()).collect();
+            let ret = if sig.ret.has_value() { ll(&sig.ret) } else { "void".to_string() };
+            let out = if sig.ret.has_value() { Some(self.slot(&ret)) } else { None };
+            let (without, with, done) = (self.fresh("plain"), self.fresh("state"), self.fresh("called"));
+            self.emit(format!("br i1 {stateless}, label %{without}, label %{with}"));
+            for (label, operands) in [(&without, &operands), (&with, &with_state)] {
+                writeln!(self.body, "{label}:").unwrap();
+                match &out {
+                    Some(out) => {
+                        let value = self.tmp();
+                        self.emit(format!("{value} = call {ret} {code}({})", operands.join(", ")));
+                        self.emit(format!("store {ret} {value}, ptr {out}"));
+                    }
+                    None => self.emit(format!("call void {code}({})", operands.join(", "))),
+                }
+                self.emit(format!("br label %{done}"));
+            }
+            writeln!(self.body, "{done}:").unwrap();
+            return out.map(|out| {
+                let value = self.tmp();
+                self.emit(format!("{value} = load {ret}, ptr {out}"));
+                value
+            });
+        }
         if name.starts_with("call ") {
             // A call of a function value: the address comes first.
             let (target, _) = self.operand(f, &args[0]);
@@ -1656,6 +1745,13 @@ impl<'a> Gen<'a> {
                 let (value, from) = self.operand(f, operand);
                 self.cast(&value, &from, to, line)
             }
+            Rvalue::Present(local) => {
+                let (address, absent, tag) = (self.tmp(), self.tmp(), self.tmp());
+                self.emit(format!("{address} = load ptr, ptr %l{local}"));
+                self.emit(format!("{absent} = icmp eq ptr {address}, null"));
+                self.emit(format!("{tag} = zext i1 {absent} to i32"));
+                tag
+            }
             Rvalue::Tag(source) => {
                 let (ptr, ty) = self.place(f, source);
                 let (tag_ptr, tag) = (self.tmp(), self.tmp());
@@ -1754,6 +1850,8 @@ let converts = matches!(name.as_str(), "string_to_float" | "string_to_int")
                 let (value, ty) = self.operand(f, value);
                 self.emit(format!("ret {} {value}", ll(&ty)));
             }
+            // No borrow: `Option.None` of a function that returns `Option<&T>`.
+            Terminator::Return(None) if f.ret_mode != Mode::Own => self.emit("ret ptr null".into()),
             Terminator::Return(None) => self.emit("ret void".into()),
             Terminator::Unreachable => self.emit("unreachable".into()),
         }

@@ -1,0 +1,43 @@
+struct Counter { step: i32, label: String }
+
+fn add_step(c: &Counter, x: i32) -> i32 { x + c.step }
+fn double(x: i32) -> i32 { x * 2 }
+fn greet(c: &Counter) { print(&c.label) }
+
+fn apply(f: &Bound<fn(i32) -> i32>, x: i32) -> i32 { f(x) }
+
+struct Server { handler: Bound<fn(i32) -> i32> }
+
+fn main() {
+    let f = bind(Counter { step: 5, label: string_from("a label that is long enough to be on the heap") }, add_step)
+    print(f(1))
+    let g = bound(double)
+    print(g(4))
+    print(apply(&f, 10))
+    print(apply(&g, 10))
+    let h = clone(&f)
+    print(h(100))
+    let s = Server { handler: h }
+    print(s.handler(7))
+    let mut fs: List<Bound<fn(i32) -> i32>> = list_new()
+    list_push(&mut fs, f)
+    list_push(&mut fs, g)
+    let mut i = 0
+    while i < list_len(&fs) {
+        print(fs[i](3))
+        i = i + 1
+    }
+    let hello = bind(Counter { step: 0, label: string_from("hello from the state of a function") }, greet)
+    hello()
+    print(&hello)
+}
+// expect: 6
+// expect: 8
+// expect: 15
+// expect: 20
+// expect: 105
+// expect: 12
+// expect: 8
+// expect: 6
+// expect: hello from the state of a function
+// expect: Bound<fn()>

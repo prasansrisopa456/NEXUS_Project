@@ -19,15 +19,25 @@ const PLAIN_TEXT: str = "text/plain; charset=utf-8"
 // two cannot overflow.
 const LARGEST: i64 = 1000000000000
 
+/// What the server knows from its start to its end. It is the state of
+/// the function that answers requests, so every thread reads it and
+/// none can change it.
+struct Site {
+    /// The first line of the page at `/`.
+    title: String,
+    /// True if `POST /stop` ends the server; for tests.
+    can_stop: bool,
+}
+
 /// One page of the server: the method it takes, and the function
 /// that answers.
 struct Route {
     method: str,
-    answer: fn(&http.Request) -> http.Response,
+    answer: fn(&Site, &http.Request) -> http.Response,
 }
 
 /// The page at a path, if there is one.
-fn route(path: &String) -> Option<Route> {
+fn route(site: &Site, path: &String) -> Option<Route> {
     if is(path, "/") {
         Option.Some(Route { method: "GET", answer: index })
     } else if is(path, "/hello") {
@@ -38,8 +48,7 @@ fn route(path: &String) -> Option<Route> {
         Option.Some(Route { method: "GET", answer: headers })
     } else if is(path, "/echo") {
         Option.Some(Route { method: "POST", answer: echo })
-    } else if is(path, "/stop") && is_set("NEXUS_HTTP_CAN_STOP") {
-        // `POST /stop` ends the server; for tests.
+    } else if is(path, "/stop") && site.can_stop {
         Option.Some(Route { method: "POST", answer: stop })
     } else {
         Option.None
@@ -47,9 +56,9 @@ fn route(path: &String) -> Option<Route> {
 }
 
 /// The program that the server runs: it answers each request.
-fn answer(request: &http.Request) -> http.Response {
-    match route(&request.path) {
-        Option.Some(found) => only(request, &found),
+fn answer(site: &Site, request: &http.Request) -> http.Response {
+    match route(site, &request.path) {
+        Option.Some(found) => only(site, request, &found),
         Option.None => http.status_only(404),
     }
 }
@@ -70,24 +79,24 @@ fn is(text: &String, word: str) -> bool {
 
 /// The answer of the route if the request has its method, or `HEAD`
 /// where `GET` is allowed; the answer 405 otherwise.
-fn only(request: &http.Request, route: &Route) -> http.Response {
+fn only(site: &Site, request: &http.Request, route: &Route) -> http.Response {
     let takes_get = str_byte(route.method, 0) == 'G'
     if is(&request.method, route.method) || is(&request.method, "HEAD") && takes_get {
-        return route.answer(request)
+        return route.answer(site, request)
     }
     let mut refused = http.status_only(405)
     http.add_header(&mut refused, "Allow", if takes_get { "GET, HEAD" } else { route.method })
     refused
 }
 
-fn stop(request: &http.Request) -> http.Response {
+fn stop(site: &Site, request: &http.Request) -> http.Response {
     net.stop()
     http.text(200, "stopping")
 }
 
-fn index(request: &http.Request) -> http.Response {
-    let mut body = string_new()
-    string_push_str(&mut body, "A server written in NEXUS.\n\n")
+fn index(site: &Site, request: &http.Request) -> http.Response {
+    let mut body = string_clone(&site.title)
+    string_push_str(&mut body, "\n\n")
     string_push_str(&mut body, "GET  /hello?name=...   a greeting\n")
     string_push_str(&mut body, "GET  /sum?a=1&b=2      the sum of two numbers\n")
     string_push_str(&mut body, "GET  /headers          the headers of the request\n")
@@ -95,7 +104,7 @@ fn index(request: &http.Request) -> http.Response {
     http.respond(200, PLAIN_TEXT, body)
 }
 
-fn hello(request: &http.Request) -> http.Response {
+fn hello(site: &Site, request: &http.Request) -> http.Response {
     let mut body = string_from("Hello, ")
     match http.query_value(request, "name") {
         Option.Some(name) => string_append(&mut body, &name),
@@ -122,7 +131,7 @@ fn number(request: &http.Request, name: str) -> Result<i64, http.Response> {
     }
 }
 
-fn sum(request: &http.Request) -> http.Response {
+fn sum(site: &Site, request: &http.Request) -> http.Response {
     let a = match number(request, "a") {
         Result.Ok(a) => a,
         Result.Err(response) => return response,
@@ -137,7 +146,7 @@ fn sum(request: &http.Request) -> http.Response {
     http.respond(200, PLAIN_TEXT, body)
 }
 
-fn headers(request: &http.Request) -> http.Response {
+fn headers(site: &Site, request: &http.Request) -> http.Response {
     let mut body = string_new()
     let mut i = 0
     while i < list_len(&request.headers) {
@@ -150,7 +159,7 @@ fn headers(request: &http.Request) -> http.Response {
     http.respond(200, PLAIN_TEXT, body)
 }
 
-fn echo(request: &http.Request) -> http.Response {
+fn echo(site: &Site, request: &http.Request) -> http.Response {
     http.respond(200, "application/octet-stream", string_clone(&request.body))
 }
 
@@ -175,7 +184,8 @@ fn main() -> i32 {
             string_push_int(&mut line, net.port(&listener) as i64)
             print(&line)
             net.flush_output()
-            http.run(listener, answer)
+            let site = Site { title: string_from("A server written in NEXUS."), can_stop: is_set("NEXUS_HTTP_CAN_STOP") }
+            http.run(listener, bind(site, answer))
             0
         }
         Result.Err(reason) => {

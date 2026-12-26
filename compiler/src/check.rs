@@ -26,6 +26,8 @@ pub struct FnSig {
     /// `Shared` or `Mut` for a function that returns a borrow of
     /// something that a borrowed parameter refers to.
     pub ret_mode: Mode,
+    /// `-> Option<&T>`: the borrow may not be there. `ret` is `T`.
+    pub ret_optional: bool,
 }
 
 impl FnSig {
@@ -35,6 +37,7 @@ impl FnSig {
             modes: params.iter().map(|(_, mode)| *mode).collect(),
             ret,
             ret_mode: Mode::Own,
+            ret_optional: false,
         }
     }
 
@@ -101,6 +104,8 @@ pub struct Types {
     const_decls: HashMap<String, ConstDecl>,
     /// Every type of a function value that the program names, by its name.
     pub fn_types: BTreeMap<String, Ty>,
+    /// Every `Bound<fn(...)>` type the program uses, by its name.
+    pub bound_types: BTreeMap<String, Ty>,
 }
 
 /// The value of a constant.
@@ -559,6 +564,7 @@ fn list_fns() -> Vec<FnDecl> {
         params,
         ret,
         ret_mode: Mode::Own,
+        ret_optional: false,
         body: Block { stmts: Vec::new(), tail: None, span },
     };
     vec![
@@ -662,7 +668,11 @@ fn describe_sig(name: &str, sig: &FnSig) -> String {
         Mode::Shared => "&",
         Mode::Mut => "&mut ",
     };
-    let ret = if sig.ret == Ty::Unit { String::new() } else { format!(" -> {borrow}{}", sig.ret) };
+    let ret = match sig.ret_optional {
+        _ if sig.ret == Ty::Unit => String::new(),
+        true => format!(" -> Option<{borrow}{}>", sig.ret),
+        false => format!(" -> {borrow}{}", sig.ret),
+    };
     format!("fn {name}({}){ret}", params.join(", "))
 }
 
@@ -713,7 +723,7 @@ impl Types {
             Ty::I32 => (4, 4),
             Ty::I64 | Ty::F64 | Ty::Str => (8, 8),
             Ty::String | Ty::List(_) | Ty::Arena(_) => (24, 8),
-            Ty::Handle(_) | Ty::Shared(_) | Ty::Ptr | Ty::Fn(..) => (8, 8),
+            Ty::Handle(_) | Ty::Shared(_) | Ty::Bound(_) | Ty::Ptr | Ty::Fn(..) => (8, 8),
             Ty::Bool => (1, 1),
             Ty::Struct(name) => {
                 let fields: Vec<&Ty> = self.structs[name].fields.iter().map(|(_, ty)| ty).collect();
@@ -752,7 +762,7 @@ impl Types {
     pub fn needs_drop(&self, ty: &Ty) -> bool {
         match ty {
             // A type parameter may stand for a type that owns memory.
-            Ty::String | Ty::List(_) | Ty::Arena(_) | Ty::Shared(_) | Ty::Param(_) => true,
+            Ty::String | Ty::List(_) | Ty::Arena(_) | Ty::Shared(_) | Ty::Bound(_) | Ty::Param(_) => true,
             Ty::Struct(name) => self.structs[name].fields.iter().any(|(_, ty)| self.needs_drop(ty)),
             Ty::Enum(name) => self.enums[name].variants.iter().any(|(_, payload)| payload.iter().any(|ty| self.needs_drop(ty))),
             _ => false,
@@ -802,6 +812,20 @@ impl Types {
         }
         if let Some(builtin) = builtin_type(name) {
             return if args.is_empty() { Ok(builtin) } else { no_arguments() };
+        }
+        if name == "Bound" {
+            // A function with its state: the argument is the type of
+            // the function as it is called.
+            let [function] = args.as_slice() else {
+                return err(span, format!("type `Bound` needs 1 type argument, but {} were given", args.len()));
+            };
+            let function = match function {
+                TypeExpr::Fn(..) => self.resolve(function, env)?,
+                other => return err(other.span(), "`Bound` takes the type of a function, as in `Bound<fn(i32) -> i32>`"),
+            };
+            let ty = Ty::Bound(Box::new(function));
+            self.bound_types.insert(ty.to_string(), ty.clone());
+            return Ok(ty);
         }
         let unit_argument = |span: Span| err(span, "`()` cannot be used as a type argument");
         if name == "List" || name == "Arena" || name == "Handle" || name == "Shared" {
@@ -1172,7 +1196,7 @@ impl Types {
             None => Ty::Unit,
             Some(ty) => self.resolve(ty, env)?,
         };
-        Ok(FnSig { params: tys, modes: params.iter().map(|param| param.mode).collect(), ret, ret_mode: Mode::Own })
+        Ok(FnSig { params: tys, modes: params.iter().map(|param| param.mode).collect(), ret, ret_mode: Mode::Own, ret_optional: false })
     }
 
     /// The signature of a function of the program. One that returns a
@@ -1180,6 +1204,7 @@ impl Types {
     fn decl_sig(&mut self, decl: &FnDecl, env: &Env) -> Result<FnSig> {
         let mut sig = self.fn_sig(&decl.params, &decl.ret, env)?;
         sig.ret_mode = decl.ret_mode;
+        sig.ret_optional = decl.ret_optional;
         let span = decl.ret.as_ref().map_or(decl.name_span, |ret| ret.span());
         match decl.ret_mode {
             Mode::Own => {}
@@ -1202,14 +1227,15 @@ impl Types {
     }
 }
 
-const BUILTIN_TYPES: [&str; 11] = ["i32", "i64", "f64", "bool", "str", "String", "Ptr", "List", "Arena", "Handle", "Shared"];
+const BUILTIN_TYPES: [&str; 12] = ["i32", "i64", "f64", "bool", "str", "String", "Ptr", "List", "Arena", "Handle", "Shared", "Bound"];
 
 /// Built-in functions that trust what C code did, and so can only be
 /// called in an `unsafe` block: `string_added` says that C code wrote
 /// bytes after the end of a string, and the others read or write the
 /// memory at an address.
-pub const UNSAFE_FNS: [&str; 16] = [
+pub const UNSAFE_FNS: [&str; 17] = [
     "ptr_to_fn",
+    "ptr_to_bound",
     "string_added",
     "string_from_ptr",
     "string_from_bytes",
@@ -1290,6 +1316,12 @@ fn builtins(option_float: Ty, option_int: Ty) -> Vec<(&'static str, FnSig)> {
         // these their real types.
         ("fn_to_ptr", FnSig::builtin(&[(Ty::Ptr, Own)], Ty::Ptr)),
         ("ptr_to_fn", FnSig::builtin(&[(Ty::Ptr, Own)], Ty::Ptr)),
+        // A function with its state, and one without; the checker
+        // gives these their real types too.
+        ("bind", FnSig::builtin(&[(Ty::Ptr, Own), (Ty::Ptr, Own)], Ty::Ptr)),
+        ("bound", FnSig::builtin(&[(Ty::Ptr, Own)], Ty::Ptr)),
+        ("bound_to_ptr", FnSig::builtin(&[(Ty::Ptr, Shared)], Ty::Ptr)),
+        ("ptr_to_bound", FnSig::builtin(&[(Ty::Ptr, Own)], Ty::Ptr)),
         (DISTINCT, FnSig::builtin(&[(Ty::I32, Own), (Ty::I32, Own)], Ty::Unit)),
     ]
 }
@@ -1442,6 +1474,9 @@ fn check_fn(types: &mut Types, decl: &mut FnDecl, env: Env) -> Result<()> {
         ret: sig.ret.clone(),
         ret_mode: sig.ret_mode,
         tail_borrow: sig.ret_mode != Mode::Own,
+        ret_optional: sig.ret_optional,
+        optional_at: None,
+        optional_match: false,
         loops: Vec::new(),
         solving: Default::default(),
         infer_failed: Default::default(),
@@ -1753,6 +1788,14 @@ struct Checker<'a> {
     /// Set until the body of such a function is entered: the value that
     /// ends the body is the borrow it returns.
     tail_borrow: bool,
+    /// The function returns `Option<&T>`.
+    ret_optional: bool,
+    /// Where a call that returns `Option<&T>` may stand: it is the value
+    /// of a `match`, or it is returned as it is.
+    optional_at: Option<Span>,
+    /// Set while the arms of a `match` on such a call are checked: the
+    /// name that `Option.Some(name)` gives is the borrow.
+    optional_match: bool,
     /// One entry per enclosing loop; true once a `break` targets it.
     loops: Vec<bool>,
     /// Set while the code after a `let` is read to find out a type that
@@ -1818,7 +1861,8 @@ impl<'a> Checker<'a> {
                 (Ty::List(x), Ty::List(y))
                 | (Ty::Arena(x), Ty::Arena(y))
                 | (Ty::Handle(x), Ty::Handle(y))
-                | (Ty::Shared(x), Ty::Shared(y)) => {
+                | (Ty::Shared(x), Ty::Shared(y))
+                | (Ty::Bound(x), Ty::Bound(y)) => {
                     go(types, solutions, x, y)
                 }
                 (Ty::Fn(xs, x), Ty::Fn(ys, y)) => {
@@ -1859,12 +1903,13 @@ impl<'a> Checker<'a> {
                 };
                 return Some(TypeExpr::Fn(written, ret, span));
             }
-            Ty::List(element) | Ty::Arena(element) | Ty::Handle(element) | Ty::Shared(element) => {
+            Ty::List(element) | Ty::Arena(element) | Ty::Handle(element) | Ty::Shared(element) | Ty::Bound(element) => {
                 args.push(self.written(element, instances, solutions)?);
                 match ty {
                     Ty::List(_) => "List",
                     Ty::Arena(_) => "Arena",
                     Ty::Shared(_) => "Shared",
+                    Ty::Bound(_) => "Bound",
                     _ => "Handle",
                 }
                 .to_string()
@@ -2057,12 +2102,32 @@ impl<'a> Checker<'a> {
 
     fn check_expr(&mut self, expr: &mut Expr, expected: Option<&Ty>) -> Result<Ty> {
         let ty = match expr.kind {
-            ExprKind::Call { .. } => self.check_call(expr, expected)?,
+            ExprKind::Call { .. } => {
+                let ty = self.check_call(expr, expected)?;
+                self.optional_result(expr, ty)?
+            }
             ExprKind::Field(..) => self.check_field(expr, expected)?,
             _ => self.check_kind(expr, expected)?,
         };
         expr.ty = ty.clone();
         Ok(ty)
+    }
+
+    /// The type of a call that has been checked. A call that returns
+    /// `Option<&T>` has the type `Option<T>`, and stands only where the
+    /// program finds out at once whether the borrow is there.
+    fn optional_result(&mut self, expr: &Expr, ty: Ty) -> Result<Ty> {
+        let ExprKind::FnCall { name, .. } = &expr.kind else { return Ok(ty) };
+        if !self.types.fns.get(name).is_some_and(|sig| sig.ret_optional) {
+            return Ok(ty);
+        }
+        if self.optional_at != Some(expr.span) {
+            let message = format!(
+                "`{name}` returns a borrow that may not be there; use the call as the value of a `match` with `Option.Some(name)` and `Option.None`"
+            );
+            return err(expr.span, message);
+        }
+        self.types.instantiate("Option", vec![ty], expr.span)
     }
 
     /// The function that `fn_ptr(name)` names. C code calls it with
@@ -2171,18 +2236,28 @@ impl<'a> Checker<'a> {
     /// A call of a function value: `callee` has been checked and has
     /// the type `ty`.
     fn call_value(&mut self, expr: &mut Expr, callee: Expr, ty: Ty, mut args: Vec<Expr>) -> Result<Ty> {
-        let Ty::Fn(params, ret) = &ty else { unreachable!("only a function value is called") };
+        // A function with its state is borrowed for the call; a plain
+        // function value is an address, which is copied.
+        let (function, first) = match &ty {
+            Ty::Bound(function) => (&**function, Mode::Shared),
+            _ => (&ty, Mode::Own),
+        };
+        let Ty::Fn(params, ret) = function else { unreachable!("only a function value is called") };
         let (modes, tys): (Vec<Mode>, Vec<Ty>) = params.iter().cloned().unzip();
         self.check_args("this function value", &tys, &modes, &mut args, expr.span)?;
         // The call is known as a function that takes the value first.
         let sig = FnSig {
             params: std::iter::once(ty.clone()).chain(tys).collect(),
-            modes: std::iter::once(Mode::Own).chain(modes).collect(),
+            modes: std::iter::once(first).chain(modes).collect(),
             ret: (**ret).clone(),
             ret_mode: Mode::Own,
+            ret_optional: false,
         };
         self.types.fns.insert(value_call(&ty), sig);
-        self.types.fn_types.insert(ty.to_string(), ty.clone());
+        match &ty {
+            Ty::Bound(_) => self.types.bound_types.insert(ty.to_string(), ty.clone()),
+            _ => self.types.fn_types.insert(ty.to_string(), ty.clone()),
+        };
         expr.kind = ExprKind::CallValue { callee: Box::new(callee), args };
         Ok((**ret).clone())
     }
@@ -2217,7 +2292,65 @@ impl<'a> Checker<'a> {
 
     /// Checks the value of a `return` in a function that returns a
     /// borrow, and writes it as `&place` or `&mut place`.
-    fn check_returned_borrow(&mut self, value: &mut Expr) -> Result<()> {
+    fn check_returned_borrow(&mut self, value: &mut Expr) -> Result<bool> {
+        if self.ret_optional {
+            return self.check_returned_optional(value);
+        }
+        self.check_returned_place(value)?;
+        Ok(false)
+    }
+
+    /// The value of a `return` in a function that returns `Option<&T>`:
+    /// `Option.Some(&place)`, `Option.None`, for which the result is
+    /// true, or a call of another such function.
+    fn check_returned_optional(&mut self, value: &mut Expr) -> Result<bool> {
+        let span = value.span;
+        let wants_mut = self.ret_mode == Mode::Mut;
+        let variant = |expr: &Expr, wanted: &str| match &expr.kind {
+            ExprKind::Field(base, name) => name == wanted && matches!(&base.kind, ExprKind::Ident(option) if option == "Option"),
+            _ => false,
+        };
+        if variant(value, "None") {
+            return Ok(true);
+        }
+        if let ExprKind::Call { callee, args, .. } = &mut value.kind {
+            if variant(callee, "Some") {
+                if args.len() != 1 {
+                    return err(span, format!("variant `Option.Some` takes 1 value, but {} were given", args.len()));
+                }
+                *value = args.pop().unwrap();
+                self.check_returned_place(value)?;
+                return Ok(false);
+            }
+            // The result of another such function is passed on as it is.
+            self.optional_at = Some(span);
+            let checked = self.check_expr(value, None);
+            self.optional_at = None;
+            let ty = checked?;
+            let passed = match &value.kind {
+                ExprKind::FnCall { name, .. } => self.types.fns.get(name).filter(|sig| sig.ret_optional).map(|sig| sig.ret_mode),
+                _ => None,
+            };
+            if let Some(mode) = passed {
+                if wants_mut && mode != Mode::Mut {
+                    return err(span, "this function returns `Option<&mut ...>`, but the call returns a `&` borrow");
+                }
+                let wanted = self.types.instantiate("Option", vec![self.ret.clone()], span)?;
+                self.unify(&wanted, &ty, span)?;
+                let inner = Expr { ty: self.ret.clone(), ..Expr::new(std::mem::replace(&mut value.kind, ExprKind::Bool(false)), span) };
+                value.kind = ExprKind::Borrow { mutable: wants_mut, expr: Box::new(inner) };
+                value.ty = self.ret.clone();
+                return Ok(false);
+            }
+            if ty == Ty::Never {
+                return Ok(false);
+            }
+        }
+        let sigil = if wants_mut { "&mut " } else { "&" };
+        err(span, format!("this function returns a borrow that may not be there; write `Option.Some({sigil}place)` or `Option.None`"))
+    }
+
+    fn check_returned_place(&mut self, value: &mut Expr) -> Result<()> {
         let ret = self.ret.clone();
         let span = value.span;
         let wants_mut = self.ret_mode == Mode::Mut;
@@ -2370,7 +2503,8 @@ impl<'a> Checker<'a> {
         if let (Ty::List(element), "List", [declared])
         | (Ty::Arena(element), "Arena", [declared])
         | (Ty::Handle(element), "Handle", [declared])
-        | (Ty::Shared(element), "Shared", [declared]) = (actual, name.as_str(), args.as_slice())
+        | (Ty::Shared(element), "Shared", [declared])
+        | (Ty::Bound(element), "Bound", [declared]) = (actual, name.as_str(), args.as_slice())
         {
             return self.bind(declared, element, params, bindings);
         }
@@ -2524,8 +2658,8 @@ impl<'a> Checker<'a> {
             ExprKind::Ident(name) if self.lookup(&name).is_some() => {
                 callee.kind = ExprKind::Ident(name.clone());
                 match self.check_expr(&mut callee, None)? {
-                    ty @ Ty::Fn(..) if type_args.is_empty() => self.call_value(expr, *callee, ty, args),
-                    Ty::Fn(..) => err(callee.span, "a function value has no type parameters"),
+                    ty @ (Ty::Fn(..) | Ty::Bound(_)) if type_args.is_empty() => self.call_value(expr, *callee, ty, args),
+                    Ty::Fn(..) | Ty::Bound(_) => err(callee.span, "a function value has no type parameters"),
                     other => err(callee.span, format!("`{name}` is a variable of type `{other}`, not a function")),
                 }
             }
@@ -2606,6 +2740,81 @@ impl<'a> Checker<'a> {
                     arg.ty = Ty::Str;
                     expr.kind = ExprKind::FnCall { name, args: vec![arg] };
                     return Ok(Ty::Ptr);
+                }
+                if name == "bind" || name == "bound" {
+                    // `bind(state, function)` makes a function with its
+                    // state: the function gets a borrow of the state as
+                    // its first argument at every call. `bound(function)`
+                    // gives a function without state the same type.
+                    let with_state = name == "bind";
+                    self.arg_count(&what, if with_state { 2 } else { 1 }, args.len(), span)?;
+                    let mut function = args.pop().unwrap();
+                    let function_ty = self.check_expr(&mut function, None)?;
+                    let Ty::Fn(params, ret) = &function_ty else {
+                        return err(function.span, format!("`{name}` takes a function value, found `{function_ty}`"));
+                    };
+                    let (instance, rest, state) = if with_state {
+                        let Some((Mode::Shared, first)) = params.first() else {
+                            let message = format!(
+                                "`bind` takes a function whose first parameter is a `&` borrow of the state, as in `fn(&State, i32) -> i32`, found `{function_ty}`"
+                            );
+                            return err(function.span, message);
+                        };
+                        let mut state = args.pop().unwrap();
+                        if matches!(state.kind, ExprKind::Borrow { .. }) {
+                            return err(state.span, "`bind` takes the state by value and keeps it; remove the `&`");
+                        }
+                        let state_ty = self.check_expr(&mut state, Some(first))?;
+                        self.unify(first, &state_ty, state.span)?;
+                        let rest = Ty::Fn(params[1..].to_vec(), ret.clone());
+                        (format!("bind<{first}, {rest}>"), rest, Some((state, first.clone())))
+                    } else {
+                        (format!("bound<{function_ty}>"), function_ty.clone(), None)
+                    };
+                    let bound = Ty::Bound(Box::new(rest));
+                    self.types.bound_types.insert(bound.to_string(), bound.clone());
+                    let mut sig = FnSig::builtin(&[(function_ty.clone(), Mode::Own)], bound.clone());
+                    let mut values = vec![function];
+                    if let Some((state, state_ty)) = state {
+                        sig.params.insert(0, state_ty);
+                        sig.modes.insert(0, Mode::Own);
+                        values.insert(0, state);
+                    }
+                    self.types.fns.insert(instance.clone(), sig);
+                    expr.kind = ExprKind::FnCall { name: instance, args: values };
+                    return Ok(bound);
+                }
+                if name == "bound_to_ptr" {
+                    // The address of a function with its state, for C
+                    // code to hand back. It is good for as long as the
+                    // function has an owner.
+                    self.arg_count(&what, 1, args.len(), span)?;
+                    let (found, at) = self.check_arg(&mut args[0], Mode::Shared, None)?;
+                    if !matches!(found, Ty::Bound(_)) {
+                        return err(at, format!("`bound_to_ptr` takes a borrow of a function with state, found `{found}`"));
+                    }
+                    let instance = format!("bound_to_ptr<{found}>");
+                    let mut sig = FnSig::builtin(&[(found, Mode::Shared)], Ty::Ptr);
+                    sig.modes = vec![Mode::Shared];
+                    self.types.fns.insert(instance.clone(), sig);
+                    expr.kind = ExprKind::FnCall { name: instance, args };
+                    return Ok(Ty::Ptr);
+                }
+                if name == "ptr_to_bound" {
+                    // Another owner of the function at an address that
+                    // `bound_to_ptr` gave. Only the program knows what
+                    // is at an address.
+                    self.arg_count(&what, 1, args.len(), span)?;
+                    let found = self.check_expr(&mut args[0], Some(&Ty::Ptr))?;
+                    self.unify(&Ty::Ptr, &found, args[0].span)?;
+                    let Some(ty @ Ty::Bound(_)) = expected.cloned() else {
+                        let message = "`ptr_to_bound` needs to know the type of the function; write it on the `let`, as in `let f: Bound<fn(i32) -> i32> = unsafe { ptr_to_bound(address) }`";
+                        return err(span, message);
+                    };
+                    let instance = format!("ptr_to_bound<{ty}>");
+                    self.types.fns.insert(instance.clone(), FnSig::builtin(&[(Ty::Ptr, Mode::Own)], ty.clone()));
+                    expr.kind = ExprKind::FnCall { name: instance, args };
+                    return Ok(ty);
                 }
                 if name == "fn_to_ptr" || name == "ptr_to_fn" {
                     // A function value is the address of its function, so
@@ -2785,7 +2994,7 @@ impl<'a> Checker<'a> {
                 }
                 // A field that holds a function value is called.
                 let mut field = Expr::new(ExprKind::Field(base.clone(), variant.clone()), callee.span);
-                if let Ok(ty @ Ty::Fn(..)) = self.check_expr(&mut field, None) {
+                if let Ok(ty @ (Ty::Fn(..) | Ty::Bound(_))) = self.check_expr(&mut field, None) {
                     return self.call_value(expr, field, ty, args);
                 }
                 // `value.function(args)` is `function(value, args)`. The
@@ -2830,7 +3039,7 @@ impl<'a> Checker<'a> {
             other => {
                 callee.kind = other;
                 match self.check_expr(&mut callee, None)? {
-                    ty @ Ty::Fn(..) => self.call_value(expr, *callee, ty, args),
+                    ty @ (Ty::Fn(..) | Ty::Bound(_)) => self.call_value(expr, *callee, ty, args),
                     other => err(callee.span, format!("this expression has the type `{other}` and cannot be called")),
                 }
             }
@@ -3253,7 +3462,12 @@ impl<'a> Checker<'a> {
             ExprKind::Return(value) => {
                 let ret = self.ret.clone();
                 match value {
-                    Some(value) if self.ret_mode != Mode::Own => self.check_returned_borrow(value)?,
+                    Some(inner) if self.ret_mode != Mode::Own => {
+                        // `Option.None` returns no borrow.
+                        if self.check_returned_borrow(inner)? {
+                            *value = None;
+                        }
+                    }
                     Some(value) => {
                         let ty = self.check_expr(value, Some(&ret))?;
                         self.unify(&ret, &ty, value.span)?;
@@ -3295,7 +3509,24 @@ impl<'a> Checker<'a> {
                 Ok(Ty::Unit)
             }
             ExprKind::Match { scrutinee, arms } => {
-                let scrutinee_ty = self.check_expr(scrutinee, None)?;
+                self.optional_at = Some(scrutinee.span);
+                let scrutinee_ty = self.check_expr(scrutinee, None);
+                self.optional_at = None;
+                let scrutinee_ty = scrutinee_ty?;
+                let optional = match &scrutinee.kind {
+                    ExprKind::FnCall { name, .. } => self.types.fns.get(name).is_some_and(|sig| sig.ret_optional),
+                    _ => false,
+                };
+                if optional {
+                    if let Some(arm) = arms.iter().find(|arm| matches!(arm.pat, Pattern::Binding(_))) {
+                        return err(arm.span, "a borrow that may not be there has no name of its own; write `Option.Some(name)` and `Option.None`, or `_`");
+                    }
+                    let in_place = self.borrow_root(scrutinee).unwrap_or(Mode::Shared);
+                    self.optional_match = true;
+                    let checked = self.check_match(&scrutinee_ty, arms, in_place, expected, span);
+                    self.optional_match = false;
+                    return checked;
+                }
                 // In a borrowed enum or a list element, a payload that owns
                 // memory stays where it is, and the name bound to it is a
                 // borrow of it: `&mut` if the enum can be written to.
@@ -3370,6 +3601,8 @@ impl<'a> Checker<'a> {
         expected: Option<&Ty>,
         span: Span,
     ) -> Result<Ty> {
+        // True for a `match` on a call that returns `Option<&T>`.
+        let optional = std::mem::take(&mut self.optional_match);
         let discard = expected == Some(&Ty::Unit);
         let mut result: Option<Ty> = None;
         let mut catch_all = false;
@@ -3445,10 +3678,12 @@ impl<'a> Checker<'a> {
                     for (binding, ty) in bindings.iter().zip(&payload) {
                         if let Some(name) = binding {
                             self.declare(name, ty.clone(), false);
-                            if self.types.needs_drop(ty) {
+                            // The name for a borrow that a call returned
+                            // is that borrow, whatever its type.
+                            if self.types.needs_drop(ty) || optional {
                                 // A value of an open type may turn out to be
                                 // copied, so it is never written through.
-                                let open = matches!(ty, Ty::Param(_)) && in_place == Mode::Mut;
+                                let open = matches!(ty, Ty::Param(_)) && in_place == Mode::Mut && !optional;
                                 let mode = if open { Mode::Shared } else { in_place };
                                 self.scopes.last_mut().unwrap().get_mut(name.as_str()).unwrap().2 = mode;
                             }

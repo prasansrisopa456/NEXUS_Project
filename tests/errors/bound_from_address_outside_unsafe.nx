@@ -1,0 +1,7 @@
+fn double(x: i32) -> i32 { x * 2 }
+fn main() {
+    let f = bound(double)
+    let g: Bound<fn(i32) -> i32> = ptr_to_bound(bound_to_ptr(&f))
+    print(g(1))
+}
+// error: `ptr_to_bound` trusts what C code did; call it inside `unsafe { ... }`

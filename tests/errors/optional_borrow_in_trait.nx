@@ -1,0 +1,6 @@
+trait Lookup {
+    fn get(self: &Self) -> Option<&i32>
+}
+
+fn main() {}
+// error: a method of a trait cannot return a borrow

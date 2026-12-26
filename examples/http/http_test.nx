@@ -31,6 +31,13 @@ fn show_option(what: str, value: Option<String>) {
     }
 }
 
+fn show_header(what: str, request: &http.Request, name: str) {
+    match http.header(request, name) {
+        Option.Some(value) => show(what, value),
+        Option.None => show(what, &string_from("(none)")),
+    }
+}
+
 fn main() {
     // A request with a query, headers in mixed capitals, and a body.
     let head = string_from("POST /a%20b/c?name=J%C3%BCrgen+M&empty=&flag HTTP/1.1\r\nHost: example\r\ncontent-LENGTH: 5\r\nX-Note:  two  words \t\r\n\r\n")
@@ -41,13 +48,9 @@ fn main() {
             show("query", &request.query)
             print(request.minor)
             print(list_len(&request.headers))
-            show_option("host", http.header(&request, "HOST"))
-            show_option("note", http.header(&request, "x-note"))
-            show_option("missing", http.header(&request, "Accept"))
-            // The same without a copy of the value.
-            let fallback = string_from("(fallback)")
-            show("host again", http.header_or(&request, "host", &fallback))
-            show("missing again", http.header_or(&request, "Accept", &fallback))
+            show_header("host", &request, "HOST")
+            show_header("note", &request, "x-note")
+            show_header("missing", &request, "Accept")
             show_option("name", http.query_value(&request, "name"))
             show_option("empty", http.query_value(&request, "empty"))
             show_option("flag", http.query_value(&request, "flag"))
@@ -137,8 +140,6 @@ fn main() {
 // expect: host: example
 // expect: note: two  words
 // expect: missing: (none)
-// expect: host again: example
-// expect: missing again: (fallback)
 // expect: name: Jürgen M
 // expect: empty: (empty)
 // expect: flag: (empty)

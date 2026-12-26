@@ -1,0 +1,9 @@
+struct P { name: String, tags: List<i32> }
+fn both(a: &mut String, b: &mut List<i32>) { string_push_str(a, "x"); list_push(b, 1) }
+fn main() {
+    let mut ps: List<P> = list_new()
+    list_push(&mut ps, P { name: string_from("a"), tags: list_new() })
+    both(&mut ps[0].name, &mut ps[0].tags)
+    print(&ps[0].name)
+}
+// expect: ax

@@ -3,9 +3,10 @@
 // built-in `hash`, which work on every type.
 //
 // The entries sit in one list, in the order they were added. Each bucket
-// holds the indexes of the entries whose key hashes to it. A lookup
-// gives the index of an entry, and the caller reads or changes the value
-// as the place `m.entries[i].value`, because a borrow cannot be returned.
+// holds the indexes of the entries whose key hashes to it. `map_get` and
+// `map_get_mut` give the value of a key where it is, as a borrow that
+// may not be there. `map_find` gives the index of an entry, for a caller
+// that wants the place `m.entries[i]` itself.
 
 pub struct Entry<K, V> {
     key: K,
@@ -39,6 +40,22 @@ pub fn map_find<K, V>(m: &Map<K, V>, key: &K) -> Option<i32> {
         n += 1
     }
     Option.None
+}
+
+// The value of a key, where it is: nothing is copied.
+pub fn map_get<K, V>(m: &Map<K, V>, key: &K) -> Option<&V> {
+    match map_find(m, key) {
+        Option.Some(i) => return Option.Some(&m.entries[i].value),
+        Option.None => return Option.None,
+    }
+}
+
+// The value of a key, to change it where it is.
+pub fn map_get_mut<K, V>(m: &mut Map<K, V>, key: &K) -> Option<&mut V> {
+    match map_find(m, key) {
+        Option.Some(i) => return Option.Some(&mut m.entries[i].value),
+        Option.None => return Option.None,
+    }
 }
 
 pub fn map_contains<K, V>(m: &Map<K, V>, key: &K) -> bool {

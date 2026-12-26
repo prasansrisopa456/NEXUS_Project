@@ -1,0 +1,145 @@
+// A function can return a borrow that may not be there: `-> Option<&T>`.
+// The caller finds out at once, with a `match`, and the name that
+// `Option.Some(name)` gives is the borrow.
+
+struct Entry {
+    key: String,
+    value: i32,
+    note: String,
+}
+
+fn find(entries: &List<Entry>, key: &String) -> Option<&Entry> {
+    let mut i = 0
+    while i < list_len(entries) {
+        if equal(&entries[i].key, key) {
+            return Option.Some(&entries[i])
+        }
+        i += 1
+    }
+    Option.None
+}
+
+fn count(entries: &mut List<Entry>, key: &String) -> Option<&mut i32> {
+    let mut i = 0
+    while i < list_len(entries) {
+        if equal(&entries[i].key, key) {
+            return Option.Some(&mut entries[i].value)
+        }
+        i += 1
+    }
+    Option.None
+}
+
+// What another function found is passed on.
+fn note(entries: &List<Entry>, key: &String) -> Option<&String> {
+    match find(entries, key) {
+        Option.Some(entry) => return Option.Some(&entry.note),
+        Option.None => return Option.None,
+    }
+}
+
+fn again(entries: &List<Entry>, key: &String) -> Option<&String> {
+    note(entries, key)
+}
+
+fn first_word(text: &String) -> Option<&String> {
+    let mut i = 0
+    while i < string_len(text) {
+        if string_byte(text, i) == 32 {
+            return Option.Some(&text[0..i])
+        }
+        i += 1
+    }
+    Option.None
+}
+
+fn entry(key: str, value: i32) -> Entry {
+    Entry { key: string_from(key), value: value, note: string_from("note of ") }
+}
+
+fn at<T>(list: &List<T>, index: i32) -> Option<&T> {
+    if index < 0 || index >= list_len(list) {
+        return Option.None
+    }
+    Option.Some(&list[index])
+}
+
+fn generic() {
+    let numbers: List<i32> = list_new()
+    match at(&numbers, 0) {
+        Option.Some(number) => print(number),
+        Option.None => print("empty"),
+    }
+    let mut words: List<String> = list_new()
+    list_push(&mut words, string_from("only"))
+    // The value of an arm can be a copy of what the borrow refers to.
+    let size = match at(&words, 0) {
+        Option.Some(word) => string_len(word),
+        Option.None => -1,
+    }
+    print(size)
+    match at(&words, 5) {
+        Option.Some(word) => print(word),
+        _ => print("out of range"),
+    }
+}
+
+fn main() {
+    generic()
+    let mut entries: List<Entry> = list_new()
+    list_push(&mut entries, entry("a", 1))
+    list_push(&mut entries, entry("b", 2))
+    string_push_str(&mut entries[1].note, "b")
+    let a = string_from("a")
+    let b = string_from("b")
+    let z = string_from("z")
+    match find(&entries, &b) {
+        Option.Some(found) => print(found.value),
+        Option.None => print("none"),
+    }
+    match find(&entries, &z) {
+        Option.Some(found) => print(found.value),
+        Option.None => print("none"),
+    }
+    match count(&mut entries, &a) {
+        Option.Some(value) => value += 41,
+        Option.None => {},
+    }
+    print(entries[0].value)
+    let size = match again(&entries, &b) {
+        Option.Some(text) => {
+            print(text)
+            string_len(text)
+        },
+        _ => 0,
+    }
+    print(size)
+    match again(&entries, &z) {
+        Option.Some(text) => print(text),
+        Option.None => print("no note"),
+    }
+    let line = string_from("hello world")
+    match first_word(&line) {
+        Option.Some(word) => print(word),
+        Option.None => print("one word"),
+    }
+    match first_word(&a) {
+        Option.Some(word) => print(word),
+        Option.None => print("one word"),
+    }
+    // After the match the list can change again.
+    list_push(&mut entries, entry("c", 3))
+    print(list_len(&entries))
+}
+// expect: empty
+// expect: 4
+// expect: out of range
+// expect: 2
+// expect: none
+// expect: 42
+// expect: note of b
+// expect: 9
+// expect: no note
+// expect: hello
+// expect: one word
+// expect: 3

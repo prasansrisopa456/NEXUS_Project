@@ -111,6 +111,10 @@ pub enum Rvalue {
     Enum { name: String, variant: usize, args: Vec<Operand> },
     /// Variant index of an enum value, as `i32`.
     Tag(Place),
+    /// For a local that holds the borrow a call returned as
+    /// `Option<&T>`: 0 if the borrow is there, 1 if it is not, as the
+    /// variants of `Option` are numbered.
+    Present(LocalId),
     Call(String, Vec<Operand>),
 }
 
@@ -192,7 +196,7 @@ impl Rvalue {
             Rvalue::Use(a) | Rvalue::Unary(_, a) | Rvalue::Cast(a, _) => vec![a],
             Rvalue::Binary(_, a, b) => vec![a, b],
             Rvalue::Struct(_, args) | Rvalue::Enum { args, .. } | Rvalue::Call(_, args) => args.iter().collect(),
-            Rvalue::Tag(_) => Vec::new(),
+            Rvalue::Tag(_) | Rvalue::Present(_) => Vec::new(),
         }
     }
 }
@@ -315,6 +319,7 @@ impl fmt::Display for Rvalue {
             Rvalue::Struct(name, fields) => write!(f, "{name} {{ {} }}", list(fields)),
             Rvalue::Enum { name, variant, args } => write!(f, "{name}.<{variant}>({})", list(args)),
             Rvalue::Tag(place) => write!(f, "tag {place}"),
+            Rvalue::Present(local) => write!(f, "present _{local}"),
             Rvalue::Call(name, args) => write!(f, "call {name}({})", list(args)),
         }
     }

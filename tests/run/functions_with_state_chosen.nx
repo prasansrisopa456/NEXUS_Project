@@ -1,0 +1,23 @@
+struct Counter { step: i32 }
+fn add_step(c: &Counter, x: i32) -> i32 { x + c.step }
+fn change(c: &mut Counter, x: i32) -> i32 { c.step = x; x }
+fn take(c: Counter, x: i32) -> i32 { x + c.step }
+fn double(x: i32) -> i32 { x * 2 }
+fn make() -> Bound<fn(i32) -> i32> { bound(double) }
+fn first<T>(x: &T, y: i32) -> i32 { y }
+fn pick(flag: bool) -> Bound<fn(i32) -> i32> {
+    if flag { bind(Counter { step: 10 }, add_step) } else { bound(double) }
+}
+fn main() {
+    let f = pick(true); let g = pick(false)
+    print(f(1)); print(g(1))
+    print(equal(&f, &g)); let h = clone(&f); print(equal(&f, &h))
+    let mut k = pick(false)
+    k = clone(&f)
+    print(k(5))
+}
+// expect: 11
+// expect: 2
+// expect: false
+// expect: true
+// expect: 15

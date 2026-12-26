@@ -1,0 +1,11 @@
+struct User { name: String, age: i32 }
+fn same(s: &String) -> &String { s }
+fn main() {
+    let mut a = shared_new(User { name: string_from("a name that is long enough to be on the heap"), age: 1 })
+    let mut b = clone(&a)
+    let n = same(&(*a).name)
+    (*a).age = 5
+    (*b).name = string_from("another name, also long enough to be on the heap")
+    print(n)
+}
+// error: cannot assign to `a` here, because `n` borrows from it and is used later

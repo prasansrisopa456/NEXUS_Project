@@ -1,0 +1,9 @@
+struct User { name: String, age: i32 }
+fn name_of(user: &User) -> &String { &user.name }
+fn long(s: &String) -> bool { string_len(s) > 3 }
+fn grow(u: &mut User) -> bool { string_push_str(&mut u.name, "!"); true }
+fn main() {
+    let mut u = User { name: string_from("abcdef"), age: 1 }
+    if long(name_of(&u)) && grow(&mut u) { print(&u.name) }
+}
+// expect: abcdef!

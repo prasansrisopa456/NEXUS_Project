@@ -189,6 +189,10 @@ impl<'a> Verifier<'a> {
                 self.args(&format!("variant {variant} of `{name}`"), payload, None, args)?;
                 Ok(Ty::Enum(name.clone()))
             }
+            Rvalue::Present(local) => match self.function.locals.get(*local) {
+                Some(found) if found.by_ref && *local >= self.function.params => Ok(Ty::I32),
+                _ => Err(format!("`present` needs a local that holds a returned borrow, found `_{local}`")),
+            },
             Rvalue::Tag(place) => match self.function.place_ty(self.types, place)? {
                 Ty::Enum(_) => Ok(Ty::I32),
                 other => Err(format!("`tag` needs an enum, found `{other}`")),
@@ -315,6 +319,8 @@ impl<'a> Verifier<'a> {
                         expect("returned borrow", ret, &self.function.place_ty(self.types, place)?)
                     }
                     Some(_) if ret_mode != Mode::Own => Err("returns a value, expected a borrow".to_string()),
+                    // `Option.None` of a function that returns `Option<&T>`.
+                    None if self.types.fns.get(&self.function.name).is_some_and(|sig| sig.ret_optional) => Ok(()),
                     Some(value) => expect("returned value", ret, &self.operand(value)?),
                     None if ret.has_value() => Err(format!("returns nothing, expected `{ret}`")),
                     None => Ok(()),
@@ -332,7 +338,7 @@ mod tests {
 
     fn types() -> Types {
         let mut types = Types::default();
-        types.fns.insert("f".into(), FnSig { params: vec![Ty::I32], modes: vec![Mode::Own], ret: Ty::I32, ret_mode: Mode::Own });
+        types.fns.insert("f".into(), FnSig { params: vec![Ty::I32], modes: vec![Mode::Own], ret: Ty::I32, ret_mode: Mode::Own, ret_optional: false });
         types
     }
 

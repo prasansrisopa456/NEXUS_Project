@@ -1,0 +1,6 @@
+fn double(x: i32) -> i32 { x * 2 }
+fn main() {
+    let address = bound_to_ptr(&double)
+    print(ptr_is_null(address))
+}
+// error: `bound_to_ptr` takes a borrow of a function with state, found `fn(i32) -> i32`

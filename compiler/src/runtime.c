@@ -445,7 +445,7 @@ struct NxType {
     const NxType *element;
 };
 
-enum { NX_I32, NX_I64, NX_F64, NX_BOOL, NX_STR, NX_STRING, NX_LIST, NX_STRUCT, NX_ENUM, NX_ARENA, NX_HANDLE, NX_SHARED, NX_PTR };
+enum { NX_I32, NX_I64, NX_F64, NX_BOOL, NX_STR, NX_STRING, NX_LIST, NX_STRUCT, NX_ENUM, NX_ARENA, NX_HANDLE, NX_SHARED, NX_PTR, NX_BOUND };
 
 // A shared value is a heap block: the number of owners, then the value.
 typedef struct {
@@ -543,6 +543,7 @@ int32_t nxrt_compare(const NxType *t, const void *a, const void *b) {
     }
     case NX_STRUCT:
         return compare_fields(t->parts, t->count, a, b);
+    case NX_BOUND:
     case NX_PTR: {
         uintptr_t x = *(const uintptr_t *)a, y = *(const uintptr_t *)b;
         return x < y ? -1 : x > y ? 1 : 0;
@@ -624,8 +625,10 @@ void nxrt_clone(const NxType *t, void *out, const void *in) {
         memcpy(out, in, (size_t)t->size);
         clone_fields(t->parts, t->count, out, in);
         break;
+    case NX_BOUND:
     case NX_SHARED: {
-        // Another owner of the same value.
+        // Another owner of the same value. A function with its state
+        // starts with the number of its owners too.
         NxShared *block = *(NxShared *const *)in;
         __atomic_add_fetch(&block->count, 1, __ATOMIC_SEQ_CST);
         *(NxShared **)out = block;
@@ -729,6 +732,9 @@ static void show(const NxType *t, NxString *out, const void *p, bool nested) {
         append_bytes(out, "]", 1);
         break;
     }
+    case NX_BOUND:
+        nxrt_string_push_str(out, t->name);
+        break;
     case NX_PTR: {
         // A function value is shown as its type.
         if (t->name != NULL) {
@@ -981,6 +987,56 @@ void nxrt_arena_free(NxArena *arena, int64_t size, void (*drop)(void *)) {
         }
     }
     free(arena->data);
+    live_blocks--;
+}
+
+// ---- functions with state ----
+
+// A function with its state is a heap block that its owners count, as
+// they do for a shared value. The state follows the header and is
+// never changed, so owners in different threads can call the function
+// at the same time. The layout must match the call in the generated
+// LLVM IR.
+typedef struct {
+    int64_t count;
+    void *code;
+    void (*drop)(void *);
+    int64_t plain;   // not 0: the function takes no state
+} NxBound;
+
+void *nxrt_bound_new(const void *state, int64_t size, void *code, void (*drop)(void *), int64_t plain) {
+    NxBound *block = malloc(sizeof(NxBound) + (size_t)size);
+    if (block == NULL) {
+        nxrt_panic("out of memory", 0);
+    }
+    live_blocks++;
+    block->count = 1;
+    block->code = code;
+    block->drop = drop;
+    block->plain = plain;
+    if (size > 0) {
+        memcpy(block + 1, state, (size_t)size);
+    }
+    return block;
+}
+
+// Another owner of the function at an address that the program got
+// from one of its owners.
+void *nxrt_bound_share(NxBound *block) {
+    __atomic_add_fetch(&block->count, 1, __ATOMIC_SEQ_CST);
+    return block;
+}
+
+// An owner goes away. The last one destroys the state.
+void nxrt_bound_drop(NxBound **slot) {
+    NxBound *block = *slot;
+    if (__atomic_sub_fetch(&block->count, 1, __ATOMIC_SEQ_CST) != 0) {
+        return;
+    }
+    if (block->drop != NULL) {
+        block->drop(block + 1);
+    }
+    free(block);
     live_blocks--;
 }
 

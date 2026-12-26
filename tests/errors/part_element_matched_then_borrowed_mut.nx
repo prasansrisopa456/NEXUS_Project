@@ -1,0 +1,30 @@
+struct User { name: String, age: i32, tags: List<String> }
+enum Shape { Named(String), Plain }
+fn make() -> User { User { name: string_from("Somchai-a-long-name-here"), age: 30, tags: list_new() } }
+fn name_of(user: &User) -> &String { &user.name }
+fn name_mut(user: &mut User) -> &mut String { &mut user.name }
+fn rest(text: &String) -> &String { &text[1..] }
+fn same<T>(value: &T) -> &T { value }
+fn same_mut<T>(value: &mut T) -> &mut T { value }
+fn first<T>(list: &List<T>) -> &T { &list[0] }
+fn at<T>(list: &mut List<T>, index: i32) -> &mut T { &mut list[index] }
+fn pick(shape: &Shape) -> &Shape { shape }
+fn pick_mut(shape: &mut Shape) -> &mut Shape { shape }
+fn strs() -> List<String> {
+    let mut xs: List<String> = list_new()
+    list_push(&mut xs, string_from("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+    list_push(&mut xs, string_from("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+    list_push(&mut xs, string_from("cccccccccccccccccccccccccccccccc"))
+    xs
+}
+fn set(s: &mut Shape) { s = Shape.Plain }
+fn main() {
+    let mut shapes: List<Shape> = list_new()
+    list_push(&mut shapes, Shape.Named(string_from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz")))
+    let part = &shapes[0..]
+    match part[0] {
+        Shape.Named(text) => { set(&mut shapes[0]); print(text) },
+        Shape.Plain => {},
+    }
+}
+// error: cannot mutably borrow `shapes` here, because a pattern of this `match` arm refers to a value inside it

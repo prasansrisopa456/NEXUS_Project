@@ -1,0 +1,15 @@
+struct Counter { step: i32, label: String }
+fn add_step(c: &Counter, x: i32) -> i32 { x + c.step }
+
+fn main() {
+    let f = bind(Counter { step: 5, label: string_from("a label that is long enough to be on the heap") }, add_step)
+    // The address travels as C code would carry it.
+    let address = bound_to_ptr(&f)
+    let g: Bound<fn(i32) -> i32> = unsafe { ptr_to_bound(address) }
+    print(equal(&f, &g))
+    print(g(1))
+    print(f(2))
+}
+// expect: true
+// expect: 6
+// expect: 7

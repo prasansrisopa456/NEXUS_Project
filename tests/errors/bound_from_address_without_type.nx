@@ -1,0 +1,7 @@
+fn double(x: i32) -> i32 { x * 2 }
+fn main() {
+    let f = bound(double)
+    let g = unsafe { ptr_to_bound(bound_to_ptr(&f)) }
+    print(g(1))
+}
+// error: `ptr_to_bound` needs to know the type of the function; write it on the `let`, as in `let f: Bound<fn(i32) -> i32> = unsafe { ptr_to_bound(address) }`

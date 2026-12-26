@@ -301,17 +301,30 @@ impl<'a> Builder<'a> {
     /// is still in use, or a value that a borrow still in use was made
     /// from. `verb` is "assign to", "mutably borrow", "borrow" or "move".
     fn check_lock(&mut self, place: &Place, verb: &str, span: Span) -> bool {
-        let same = |x: &Proj, y: &Proj| x == y || matches!((x, y), (Proj::Index(_), Proj::Index(_)));
         // Two elements or parts of one list may be the same memory.
         let part = |proj: &Proj| matches!(proj, Proj::Index(_) | Proj::Range(..));
+        let same = |x: &Proj, y: &Proj| x == y || (part(x) && part(y));
         let reads = verb == "borrow";
         let lock = self.locks.iter().find(|lock| {
             let held = &lock.place;
             if held.local != place.local {
                 return false;
             }
+            // A change inside a `Shared` value may first give its owner
+            // a copy of the whole value, so it reaches every address
+            // into that value, whichever part it is of. A name that a
+            // `let` made is a place that is worked out again at each
+            // use, so it follows the owner.
+            if !reads && !matches!(lock.holder, Holder::Let(_)) {
+                let shared = place.path.iter().zip(&held.path).position(|(x, y)| *x == Proj::Deref && *y == Proj::Deref);
+                if let Some(at) = shared {
+                    if place.path[..at].iter().zip(&held.path).all(|(x, y)| same(x, y)) {
+                        return true;
+                    }
+                }
+            }
             let contains = || place.path.iter().zip(&held.path).all(|(x, y)| same(x, y));
-            let overlaps = || place.path.iter().zip(&held.path).all(|(x, y)| same(x, y) || (part(x) && part(y)));
+            let overlaps = contains;
             match lock.kind {
                 LockKind::Inside => !reads && place.path.len() < held.path.len() && contains(),
                 LockKind::Whole => !reads && place.path.len() <= held.path.len() && contains(),
@@ -525,9 +538,6 @@ impl<'a> Builder<'a> {
                     if !self.check_lock(&place, verb, arg.span) {
                         return None;
                     }
-                    if *mutable {
-                        self.make_unique(arg.span, &place);
-                    }
                     Operand::Borrow(place, *mutable)
                 }
                 _ => {
@@ -557,6 +567,15 @@ impl<'a> Builder<'a> {
                 return None;
             }
         }
+        // What a `&mut` argument reaches inside a `Shared` value gets one
+        // owner only now: a later argument may have made another owner,
+        // which must not see what the function writes.
+        for (operand, arg) in out.iter().zip(args) {
+            if let Operand::Borrow(place, true) = operand {
+                let place = place.clone();
+                self.make_unique(arg.span, &place);
+            }
+        }
         // Two elements of one list may be borrowed together if one of them
         // is `&mut`, as long as they are different elements. Their indexes
         // are only known when the program runs, so they are compared then.
@@ -565,6 +584,12 @@ impl<'a> Builder<'a> {
             for j in i + 1..out.len() {
                 let (Operand::Borrow(a, a_mut), Operand::Borrow(b, b_mut)) = (&out[i], &out[j]) else { continue };
                 if !(*a_mut || *b_mut) || a.local != b.local {
+                    continue;
+                }
+                // Parts that differ after the element, such as two of
+                // its fields, are apart whatever the indexes are.
+                let part = |proj: &Proj| matches!(proj, Proj::Index(_) | Proj::Range(..));
+                if a.path.iter().zip(&b.path).any(|(x, y)| x != y && !(part(x) && part(y))) {
                     continue;
                 }
                 let differ = a.path.iter().zip(&b.path).find(|(x, y)| x != y);
@@ -676,8 +701,41 @@ impl<'a> Builder<'a> {
     }
 
     /// Returns a borrow: `place` is what the function gives back.
+    /// True for a call of a function that returns `Option<&T>`.
+    fn optional_call(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::FnCall { name, .. } => self.types.fns[name].ret_optional,
+            _ => false,
+        }
+    }
+
+    /// Calls a function that returns `Option<&T>`. The result is the
+    /// local that holds the borrow, if there is one, and the number of
+    /// the variant of `Option` that the call returned.
+    fn bind_optional(&mut self, call: &Expr) -> Option<(Place, Operand)> {
+        let ExprKind::FnCall { name, args } = &call.kind else { unreachable!("an optional borrow comes from a call") };
+        let ty = self.types.fns[name].ret.clone();
+        let place = self.bind_call(name, args, &ty, call.span)?;
+        let tag = self.temp(&Ty::I32);
+        self.assign(call.span, tag.clone(), Rvalue::Present(place.local));
+        Some((place, Operand::Copy(tag)))
+    }
+
     fn return_borrow(&mut self, inner: &Expr, mutable: bool, span: Span) {
-        let Some(place) = self.place(inner) else { return };
+        let place = if self.optional_call(inner) {
+            // What another function found, or did not find, is passed on.
+            let Some((place, tag)) = self.bind_optional(inner) else { return };
+            let (some, none) = (self.new_block(), self.new_block());
+            self.terminate(span, Terminator::Switch { value: tag, cases: vec![(0, some)], default: none });
+            self.current = none;
+            self.drop_scopes(0, span);
+            self.terminate(span, Terminator::Return(None));
+            self.current = some;
+            place
+        } else {
+            let Some(place) = self.place(inner) else { return };
+            place
+        };
         let root = &self.locals[place.local];
         // A part of a `str` is a part of the program's own text.
         let of_str = matches!(&inner.kind, ExprKind::Slice { base, .. } if base.ty == Ty::Str);
@@ -827,9 +885,18 @@ impl<'a> Builder<'a> {
             ExprKind::FnRef(name) => Some(Operand::Fn(name.clone())),
             ExprKind::CallValue { callee, args } => {
                 // The value is read before the arguments are worked out.
-                let target = match self.expr(callee)? {
-                    target @ Operand::Fn(_) => target,
-                    other => self.materialize(callee.span, other, &callee.ty),
+                // A function with its state is borrowed for the call.
+                let target = if matches!(callee.ty, Ty::Bound(_)) {
+                    let place = self.place(callee)?;
+                    if !self.check_lock(&place, "borrow", callee.span) {
+                        return None;
+                    }
+                    Operand::Borrow(place, false)
+                } else {
+                    match self.expr(callee)? {
+                        target @ Operand::Fn(_) => target,
+                        other => self.materialize(callee.span, other, &callee.ty),
+                    }
                 };
                 let mut operands = vec![target];
                 operands.extend(self.call_args(args)?);
@@ -852,9 +919,13 @@ impl<'a> Builder<'a> {
             ExprKind::Binary(op, lhs, rhs) => {
                 if matches!(op, BinOp::And | BinOp::Or) {
                     // Short circuit: evaluate the right side only when needed.
+                    // Each side is read into the result, which ends the
+                    // borrows that calls returned while it was worked out.
                     let result = self.temp(&Ty::Bool);
+                    let mark = self.locks.len();
                     let left = self.expr(lhs)?;
                     self.assign(span, result.clone(), Rvalue::Use(left));
+                    self.locks.truncate(mark);
                     let (more, end) = (self.new_block(), self.new_block());
                     let (then, els) = if *op == BinOp::And { (more, end) } else { (end, more) };
                     self.terminate(span, Terminator::Branch { cond: Operand::Copy(result.clone()), then, els });
@@ -862,6 +933,7 @@ impl<'a> Builder<'a> {
                     if let Some(right) = self.expr(rhs) {
                         self.assign(span, result.clone(), Rvalue::Use(right));
                     }
+                    self.locks.truncate(mark);
                     self.goto(span, end);
                     self.current = end;
                     return Some(Operand::Copy(result));
@@ -960,8 +1032,9 @@ impl<'a> Builder<'a> {
             }
             ExprKind::FnCall { name, args } => {
                 let mut args = self.call_args(args)?;
-                let stored = if name.starts_with("shared_new<") { 0 } else { 1 };
-                if (name.starts_with("list_push<") || name.starts_with("arena_add<") || name.starts_with("shared_new<"))
+                let stored = if name.starts_with("shared_new<") || name.starts_with("bind<") { 0 } else { 1 };
+                let keeps = name.starts_with("list_push<") || name.starts_with("arena_add<") || name.starts_with("shared_new<") || name.starts_with("bind<");
+                if keeps
                     && !matches!(args[stored], Operand::Copy(_) | Operand::Move(_))
                 {
                     // The runtime copies the new element from memory.
@@ -1076,6 +1149,12 @@ impl<'a> Builder<'a> {
                 self.return_borrow(inner, *mutable, span);
                 None
             }
+            ExprKind::Return(None) if self.ret_mode != Mode::Own => {
+                // `Option.None`: no borrow is returned.
+                self.drop_scopes(0, span);
+                self.terminate(span, Terminator::Return(None));
+                None
+            }
             ExprKind::Return(value) => {
                 let value = match value {
                     Some(value) => self.expr(value),
@@ -1184,7 +1263,52 @@ impl<'a> Builder<'a> {
         self.goto(span, end);
     }
 
+    /// A `match` on a call that returns `Option<&T>`: the name that
+    /// `Option.Some(name)` gives is the borrow.
+    fn match_optional(&mut self, scrutinee: &Expr, arms: &[Arm], ty: &Ty, span: Span) -> Option<Operand> {
+        let (place, tag) = self.bind_optional(scrutinee)?;
+        let result = if ty.has_value() { Some(self.temp(ty)) } else { None };
+        let end = self.new_block();
+        let arm_blocks: Vec<BlockId> = arms.iter().map(|_| self.new_block()).collect();
+        let mut default = None;
+        let mut cases = Vec::new();
+        for (arm, block) in arms.iter().zip(&arm_blocks) {
+            match &arm.pat {
+                Pattern::Variant { index, .. } => cases.push((*index as i128, *block)),
+                _ => default = Some(*block),
+            }
+        }
+        let default = default.unwrap_or_else(|| {
+            // The checker proved the arms cover both variants.
+            let block = self.new_block();
+            self.blocks[block].1 = Some((Terminator::Unreachable, span));
+            block
+        });
+        self.terminate(span, Terminator::Switch { value: tag, cases, default });
+        for (arm, block) in arms.iter().zip(&arm_blocks) {
+            self.current = *block;
+            self.scopes.push(Scope::default());
+            let locks = self.locks.len();
+            if let Pattern::Variant { index: 0, bindings, .. } = &arm.pat {
+                if let Some(Some(name)) = bindings.first() {
+                    let scope = self.scopes.last_mut().unwrap();
+                    scope.aliases.insert(name.clone(), place.clone());
+                    scope.borrows.insert(name.clone());
+                }
+            }
+            let body = self.expr(&arm.body);
+            self.locks.truncate(locks);
+            let body = self.close_scope(body, &arm.body.ty, arm.body.span);
+            self.finish_branch(span, &result, body, end);
+        }
+        self.current = end;
+        result.map(|place| self.read(place, ty))
+    }
+
     fn match_expr(&mut self, scrutinee: &Expr, arms: &[Arm], ty: &Ty, span: Span) -> Option<Operand> {
+        if self.optional_call(scrutinee) {
+            return self.match_optional(scrutinee, arms, ty, span);
+        }
         let types = self.types;
         let scrutinee_ty = &scrutinee.ty;
 

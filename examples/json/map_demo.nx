@@ -125,6 +125,34 @@ fn main() {
         Option.None => print("absent"),
     }
     print(map_contains(&cells, &cell(1, 2, "b")))
+
+    // A value is read and changed where it is.
+    match map_get(&squares, &12) {
+        Option.Some(square) => print(square),
+        Option.None => print("absent"),
+    }
+    match map_get_mut(&mut squares, &12) {
+        Option.Some(square) => square += 1,
+        Option.None => {},
+    }
+    match map_get(&squares, &12) {
+        Option.Some(square) => print(square),
+        Option.None => print("absent"),
+    }
+    match map_get(&squares, &1000) {
+        Option.Some(square) => print(square),
+        Option.None => print("absent"),
+    }
+    let mut names: Map<String, String> = map_new()
+    map_insert(&mut names, string_from("th"), string_from("Thai"))
+    match map_get_mut(&mut names, &string_from("th")) {
+        Option.Some(name) => string_push_str(name, "land"),
+        Option.None => {},
+    }
+    match map_get(&names, &string_from("th")) {
+        Option.Some(name) => print(name),
+        Option.None => print("absent"),
+    }
 }
 // expect: 3
 // expect: 3
@@ -144,3 +172,7 @@ fn main() {
 // expect: 2
 // expect: third
 // expect: false
+// expect: 144
+// expect: 145
+// expect: absent
+// expect: Thailand

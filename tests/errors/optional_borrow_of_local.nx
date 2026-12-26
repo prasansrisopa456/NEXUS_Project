@@ -1,0 +1,35 @@
+struct Entry { key: String, value: i32 }
+fn find(entries: &List<Entry>, key: &String) -> Option<&Entry> {
+    let mut i = 0
+    while i < list_len(entries) {
+        if equal(&entries[i].key, key) { return Option.Some(&entries[i]) }
+        i += 1
+    }
+    Option.None
+}
+fn find_mut(entries: &mut List<Entry>, key: &String) -> Option<&mut Entry> {
+    let mut i = 0
+    while i < list_len(entries) {
+        if equal(&entries[i].key, key) { return Option.Some(&mut entries[i]) }
+        i += 1
+    }
+    Option.None
+}
+fn at<T>(list: &List<T>, i: i32) -> Option<&T> {
+    if i < 0 || i >= list_len(list) { return Option.None }
+    Option.Some(&list[i])
+}
+fn make() -> List<Entry> {
+    let mut entries: List<Entry> = list_new()
+    list_push(&mut entries, Entry { key: string_from("a"), value: 1 })
+    entries
+}
+fn eat(e: Entry) {}
+fn show(e: &Entry) { print(e.value) }
+fn bad(entries: &List<Entry>) -> Option<&Entry> {
+    let other = make()
+    Option.Some(&other[0])
+}
+
+fn main() {}
+// error: cannot return a borrow of `other`, because it ends with this function; a returned borrow comes from a `&` or `&mut` parameter

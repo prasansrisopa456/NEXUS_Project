@@ -95,7 +95,9 @@ fn overlap_unless(a: &Place, b: &Place, distinct: &HashSet<(LocalId, LocalId)>) 
     for (x, y) in a.path.iter().zip(&b.path) {
         match (x, y) {
             (Proj::Index(i), Proj::Index(j)) if distinct.contains(&(*i, *j)) || distinct.contains(&(*j, *i)) => return false,
-            (Proj::Index(_), Proj::Index(_)) => {}
+            // An element and a part of one list, or two parts, may be
+            // the same memory.
+            (Proj::Index(_) | Proj::Range(..), Proj::Index(_) | Proj::Range(..)) => {}
             _ if x != y => return false,
             _ => {}
         }

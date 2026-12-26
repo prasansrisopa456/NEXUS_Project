@@ -1,0 +1,12 @@
+struct User { name: String, age: i32 }
+fn name_of(user: &User) -> &String { &user.name }
+fn g(u: &mut User, other: Shared<User>) {
+    let n = name_of(&*other)
+    u.name = string_from("a replacement, long enough to be on the heap")
+    print(n)
+}
+fn main() {
+    let mut a = shared_new(User { name: string_from("a name that is long enough to be on the heap"), age: 1 })
+    g(&mut *a, clone(&a))
+}
+// expect: a name that is long enough to be on the heap

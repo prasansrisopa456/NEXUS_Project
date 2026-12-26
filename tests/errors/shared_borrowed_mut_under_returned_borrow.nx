@@ -1,0 +1,11 @@
+struct User { name: String, age: i32 }
+fn same(s: &String) -> &String { s }
+fn work(n: &String, age: &mut i32, other: Shared<User>) { age += 1; let gone = other; }
+fn main() {
+    let mut a = shared_new(User { name: string_from("a name that is long enough to be on the heap"), age: 1 })
+    let b = clone(&a)
+    let n = same(&(*a).name)
+    work(n, &mut (*a).age, b)
+    print(n)
+}
+// error: cannot mutably borrow `a` here, because `n` borrows from it and is used later

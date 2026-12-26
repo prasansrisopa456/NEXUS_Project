@@ -406,14 +406,27 @@ impl Parser {
             }
         }
         self.expect(Tok::RParen)?;
+        let mut ret_optional = false;
         let (ret_mode, ret) = if self.eat(&Tok::Arrow) {
-            let mode = self.parse_mode();
-            (mode, Some(self.parse_type()?))
+            // `Option<&T>`: a borrow that may not be there.
+            let option = matches!(self.peek(), Tok::Ident(word) if word == "Option");
+            if option && self.peek_at(1) == &Tok::Lt && self.peek_at(2) == &Tok::Amp {
+                self.bump();
+                self.bump();
+                ret_optional = true;
+                let mode = self.parse_mode();
+                let ty = self.parse_type()?;
+                self.expect(Tok::Gt)?;
+                (mode, Some(ty))
+            } else {
+                let mode = self.parse_mode();
+                (mode, Some(self.parse_type()?))
+            }
         } else {
             (Mode::Own, None)
         };
         let body = Block { stmts: Vec::new(), tail: None, span: name_span };
-        Ok((FnDecl { name, name_span, module: 0, public: false, generics, bounds, params, ret, ret_mode, body }, variadic))
+        Ok((FnDecl { name, name_span, module: 0, public: false, generics, bounds, params, ret, ret_mode, ret_optional, body }, variadic))
     }
 
     fn parse_struct(&mut self) -> Result<StructDecl> {

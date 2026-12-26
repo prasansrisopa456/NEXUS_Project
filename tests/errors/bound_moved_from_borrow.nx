@@ -1,0 +1,10 @@
+struct Counter { step: i32 }
+fn add_step(c: &Counter, x: i32) -> i32 { x + c.step }
+fn change(c: &mut Counter, x: i32) -> i32 { c.step = x; x }
+fn take(c: Counter, x: i32) -> i32 { x + c.step }
+fn double(x: i32) -> i32 { x * 2 }
+fn make() -> Bound<fn(i32) -> i32> { bound(double) }
+fn first<T>(x: &T, y: i32) -> i32 { y }
+fn steal(f: &Bound<fn(i32) -> i32>) -> Bound<fn(i32) -> i32> { f }
+fn main() { let f = bound(double); let g = steal(&f); print(g(2)) }
+// error: cannot move out of `f` because it is borrowed; pass it on with `&`, or copy the data you need

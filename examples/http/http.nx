@@ -119,33 +119,17 @@ pub fn write_response(response: &Response, keep: bool, with_body: bool) -> Strin
 
 // ---- requests ----
 
-/// The value of a header of the request. The name is compared without
-/// regard to capitals.
-pub fn header(request: &Request, name: str) -> Option<String> {
+/// The value of a header of the request, where it is: no copy is made.
+/// The name is compared without regard to capitals.
+pub fn header(request: &Request, name: str) -> Option<&String> {
     let mut i = 0
     while i < list_len(&request.headers) {
-        let header = &request.headers[i]
-        if same_name(&header.name, name) {
-            return Option.Some(string_clone(&header.value))
+        if same_name(&request.headers[i].name, name) {
+            return Option.Some(&request.headers[i].value)
         }
         i += 1
     }
     Option.None
-}
-
-/// The value of a header of the request, where it is: no copy is made.
-/// `missing` is returned for a header that the request does not have. A
-/// borrow cannot be inside an `Option`, so the caller says what stands
-/// for "not there".
-pub fn header_or(request: &Request, name: str, missing: &String) -> &String {
-    let mut i = 0
-    while i < list_len(&request.headers) {
-        if same_name(&request.headers[i].name, name) {
-            return &request.headers[i].value
-        }
-        i += 1
-    }
-    missing
 }
 
 /// The value of `name` in the query of the request, such as
@@ -446,15 +430,18 @@ pub fn body_length(request: &Request) -> Result<i32, i32> {
 
 /// Whether the connection stays open after the answer to `request`.
 pub fn keeps_open(request: &Request) -> bool {
-    let none = string_new()
-    let value = header_or(request, "Connection", &none)
-    if same_name(value, "close") {
-        false
-    } else if same_name(value, "keep-alive") {
-        true
-    } else {
+    match header(request, "Connection") {
+        Option.Some(value) => {
+            if same_name(value, "close") {
+                false
+            } else if same_name(value, "keep-alive") {
+                true
+            } else {
+                request.minor == 1
+            }
+        }
         // HTTP/1.1 keeps the connection unless told otherwise.
-        request.minor == 1
+        Option.None => request.minor == 1,
     }
 }
 
@@ -467,22 +454,27 @@ fn refuse(to: &net.Connection, status: i32) {
 }
 
 /// Accepts connections until `net.stop` is called, and answers every
-/// request with `handler`. Each connection has a thread of its own.
-pub fn run(listener: net.Listener, handler: fn(&Request) -> Response) {
-    net.serve(listener, fn_ptr(on_connection), fn_to_ptr(handler))
+/// request with `handler`, a function that may have state of its own
+/// (`bind(state, function)`; `bound(function)` if it has none). Each
+/// connection has a thread of its own, and every thread is an owner of
+/// the handler: its state is shared and cannot be changed.
+pub fn run(listener: net.Listener, handler: Bound<fn(&Request) -> Response>) {
+    // `net.serve` returns when the last connection has ended, so the
+    // handler is alive for as long as a thread may ask for it.
+    net.serve(listener, fn_ptr(on_connection), bound_to_ptr(&handler))
 }
 
 // What the thread of a connection runs. `context` is the handler that
 // `run` was given.
 fn on_connection(fd: i32, context: Ptr) {
-    let handler: fn(&Request) -> Response = unsafe { ptr_to_fn(context) }
-    serve(net.connection(fd), handler)
+    let handler: Bound<fn(&Request) -> Response> = unsafe { ptr_to_bound(context) }
+    serve(net.connection(fd), &handler)
 }
 
 /// Serves the requests of one connection, one after the other, until
 /// the client closes it, asks for it to be closed, or sends something
 /// that is not HTTP.
-pub fn serve(client: net.Connection, handler: fn(&Request) -> Response) {
+pub fn serve(client: net.Connection, handler: &Bound<fn(&Request) -> Response>) {
     // What has been read and not yet used.
     let mut buffer = string_new()
     loop {
@@ -524,9 +516,13 @@ pub fn serve(client: net.Connection, handler: fn(&Request) -> Response) {
         }
         // A client may wait for a go-ahead before it sends a body.
         if length > 0 && string_len(&buffer) < end + length {
-            let none = string_new()
-            if same_name(header_or(&request, "Expect", &none), "100-continue") {
-                net.write(&client, &string_from("HTTP/1.1 100 Continue\r\n\r\n"))
+            match header(&request, "Expect") {
+                Option.Some(value) => {
+                    if same_name(value, "100-continue") {
+                        net.write(&client, &string_from("HTTP/1.1 100 Continue\r\n\r\n"))
+                    }
+                }
+                Option.None => {}
             }
         }
         while string_len(&buffer) < end + length {

@@ -1,0 +1,40 @@
+struct Entry { key: String, value: i32 }
+fn find(entries: &List<Entry>, key: &String) -> Option<&Entry> {
+    let mut i = 0
+    while i < list_len(entries) {
+        if equal(&entries[i].key, key) { return Option.Some(&entries[i]) }
+        i += 1
+    }
+    Option.None
+}
+fn find_mut(entries: &mut List<Entry>, key: &String) -> Option<&mut Entry> {
+    let mut i = 0
+    while i < list_len(entries) {
+        if equal(&entries[i].key, key) { return Option.Some(&mut entries[i]) }
+        i += 1
+    }
+    Option.None
+}
+fn at<T>(list: &List<T>, i: i32) -> Option<&T> {
+    if i < 0 || i >= list_len(list) { return Option.None }
+    Option.Some(&list[i])
+}
+fn make() -> List<Entry> {
+    let mut entries: List<Entry> = list_new()
+    list_push(&mut entries, Entry { key: string_from("a"), value: 1 })
+    entries
+}
+fn eat(e: Entry) {}
+fn show(e: &Entry) { print(e.value) }
+fn main() {
+    let mut entries = make()
+    let key = string_from("a")
+    match find(&entries, &key) {
+        Option.Some(found) => {
+            list_pop(&mut entries)
+            show(found)
+        },
+        Option.None => {},
+    }
+}
+// error: cannot mutably borrow `entries` here, because a borrow that a call returned may refer to it and is still in use

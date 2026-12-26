@@ -27,6 +27,11 @@ pub enum Ty {
     /// `Shared<T>`. A clone is another owner of the same value, which is
     /// destroyed with its last owner. The value cannot be changed.
     Shared(Box<Ty>),
+    /// `Bound<fn(i32) -> i32>`: a function together with a value that it
+    /// gets as its first argument, a borrow of its state. The type is
+    /// that of the function without the state. A clone is another owner
+    /// of the same function and state, and the state cannot be changed.
+    Bound(Box<Ty>),
     /// An address for C code, written `Ptr`. NEXUS code cannot read
     /// what it points to.
     Ptr,
@@ -77,6 +82,7 @@ impl fmt::Display for Ty {
             Ty::Arena(element) => write!(f, "Arena<{element}>"),
             Ty::Handle(element) => write!(f, "Handle<{element}>"),
             Ty::Shared(element) => write!(f, "Shared<{element}>"),
+            Ty::Bound(function) => write!(f, "Bound<{function}>"),
             Ty::Fn(params, ret) => {
                 let params: Vec<String> = params
                     .iter()
@@ -255,6 +261,8 @@ pub struct FnDecl {
     /// `-> &T` or `-> &mut T`: the result is a borrow of something that
     /// a borrowed parameter refers to.
     pub ret_mode: Mode,
+    /// `-> Option<&T>`: the borrow may not be there.
+    pub ret_optional: bool,
     pub body: Block,
 }
 
