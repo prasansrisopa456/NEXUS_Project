@@ -2490,3 +2490,221 @@ Open `tutorial/inventory.nx`. It is the stock of a small shop, with six function
 Run `cargo run -- test tutorial/inventory.nx` until the four tests pass. `tutorial/inventory_solution.nx` is one way to do it; look at it afterwards.
 
 While you work, please write down every point where you stopped for more than a minute: what you were trying to write, what the compiler said, and whether this tutorial told you what to do. Those notes are the result of the experiment. There is no wrong way to get stuck.
+
+---
+
+# 24 — Plan: the packages a production service needs
+
+**Status:** a plan, written 2026-12-26 at the request of the project owner. Nothing in it is built. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+
+It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
+
+## 1. Where the language stands
+
+| There is | There is not |
+|---|---|
+| A compiler for macOS Apple Silicon and Linux x86-64, with ownership, borrows, arenas, generics, traits with static dispatch, `Option`/`Result`, `for`, C FFI | Concurrency in the language. The HTTP example starts a thread for every connection in C, through FFI, and nothing checks what the threads share |
+| Packages: `nexus.mod`, `nexus get`, `nexus.sum`, `nexus doc`, `nexus serve` | A standard library. Lists, strings, and arenas are built into the compiler; everything else is an example |
+| `examples/json`: a JSON parser and writer and a hash map, about 1,200 lines with tests | A package anyone can `require`. No example has a `nexus.mod` or a version |
+| `examples/http`: an HTTP/1.1 server, about 1,000 lines with its C layer | TLS, an HTTP client, HTTP/2, HTTP/3 |
+| A test runner (`nexus test`) | Cryptography of any kind, in NEXUS. The SHA-256 of `nexus get` is in the compiler, in Rust |
+| | A database interface or driver, time, files, logging, bytes as a type |
+
+## 2. The target
+
+A plan for "every package" has no end. This one has a target that can be run:
+
+> A REST service with JSON bodies, tokens signed as JWT, and a SQL database, behind a reverse proxy that speaks TLS, HTTP/2, and HTTP/3 to the world.
+
+Each milestone below ends with a part of that service running. A package that the service does not need is in section 7, after the ones it does.
+
+## 3. Before and beside this plan
+
+Two things from `22-v0.3-evaluation.md` are still open, and both can change the language under these packages:
+
+- Go developers have not tried the tutorial (recommendation 3). If the borrow rules cannot be taught, the packages are written for a language that has to change.
+- The owner has not confirmed the target user, the thesis, and the names (recommendation 4).
+
+Milestones 1 to 3 are safe to start now: they are small, they are the first real users of the package commands, and writing them is itself evidence for the first kill criterion. Milestone 4, concurrency, should not start before the two points above are settled, because it is the second half of the thesis and the most expensive part to redo.
+
+## 4. Decisions to make first
+
+1. **Where the packages live.** Go keeps `net/http` and `crypto` in the standard library and `mysql` and `jwt` outside it. Proposed here: one package `std`, shipped with the compiler and versioned with it, for milestones 1 to 6; separate repositories with their own versions for drivers and everything in section 7. The compiler cannot find a package that is not in `nexus.mod` today, so `import "std/..."` is a change to `lib.rs`, and it is the first task.
+2. **Write or wrap.** Proposed rule: write in NEXUS what has published test values and no secret-dependent timing that matters (encodings, hashes, HMAC, protocols); wrap a reviewed C library for everything else in cryptography (TLS, RSA, ECDSA, password hashing). `11-standard-library.md` already says not to invent cryptography.
+3. **What a package may do.** Every wrapped C library is `unsafe` and `extern`, which `nexus get` already reports. Proposed: a package in `std` keeps `unsafe` in one file per C library, as `examples/http/net.nx` does.
+
+## 5. Milestones
+
+### M0 — What the language needs for the rest
+
+To be checked or added before the first package, because every later one leans on them:
+
+- a type for bytes, apart from `String`, that the runtime can read into and write from without a copy;
+- arithmetic that wraps and bit rotation for unsigned 32- and 64-bit numbers, for hashes. The policy for overflow is still open in `20-v0.1-scope.md`;
+- `import "std/..."` without a line in `nexus.mod`;
+- a common error type, or a convention for one, so that `?` works across packages;
+- traits `Reader` and `Writer`. Traits have static dispatch only; a database interface that picks a driver at run time needs either dynamic dispatch or a design that does without it. Decide which.
+
+Done when: a file reads bytes from a file through `Reader`, hashes them, and prints the hex, with no `unsafe` outside `std`.
+
+### M1 — Encodings and hashes, and the first package outside `std`
+
+| Package | Contents | Write or wrap |
+|---|---|---|
+| `std/encoding/hex` | encode, decode | write |
+| `std/encoding/base64` | standard and URL alphabets, with and without padding | write |
+| `std/encoding/json` | `examples/json` moved, with numbers, escapes, and limits on depth and size reviewed | write |
+| `std/crypto/sha256`, `sha1`, `sha512` | hashes, checked against the published values | write |
+| `std/crypto/hmac` | HMAC over any of the hashes, and a comparison in constant time | write |
+| `std/crypto/rand` | random bytes from the operating system (`getrandom`, `arc4random_buf`) | wrap |
+| `jwt` (own repository) | sign and verify HS256/HS384/HS512; claims `exp`, `nbf`, `iat`, `aud`, `iss`; refuses `alg: none` and an algorithm the caller did not name | write |
+
+Size: small. About 2,000 lines with tests.
+
+Done when: `nexus get` fetches `jwt` from a real git host, which has never been done with any package, and a test verifies tokens made by another implementation.
+
+### M2 — Time, files, the network, and HTTP/1.1 as a package
+
+| Package | Contents | Write or wrap |
+|---|---|---|
+| `std/time` | wall clock, monotonic clock, durations, RFC 3339 and HTTP dates | wrap the clock, write the rest |
+| `std/os`, `std/fs` | arguments, environment, exit, files, directories | wrap libc |
+| `std/log` | levels, structured fields, JSON lines | write |
+| `std/net` | TCP listener and connection, UDP, name lookup, deadlines on read and write | wrap sockets |
+| `std/net/http` | `examples/http` moved: server with keep-alive, chunked bodies, limits on header and body size, timeouts; a router; a client | write |
+
+Size: medium. About 4,000 lines.
+
+Done when: the service of section 2 answers requests with JSON and checks a JWT, with one thread per connection as today, and is measured again against Go as in `20-v0.1-scope.md`, stage 7.
+
+### M3 — A database
+
+| Package | Contents | Write or wrap |
+|---|---|---|
+| `std/database/sql` | connection, statement with parameters, rows, transactions, null values; the interface a driver implements | write |
+| `sqlite` (own repository) | driver over `sqlite3` | wrap |
+
+SQLite comes first because it needs no network, no TLS, and no pool, so the interface can be designed against a real driver before the hard ones.
+
+Size: medium. About 2,500 lines.
+
+Done when: the service stores and reads its data, a statement can only be built with parameters and not by joining text, and every test runs clean under the address sanitizer.
+
+### M4 — Concurrency (Phase 4 of the roadmap)
+
+The largest step, and the one the thesis is about. `05-concurrency.md` has the model; none of it is designed in detail.
+
+- tasks that belong to a scope, and a scope that ends when its tasks have;
+- the rule for what may cross to another task: owned values move, `Shared` needs a count that is atomic or a type of its own, borrows cross only into a scope that ends before they do;
+- channels, a mutex that owns what it guards, atomics;
+- a scheduler: threads first, then non-blocking I/O with `kqueue` and `epoll`;
+- cancellation and deadlines that reach into `std/net`.
+
+Size: large. It changes the compiler, the runtime, and `std/net`. It needs its own design document, its own kill criterion, and a review that tries to write a data race the compiler accepts, as the three reviews of borrows did.
+
+Done when: the HTTP server has no thread in C, a connection pool is written in safe NEXUS, and the review finds no accepted race.
+
+### M5 — TLS, and the databases across a network
+
+| Package | Contents | Write or wrap |
+|---|---|---|
+| `std/crypto/tls` | client and server, certificates, ALPN, TLS 1.2 and 1.3 only | wrap OpenSSL or BoringSSL |
+| `std/crypto/rsa`, `ecdsa`, `ed25519`, `x509` | sign and verify, read keys and certificates | wrap the same library |
+| `std/net/http` | HTTPS for client and server | write over `tls` |
+| `jwt` | RS256, ES256, EdDSA, JWKS | write over the above |
+| `mysql` (own repository) | the protocol, `caching_sha2_password` and `mysql_native_password`, prepared statements, TLS, pool | write |
+| `postgres` (own repository) | the protocol, SCRAM-SHA-256, prepared statements, TLS, pool | write |
+
+Size: large. About 8,000 lines, most of it the two protocols.
+
+Done when: the service of section 2 runs against MySQL and against PostgreSQL over TLS with a pool, and survives the database being restarted under load.
+
+### M6 — HTTP/2
+
+Needs M4, because one connection carries many requests at once, and M5, because browsers speak HTTP/2 only over TLS with ALPN.
+
+- frames, HPACK, flow control for the connection and for each stream, priorities ignored, `GOAWAY`, limits against the known floods (reset, settings, ping, continuation);
+- server first, then client; `h2c` for traffic behind a proxy;
+- the same handler serves HTTP/1.1 and HTTP/2.
+
+Write or wrap: either. Writing it is about 5,000 lines and has a public conformance tool (`h2spec`) to test against. Wrapping `nghttp2` is quicker and adds a C library to every server.
+
+Done when: `h2spec` passes, and gRPC becomes possible (section 7).
+
+### M7 — HTTP/3
+
+HTTP/3 is HTTP over QUIC: UDP, TLS 1.3 inside the transport, loss recovery, congestion control, connection migration. It is larger than HTTP/2 and TLS together. Go itself has no HTTP/3 server in its standard library.
+
+Plan: wrap a C library (`ngtcp2` with `nghttp3`, or `quiche`, or `msquic`), after M6, and only if a user needs a NEXUS process to end QUIC itself.
+
+### What works for all three versions before M5
+
+A reverse proxy in front. Caddy, nginx, or a cloud load balancer speaks TLS, HTTP/2, and HTTP/3 to clients and HTTP/1.1 to the service on the same machine. `deploy/Caddyfile` does this for `nexus serve`. Most services in production in any language run this way, so after M2 a NEXUS service can be reached over all three versions, and M6 and M7 are about ending those protocols in the process itself.
+
+## 6. Order and what depends on what
+
+```text
+M0 language ─► M1 encodings, hashes, jwt(HS) ─► M2 time, net, http/1.1 ─► M3 sql, sqlite
+                                                        │
+                                   (evaluation 3 and 4) ▼
+                                                 M4 concurrency ─► M5 tls, mysql, postgres, jwt(RS/ES)
+                                                                        │
+                                                                        ▼
+                                                                   M6 http/2 ─► M7 http/3
+```
+
+M1 to M3 need no decision beyond section 4. From M4 on, every milestone needs the one before it.
+
+## 7. Packages after the target
+
+In their own repositories, in the rough order that services ask for them:
+
+| Package | Needs | Write or wrap |
+|---|---|---|
+| `uuid` (v4, v7) | `crypto/rand` | write |
+| `bcrypt`, `argon2` | — | wrap |
+| config: environment, flags, TOML, YAML | `os` | write |
+| `validate` for request bodies | `json` | write |
+| `compress/gzip`, `zstd` | — | wrap zlib, zstd |
+| `redis` | `net`, M4 for the pool | write |
+| `migrate` for database schemas | `database/sql` | write |
+| `websocket` | `http`, `sha1`, `base64` | write |
+| `html/template`, `text/template` | — | write |
+| metrics (Prometheus text), tracing (OpenTelemetry over HTTP) | `http` | write |
+| `smtp` | `net`, `tls` | write |
+| `oauth2`, OpenID Connect client | `http` client, `jwt` | write |
+| `s3` and other signed HTTP APIs | `http` client, `hmac` | write |
+| `protobuf`, then `grpc` | M6 | write |
+| `mongodb`, `kafka`, `nats`, `amqp` | `net`, `tls`, M4 | write |
+| `csv`, `xml`, `msgpack` | — | write |
+| `cron`, rate limiter, retry with backoff | `time`, M4 | write |
+
+## 8. Rules for every package
+
+- Tests against published values or another implementation where one exists: hash vectors, RFC examples, `h2spec`, tokens and database traffic from the reference implementations.
+- Every test program runs under the address and undefined-behavior sanitizers and the leak check, as `tests/run` does.
+- Everything that reads bytes from outside (JSON, HTTP, the database protocols, JWT) has limits on size and depth and is run against malformed input, and against a fuzzer once one exists.
+- `unsafe` only in the file that meets C. `nexus get` shows the user what remains.
+- Secrets are compared in constant time and are not written to logs.
+- A version is a tag `vX.Y.Z`. Before `v1.0.0` an interface may change; after it, it does not without a new major version.
+- Documentation comments on everything `pub`, so that `nexus doc` and `nexus serve` have something to show.
+
+## 9. What the tools need along the way
+
+- `nexus get` against a real host, and `nexus serve` on a real machine (`deploy/README.md`): by M1.
+- Sums checked when building, not only when fetching; a choice of version when two packages need different ones: by M3, when programs have more than a few packages.
+- A formatter and a language server (Phase 5): before asking other people to write packages.
+- A fuzzer, and a way to run a package's tests under sanitizers with one command: by M2.
+- More platforms. Linux arm64 is where most services are heading, and Windows is not supported at all.
+
+## 10. Size, honestly
+
+M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of it tests. M4 is a redesign of a part of the language and may fail; it has to be allowed to. M5 to M7 and section 7 are what `16-roadmap-and-team.md` calls a multi-year effort with a small team, and what in every other language was written by a community over years. A language is used in production when other people write its packages, so the plan after M3 is as much about people as about code: the tutorial, the package site, and a first user with a real service.
+
+## 11. Open questions for the owner
+
+1. Is the service of section 2 the right target, or is there a real service waiting that should be the target instead?
+2. `std` shipped with the compiler, and drivers outside it: accepted?
+3. OpenSSL or BoringSSL for TLS?
+4. HTTP/2: write it, or wrap `nghttp2`?
+5. Does M4 wait for Go developers to try the tutorial, as section 3 proposes?
