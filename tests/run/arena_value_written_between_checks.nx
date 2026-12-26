@@ -1,0 +1,79 @@
+// Values in an arena: a handle is checked again after a value was
+// written, and after a slot was given to another value.
+struct Node {
+    value: i64,
+    next: Option<Handle<Node>>,
+}
+
+fn main() {
+    let mut nodes = arena_new()
+    let mut handles = list_new()
+    let mut i = 0
+    while i < 1000 {
+        list_push(&mut handles, arena_add(&mut nodes, Node { value: i as i64, next: Option.None }))
+        i += 1
+    }
+    i = 0
+    while i < 1000 {
+        nodes[handles[i]].next = Option.Some(handles[(i * 7 + 3) % 1000])
+        i += 1
+    }
+    // Walk, write, and now and then replace the node that was left.
+    let mut at = handles[0]
+    let mut sum: i64 = 0
+    let mut step = 0
+    let mut replaced = 0
+    while step < 20000 {
+        sum += nodes[at].value
+        nodes[at].value += 1
+        let before = at
+        match nodes[at].next {
+            Option.Some(next) => at = next,
+            Option.None => {}
+        }
+        if step % 97 == 96 && !equal(&before, &at) {
+            let gone = arena_remove(&mut nodes, before)
+            let fresh = arena_add(&mut nodes, Node { value: gone.value + 1000, next: gone.next })
+            // The old handle names nothing now; the new one names the slot.
+            if arena_has(&nodes, before) || !arena_has(&nodes, fresh) {
+                print("wrong")
+            }
+            nodes[fresh].value += 1
+            sum += nodes[fresh].value
+            replaced += 1
+            // Whoever pointed at the old node points at the new one.
+            let mut k = 0
+            while k < list_len(&handles) {
+                if equal(&handles[k], &before) {
+                    handles[k] = fresh
+                }
+                k += 1
+            }
+            k = 0
+            while k < list_len(&handles) {
+                let h = handles[k]
+                match nodes[h].next {
+                    Option.Some(next) => {
+                        if equal(&next, &before) {
+                            nodes[h].next = Option.Some(fresh)
+                        }
+                    }
+                    Option.None => {}
+                }
+                k += 1
+            }
+        }
+        step += 1
+    }
+    print(sum)
+    print(replaced)
+    print(arena_len(&nodes))
+    // A handle of a value that is gone stops the program.
+    let gone = arena_remove(&mut nodes, at)
+    nodes[handles[0]].value = gone.value
+    print(nodes[at].value)
+}
+// expect: 122940667
+// expect: 206
+// expect: 1000
+// panic: the value of this handle is not in the arena (line 73)

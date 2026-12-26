@@ -376,12 +376,12 @@ const INLINE: &str = r#"
 define internal ptr @nxin_list_at(ptr %list, i32 %index, i64 %size, i32 %line) alwaysinline {
 entry:
   %lenp = getelementptr inbounds %List, ptr %list, i32 0, i32 1
-  %len = load i64, ptr %lenp
+  %len = load i64, ptr %lenp, !tbaa !1000003
   %wide = sext i32 %index to i64
   %ok = icmp ult i64 %wide, %len
   br i1 %ok, label %in, label %out
 in:
-  %data = load ptr, ptr %list
+  %data = load ptr, ptr %list, !tbaa !1000003
   %offset = mul i64 %wide, %size
   %at = getelementptr inbounds i8, ptr %data, i64 %offset
   ret ptr %at
@@ -392,7 +392,7 @@ out:
 
 define internal i32 @nxin_list_len(ptr %list) alwaysinline {
   %lenp = getelementptr inbounds %List, ptr %list, i32 0, i32 1
-  %len = load i64, ptr %lenp
+  %len = load i64, ptr %lenp, !tbaa !1000003
   %short = trunc i64 %len to i32
   ret i32 %short
 }
@@ -400,18 +400,18 @@ define internal i32 @nxin_list_len(ptr %list) alwaysinline {
 define internal void @nxin_list_push(ptr %list, ptr %value, i64 %size) alwaysinline {
 entry:
   %lenp = getelementptr inbounds %List, ptr %list, i32 0, i32 1
-  %len = load i64, ptr %lenp
+  %len = load i64, ptr %lenp, !tbaa !1000003
   %capp = getelementptr inbounds %List, ptr %list, i32 0, i32 2
-  %cap = load i64, ptr %capp
+  %cap = load i64, ptr %capp, !tbaa !1000003
   %room = icmp slt i64 %len, %cap
   br i1 %room, label %in, label %grow
 in:
-  %data = load ptr, ptr %list
+  %data = load ptr, ptr %list, !tbaa !1000003
   %offset = mul i64 %len, %size
   %at = getelementptr inbounds i8, ptr %data, i64 %offset
   call void @llvm.memcpy.p0.p0.i64(ptr %at, ptr %value, i64 %size, i1 false)
   %next = add i64 %len, 1
-  store i64 %next, ptr %lenp
+  store i64 %next, ptr %lenp, !tbaa !1000003
   ret void
 grow:
   call void @nxrt_list_push(ptr %list, ptr %value, i64 %size)
@@ -421,13 +421,13 @@ grow:
 define internal void @nxin_list_pop(ptr %list, ptr %result, i64 %size, i32 %line) alwaysinline {
 entry:
   %lenp = getelementptr inbounds %List, ptr %list, i32 0, i32 1
-  %len = load i64, ptr %lenp
+  %len = load i64, ptr %lenp, !tbaa !1000003
   %empty = icmp eq i64 %len, 0
   br i1 %empty, label %out, label %in
 in:
   %next = sub i64 %len, 1
-  store i64 %next, ptr %lenp
-  %data = load ptr, ptr %list
+  store i64 %next, ptr %lenp, !tbaa !1000003
+  %data = load ptr, ptr %list, !tbaa !1000003
   %offset = mul i64 %next, %size
   %at = getelementptr inbounds i8, ptr %data, i64 %offset
   call void @llvm.memcpy.p0.p0.i64(ptr %result, ptr %at, i64 %size, i1 false)
@@ -439,7 +439,7 @@ out:
 
 define internal i32 @nxin_string_len(ptr %s) alwaysinline {
   %lenp = getelementptr inbounds %String, ptr %s, i32 0, i32 1
-  %len = load i64, ptr %lenp
+  %len = load i64, ptr %lenp, !tbaa !1000003
   %short = trunc i64 %len to i32
   ret i32 %short
 }
@@ -447,12 +447,12 @@ define internal i32 @nxin_string_len(ptr %s) alwaysinline {
 define internal i32 @nxin_string_byte(ptr %s, i32 %index, i32 %line) alwaysinline {
 entry:
   %lenp = getelementptr inbounds %String, ptr %s, i32 0, i32 1
-  %len = load i64, ptr %lenp
+  %len = load i64, ptr %lenp, !tbaa !1000003
   %wide = sext i32 %index to i64
   %ok = icmp ult i64 %wide, %len
   br i1 %ok, label %in, label %out
 in:
-  %data = load ptr, ptr %s
+  %data = load ptr, ptr %s, !tbaa !1000003
   %at = getelementptr inbounds i8, ptr %data, i64 %wide
   %byte = load i8, ptr %at
   %value = zext i8 %byte to i32
@@ -466,19 +466,19 @@ define internal void @nxin_string_push(ptr %s, i32 %byte, i32 %line) alwaysinlin
 entry:
   %small = icmp ult i32 %byte, 256
   %lenp = getelementptr inbounds %String, ptr %s, i32 0, i32 1
-  %len = load i64, ptr %lenp
+  %len = load i64, ptr %lenp, !tbaa !1000003
   %capp = getelementptr inbounds %String, ptr %s, i32 0, i32 2
-  %cap = load i64, ptr %capp
+  %cap = load i64, ptr %capp, !tbaa !1000003
   %room = icmp slt i64 %len, %cap
   %fast = and i1 %small, %room
   br i1 %fast, label %in, label %slow
 in:
-  %data = load ptr, ptr %s
+  %data = load ptr, ptr %s, !tbaa !1000003
   %at = getelementptr inbounds i8, ptr %data, i64 %len
   %narrow = trunc i32 %byte to i8
   store i8 %narrow, ptr %at
   %next = add i64 %len, 1
-  store i64 %next, ptr %lenp
+  store i64 %next, ptr %lenp, !tbaa !1000003
   ret void
 slow:
   call void @nxrt_string_push(ptr %s, i32 %byte, i32 %line)
@@ -493,19 +493,19 @@ entry:
   %high = lshr i64 %handle, 32
   %generation = trunc i64 %high to i32
   %lenp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 1
-  %len = load i32, ptr %lenp
+  %len = load i32, ptr %lenp, !tbaa !1000003
   %inside = icmp ult i32 %index, %len
   br i1 %inside, label %look, label %none
 look:
-  %data = load ptr, ptr %arena
+  %data = load ptr, ptr %arena, !tbaa !1000003
   %padded = add i64 %size, 15
   %stride = and i64 %padded, -8
   %wide = zext i32 %index to i64
   %offset = mul i64 %wide, %stride
   %slot = getelementptr inbounds i8, ptr %data, i64 %offset
-  %found = load i32, ptr %slot
+  %found = load i32, ptr %slot, !tbaa !1000003
   %linkp = getelementptr inbounds i8, ptr %slot, i64 4
-  %link = load i32, ptr %linkp
+  %link = load i32, ptr %linkp, !tbaa !1000003
   %same = icmp eq i32 %found, %generation
   %full = icmp eq i32 %link, -2
   %ok = and i1 %same, %full
@@ -537,34 +537,34 @@ define internal zeroext i1 @nxin_arena_has(ptr %arena, i64 %handle, i64 %size) a
 define internal i64 @nxin_arena_add(ptr %arena, ptr %value, i64 %size) alwaysinline {
 entry:
   %freep = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 3
-  %free = load i32, ptr %freep
+  %free = load i32, ptr %freep, !tbaa !1000003
   %lenp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 1
-  %len = load i32, ptr %lenp
+  %len = load i32, ptr %lenp, !tbaa !1000003
   %capp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 2
-  %cap = load i32, ptr %capp
+  %cap = load i32, ptr %capp, !tbaa !1000003
   %nofree = icmp slt i32 %free, 0
   %room = icmp slt i32 %len, %cap
   %fast = and i1 %nofree, %room
   br i1 %fast, label %in, label %slow
 in:
   ; A slot that was never used, at the end: generation 1, marked full.
-  %data = load ptr, ptr %arena
+  %data = load ptr, ptr %arena, !tbaa !1000003
   %padded = add i64 %size, 15
   %stride = and i64 %padded, -8
   %wide = zext i32 %len to i64
   %offset = mul i64 %wide, %stride
   %slot = getelementptr inbounds i8, ptr %data, i64 %offset
-  store i32 1, ptr %slot
+  store i32 1, ptr %slot, !tbaa !1000003
   %linkp = getelementptr inbounds i8, ptr %slot, i64 4
-  store i32 -2, ptr %linkp
+  store i32 -2, ptr %linkp, !tbaa !1000003
   %at = getelementptr inbounds i8, ptr %slot, i64 8
   call void @llvm.memcpy.p0.p0.i64(ptr %at, ptr %value, i64 %size, i1 false)
   %next = add i32 %len, 1
-  store i32 %next, ptr %lenp
+  store i32 %next, ptr %lenp, !tbaa !1000003
   %countp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 4
-  %count = load i32, ptr %countp
+  %count = load i32, ptr %countp, !tbaa !1000003
   %more = add i32 %count, 1
-  store i32 %more, ptr %countp
+  store i32 %more, ptr %countp, !tbaa !1000003
   %handle = or i64 %wide, 4294967296
   ret i64 %handle
 slow:
@@ -575,10 +575,26 @@ slow:
 
 define internal i32 @nxin_arena_len(ptr %arena) alwaysinline {
   %countp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 4
-  %count = load i32, ptr %countp
+  %count = load i32, ptr %countp, !tbaa !1000003
   ret i32 %count
 }
 
+
+; What the optimizer may assume about memory. The words of a list, a
+; string, or an arena (address, length, capacity) and the two words in
+; front of each value of an arena are read and written only by the
+; functions above and by the runtime; a number, a truth value, or a
+; handle that the program reads or writes through a place is never one
+; of those words. So after the program writes such a value, the length
+; of a list or the generation of a slot that was read before is still
+; good, and a second check of the same index or handle can go. An
+; access without a mark, such as a copy of a whole value, may be either.
+; The numbers are far from those of the C code that is added to a module.
+!1000000 = !{!"NEXUS"}
+!1000001 = !{!"header", !1000000, i64 0}
+!1000002 = !{!"value", !1000000, i64 0}
+!1000003 = !{!1000001, !1000001, i64 0}
+!1000004 = !{!1000002, !1000002, i64 0}
 "#;
 
 /// Functions of `RUNTIME_FNS` that have a version in `INLINE`.
@@ -966,6 +982,17 @@ fn ll(ty: &Ty) -> String {
     }
 }
 
+/// The mark on a read or a write of a number, a truth value, or a
+/// handle through a place: it is never a word of a list, a string, or
+/// an arena, nor one of the two words in front of a value of an arena.
+/// The marks are defined at the end of `INLINE`.
+fn value_mark(ty: &Ty) -> &'static str {
+    match ty {
+        Ty::I32 | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Handle(_) => ", !tbaa !1000004",
+        _ => "",
+    }
+}
+
 fn payload_ll(payload: &[Ty]) -> String {
     let fields: Vec<String> = payload.iter().map(ll).collect();
     format!("{{ {} }}", fields.join(", "))
@@ -1277,7 +1304,7 @@ impl<'a> Gen<'a> {
             Operand::Copy(place) | Operand::Move(place) => {
                 let (ptr, ty) = self.place(f, place);
                 let out = self.tmp();
-                self.emit(format!("{out} = load {}, ptr {ptr}", ll(&ty)));
+                self.emit(format!("{out} = load {}, ptr {ptr}{}", ll(&ty), value_mark(&ty)));
                 (out, ty)
             }
             Operand::Fn(name) => {
@@ -1818,7 +1845,7 @@ let converts = matches!(name.as_str(), "string_to_float" | "string_to_int")
                 for (i, (value, ty)) in values.iter().enumerate() {
                     let field = self.tmp();
                     self.emit(format!("{field} = getelementptr inbounds {}, ptr {dest}, i32 0, i32 {i}", ll(&dest_ty)));
-                    self.emit(format!("store {} {value}, ptr {field}", ll(ty)));
+                    self.emit(format!("store {} {value}, ptr {field}{}", ll(ty), value_mark(ty)));
                 }
                 return;
             }
@@ -1836,14 +1863,14 @@ let converts = matches!(name.as_str(), "string_to_float" | "string_to_int")
                     for (i, (value, ty)) in values.iter().enumerate() {
                         let field = self.tmp();
                         self.emit(format!("{field} = getelementptr inbounds {payload}, ptr {base}, i32 0, i32 {i}"));
-                        self.emit(format!("store {} {value}, ptr {field}", ll(ty)));
+                        self.emit(format!("store {} {value}, ptr {field}{}", ll(ty), value_mark(ty)));
                     }
                 }
                 return;
             }
         };
         let (dest, dest_ty) = self.place(f, place);
-        self.emit(format!("store {} {value}, ptr {dest}", ll(&dest_ty)));
+        self.emit(format!("store {} {value}, ptr {dest}{}", ll(&dest_ty), value_mark(&dest_ty)));
     }
 
     fn terminator(&mut self, f: &Function, term: &Terminator) {

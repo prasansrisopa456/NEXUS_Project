@@ -1,0 +1,122 @@
+// A number and the words of a list or a string in the same bytes: the
+// payloads of two variants of one enum lie over each other. What is
+// read after the variant changes must be what the new variant holds.
+enum Slot {
+    Numbers(i64, i64, i64),
+    Text(String),
+    Items(List<i64>),
+}
+
+struct Box {
+    count: i64,
+    items: List<i64>,
+    total: i64,
+}
+
+struct Held {
+    before: i64,
+    slot: Slot,
+    after: i64,
+}
+
+fn bump(slot: Slot, by: i64) -> Slot {
+    match slot {
+        Slot.Numbers(a, b, c) => Slot.Numbers(a + by, b + by * 2, c + by * 3),
+        Slot.Text(text) => {
+            let mut longer = text
+            string_push(&mut longer, 'x')
+            Slot.Text(longer)
+        }
+        Slot.Items(items) => {
+            let mut more = items
+            list_push(&mut more, by)
+            more[list_len(&more) - 1] += 1
+            Slot.Items(more)
+        }
+    }
+}
+
+fn weigh(slot: &Slot) -> i64 {
+    match slot {
+        Slot.Numbers(a, b, c) => a + b + c,
+        Slot.Text(text) => string_len(text) as i64,
+        Slot.Items(items) => list_len(items) as i64 + items[0],
+    }
+}
+
+fn main() {
+    let mut held = Held { before: 1, slot: Slot.Numbers(1, 2, 3), after: 2 }
+    let mut sum: i64 = 0
+    let mut round = 0
+    while round < 3000 {
+        let was = exchange(&mut held.slot, Slot.Numbers(0, 0, 0))
+        held.before += 1
+        held.slot = bump(was, round as i64)
+        held.after += held.before
+        sum += weigh(&held.slot)
+        let turn = round % 3
+        if turn == 0 {
+            held.slot = Slot.Text(string_from("some text that is long enough to be on the heap"))
+        } else if turn == 1 {
+            let mut items: List<i64> = list_new()
+            list_push(&mut items, round as i64)
+            held.slot = Slot.Items(items)
+        } else {
+            held.slot = Slot.Numbers(round as i64, 7, 9)
+        }
+        held.before += 1
+        sum += weigh(&held.slot) + held.before + held.after
+        round += 1
+    }
+    print(sum)
+
+    // A number beside a list in one struct, and in the elements of it.
+    let mut box = Box { count: 0, items: list_new(), total: 0 }
+    let mut i = 0
+    while i < 2000 {
+        list_push(&mut box.items, i as i64)
+        box.count += 1
+        box.items[i] += box.count
+        box.total += box.items[list_len(&box.items) - 1]
+        if i % 7 == 6 {
+            let last = list_pop(&mut box.items)
+            box.total -= last
+            list_push(&mut box.items, last + 1)
+        }
+        i += 1
+    }
+    print(box.count)
+    print(box.total)
+    print(list_len(&box.items))
+
+    // Lists inside a list: the words of the inner lists are elements of
+    // the outer one.
+    let mut rows: List<List<i64>> = list_new()
+    i = 0
+    while i < 50 {
+        let row: List<i64> = list_new()
+        list_push(&mut rows, row)
+        let mut j = 0
+        while j <= i {
+            list_push(&mut rows[i], (i * j) as i64)
+            rows[i][j] += 1
+            j += 1
+        }
+        if i > 0 {
+            rows[i - 1][0] += list_len(&rows[i]) as i64
+        }
+        i += 1
+    }
+    let mut check: i64 = 0
+    i = 0
+    while i < 50 {
+        check += list_len(&rows[i]) as i64 * 1000 + rows[i][0] + rows[i][i]
+        i += 1
+    }
+    print(check)
+}
+// expect: 9033131991
+// expect: 2000
+// expect: 3429715
+// expect: 2000
+// expect: 1316801
