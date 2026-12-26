@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 632" width="1200" height="632" role="img" aria-label="NEXUS at a glance: no lifetime annotations, no garbage collector, checked handles">
+<defs>
+<linearGradient id="cool" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#6366f1"/></linearGradient>
+<linearGradient id="warm" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f43f5e"/><stop offset="1" stop-color="#f59e0b"/></linearGradient>
+<linearGradient id="blue" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3b82f6"/><stop offset="1" stop-color="#4f46e5"/></linearGradient>
+<linearGradient id="rose" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e11d48"/><stop offset="1" stop-color="#be185d"/></linearGradient>
+</defs>
+<rect x="0" y="0" width="1200" height="632" rx="28" fill="#0b0f1a"/>
+<rect x="16" y="16" width="250" height="170" rx="18" fill="#141a29" stroke="#232b3f" stroke-width="1"/>
+<text x="36" y="78" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="34" font-weight="800" fill="#f59e0b" text-anchor="start">No lifetimes</text>
+<text x="36" y="110" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#a8b3c7" text-anchor="start">Borrows are checked without</text>
+<text x="36" y="131" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#a8b3c7" text-anchor="start">annotations in the source</text>
+<text x="36" y="162" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#6b7790" text-anchor="start">fn name(u: &amp;User) -&gt; &amp;String</text>
+<rect x="16" y="200" width="250" height="200" rx="18" fill="url(#cool)"/>
+<path d="M40 232 h34 M46 232 v34 a6 6 0 0 0 6 6 h10 a6 6 0 0 0 6 -6 v-34 M52 224 h10" fill="none" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M34 280 L80 218" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round"/>
+<text x="36" y="330" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="27" font-weight="800" fill="#ffffff" text-anchor="start">No garbage</text>
+<text x="36" y="360" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="27" font-weight="800" fill="#ffffff" text-anchor="start">collector</text>
+<text x="36" y="384" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#e0f2fe" text-anchor="start">A value is freed where its owner ends</text>
+<rect x="16" y="414" width="250" height="202" rx="18" fill="#141a29" stroke="#232b3f" stroke-width="1"/>
+<text x="36" y="458" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#a8b3c7" text-anchor="start">Tested by</text>
+<text x="36" y="514" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="58" font-weight="800" fill="#f1f5f9" text-anchor="start">768</text>
+<text x="152" y="514" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="19" font-weight="600" fill="#a8b3c7" text-anchor="start">programs</text>
+<text x="36" y="548" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7790" text-anchor="start">241 must run and print the right thing</text>
+<text x="36" y="568" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7790" text-anchor="start">469 must be rejected by the compiler</text>
+<text x="36" y="588" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7790" text-anchor="start">58 are split into modules</text>
+<rect x="280" y="16" width="560" height="330" rx="18" fill="#141a29" stroke="#232b3f" stroke-width="1"/>
+<path d="M466.28 73.88 L481.0 47.2 L495.72 73.88" fill="none" stroke="#64748b" stroke-width="4.14" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="466.28" cy="73.88" r="5.98" fill="#f1f5f9"/>
+<circle cx="481.0" cy="47.2" r="5.98" fill="#f59e0b"/>
+<circle cx="495.72" cy="73.88" r="5.98" fill="#f1f5f9"/>
+<text x="516" y="78" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="42" font-weight="800" fill="#f1f5f9" text-anchor="start" letter-spacing="3">NEXUS</text>
+<text x="560" y="116" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="600" fill="#f1f5f9" text-anchor="middle">Memory safety without lifetime annotations</text>
+<text x="560" y="142" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="600" fill="#f1f5f9" text-anchor="middle">and without a garbage collector</text>
+<rect x="312" y="164" width="496" height="158" rx="12" fill="#0b0f1a" stroke="#232b3f" stroke-width="1"/>
+<circle cx="332" cy="182" r="4.5" fill="#f87171"/>
+<circle cx="348" cy="182" r="4.5" fill="#fbbf24"/>
+<circle cx="364" cy="182" r="4.5" fill="#34d399"/>
+<text x="332" y="214" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" xml:space="preserve"><tspan fill="#fb7185">fn </tspan><tspan fill="#60a5fa">greet</tspan><tspan fill="#f1f5f9">(name: </tspan><tspan fill="#f59e0b">&amp;String</tspan><tspan fill="#f1f5f9">) -&gt; </tspan><tspan fill="#f59e0b">String</tspan><tspan fill="#f1f5f9"> {</tspan></text>
+<text x="332" y="236" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" xml:space="preserve"><tspan fill="#fb7185">    let mut </tspan><tspan fill="#f1f5f9">out = </tspan><tspan fill="#60a5fa">string_from</tspan><tspan fill="#f1f5f9">(</tspan><tspan fill="#4ade80">"Hello, "</tspan><tspan fill="#f1f5f9">)</tspan></text>
+<text x="332" y="258" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" xml:space="preserve"><tspan fill="#60a5fa">    string_append</tspan><tspan fill="#f1f5f9">(</tspan><tspan fill="#fb7185">&amp;mut</tspan><tspan fill="#f1f5f9"> out, </tspan><tspan fill="#fb7185">&amp;</tspan><tspan fill="#f1f5f9">name)</tspan></text>
+<text x="332" y="280" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" xml:space="preserve"><tspan fill="#f1f5f9">    out</tspan><tspan fill="#6b7790">        // moved to the caller</tspan></text>
+<text x="332" y="302" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" xml:space="preserve"><tspan fill="#f1f5f9">}</tspan></text>
+<rect x="280" y="360" width="560" height="110" rx="18" fill="#141a29" stroke="#232b3f" stroke-width="1"/>
+<text x="300" y="388" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#f1f5f9" text-anchor="start">Time against Rust</text>
+<text x="820" y="388" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#6b7790" text-anchor="end">lower is better  ·  Apple M4 Max</text>
+<text x="300" y="424" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="800" fill="#4ade80" text-anchor="start">0.71x</text>
+<rect x="300" y="434" width="88" height="6" rx="3" fill="#232b3f"/>
+<rect x="300" y="434" width="45" height="6" rx="3" fill="#4ade80"/>
+<rect x="363" y="431" width="1.5" height="12" fill="#a8b3c7"/>
+<text x="300" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="400" fill="#a8b3c7" text-anchor="start">hashmap</text>
+<text x="406" y="424" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="800" fill="#4ade80" text-anchor="start">0.87x</text>
+<rect x="406" y="434" width="88" height="6" rx="3" fill="#232b3f"/>
+<rect x="406" y="434" width="55" height="6" rx="3" fill="#4ade80"/>
+<rect x="469" y="431" width="1.5" height="12" fill="#a8b3c7"/>
+<text x="406" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="400" fill="#a8b3c7" text-anchor="start">alloc</text>
+<text x="512" y="424" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="800" fill="#4ade80" text-anchor="start">0.97x</text>
+<rect x="512" y="434" width="88" height="6" rx="3" fill="#232b3f"/>
+<rect x="512" y="434" width="61" height="6" rx="3" fill="#4ade80"/>
+<rect x="575" y="431" width="1.5" height="12" fill="#a8b3c7"/>
+<text x="512" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="400" fill="#a8b3c7" text-anchor="start">graph</text>
+<text x="618" y="424" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="800" fill="#f59e0b" text-anchor="start">1.09x</text>
+<rect x="618" y="434" width="88" height="6" rx="3" fill="#232b3f"/>
+<rect x="618" y="434" width="69" height="6" rx="3" fill="#f59e0b"/>
+<rect x="681" y="431" width="1.5" height="12" fill="#a8b3c7"/>
+<text x="618" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="400" fill="#a8b3c7" text-anchor="start">sort</text>
+<text x="724" y="424" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="800" fill="#f59e0b" text-anchor="start">1.29x</text>
+<rect x="724" y="434" width="88" height="6" rx="3" fill="#232b3f"/>
+<rect x="724" y="434" width="81" height="6" rx="3" fill="#f59e0b"/>
+<rect x="787" y="431" width="1.5" height="12" fill="#a8b3c7"/>
+<text x="724" y="458" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="400" fill="#a8b3c7" text-anchor="start">parse</text>
+<rect x="280" y="484" width="273" height="132" rx="18" fill="#141a29" stroke="#232b3f" stroke-width="1"/>
+<text x="300" y="528" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="25" font-weight="800" fill="#4ade80" text-anchor="start">Checked handles</text>
+<text x="300" y="556" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#a8b3c7" text-anchor="start">Arena&lt;T&gt; owns, Handle&lt;T&gt; names.</text>
+<text x="300" y="576" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#a8b3c7" text-anchor="start">A handle of a value that is gone</text>
+<text x="300" y="596" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#a8b3c7" text-anchor="start">stops the program.</text>
+<rect x="567" y="484" width="273" height="132" rx="18" fill="url(#warm)"/>
+<text x="587" y="532" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="27" font-weight="800" fill="#ffffff" text-anchor="start">Experimental</text>
+<text x="587" y="562" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#fff1f2" text-anchor="start">A design proposal and a</text>
+<text x="587" y="582" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#fff1f2" text-anchor="start">bootstrap compiler, at v0.3</text>
+<rect x="854" y="16" width="330" height="170" rx="18" fill="#141a29" stroke="#232b3f" stroke-width="1"/>
+<rect x="874" y="40" width="138" height="70" rx="10" fill="url(#blue)"/>
+<text x="943" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="800" fill="#ffffff" text-anchor="middle">macOS</text>
+<text x="943" y="94" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#dbeafe" text-anchor="middle">Apple Silicon</text>
+<rect x="1026" y="40" width="138" height="70" rx="10" fill="url(#rose)"/>
+<text x="1095" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="800" fill="#ffffff" text-anchor="middle">Linux</text>
+<text x="1095" y="94" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#ffe4e6" text-anchor="middle">x86-64</text>
+<text x="1019" y="142" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#a8b3c7" text-anchor="middle">Built and tested on both</text>
+<text x="1019" y="164" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#6b7790" text-anchor="middle">native code through LLVM IR and clang</text>
+<rect x="854" y="200" width="330" height="416" rx="18" fill="#141a29" stroke="#232b3f" stroke-width="1"/>
+<text x="876" y="242" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="800" fill="#f1f5f9" text-anchor="start">In the compiler</text>
+<text x="876" y="266" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="800" fill="#f1f5f9" text-anchor="start">today</text>
+<text x="876" y="306" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#6b7790" text-anchor="start">Ownership</text>
+<text x="1162" y="306" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f1f5f9" text-anchor="end">moves, borrows</text>
+<text x="876" y="337" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#6b7790" text-anchor="start">Generics</text>
+<text x="1162" y="337" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f1f5f9" text-anchor="end">functions, types</text>
+<rect x="876" y="317" width="286" height="1" fill="#232b3f"/>
+<text x="876" y="368" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#6b7790" text-anchor="start">Traits</text>
+<text x="1162" y="368" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f1f5f9" text-anchor="end">static dispatch</text>
+<rect x="876" y="348" width="286" height="1" fill="#232b3f"/>
+<text x="876" y="399" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#6b7790" text-anchor="start">Errors</text>
+<text x="1162" y="399" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f1f5f9" text-anchor="end">Option, Result, ?</text>
+<rect x="876" y="379" width="286" height="1" fill="#232b3f"/>
+<text x="876" y="430" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#6b7790" text-anchor="start">Regions</text>
+<text x="1162" y="430" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f1f5f9" text-anchor="end">Arena, Handle</text>
+<rect x="876" y="410" width="286" height="1" fill="#232b3f"/>
+<text x="876" y="461" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#6b7790" text-anchor="start">Sharing</text>
+<text x="1162" y="461" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f1f5f9" text-anchor="end">Shared&lt;T&gt;</text>
+<rect x="876" y="441" width="286" height="1" fill="#232b3f"/>
+<text x="876" y="492" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#6b7790" text-anchor="start">Modules</text>
+<text x="1162" y="492" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f1f5f9" text-anchor="end">import, pub</text>
+<rect x="876" y="472" width="286" height="1" fill="#232b3f"/>
+<text x="876" y="523" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#6b7790" text-anchor="start">C FFI</text>
+<text x="1162" y="523" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f1f5f9" text-anchor="end">checked with headers</text>
+<rect x="876" y="503" width="286" height="1" fill="#232b3f"/>
+<text x="876" y="554" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#6b7790" text-anchor="start">Functions</text>
+<text x="1162" y="554" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f1f5f9" text-anchor="end">values, with state</text>
+<rect x="876" y="534" width="286" height="1" fill="#232b3f"/>
+<text x="876" y="585" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#6b7790" text-anchor="start">Executable</text>
+<text x="1162" y="585" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#f1f5f9" text-anchor="end">55 to 75 KB</text>
+<rect x="876" y="565" width="286" height="1" fill="#232b3f"/>
+</svg>
