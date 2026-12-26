@@ -1,0 +1,47 @@
+name: Benchmarks
+
+# Started by hand, from the Actions page. The machines are shared, so
+# the times differ from one run to the next more than on a machine of
+# one's own; the ratios between the languages are what to read.
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: How many times each program runs
+        default: "10"
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS Apple Silicon
+            os: macos-latest
+          - name: Linux x86-64
+            os: ubuntu-latest
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install what the programs need
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang
+      - name: Measure
+        env:
+          RUNS: ${{ inputs.runs }}
+        run: |
+          python3 benchmarks/run.py "$RUNS" "$RUNNER_TEMP/results"
+          {
+            echo "## ${{ matrix.name }}"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/results/environment.txt"
+            echo '```'
+            echo
+            cat "$RUNNER_TEMP/results/summary.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: results-${{ matrix.os }}
+          path: ${{ runner.temp }}/results

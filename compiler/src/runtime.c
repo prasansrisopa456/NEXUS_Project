@@ -742,7 +742,9 @@ static void show(const NxType *t, NxString *out, const void *p, bool nested) {
             break;
         }
         char text[32];
-        snprintf(text, sizeof text, "Ptr(%p)", *(void *const *)p);
+        // Not `%p`: what that prints is up to the C library, and the
+        // address 0 is `0x0` on macOS and `(nil)` on Linux.
+        snprintf(text, sizeof text, "Ptr(0x%llx)", (unsigned long long)*(const uintptr_t *)p);
         nxrt_string_push_str(out, text);
         break;
     }

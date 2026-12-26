@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Builds and runs the benchmarks in NEXUS, Rust and Go.
 
-    python3 benchmarks/run.py [runs]
+    python3 benchmarks/run.py [runs] [directory]
 
 Every program is built once, run once to warm up, and then run `runs`
 times (default 10). The three programs of a benchmark must print the
-same text. Results go to `benchmarks/results`: `raw.csv` has every run,
-`summary.md` the median of each program, and `environment.txt` the
-machine and the compiler versions.
+same text. Results go to `directory` (default `benchmarks/results`):
+`raw.csv` has every run, `summary.md` the median of each program, and
+`environment.txt` the machine and the compiler versions.
 
 Needs `cargo`, `rustc`, `go` and `clang` on the PATH.
 """
@@ -61,16 +61,30 @@ def run(exe):
     return output, seconds, peak
 
 
+def processor():
+    """The name of the processor, as the system gives it."""
+    if sys.platform == "darwin":
+        return sh(["sysctl", "-n", "machdep.cpu.brand_string"])
+    try:
+        with open("/proc/cpuinfo") as info:
+            for line in info:
+                if line.startswith("model name"):
+                    return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return platform.processor() or "unknown processor"
+
+
 def main():
     runs = int(sys.argv[1]) if len(sys.argv) > 1 else 10
-    results = os.path.join(HERE, "results")
+    results = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else os.path.join(HERE, "results")
     os.makedirs(results, exist_ok=True)
     sh(["cargo", "build", "--release", "--quiet", "--manifest-path", os.path.join(ROOT, "compiler", "Cargo.toml")])
     nexus = os.path.join(ROOT, "target", "release", "nexus")
 
     environment = [
         f"date: {time.strftime('%Y-%m-%d')}",
-        f"machine: {platform.machine()}, {sh(['sysctl', '-n', 'machdep.cpu.brand_string']) if sys.platform == 'darwin' else platform.processor()}",
+        f"machine: {platform.machine()}, {processor()}",
         f"system: {platform.system()} {platform.mac_ver()[0] or platform.release()}",
         f"nexus: commit {sh(['git', 'describe', '--always', '--dirty=, with changes that are not committed'], cwd=ROOT)}, clang -O2",
         f"clang: {sh(['clang', '--version']).splitlines()[0]}",

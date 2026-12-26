@@ -48,7 +48,7 @@ The 1.0 scope is the core language, compiler, runtime, and server-side use. GPU,
 
 ## Building and running
 
-The bootstrap compiler is written in Rust and needs `cargo` and `clang`. It has been built and tested on macOS Apple Silicon only.
+The bootstrap compiler is written in Rust and needs `cargo` and `clang`. It is built and tested on macOS Apple Silicon and on Linux x86-64; on Linux the tests of the C FFI also need the header of zlib (`zlib1g-dev` on Debian and Ubuntu).
 
 ```bash
 cargo build                                   # build the compiler
