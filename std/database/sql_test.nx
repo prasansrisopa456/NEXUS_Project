@@ -8,10 +8,22 @@ struct Written {
     counts: List<i32>,
     // The statement that fails, or an empty text.
     fails_on: String,
+    // For the statements that are started: how many were started and
+    // ended, how many rows each has, which row fails (0 for none), and
+    // how many rows the one that runs has given.
+    started: i32,
+    ended: i32,
+    rows: i32,
+    fails_at: i32,
+    given: i32,
 }
 
 fn written(fails_on: str) -> Written {
-    Written { statements: list_new(), counts: list_new(), fails_on: string_from(fails_on) }
+    Written { statements: list_new(), counts: list_new(), fails_on: string_from(fails_on), started: 0, ended: 0, rows: 3, fails_at: 0, given: 0 }
+}
+
+fn refused() -> sql.Error {
+    sql.Error { kind: sql.Kind.Constraint, code: 19, message: string_from("refused") }
 }
 
 impl sql.Connection for Written {
@@ -42,6 +54,46 @@ impl sql.Connection for Written {
         let mut rows: List<List<sql.Value>> = list_new()
         list_push(&mut rows, row)
         Result.Ok(sql.Rows { columns: columns, rows: rows })
+    }
+
+    fn start(self: &mut Written, statement: &sql.Statement, with: &sql.Params) -> Result<sql.Cursor, sql.Error> {
+        let text = sql.text_of(statement)
+        let fails = string_eq(&text, &self.fails_on)
+        list_push(&mut self.statements, text)
+        list_push(&mut self.counts, list_len(&with.values))
+        if fails {
+            return Result.Err(refused())
+        }
+        self.started += 1
+        self.given = 0
+        Result.Ok(sql.cursor(ptr_null()))
+    }
+
+    fn columns(self: &mut Written, cursor: &sql.Cursor) -> List<String> {
+        let mut columns: List<String> = list_new()
+        list_push(&mut columns, string_from("n"))
+        columns
+    }
+
+    // The rows are the numbers 1, 2, 3, ...
+    fn next(self: &mut Written, cursor: &sql.Cursor, into: &mut List<sql.Value>) -> Result<bool, sql.Error> {
+        while list_len(into) > 0 {
+            list_pop(into)
+        }
+        if self.given == self.rows {
+            return Result.Ok(false)
+        }
+        self.given += 1
+        if self.given == self.fails_at {
+            return Result.Err(refused())
+        }
+        list_push(into, sql.Value.Int(self.given as i64))
+        Result.Ok(true)
+    }
+
+    fn end(self: &mut Written, cursor: sql.Cursor) -> sql.Done {
+        self.ended += 1
+        sql.Done { changed: self.given as i64, last_id: 0 }
     }
 }
 
@@ -173,4 +225,103 @@ fn test_a_transaction_that_cannot_start_does_no_work() {
         Result.Err(error) => {},
     }
     assert(string_eq(&seen(&on), &string_from("BEGIN")))
+}
+
+fn test_a_statement_is_its_pieces_in_order() {
+    let mut find = sql.statement("SELECT id FROM people WHERE 1 = 1")
+    sql.add(&mut find, " AND age >= ?")
+    sql.add(&mut find, " ORDER BY id")
+    assert(string_eq(&sql.text_of(&find), &string_from("SELECT id FROM people WHERE 1 = 1 AND age >= ? ORDER BY id")))
+    assert(string_eq(&sql.text_of(&sql.statement("COMMIT")), &string_from("COMMIT")))
+}
+
+struct Sum { total: i64, stop_at: i64 }
+
+fn add_row(sum: &mut Sum, row: &sql.Rows) -> bool {
+    // One row at a time, at position 0, with the columns of the
+    // statement.
+    assert(sql.count(row) == 1 && sql.column(row, "n") == 0)
+    let n = match sql.int_at(row, 0, 0) {
+        Option.Some(n) => n,
+        Option.None => 0,
+    }
+    sum.total += n
+    n != sum.stop_at
+}
+
+fn test_each_gives_every_row_and_ends_the_statement() {
+    let mut on = written("")
+    on.rows = 5
+    let mut sum = Sum { total: 0, stop_at: 0 }
+    match sql.each(&mut on, &sql.statement("SELECT n FROM t"), &sql.params(), &mut sum, add_row) {
+        Result.Ok(count) => assert(count == 5),
+        Result.Err(error) => assert(false),
+    }
+    assert(sum.total == 15)
+    assert(on.started == 1 && on.ended == 1)
+    // No rows: `row` is not called.
+    on.rows = 0
+    match sql.each(&mut on, &sql.statement("SELECT n FROM t"), &sql.params(), &mut sum, add_row) {
+        Result.Ok(count) => assert(count == 0),
+        Result.Err(error) => assert(false),
+    }
+    assert(sum.total == 15 && on.started == 2 && on.ended == 2)
+}
+
+fn test_each_ends_the_statement_when_it_stops_early_or_fails() {
+    let mut on = written("SELECT bad")
+    on.rows = 5
+    // `row` says stop at the second row: no third row is asked for.
+    let mut sum = Sum { total: 0, stop_at: 2 }
+    match sql.each(&mut on, &sql.statement("SELECT n FROM t"), &sql.params(), &mut sum, add_row) {
+        Result.Ok(count) => assert(count == 2),
+        Result.Err(error) => assert(false),
+    }
+    assert(sum.total == 3 && on.given == 2)
+    assert(on.started == 1 && on.ended == 1)
+    // The third row fails: the two before it were given, the error
+    // comes back, and the statement is ended.
+    on.fails_at = 3
+    let mut again = Sum { total: 0, stop_at: 0 }
+    match sql.each(&mut on, &sql.statement("SELECT n FROM t"), &sql.params(), &mut again, add_row) {
+        Result.Ok(count) => assert(false),
+        Result.Err(error) => assert(error.code == 19),
+    }
+    assert(again.total == 3)
+    assert(on.started == 2 && on.ended == 2)
+    // A statement that cannot start has nothing to end.
+    match sql.each(&mut on, &sql.statement("SELECT bad"), &sql.params(), &mut again, add_row) {
+        Result.Ok(count) => assert(false),
+        Result.Err(error) => {},
+    }
+    assert(on.started == 2 && on.ended == 2)
+}
+
+fn test_run_and_rows_end_the_statement_too() {
+    let mut on = written("")
+    match sql.run(&mut on, &sql.statement("UPDATE t SET n = 0"), &sql.params()) {
+        Result.Ok(done) => assert(done.changed == 3),
+        Result.Err(error) => assert(false),
+    }
+    match sql.rows(&mut on, &sql.statement("SELECT n FROM t"), &sql.params()) {
+        Result.Ok(rows) => {
+            assert(sql.count(&rows) == 3 && list_len(&rows.columns) == 1)
+            match sql.int_at(&rows, 2, 0) {
+                Option.Some(n) => assert(n == 3),
+                Option.None => assert(false),
+            }
+        },
+        Result.Err(error) => assert(false),
+    }
+    assert(on.started == 2 && on.ended == 2)
+    on.fails_at = 2
+    match sql.run(&mut on, &sql.statement("UPDATE t SET n = 0"), &sql.params()) {
+        Result.Ok(done) => assert(false),
+        Result.Err(error) => {},
+    }
+    match sql.rows(&mut on, &sql.statement("SELECT n FROM t"), &sql.params()) {
+        Result.Ok(rows) => assert(false),
+        Result.Err(error) => {},
+    }
+    assert(on.started == 4 && on.ended == 4)
 }

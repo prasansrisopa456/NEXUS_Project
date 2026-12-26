@@ -1,0 +1,25 @@
+// A function that is inside a mutex and asks for the same mutex again
+// would wait for itself for ever; the program stops and says so.
+import "std/sync"
+
+struct Twice {
+    again: Shared<sync.Mutex<i32>>,
+}
+
+fn inner(count: &mut i32, by: i32) -> i32 {
+    count += by
+    count
+}
+
+fn outer(count: &mut i32, twice: Twice) -> i32 {
+    sync.with(&*twice.again, 1, inner)
+}
+
+fn main() {
+    let count: Shared<sync.Mutex<i32>> = shared_new(sync.mutex(0))
+    print(sync.with(&*count, 1, inner))
+    sync.with(&*count, Twice { again: clone(&count) }, outer)
+    print(0)
+}
+// expect: 1
+// panic: a function that holds a mutex asked for the same mutex again

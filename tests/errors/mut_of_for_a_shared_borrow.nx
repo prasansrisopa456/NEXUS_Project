@@ -1,0 +1,9 @@
+fn show(n: &i32) {
+    print(n)
+}
+
+fn main() {
+    let n = 1
+    unsafe { show(mut_of(&n)) }
+}
+// error: `mut_of` gives a `&mut` borrow, and this parameter takes `&`

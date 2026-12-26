@@ -21,8 +21,9 @@ extern "string.h" fn strerror(code: i32) -> Ptr
 /// that was written: an error there can mean that what was written did
 /// not reach the disk.
 pub struct File {
-    // Below zero once the file is closed.
-    fd: i32,
+    // Below zero once the file is closed. Private, so that an owner of
+    // a file is only made by opening one.
+    private fd: i32,
 }
 
 impl Drop for File {

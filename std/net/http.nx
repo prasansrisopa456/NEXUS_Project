@@ -760,21 +760,12 @@ struct Server {
 /// the handler: its state is shared and cannot be changed.
 pub fn run(listener: net.Listener, handler: Bound<fn(&mut Request) -> Response>, limits: Limits) {
     let most = limits.connections
-    let server: Bound<fn(i32)> = bind(Server { handler: handler, limits: limits }, on_number)
-    // `net.serve` returns when the last connection has ended, so the
-    // server is alive for as long as a thread may ask for it.
-    net.serve(listener, fn_ptr(on_connection), bound_to_ptr(&server), most)
+    net.serve(listener, bind(Server { handler: handler, limits: limits }, on_connection), most)
 }
 
-// What the thread of a connection runs. `context` is the server that
-// `run` made.
-fn on_connection(number: i32, context: Ptr) {
-    let server: Bound<fn(i32)> = unsafe { ptr_to_bound(context) }
-    server(number)
-}
-
-fn on_number(server: &Server, number: i32) {
-    serve(net.conn_of(number), &server.handler, &server.limits)
+// What the thread of a connection runs.
+fn on_connection(server: &Server, conn: net.Conn) {
+    serve(conn, &server.handler, &server.limits)
 }
 
 /// Serves the requests of one connection, one after the other, until

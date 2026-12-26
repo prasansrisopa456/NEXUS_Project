@@ -222,7 +222,6 @@ fn from_address(address: str) -> http.Request {
 }
 
 fn test_rate_limit() {
-    middleware.forget_counts()
     let handler = middleware.rate_limit(bound(inner), 3, 400 * time.MILLISECOND)
     for _ in 0..3 {
         let mut request = from_address("192.0.2.1")
@@ -240,8 +239,8 @@ fn test_rate_limit() {
     assert(handler(&mut later).status == 200)
 
     // Many clients at once: each still gets its own three, or fewer
-    // where the table is full, and never more.
-    middleware.forget_counts()
+    // where the table is full, and never more. A second limit has
+    // counts of its own.
     let long = middleware.rate_limit(bound(inner), 3, time.HOUR)
     let mut passed = 0
     for client in 0..3000 {
@@ -256,7 +255,6 @@ fn test_rate_limit() {
         }
     }
     assert(passed <= 9000 && passed > 8000)
-    middleware.forget_counts()
 }
 
 fn failing(request: &mut http.Request) -> http.Response {

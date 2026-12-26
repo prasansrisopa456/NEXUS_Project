@@ -1,0 +1,26 @@
+// What a module declares does not change what a name of the language
+// means in a program that imports the module.
+import lib
+
+struct Step { by: i64 }
+
+fn add(step: &Step, n: i64) -> i64 {
+    n + step.by
+}
+
+fn main() {
+    // `bind` of the language, though `lib` has a private `bind`.
+    let adder = bind(Step { by: 5 }, add)
+    print(adder(1))
+    // `equal` of the language, though `lib` exports an `equal`; that
+    // one is written with its module.
+    let one = 1
+    let two = 2
+    print(equal(&one, &two))
+    print(lib.equal(1, 2))
+    print(lib.sum())
+}
+// expect: 6
+// expect: false
+// expect: true
+// expect: 42

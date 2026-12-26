@@ -209,6 +209,7 @@ Rules fixed by the v0.2 implementation so far:
 - `import a.b` at the top level of a file makes the `pub` functions, structs, and enums of the file `a/b.nx` usable by their names; the path is relative to the directory of the package, which is that of its `nexus.mod`, or of the main file for a program without one;
 - `import "github.com/someone/textkit/words"` names a file of a package by path: the longest `module` path at its start says which package, this one or one that its `nexus.mod` requires with a version or a directory, and the rest is the file `words.nx` or `words/lib.nx` of it; the path of a package alone is its `lib.nx`;
 - a declaration without `pub` is private to its file; cyclic imports are allowed, because a module has no code that runs when it is loaded.
+- the fields of a struct can be named from every module, unless a field is declared `private name: T`: then only the module of the struct reads it, writes it, or makes the struct with a literal, and the functions that the language writes for every type (`equal`, `hash`, `compare`, `clone`, `to_string`, `print`) are refused for a type that holds such a struct. A type that guards a value, as `sync.Mutex` does, needs it;
 
 ## 4. Mutability
 
@@ -489,6 +490,8 @@ Post-1.0. The region mechanism is intended to cover these cases as libraries, wi
 ---
 
 # 05 — Concurrency and Parallel Execution
+
+> This document is the proposal. What is built is in `25-concurrency-threads.md`: threads owned by a group, a mutex that owns its value, an atomic number, and a channel. The syntax of section 3 below, `async`, a scheduler, and actors are not built.
 
 ## 1. Model
 
@@ -2143,7 +2146,7 @@ What the compiler needed:
 
 What it showed:
 
-- **there is no state that threads share and change, in NEXUS.** The state of a `Bound` handler is read only. The table of the rate limit is in C behind a lock, and the count of open connections is atomic in C. This is M4, and it is the largest thing missing for a real service: a cache, a pool of database connections, and a counter all need it;
+- **there is no state that threads share and change, in NEXUS.** The state of a `Bound` handler is read only. The table of the rate limit is in C behind a lock, and the count of open connections is atomic in C. This is M4, and it is the largest thing missing for a real service: a cache, a pool of database connections, and a counter all need it (built since: the fifth part, below);
 - **a handler that fails ends the server.** A `panic` ends the program, so there is no middleware for recovery. It needs a decision about what a panic is;
 - **a C file named by `extern` from two modules of one program is compiled twice** and does not link. `net_test.nx` reaches a helper through `net` because of it;
 - **a mistake in a destructor can hang a test instead of failing it.** With the close of `Conn` taken out, the test of the server waited for ever;
@@ -2161,12 +2164,12 @@ Not checked when this was written: the new C code on Linux, and the service unde
 
 Two questions of the plan are answered by it:
 
-- **"A statement can only be built with parameters and not by joining text."** The text of a statement is a `str`, text written in the source, and the language has no way to make a `str` from a `String`. So `db.execute(built, ...)` with a `String` is an error of the compiler, `expected str, found String`, and nothing is checked at run time. The driver adds two rules: the text is exactly one statement, and the count of parameters is the count of marks. The price is that a statement cannot be put together at run time at all, which a search with optional filters wants; the guide shows the way around it, and a builder that only joins `str` parts is the next thing to consider.
+- **"A statement can only be built with parameters and not by joining text."** The text of a statement is a `str`, text written in the source, and the language has no way to make a `str` from a `String`. So `db.execute(built, ...)` with a `String` is an error of the compiler, `expected str, found String`, and nothing is checked at run time. The driver adds two rules: the text is exactly one statement, and the count of parameters is the count of marks. The price was that a statement could not be put together at run time at all, which a search with optional filters wants; `sql.Statement`, a list of `str` pieces, came after (see "continued", below).
 - **Whether a database interface needs dynamic dispatch** (open since M0). Not for this: a function over any database is generic, `fn f<C: sql.Connection>(db: &mut C)`, and the program names its driver where it opens the connection. A program that picks its driver from a setting at run time cannot be written; no program here needs to.
 
 **The driver.** `sqlite.c` is 225 lines over the SQLite of the system, and `lib.nx` 305 lines: `open`, `open_existing`, `open_to_read`, `memory`, `close`, `wait`, and the `Connection`. A `Database` and each statement inside a call are closed by `Drop`, so every path out of a function, a `?` included, leaves nothing open; SQLite itself confirms it, because it refuses to close a connection with a statement open, and a test closes one after each kind of failure.
 
-A server needs more than one connection and NEXUS has no value that threads change together, so the connections that wait are kept in C behind a lock, as the table of the rate limit is: `sqlite.pool(&path, most)`, `sqlite.take(&pool)`, and the connection goes back when its owner ends. A transaction left open is undone before the next user gets the connection. The pool is not what the plan expected ("SQLite needs no pool"): with a connection opened for each request the service read a row 40,000 times a second, because every new connection reads the schema again; with the pool, 127,000.
+A server needs more than one connection and NEXUS has no value that threads change together, so the connections that wait are kept in C behind a lock, as the table of the rate limit is (both are NEXUS since the fifth part, below): `sqlite.pool(&path, most)`, `sqlite.take(&pool)`, and the connection goes back when its owner ends. A transaction left open is undone before the next user gets the connection. The pool is not what the plan expected ("SQLite needs no pool"): with a connection opened for each request the service read a row 40,000 times a second, because every new connection reads the schema again; with the pool, 127,000.
 
 **The service.** `store.nx` has every statement; `main.nx` knows users and notes. `POST /notes`, `GET /notes`, `GET /notes/:id`, `DELETE /notes/:id`, each for the user of the token, and `/login` now checks a password against a key stored in the database. For that, `std/crypto/pbkdf2` (PBKDF2 with HMAC-SHA-256, checked against Python's `hashlib`): the first form, on `hmac.sum_sha256`, took 288 ms for 100,000 rounds; the one that is there keeps the two states of the key and runs two steps of SHA-256 a round with no allocation, 57 ms. The 600,000 rounds that the service uses take 0.21 seconds, against 0.14 for OpenSSL.
 
@@ -2199,12 +2202,59 @@ What it found outside the database:
 
 Not done, and why:
 
-- rows one at a time, and statements kept prepared between calls. The second would be the next thing to measure: every call prepares its statement again;
+- rows one at a time, and statements kept prepared between calls. (Both done since; see "continued", below.)
 - a driver for a database across a network. That is M5, after TLS;
 - `nexus get` of `sqlite` from a git host: like `jwt`, it is in this repository;
 - migrations of a schema. The service makes its tables with `IF NOT EXISTS`.
 
 - Tests: 110 in `std/`, 13 in `packages/jwt`, 16 in `packages/sqlite`, and 25 examples in the three guides. The suite has 263, 526, and 68 programs, and 20 and 15 tests. Every test of `std` and of the packages runs under the sanitizers and the leak check without a report. CI installs `libsqlite3-dev` on Linux for the driver.
+
+### The production plan, fourth part, continued: what M3 left
+
+The owner asked for the four things the report of M3 named as not done.
+
+- **Rows one at a time.** The trait `Connection` has four more methods, `start`, `columns`, `next`, `end`, and `sql.each(&mut db, &statement, &with, &mut state, row)` is written on them once for every driver: it calls `row` for each row and ends the statement on every path, a row that fails and a `row` that says stop included. There is no cursor that a program holds: a struct cannot keep a borrow of its connection, and while `each` runs the connection is lent to it, so the compiler refuses a second statement on it from inside `row`.
+- **A statement put together at run time.** `sql.Statement` is a list of `str`; `sql.statement(first)` and `sql.add(&mut statement, part)` are the only way to fill it that a program would write, and the type keeps the rule even against a struct written out by hand, because a `List<str>` holds nothing but source text. `sql.run` and `sql.rows` are `execute` and `query` for it. `GET /notes?before=<number>` of the service is such a statement.
+- **Statements kept ready.** A connection of `sqlite` keeps the last 32 statements it ran, by their text, in `sqlite.c`. A query by key takes 0.54 microseconds with it and 1.32 without (200,000 runs in one thread, three times each, Apple M4 Max). The service did not move: 124,000 reads a second against 126,700 before, inside what runs differ, because a microsecond is little of a request and the program that asks is the limit. The test for it found a fault of its own making: a kept `SELECT *` gave the old names of its columns after `ALTER TABLE`, because SQLite reads a kept statement again only when it is first stepped. The names are now asked after the first row.
+- **A built-in name hidden by an import.** A name of the language now means the language's unless the module itself declares it; a function of an import with that name, with `pub` or without, is written with its module, `hmac.equal`. Before, `equal(...)` in a program that imported `hmac` meant `hmac.equal`, without a word. No program in the repository relied on it.
+- **CI on Linux with `libsqlite3-dev`** ran at commit `8d52e61` and passed.
+
+Seven more checks were taken out of the driver one at a time, and a test failed for each.
+
+- Tests: 114 in `std/`, 13 in `packages/jwt`, 21 in `packages/sqlite`, and 26 examples in the three guides. The suite has 263, 526, and 69 programs, and 20 and 15 tests.
+
+### The production plan, fifth part: M4, first stage, threads
+
+The plan says M4 waits for Go developers to try the tutorial and for the owner to confirm the target user and the thesis. The owner ordered it to start with both open. `25-concurrency-threads.md` is its design document; this is what was built and what building it showed. Passages above that say NEXUS has no value that threads change together, that the table of the rate limit and the pool of SQLite are in C behind a lock, and that `net.serve` takes addresses, describe the state before this part.
+
+**Built.**
+
+- `std/task`: `group()`, `start(&group, work)`, `wait`, `running`. A task is a `Bound<fn()>` on a thread of the system; a `Group` waits for its tasks in its `Drop`.
+- `std/sync`: `Mutex<T>` with `with`, `when`, `when_within`, `into_value`; `Atomic` with `load`, `store`, `add`, `swap_if`; `Channel<T>` with `send`, `receive`, `receive_within`, `close`.
+- `net.serve(listener, handler, most)` takes a `Bound<fn(Conn)>` and is a loop in NEXUS on a group. `std/net/http/middleware.c` is gone: the table of a rate limit is a `sync.Mutex<List<Slot>>` in the state of that limit, so two limits no longer count together and `forget_counts` is gone with the one table. The pool of `packages/sqlite` is a `Shared<sync.Mutex<Idle>>`. `std/net_test.c` is gone: the tests start their server with `task.start` and hand it the listener on a channel.
+
+**The language got four things.**
+
+- `mut_of(&place)`, in `unsafe`, as an argument for a `&mut` parameter: the one place where a writer vouches for a `&mut` borrow that the checker cannot see. `sync.nx` has it seven times, each between taking a lock and letting go of it.
+- `bound_into_ptr(bound)` and `ptr_into_bound(address)`: an owner of a bound function goes into an address and is taken back once, which is how a task reaches its thread. `ptr_to_bound`, which was there, makes one more owner and leaves the first.
+- `private` fields. Every field of a struct could be read from any module, so the value of a mutex could be read with the lock not held. A field declared `private name: T` is named only in the module of its struct, and `equal`, `hash`, `compare`, `to_string`, `print`, `clone`, and the copy for a write through a `Shared` are refused for a type that holds such a struct. This was not in the plan; the mutex is unsound without it.
+- A name of the language means the language's unless the module declares it (from the fourth part, continued), which `bind` in the driver had needed.
+
+**The rule for what crosses threads** is that everything may: a task reaches a value only through the state of its bound function, which it gets as `&State`, and no value can be written through a `&` borrow. No type is marked as safe to send or to share.
+
+**What the review found.** An agent was asked to write a program without `unsafe` that a sanitizer reports. The rules of the language held against about ninety forms. Three programs got through, all by way of the library: `os.env` beside `os.set_env` (a use after free in the C library's table), a second `sqlite.Database` made from the public `handle` of the first (a double free, and a race in SQLite), and a `sql.Cursor` cloned and used after its statement ended (a crash). The first has a lock in `os.c` now; the fields are private; and the driver looks a cursor up among its open statements before it follows the address. The same pass made the number of a file, a socket, and a listener private, and removed `net.listener_of` and the public `net.conn_of`, which made owners from numbers.
+
+**What it showed.**
+
+- **The thesis held where it was tested, and the test was narrow.** No hole needed a marker on types. But tasks are threads that own their state; the hard case, a borrow that crosses into a group of tasks, was not built.
+- **Safe code is only as safe as the `unsafe` behind it.** All three findings were a safe function or a public field over something of C. The compiler cannot see them, and a review found them. Each package that wraps a C library needs the same review.
+- **Private fields were missing from the language**, and nothing before a mutex had asked for them. Handles and file numbers had been open to forgery since M2.
+- **No closures and no generic function as a value cost the most here.** `with` takes a plain function and one argument, so three values going in need a struct; `Channel` repeats by hand what `when` does; there is no `spawn` that gives back a result, and no way to move a value into a task except on a channel.
+- **Speed did not change.** The HTTP server: 145,268 requests a second on kept connections against 144,994 with the threads in C; a row read by the service: 127,831 against 124,025. Starting a task and waiting for it takes 12 microseconds, a `with` on a free mutex 8 nanoseconds, `add` on an atomic 1.
+
+Not done, with the reason in `25-concurrency-threads.md`: a scheduler with non-blocking I/O, cancellation and deadlines, a borrow that crosses into a scope, a check for deadlock. Not checked: this part on Linux, which CI does at the next push.
+
+- Tests: 128 in `std/`, 13 in `packages/jwt`, 23 in `packages/sqlite`, and 28 examples in the three guides. The suite has 265, 544, and 69 programs, and 20 and 15 tests. Every test of `std` and of the packages runs under the address sanitizer with the leak check and under the thread sanitizer without a report.
 
 ---
 
@@ -2745,12 +2795,12 @@ It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that 
 
 | There is | There is not |
 |---|---|
-| A compiler for macOS Apple Silicon and Linux x86-64, with ownership, borrows, arenas, generics, traits with static dispatch, `Option`/`Result`, `for`, C FFI, operators on bits, and a destructor (`Drop`) | Concurrency in the language. `std/net` starts a thread for every connection in C, through FFI, and nothing checks what the threads share. No value that threads change together |
+| A compiler for macOS Apple Silicon and Linux x86-64, with ownership, borrows, arenas, generics, traits with static dispatch, `Option`/`Result`, `for`, C FFI, operators on bits, and a destructor (`Drop`) | Tasks that are not threads, non-blocking I/O, and a way to stop a task. Since M4's first stage there are threads owned by a group, a mutex that owns its value, an atomic number, and a channel (`std/task`, `std/sync`, `25-concurrency-threads.md`) |
 | Packages: `nexus.mod`, `nexus get`, `nexus.sum`, `nexus doc`, `nexus serve` | A package fetched from a real git host. `jwt` is in this repository, without a tag |
 | A standard library, `std/`, that a program imports without a `require`: encodings, JSON, a hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random bytes, `io`, `fs`, `os`, `time`, `log` | Bytes as a type, a common error type, a struct filled from JSON by its field names |
 | `std/net` and `std/net/http`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client | TLS, HTTP/2, HTTP/3, gzip, recovery from a handler that fails |
 | `packages/jwt`: HS256, HS384, HS512, and ML-DSA-44, 65, 87 | RS256, ES256, EdDSA, JWKS. A review of the ML-DSA code by anyone outside the project |
-| `std/database/sql`, a database interface, and `packages/sqlite`, a driver with a pool of connections | A driver for a database across a network; rows one at a time; migrations |
+| `std/database/sql`, a database interface, and `packages/sqlite`, a driver with a pool of connections | A driver for a database across a network; migrations |
 | `examples/service`: a REST service with JSON, JWT, and its data in SQLite, measured against Go | A value that the threads of the service change together: a cache, a session |
 | A test runner (`nexus test`), and guides whose examples the suite runs | |
 
@@ -2772,6 +2822,8 @@ Two things from `22-v0.3-evaluation.md` are still open, and both can change the 
 - The owner has not confirmed the target user, the thesis, and the names (recommendation 4).
 
 Milestones 1 to 3 are safe to start now: they are small, they are the first real users of the package commands, and writing them is itself evidence for the first kill criterion. Milestone 4, concurrency, should not start before the two points above are settled, because it is the second half of the thesis and the most expensive part to redo.
+
+It did start before: the owner ordered it, with both points still open. The first stage is built (section 5, M4), and the risk named here stands: if the borrow rules change after Go developers have tried them, that stage is redone with them.
 
 ## 4. Decisions to make first
 
@@ -2861,6 +2913,8 @@ Size: large. It changes the compiler, the runtime, and `std/net`. It needs its o
 
 Done when: the HTTP server has no thread in C, a connection pool is written in safe NEXUS, and the review finds no accepted race.
 
+**First stage done: threads.** `std/task` and `std/sync` are there; the loop that accepts and the threads of `std/net` are NEXUS; the table of the rate limit and the pool of `packages/sqlite` are each a value in a `sync.Mutex`, and their C is gone. The language got `private` fields, without which a mutex could be read around its lock, and three `unsafe` built-ins. `25-concurrency-threads.md` has the design, the rule for what crosses threads (every value may, because no value can be written through a `&` borrow), the kill criterion, and the review. Of the list above, three items wait for a second stage: a scheduler with non-blocking I/O, cancellation and deadlines, and a borrow that crosses into a scope.
+
 ### M5 — TLS, and the databases across a network
 
 | Package | Contents | Write or wrap |
@@ -2924,7 +2978,7 @@ In their own repositories, in the rough order that services ask for them:
 | `validate` for request bodies | `json` | write |
 | `compress/gzip`, `zstd` | — | wrap zlib, zstd |
 | `redis` | `net`, M4 for the pool | write |
-| `migrate` for database schemas; a builder for statements with optional parts, from `str` pieces only | `database/sql` | write |
+| `migrate` for database schemas | `database/sql` | write |
 | `websocket` | `http`, `sha1`, `base64` | write |
 | `html/template`, `text/template` | — | write |
 | metrics (Prometheus text), tracing (OpenTelemetry over HTTP) | `http` | write |
@@ -2965,3 +3019,143 @@ M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of
 3. OpenSSL or BoringSSL for TLS?
 4. HTTP/2: write it, or wrap `nghttp2`?
 5. Does M4 wait for Go developers to try the tutorial, as section 3 proposes?
+
+---
+
+# 25 — Concurrency, first stage: threads
+
+Status: built. This is the design of milestone M4 of `24-production-plan.md` as far as it went, what was checked, and what is left. `05-concurrency.md` is the proposal it started from.
+
+## 1. What this stage is, and what it is not
+
+The second half of the thesis in `00-positioning.md` is that the ownership rules which make memory safe also keep threads from racing, without a second set of rules. This stage tests that claim with the simplest thing that can test it: threads of the system, and the smallest set of types that a server needs on them.
+
+Built:
+
+- a task is a function with state that runs on a thread, and belongs to a group that waits for it;
+- a mutex that owns what it guards, an atomic number, a channel;
+- the HTTP server, the rate limit, and the connection pool of the SQLite driver are NEXUS on these, where each had a part in C before.
+
+Not built, and the plan named them for M4: a scheduler with non-blocking I/O (`kqueue`, `epoll`), cancellation and deadlines that reach into `std/net`, and a borrow that crosses into a scope of tasks. Section 8 says why each waits.
+
+**How it started.** `24-production-plan.md` says M4 should not start before Go developers have tried the tutorial and the owner has confirmed the target user and the thesis. Neither had happened. The owner ordered M4 to start, and it did. The risk that section 3 of the plan names is still there: if the borrow rules have to change, this stage is redone with them.
+
+## 2. The rule for what crosses to another thread
+
+There is one rule, and the language had it before threads:
+
+> A thread reaches a value only through the state of the bound function it runs. That state is owned, and the function gets it as `&State`.
+
+What follows from it, with what the compiler already checked:
+
+| What a task holds | Why two threads cannot race on it |
+|---|---|
+| A value moved into its state | One owner. The thread that made it no longer has it |
+| A `Shared<T>` in its state | Every owner reads. An owner that writes gets a copy of its own first, so no other owner sees the write. The count is atomic |
+| A `Bound<fn>` in its state | Its state is only read |
+| A borrow | Cannot be put there: a borrow cannot be stored in a field, and the state of `bind` is a value |
+| A `Ptr` | An address; using it needs `unsafe` |
+
+So there is no `Send` and no `Sync`, no marker on a type that says whether it may cross. Every type may, because no type can be written through a `&` borrow by safe code. That last clause is the whole of the argument, and it has to be kept true by the runtime as well: a function of the runtime that writes through a shared borrow is a race. One was found in M3 (`string_cstr` wrote the 0 byte after the text) and removed.
+
+To change a value that several threads hold, the value goes into a `sync.Mutex`, an `Atomic`, or a `Channel`. These are the only types whose functions write through a `&` borrow, and section 4 says what makes that right.
+
+## 3. Tasks belong to a group
+
+```nexus
+{
+    let group = task.group()
+    task.start(&group, bind(state, work))
+    task.start(&group, bind(other, work))
+}   // the end of the group waits for both
+```
+
+`Group` has a `Drop` that waits until its count of running tasks is zero. So structure comes from ownership and needs no syntax of its own: the tasks of a group have ended when the block that holds the group ends, on every path out, a `?` included. A task takes itself off the count after its state has ended, so a group that has waited finds every file, connection, and `Shared` of its tasks released.
+
+A task is `Bound<fn()>`: no arguments, no result. A result goes back on a channel or is left in a mutex. A generic `spawn` that gives back a `Task<T>` to join was not written, because it needs a generic function as a value, which the language does not have (section 8).
+
+A failed `assert` in a task stops the program, as it does anywhere. Nothing can stop a task from outside.
+
+## 4. What is unsafe, and why it is right
+
+Three additions to the compiler, all refused outside `unsafe`:
+
+| Addition | What it does | Used by |
+|---|---|---|
+| `mut_of(&place)` | As an argument for a `&mut` parameter: a `&mut` borrow of a place that the function only holds a `&` borrow of. The writer vouches that nothing else uses the value meanwhile | `std/sync`, seven places, each between the lock and the release |
+| `bound_into_ptr(bound)` | Moves a bound function into an address. Safe by itself; taking it back is not | `std/task`, to hand a task to its thread |
+| `ptr_into_bound(address)` | Takes that owner back, once | `std/task`, on the new thread |
+
+`sync.with` is the whole of the argument for `mut_of`:
+
+```nexus
+pub fn with<T, A, R>(mutex: &Mutex<T>, with: A, work: fn(&mut T, A) -> R) -> R {
+    unsafe { nxsync_acquire(mutex.lock.handle) }
+    let result = unsafe { work(mut_of(&mutex.value), with) }
+    unsafe { nxsync_release(mutex.lock.handle) }
+    result
+}
+```
+
+Between the two calls this thread is the only one inside, so the `&mut` borrow is the only borrow of the value. `work` is a plain function, so it has no state to keep the borrow in; a borrow cannot be stored or sent; and `R` cannot be a borrow of the value that outlives the call. If any of these three turns out false, the mutex is unsound, and that is what the review in section 6 attacked first.
+
+**Private fields.** One thing was missing for this to hold: every field of a struct could be read from any module, so `mutex.value` read the value with the lock not held. A field can now be declared `private name: T`, and then only the module of the struct names it: reading, writing, borrowing, and making the struct with a literal are refused elsewhere. The functions that the language writes for every type (`equal`, `hash`, `compare`, `to_string` and so `print`, `clone`, and the copy that a write through a `Shared` makes) read every field, so they are refused for a type that holds a struct with a private field. `Mutex.value`, `Atomic.cell`, `Channel.line`, `Group.running`, and `Pool.idle` are private, and so is every field that holds something of the system: the number of a file, a socket, or a listener, the handle of a database connection, and the handle of a cursor. A second owner of one of those could be written out as a literal before, in safe code.
+
+The lock is a `pthread` mutex that reports a thread taking it twice, and the program stops with a message. Without that, `work` calling `with` on the same mutex would wait for itself for ever, or, with a lock that allows it, would hold two `&mut` borrows of one value.
+
+## 5. What moved from C to NEXUS
+
+| Before | Now |
+|---|---|
+| `net.c`: the loop that accepts, a thread for every connection, the count | `net.serve(listener, handler, most)` in `net.nx`, on a `task.Group`. `net.c` keeps the flag that `stop` sets and the count that `open_connections` gives, since NEXUS has no value outside a function |
+| `net.serve` took two addresses, a function and its context | It takes a `Bound<fn(Conn)>`, which the compiler checks |
+| `middleware.c`: the table of the rate limit, behind a lock, one for the program | A `sync.Mutex<List<Slot>>` in the state of each `rate_limit`. The C file is gone |
+| `sqlite.c`: the connections that wait, behind a lock | `Pool` holds a `Shared<sync.Mutex<Idle>>`; a `Database` goes back by `Drop`; the idle ones close when the last owner of the pool ends |
+
+The plan's test for M4 was: "the HTTP server has no thread in C, a connection pool is written in safe NEXUS, and the review finds no accepted race." The first two hold with one qualification each: the thread is started by 46 lines of C in `task.c` that know nothing of HTTP, and the pool has no `unsafe` of its own beyond the calls of SQLite that it had.
+
+## 6. How it was checked
+
+**Tests.** `std/sync_test.nx` (8) and `std/task_test.nx` (5): eight tasks adding to one value through a mutex, four senders and three receivers on a channel with room for two, `when` woken by another task, a group that waits at its end, tasks that start tasks. Every test file of `std` (128 tests) and of the two packages (13 and 23) runs under the address sanitizer with the leak check and under the thread sanitizer, without a report. `examples/service`, built with each sanitizer and asked by 16 clients that read and write, gives none either. 19 programs in `tests/errors` hold the misuses that the compiler refuses.
+
+**A review that tried to break it.** An agent was given the claim "a program with no `unsafe` block of its own cannot have a data race or a memory error caused by threads", and was asked to write a program that the compiler accepts and a sanitizer reports. It did not get through the rules of the language: the forms its report lists as refused or clean add up to about ninety, among them a `work` that returns a borrow of the guarded value, a borrow as the argument of `with`, a borrow in the state of a task, 17 ways to the private fields of a mutex, 20 ways to write through a `Shared` that holds a mutex, 29 ways to write through the state of a bound function, and a stress test of 18 tasks on copy-on-write values, nested `Shared`, a channel of values with `Drop`, and one bound function shared by six tasks.
+
+It broke the claim three times, each time in the library and not in the checker:
+
+| Finding | Shown by | Cause | Fix |
+|---|---|---|---|
+| `os.set_env` on one thread and `os.env` on another | Address sanitizer: use after free. Without it, torn values | `getenv` hands out memory that `setenv` moves. Both were safe functions | One lock in `os.c` around both; the value is copied while it is held. A test fails without the lock |
+| Two owners of one database connection | Address sanitizer: double free. Thread sanitizer: a race in SQLite, with two mutexes around one connection | `sqlite.Database.handle` was a public field, so `Database { handle: other.handle, .. }` compiled | The fields are private |
+| A cursor used after its statement, or on another connection | A crash in `sqlite3_step` | `sql.Cursor.handle` was public, and a cursor could be cloned | The field is private, so a cursor cannot be cloned. Since a driver must be able to make one from an address, the driver also checks: `sqlite.c` looks for the address among the statements the connection has open, and never follows one it does not find. Two tests |
+
+All three have one shape: a value that stands for something outside NEXUS (a table of the C library, a handle) and that safe code could copy or reach around. None needed a marker on types, so the kill criterion below is not triggered. But the lesson is not small: **the rule of section 2 is only as good as every `unsafe` block behind a safe function**, and the three were found by a reviewer, not by the compiler. Every `pub struct` in `std` and the packages that holds an address or a number of the system was looked at after, and has private fields now.
+
+The review also found, and these are fixed: a task had the 512 KB stack of a thread on macOS where `main` has 8 MB, so a function that ran in `main` stopped the program in a task (a task has 8 MB now); a wait in `when_within` long enough to overflow the clock became a wait without end.
+
+Found and not fixed:
+
+- **A program with no `unsafe` block can still bring C code.** An `extern "mine.c" fn ...` that is never called needs no `unsafe`, and its file is compiled and linked, constructors included. The claim is for a program with no `unsafe` and no `extern`; `nexus get` reports both for a package.
+- **`strerror`** is called by `std/fs` and `std/net` and is not required to be safe between threads. 200,000 calls from two threads gave no wrong message on macOS; another C library may differ.
+- **A C library that reads the environment by itself**, as the lookup of a name may, does not take the lock of `os.c`.
+- **Not run:** this stage on Linux (CI runs the suite there at the next push), and `nexus test` with tests that leave tasks running.
+
+## 7. Kill criterion
+
+The plan asked for one. For this stage:
+
+> If safe code (no `unsafe` block and no `extern` of its own) that imports `std` can be made to race, and closing the hole needs a marker on types for what may cross threads (`Send`/`Sync` in Rust), or a lifetime in the source, then the claim "one set of rules" is false for threads, and the model in section 2 is replaced, not patched.
+
+A hole that is closed by making a runtime function stop writing through a shared borrow, or by a private field, does not trigger it: that is the rule of section 2 being enforced. A hole that needs the type system to tell types apart does.
+
+A second, softer criterion: if a server written this way is slower than the one with threads in C by more than the run-to-run difference, the abstraction costs too much. Measured after the move (Apple M4 Max, medians of 5): the HTTP server answers 145,268 requests a second on kept connections, against 144,994 before; the service reads a row 127,831 times a second, against 124,025. Both are inside the run-to-run difference.
+
+## 8. What is left, and why it waits
+
+- **A scheduler with non-blocking I/O.** A task is a thread, about 12 microseconds to start and wait for, and a server holds one for every connection. That is what Go and Rust's `std` server of the benchmark do too, and the numbers above are with it. Ten thousand idle connections want `kqueue` and `epoll` and tasks that are not threads, and that changes what a wait is in `std/net`. It is its own stage.
+- **Cancellation and deadlines.** A task ends when its function returns. A wait can have a time (`receive_within`, `when_within`, `read_within`), and that is all. Stopping a task from outside needs every wait to know about it, which belongs with the scheduler.
+- **A borrow that crosses into a scope.** `task.start` takes owned state. Two tasks that each work on a half of one list, which is borrowed and not moved, cannot be written. It needs the checker to know that a group ends before a borrow does, and it is the first place where the rule of section 2 would have to grow.
+- **A generic function as a value.** `with` takes `work: fn(&mut T, A) -> R`, and a function with type parameters cannot be passed there, so `Channel<T>` does by hand what `when` does, and there is no `spawn<T>` that returns a `Task<T>`, and no `start_with` that moves a value into a task (the state of a bound function is only read; a value that must be owned by the task goes through a channel, or crosses as a number, as a connection does in `net.serve`).
+- **Closures.** `work` gets what it needs from outside as one argument, moved in. Three values need a struct. This is the cost of having no closures, and it is paid at every `with`.
+- **Deadlock.** Two mutexes taken in two orders wait for ever, and nothing checks it. Go and Rust do not either.
+- **A panic in a task ends the program**, and no destructor runs. This was true before threads.
+- **A listener from a socket that the parent program made** (`net.listener_of`) is gone. It made an owner from a number in safe code, and with `net.conn_of`, which is private now, it could make two owners of one socket. A program that is handed its socket by a supervisor needs it back, as a function that asks the system whether the number is a listener.

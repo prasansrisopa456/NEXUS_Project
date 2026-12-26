@@ -99,11 +99,11 @@ def overview():
 
     card(16, 414, 250, 202)
     body.append(text(36, 458, "Tested by", 15, soft))
-    body.append(text(36, 514, "857", 58, white, 800))
+    body.append(text(36, 514, "878", 58, white, 800))
     body.append(text(152, 514, "programs", 19, soft, 600))
-    body.append(text(36, 548, "263 must run and print the right thing", 12.5, dim))
-    body.append(text(36, 568, "526 must be rejected by the compiler", 12.5, dim))
-    body.append(text(36, 588, "68 are split into modules", 12.5, dim))
+    body.append(text(36, 548, "265 must run and print the right thing", 12.5, dim))
+    body.append(text(36, 568, "544 must be rejected by the compiler", 12.5, dim))
+    body.append(text(36, 588, "69 are split into modules", 12.5, dim))
 
     # Centre column.
     card(280, 16, 560, 330)

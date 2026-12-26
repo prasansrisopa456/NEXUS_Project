@@ -1,0 +1,19 @@
+// A private field is named freely in the module of its struct, and a
+// field can still be called `private`.
+struct Counter {
+    private count: i32,
+    private: bool,
+}
+
+fn bump(counter: &mut Counter) {
+    counter.count += 1
+}
+
+fn main() {
+    let mut counter = Counter { count: 1, private: true }
+    bump(&mut counter)
+    print(counter.count)
+    print(counter.private)
+}
+// expect: 2
+// expect: true

@@ -1,0 +1,9 @@
+fn work() {
+}
+
+fn main() {
+    let job = bound(work)
+    let address = unsafe { bound_into_ptr(job) }
+    job()
+}
+// error: `job` was moved on line 6 and cannot be used here

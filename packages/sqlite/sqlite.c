@@ -1,58 +1,175 @@
 // What `lib.nx` needs from SQLite, with plain values on both sides.
-// A handle that NEXUS holds is a `sqlite3 *` or a `sqlite3_stmt *`.
+// A handle that NEXUS holds is a `struct conn *` or a `sqlite3_stmt *`.
 
-#include <pthread.h>
 #include <sqlite3.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
+
+// A connection, and the statements it keeps ready. Preparing a
+// statement is most of the cost of a small one, and a program runs
+// the same few again and again, so a statement that is finished is
+// kept, and the next call with the same text gets it back.
+#define MOST_KEPT 32
+
+struct kept {
+    char *text;
+    int32_t length;
+    sqlite3_stmt *statement;
+    // In use between `nxsqlite_prepare` and `nxsqlite_finish`.
+    int busy;
+    // When it was last asked for, to choose which one makes room.
+    uint64_t used;
+};
+
+// Statements in use that are not kept, because every kept one was in
+// use when they were made.
+#define MOST_LOOSE 32
+
+struct conn {
+    sqlite3 *db;
+    struct kept kept[MOST_KEPT];
+    int count;
+    uint64_t clock;
+    sqlite3_stmt *loose[MOST_LOOSE];
+    int loose_count;
+    // The last `nxsqlite_prepare` had no room for one more statement.
+    int full;
+};
+
+// A statement that is not kept is in use from here on, if there is
+// room to know of it; else it is ended and NULL is given.
+static sqlite3_stmt *loose(struct conn *conn, sqlite3_stmt *statement) {
+    if (conn->loose_count == MOST_LOOSE) {
+        sqlite3_finalize(statement);
+        conn->full = 1;
+        return NULL;
+    }
+    conn->loose[conn->loose_count++] = statement;
+    return statement;
+}
+
+// True if the statement is one that this connection has in use. Only
+// the address is compared, so any address may be asked about: a cursor
+// is a value of the program, and it may come from another connection
+// or from a statement that has ended.
+int32_t nxsqlite_owns(void *handle, void *statement) {
+    struct conn *conn = handle;
+    for (int i = 0; i < conn->count; i++) {
+        if (conn->kept[i].statement == statement) {
+            return conn->kept[i].busy;
+        }
+    }
+    for (int i = 0; i < conn->loose_count; i++) {
+        if (conn->loose[i] == statement) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// True if the last `nxsqlite_prepare` gave NULL because the connection
+// has as many statements in use as it can know of.
+int32_t nxsqlite_full(void *handle) {
+    return ((struct conn *)handle)->full;
+}
+
+static void forget(struct conn *conn, int at) {
+    sqlite3_finalize(conn->kept[at].statement);
+    sqlite3_free(conn->kept[at].text);
+    conn->kept[at] = conn->kept[--conn->count];
+}
+
+// Finishes the statements that are kept and not in use.
+static void forget_idle(struct conn *conn) {
+    for (int i = conn->count - 1; i >= 0; i--) {
+        if (!conn->kept[i].busy) {
+            forget(conn, i);
+        }
+    }
+}
 
 // `how`: 0 to read only, 1 to read and write a file that is there,
 // 2 to make the file if it is not. SQLite gives a handle even when it
 // could not open the file, so that the reason can be read from it; the
-// handle is closed either way.
+// connection is closed either way. NULL only without memory.
 void *nxsqlite_open(const char *path, int32_t how) {
-    sqlite3 *db = NULL;
+    struct conn *conn = sqlite3_malloc(sizeof *conn);
+    if (conn == NULL) {
+        return NULL;
+    }
+    memset(conn, 0, sizeof *conn);
     int flags = how == 0 ? SQLITE_OPEN_READONLY
               : how == 1 ? SQLITE_OPEN_READWRITE
                          : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
-    int code = sqlite3_open_v2(path, &db, flags | SQLITE_OPEN_URI, NULL);
-    if (db != NULL && code == SQLITE_OK) {
-        sqlite3_extended_result_codes(db, 1);
+    int code = sqlite3_open_v2(path, &conn->db, flags | SQLITE_OPEN_URI, NULL);
+    if (conn->db == NULL) {
+        sqlite3_free(conn);
+        return NULL;
     }
-    return db;
+    if (code == SQLITE_OK) {
+        sqlite3_extended_result_codes(conn->db, 1);
+    }
+    return conn;
 }
 
-int32_t nxsqlite_code(void *db) {
-    return db == NULL ? SQLITE_NOMEM : sqlite3_extended_errcode(db);
+int32_t nxsqlite_code(void *handle) {
+    return handle == NULL ? SQLITE_NOMEM : sqlite3_extended_errcode(((struct conn *)handle)->db);
 }
 
-const char *nxsqlite_message(void *db) {
-    return db == NULL ? "out of memory" : sqlite3_errmsg(db);
+const char *nxsqlite_message(void *handle) {
+    return handle == NULL ? "out of memory" : sqlite3_errmsg(((struct conn *)handle)->db);
 }
 
-// 0 if the handle is closed. If a statement of it is not finished, the
-// handle stays open and the code says so.
-int32_t nxsqlite_close_now(void *db) {
-    return sqlite3_close(db);
+// 0 if the connection is closed. If a statement of it is in use, the
+// connection stays open and the code says so.
+int32_t nxsqlite_close_now(void *handle) {
+    struct conn *conn = handle;
+    forget_idle(conn);
+    int code = sqlite3_close(conn->db);
+    if (code == SQLITE_OK) {
+        sqlite3_free(conn);
+    }
+    return code;
 }
 
-void nxsqlite_close(void *db) {
-    // `_v2` closes the handle once its last statement is finished, so a
-    // statement that outlives it cannot use memory that was released.
-    sqlite3_close_v2(db);
+void nxsqlite_close(void *handle) {
+    struct conn *conn = handle;
+    // Every statement, in use or not: nothing can use them after this.
+    while (conn->count > 0) {
+        forget(conn, conn->count - 1);
+    }
+    sqlite3_close_v2(conn->db);
+    sqlite3_free(conn);
 }
 
-void nxsqlite_wait(void *db, int32_t milliseconds) {
-    sqlite3_busy_timeout(db, milliseconds);
+void nxsqlite_wait(void *handle, int32_t milliseconds) {
+    sqlite3_busy_timeout(((struct conn *)handle)->db, milliseconds);
 }
 
-// The statement, or NULL. NULL with a code of 0 on the handle means
-// that the text was not exactly one statement: it was empty, or
+// How many statements the connection keeps ready.
+int32_t nxsqlite_kept(void *handle) {
+    return ((struct conn *)handle)->count;
+}
+
+// The statement, or NULL. NULL with a code of 0 on the connection
+// means that the text was not exactly one statement: it was empty, or
 // something follows the first statement.
-void *nxsqlite_prepare(void *db, const char *text, int32_t length) {
+void *nxsqlite_prepare(void *handle, const char *text, int32_t length) {
+    struct conn *conn = handle;
+    conn->clock++;
+    conn->full = 0;
+    for (int i = 0; i < conn->count; i++) {
+        struct kept *kept = &conn->kept[i];
+        if (!kept->busy && kept->length == length && memcmp(kept->text, text, (size_t)length) == 0) {
+            kept->busy = 1;
+            kept->used = conn->clock;
+            return kept->statement;
+        }
+    }
     sqlite3_stmt *statement = NULL;
     const char *rest = NULL;
-    if (sqlite3_prepare_v2(db, text, length, &statement, &rest) != SQLITE_OK) {
+    if (sqlite3_prepare_v2(conn->db, text, length, &statement, &rest) != SQLITE_OK) {
         return NULL;
     }
     for (; statement != NULL && rest < text + length; rest++) {
@@ -62,11 +179,61 @@ void *nxsqlite_prepare(void *db, const char *text, int32_t length) {
             return NULL;
         }
     }
+    if (statement == NULL) {
+        return NULL;
+    }
+    // Room for it: the one that was asked for longest ago goes, if the
+    // connection keeps as many as it may. If all of those are in use,
+    // this one is not kept, and `nxsqlite_finish` ends it.
+    if (conn->count == MOST_KEPT) {
+        int oldest = -1;
+        for (int i = 0; i < conn->count; i++) {
+            if (!conn->kept[i].busy && (oldest < 0 || conn->kept[i].used < conn->kept[oldest].used)) {
+                oldest = i;
+            }
+        }
+        if (oldest < 0) {
+            return loose(conn, statement);
+        }
+        forget(conn, oldest);
+    }
+    char *copy = sqlite3_malloc(length + 1);
+    if (copy == NULL) {
+        return loose(conn, statement);
+    }
+    memcpy(copy, text, (size_t)length);
+    struct kept *kept = &conn->kept[conn->count++];
+    kept->text = copy;
+    kept->length = length;
+    kept->statement = statement;
+    kept->busy = 1;
+    kept->used = conn->clock;
     return statement;
 }
 
-void nxsqlite_finish(void *statement) {
-    sqlite3_finalize(statement);
+// The statement is done with: one that is kept is made ready for its
+// next use, which also ends the lock it holds on the database; one
+// that is not is ended. An address that is not a statement in use on
+// this connection is left alone.
+void nxsqlite_finish(void *handle, void *statement) {
+    struct conn *conn = handle;
+    for (int i = 0; i < conn->count; i++) {
+        if (conn->kept[i].statement == statement) {
+            if (conn->kept[i].busy) {
+                sqlite3_reset(statement);
+                sqlite3_clear_bindings(statement);
+                conn->kept[i].busy = 0;
+            }
+            return;
+        }
+    }
+    for (int i = 0; i < conn->loose_count; i++) {
+        if (conn->loose[i] == statement) {
+            sqlite3_finalize(statement);
+            conn->loose[i] = conn->loose[--conn->loose_count];
+            return;
+        }
+    }
 }
 
 // How many parameters the statement has.
@@ -133,93 +300,25 @@ int32_t nxsqlite_length(void *statement, int32_t at) {
     return sqlite3_column_bytes(statement, at);
 }
 
-int64_t nxsqlite_changed(void *db) {
-    return sqlite3_changes64(db);
+int64_t nxsqlite_changed(void *handle) {
+    return sqlite3_changes64(((struct conn *)handle)->db);
 }
 
-int64_t nxsqlite_last_id(void *db) {
-    return sqlite3_last_insert_rowid(db);
+int64_t nxsqlite_last_id(void *handle) {
+    return sqlite3_last_insert_rowid(((struct conn *)handle)->db);
 }
 
-// ---- connections kept for the next user ----
-//
-// NEXUS has no value that threads change together, so the connections
-// that wait for their next user are kept here, behind a lock. One that
-// is taken belongs to the thread that took it until it is given back;
-// SQLite allows a connection to move between threads as long as two
-// never use it at once and no statement of it is open, and `lib.nx`
-// finishes every statement before it returns.
+// ---- a connection that goes back to its pool ----
 
-#define MOST_IDLE 256
-
-static pthread_mutex_t idle_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct { sqlite3 *db; int64_t pool; } idle[MOST_IDLE];
-static int idle_count;
-static int64_t pools;
-
-// A number for a new pool, never 0.
-int64_t nxsqlite_pool_new(void) {
-    pthread_mutex_lock(&idle_lock);
-    int64_t pool = ++pools;
-    pthread_mutex_unlock(&idle_lock);
-    return pool;
-}
-
-// A connection of the pool that nobody uses, the one given back last,
-// or NULL.
-void *nxsqlite_pool_take(int64_t pool) {
-    sqlite3 *db = NULL;
-    pthread_mutex_lock(&idle_lock);
-    for (int i = idle_count - 1; i >= 0; i--) {
-        if (idle[i].pool == pool) {
-            db = idle[i].db;
-            idle[i] = idle[--idle_count];
-            break;
-        }
-    }
-    pthread_mutex_unlock(&idle_lock);
-    return db;
-}
-
-// Keeps a connection for the next user, unless the pool already keeps
-// `most`; then, or if the connection cannot be made clean, it is
-// closed. What its last user left undone is undone first: a
-// transaction that was not ended must not become a part of the next
-// user's work.
-void nxsqlite_pool_give(int64_t pool, void *handle, int32_t most) {
-    sqlite3 *db = handle;
-    int clean = sqlite3_get_autocommit(db) || sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL) == SQLITE_OK;
-    sqlite3_busy_timeout(db, 5000);
-    int kept = 0;
-    pthread_mutex_lock(&idle_lock);
-    if (clean && idle_count < MOST_IDLE) {
-        int held = 0;
-        for (int i = 0; i < idle_count; i++) {
-            held += idle[i].pool == pool;
-        }
-        if (held < most) {
-            idle[idle_count].db = db;
-            idle[idle_count].pool = pool;
-            idle_count++;
-            kept = 1;
-        }
-    }
-    pthread_mutex_unlock(&idle_lock);
-    if (!kept) {
-        sqlite3_close_v2(db);
-    }
-}
-
-// Closes the connections of the pool that nobody uses, and says how
-// many there were.
-int32_t nxsqlite_pool_drain(int64_t pool) {
-    int32_t closed = 0;
-    for (;;) {
-        sqlite3 *db = nxsqlite_pool_take(pool);
-        if (db == NULL) {
-            return closed;
-        }
-        sqlite3_close_v2(db);
-        closed++;
-    }
+// Makes a connection fit for its next user, and says whether it is.
+// What its last user left undone is undone: a transaction that was not
+// ended must not become a part of the next user's work. The pool
+// itself is in `lib.nx`. SQLite allows a connection to move between
+// threads as long as two never use it at once and no statement of it
+// is open, and `lib.nx` finishes every statement before it returns.
+int32_t nxsqlite_clean(void *handle) {
+    struct conn *db = handle;
+    int clean = sqlite3_get_autocommit(db->db) || sqlite3_exec(db->db, "ROLLBACK", NULL, NULL, NULL) == SQLITE_OK;
+    sqlite3_busy_timeout(db->db, 5000);
+    return clean;
 }

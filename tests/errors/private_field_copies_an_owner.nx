@@ -1,0 +1,8 @@
+// A second owner of one connection cannot be written out by hand: the
+// number of a socket is private to `std/net`.
+import "std/net"
+
+fn main() {
+    let listener = net.Listener { fd: 3 }
+}
+// error: field `fd` of `std.net.Listener` is private, so only the module of the struct makes one

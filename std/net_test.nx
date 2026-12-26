@@ -3,10 +3,10 @@
 
 import "std/net"
 import "std/io"
+import "std/sync"
+import "std/task"
 import "std/time"
 
-extern "net_test.c" "pthread" fn nxtest_start(entry: Ptr, number: i32, context: Ptr)
-extern "net_test.c" "pthread" fn nxtest_join()
 extern "fs_test.c" fn nxfs_test_limit(most: i32) -> i32
 
 fn local() -> String {
@@ -39,8 +39,8 @@ fn is(text: &String, expected: str) -> bool {
 
 // What one connection of the echo server does: sends back what it
 // reads, in capitals, until the client ends.
-fn echo(number: i32, context: Ptr) {
-    let mut conn = net.conn_of(number)
+fn echo(conn: net.Conn) {
+    let mut conn = conn
     loop {
         let mut bytes = string_new()
         match conn.read(&mut bytes, 4096) {
@@ -63,24 +63,42 @@ fn echo(number: i32, context: Ptr) {
     }
 }
 
-// The thread of the test: serves the socket with the number `number`
-// until `net.stop`. The test gives its listener up to this thread.
-fn serve_echo(number: i32, context: Ptr) {
-    net.serve(net.listener_of(number), fn_ptr(echo), ptr_null(), 2)
+// The server of a test: its port, and the group whose one task runs
+// it.
+struct Server {
+    port: i32,
+    group: task.Group,
 }
 
-// Starts the echo server on a port of its own, which is returned.
-fn start_echo() -> i32 {
-    let mut listener = listener()
+// What the task of the server gets: the channel on which the test
+// hands it the listener. A value that a task must own crosses on a
+// channel, since the state of a task is only read.
+struct Echo {
+    listener: Shared<sync.Channel<net.Listener>>,
+}
+
+// The task of the test: serves the listener until `net.stop`.
+fn serve_echo(state: &Echo) {
+    match sync.receive(&*state.listener) {
+        Option.Some(listener) => net.serve(listener, bound(echo), 2),
+        Option.None => assert(false),
+    }
+}
+
+// Starts the echo server on a port of its own.
+fn start_echo() -> Server {
+    let listener = listener()
     let port = net.port(&listener)
-    unsafe { nxtest_start(fn_ptr(serve_echo), listener.fd, ptr_null()) }
-    // The thread owns the socket now.
-    listener.fd = -1
-    port
+    let hand: Shared<sync.Channel<net.Listener>> = shared_new(sync.channel(1))
+    assert(sync.send(&*hand, listener))
+    let group = task.group()
+    assert(task.start(&group, bind(Echo { listener: hand }, serve_echo)))
+    Server { port: port, group: group }
 }
 
 fn test_a_server_and_a_client() {
-    let port = start_echo()
+    let server = start_echo()
+    let port = server.port
     assert(port > 0)
 
     let mut first = connected(port)
@@ -152,7 +170,7 @@ fn test_a_server_and_a_client() {
     // `serve` waits for the connections that are open: the first ends
     // with its owner, here.
     drop_now(first)
-    unsafe { nxtest_join() }
+    task.wait(&server.group)
     assert(net.open_connections() == 0)
 }
 
@@ -160,7 +178,8 @@ fn drop_now(conn: net.Conn) {
 }
 
 fn test_much_data_arrives_whole() {
-    let port = start_echo()
+    let server = start_echo()
+    let port = server.port
     let mut conn = connected(port)
     // More than the buffers of a socket hold: 3 MB, written in parts
     // and read back as they come.
@@ -194,7 +213,7 @@ fn test_much_data_arrives_whole() {
     assert(right && total == 48 * 65536)
     net.stop()
     drop_now(conn)
-    unsafe { nxtest_join() }
+    task.wait(&server.group)
 }
 
 // A port nothing listens on: that of a listener which has ended. (A

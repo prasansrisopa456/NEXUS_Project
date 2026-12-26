@@ -7,7 +7,9 @@
 // source. A `String`, which is text that the program built, is refused
 // by the compiler, so what a user sent cannot become a part of a
 // statement. It goes in as a parameter, where the database never reads
-// it as SQL.
+// it as SQL. A statement whose shape is decided when the program runs
+// is a `Statement`: pieces of source text, put together in an order
+// the program chooses.
 
 /// One value of a row, or one parameter of a statement.
 pub enum Value {
@@ -75,6 +77,56 @@ pub fn null(to: &mut Params) {
     list_push(&mut to.values, Value.Null)
 }
 
+/// A statement put together when the program runs, for a search with
+/// filters that a user chooses, say. Its pieces are `str`, so it holds
+/// nothing but text written in the source: there is no way to put a
+/// `String` into it, here or in a struct written out by hand.
+pub struct Statement {
+    parts: List<str>,
+}
+
+/// A statement that starts with `first`.
+pub fn statement(first: str) -> Statement {
+    let mut parts: List<str> = list_new()
+    list_push(&mut parts, first)
+    Statement { parts: parts }
+}
+
+/// Adds `part` to the end of the statement, as it is: a space between
+/// two pieces is written in one of them.
+pub fn add(to: &mut Statement, part: str) {
+    list_push(&mut to.parts, part)
+}
+
+/// The text of the statement. For drivers.
+pub fn text_of(statement: &Statement) -> String {
+    let mut text = string_new()
+    for part in &statement.parts {
+        string_push_str(&mut text, part)
+    }
+    text
+}
+
+/// A statement that is running and gives its rows one at a time. For
+/// drivers and for `each`; a program uses `each`.
+pub struct Cursor {
+    // Private, so that a cursor cannot be copied: `end` takes it, and
+    // a copy would be a cursor of a statement that has ended.
+    private handle: Ptr,
+}
+
+/// A cursor for what a driver calls its running statement. For
+/// drivers. Any address can be given here, so a driver checks that a
+/// cursor it is handed is one that the same connection started.
+pub fn cursor(handle: Ptr) -> Cursor {
+    Cursor { handle: handle }
+}
+
+/// What the driver gave `cursor`. For drivers.
+pub fn handle_of(cursor: &Cursor) -> Ptr {
+    cursor.handle
+}
+
 /// What a statement that changes data did.
 pub struct Done {
     /// How many rows it added, changed, or removed.
@@ -96,6 +148,95 @@ pub trait Connection {
     fn execute(self: &mut Self, statement: str, with: &Params) -> Result<Done, Error>
     /// Runs a statement and reads every row it gives.
     fn query(self: &mut Self, statement: str, with: &Params) -> Result<Rows, Error>
+
+    // The four below are what `each`, `run`, and `rows` are made of.
+
+    /// Starts a statement. Every cursor that `start` gave is handed to
+    /// `end`, and the connection runs nothing else in between.
+    fn start(self: &mut Self, statement: &Statement, with: &Params) -> Result<Cursor, Error>
+    /// The names of the columns of a statement that was started. It is
+    /// asked after the first `next`: a driver that keeps statements
+    /// between calls may only then know the columns as they are now.
+    fn columns(self: &mut Self, cursor: &Cursor) -> List<String>
+    /// Puts the next row into `into`, which it empties first, and says
+    /// whether there was one.
+    fn next(self: &mut Self, cursor: &Cursor, into: &mut List<Value>) -> Result<bool, Error>
+    /// Ends a statement that was started, wherever it stands.
+    fn end(self: &mut Self, cursor: Cursor) -> Done
+}
+
+/// Runs a statement and gives each row to `row` as it is read, so that
+/// a statement with a million rows needs the memory of one. `row` gets
+/// `state`, which is the caller's to count or collect in, and a `Rows`
+/// that holds the one row, at position 0, for `int_at` and the others.
+/// It returns false to stop early. The result is how many rows `row`
+/// got.
+pub fn each<C: Connection, S>(on: &mut C, statement: &Statement, with: &Params, state: &mut S, row: fn(&mut S, &Rows) -> bool) -> Result<i64, Error> {
+    let cursor = on.start(statement, with)?
+    let mut one = Rows { columns: list_new(), rows: list_new() }
+    list_push(&mut one.rows, list_new())
+    let mut count: i64 = 0
+    loop {
+        let more = match on.next(&cursor, &mut one.rows[0]) {
+            Result.Ok(more) => more,
+            Result.Err(error) => {
+                on.end(cursor)
+                return Result.Err(error)
+            },
+        }
+        if !more {
+            break
+        }
+        if count == 0 {
+            one.columns = on.columns(&cursor)
+        }
+        count += 1
+        if !row(state, &one) {
+            break
+        }
+    }
+    on.end(cursor)
+    Result.Ok(count)
+}
+
+/// `execute` for a `Statement`.
+pub fn run<C: Connection>(on: &mut C, statement: &Statement, with: &Params) -> Result<Done, Error> {
+    let cursor = on.start(statement, with)?
+    let mut row: List<Value> = list_new()
+    loop {
+        match on.next(&cursor, &mut row) {
+            Result.Ok(more) => if !more {
+                break
+            },
+            Result.Err(error) => {
+                on.end(cursor)
+                return Result.Err(error)
+            },
+        }
+    }
+    Result.Ok(on.end(cursor))
+}
+
+/// `query` for a `Statement`.
+pub fn rows<C: Connection>(on: &mut C, statement: &Statement, with: &Params) -> Result<Rows, Error> {
+    let cursor = on.start(statement, with)?
+    let mut all = Rows { columns: list_new(), rows: list_new() }
+    loop {
+        let mut row: List<Value> = list_new()
+        match on.next(&cursor, &mut row) {
+            Result.Ok(more) => if !more {
+                break
+            },
+            Result.Err(error) => {
+                on.end(cursor)
+                return Result.Err(error)
+            },
+        }
+        list_push(&mut all.rows, row)
+    }
+    all.columns = on.columns(&cursor)
+    on.end(cursor)
+    Result.Ok(all)
 }
 
 /// How many rows there are.

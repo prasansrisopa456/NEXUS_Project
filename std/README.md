@@ -21,7 +21,7 @@ Three things hold for every module:
 
 - **Bytes are a `String`.** A `String` holds any bytes, as a string does in Go; text is UTF-8 by convention. `string_byte` reads one byte and `string_push` adds one.
 - **What can fail returns an `Option` or a `Result`**, and `?` passes the failure on. Nothing here stops the program for bad input from outside. A function stops the program only for a mistake of the caller, and its comment says so.
-- **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `crypto/rand`, and the one counter of `net/http/middleware`. Everything else, HTTP included, is NEXUS that the compiler checks.
+- **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `crypto/rand`, `task`, and `sync`, which also has the one place where a lock that is held is what makes a `&mut` borrow right. Everything else, HTTP and its middleware included, is NEXUS that the compiler checks.
 - **What holds something of the system gives it back by itself.** A file, a connection, and a listener are closed when their owner ends, on every way out of a function. This is the `Drop` trait of the language, which a program can use for its own types (see `docs/20-v0.1-scope.md`).
 
 Every example on this page is run by the test suite, with the output shown under it. `nexus doc std/<file>.nx` prints every public name of a module with its comment.
@@ -45,6 +45,8 @@ Every example on this page is run by the test suite, with the output shown under
 | [`std/os`](#stdos) | arguments, the environment, `.env` files, exit |
 | [`std/time`](#stdtime) | clocks, lengths of time, dates as text |
 | [`std/log`](#stdlog) | log lines as text or JSON |
+| [`std/sync`](#stdsync) | a mutex that owns what it guards, an atomic number, a channel |
+| [`std/task`](#stdtask) | work on other threads, owned by a group that waits for it |
 | [`std/database/sql`](#stddatabasesql) | statements, parameters, rows, and transactions, for any SQL database |
 | [`std/net`](#stdnet) | TCP, UDP, and the addresses of a name |
 | [`std/net/http`](#stdnethttp) | an HTTP/1.1 server, a router, and a client |
@@ -516,7 +518,7 @@ false
 
 ## `std/os`
 
-`args()` gives the arguments of the program, its own name first. `env(name)` gives a variable of the environment if it is set, and `env_or(name, otherwise)` its value or another when it is not set or empty. `exit(code)` ends the program. `write_out(bytes)` and `write_err(bytes)` write to the two outputs without the end of line that `print` adds.
+`args()` gives the arguments of the program, its own name first. `env(name)` gives a variable of the environment if it is set (it and `set_env` can be called from any thread), and `env_or(name, otherwise)` its value or another when it is not set or empty. `exit(code)` ends the program. `write_out(bytes)` and `write_err(bytes)` write to the two outputs without the end of line that `print` adds.
 
 Settings in a file: `load_env(path)` reads a `.env` file and sets its variables, except those that are set already, so what the one who starts the program sets wins over the file. `parse_env(text)` only reads the text. A line is `NAME=value`, with `export` before it or a `# comment` after it if wanted; a value in double quotes may have `\n` and may go over lines, and one in single quotes is taken as it is. Nothing is put in for `$NAME`. Load the file before the server starts its threads.
 
@@ -632,6 +634,134 @@ fn main() {
 false
 ```
 
+## `std/sync`
+
+Values that threads share and change. A NEXUS value has one owner and a `&` borrow only reads, so two threads cannot change a value together by accident: what they share, in a `Shared` or in the state of a function made with `bind`, they only read. To change something that is shared, put it in a `Mutex`.
+
+| Function | What it does |
+|---|---|
+| `mutex(value)` | a `Mutex<T>` that owns `value` |
+| `with(&mutex, argument, work)` | calls `work(&mut value, argument)` while no other thread is inside, and gives what it returns |
+| `when(&mutex, ready, argument, work)` | the same, once `ready(&value)` is true; until then the thread waits |
+| `when_within(&mutex, ready, wait, argument, work)` | the same for at most `wait` nanoseconds; `Option.None` if the value was not ready by then |
+| `into_value(mutex)` | the value, from a mutex that has no other owner |
+| `atomic(number)`, `load`, `store`, `add`, `swap_if` | an `i64` that threads change without a lock |
+| `channel(room)`, `send`, `receive`, `receive_within`, `close` | a queue between threads that holds at most `room` values |
+
+The value of a `Mutex` is a private field: no code outside `std/sync` can name it, so the only way to it is `with` and its kin, which hold the lock. `work` is a plain function and gets what it needs from outside as `argument`, moved in. It cannot hand out a borrow of the value, since a borrow cannot be stored or returned past the call.
+
+```nexus
+import "std/sync"
+import "std/task"
+
+// What the tasks share. Each task is an owner of the same two values.
+struct Counting {
+    visits: Shared<sync.Mutex<List<String>>>,
+    total: Shared<sync.Atomic>,
+    name: String,
+}
+
+fn add(names: &mut List<String>, name: String) -> i32 {
+    list_push(names, name)
+    list_len(names)
+}
+
+fn counting(state: &Counting) {
+    for _ in 0..1000 {
+        sync.add(&*state.total, 1)
+    }
+    sync.with(&*state.visits, string_clone(&state.name), add)
+}
+
+fn main() {
+    let visits: Shared<sync.Mutex<List<String>>> = shared_new(sync.mutex(list_new()))
+    let total = shared_new(sync.atomic(0))
+    {
+        let group = task.group()
+        task.start(&group, bind(Counting { visits: clone(&visits), total: clone(&total), name: string_from("Ann") }, counting))
+        task.start(&group, bind(Counting { visits: clone(&visits), total: clone(&total), name: string_from("Bob") }, counting))
+        task.start(&group, bind(Counting { visits: clone(&visits), total: clone(&total), name: string_from("Cat") }, counting))
+        // The end of the group waits for the three.
+    }
+    print(sync.load(&*total))
+    print(sync.with(&*visits, string_from("main"), add))
+}
+```
+
+```text
+3000
+4
+```
+
+Three rules that the compiler does not check. A `work` that uses the same mutex again stops the program with a message, since it would wait for itself. Two threads that take two mutexes in different orders can wait for each other for ever, so take one at a time, or always in one order. And a `Mutex` cannot be cloned or written over inside a `Shared`; make it once and share it.
+
+A channel is how one thread hands values to another. `send` waits while the channel is full, which keeps a fast sender from filling the memory; `receive` waits for a value and gives `Option.None` when the channel is closed and empty.
+
+```nexus
+import "std/sync"
+import "std/task"
+
+struct Squares {
+    numbers: Shared<sync.Channel<i64>>,
+    answers: Shared<sync.Channel<i64>>,
+}
+
+// A worker: takes numbers until the channel is closed and empty.
+fn squares(state: &Squares) {
+    loop {
+        match sync.receive(&*state.numbers) {
+            Option.Some(number) => sync.send(&*state.answers, number * number),
+            Option.None => return,
+        }
+    }
+}
+
+fn main() {
+    let numbers: Shared<sync.Channel<i64>> = shared_new(sync.channel(4))
+    let answers: Shared<sync.Channel<i64>> = shared_new(sync.channel(100))
+    let group = task.group()
+    for _ in 0..3 {
+        task.start(&group, bind(Squares { numbers: clone(&numbers), answers: clone(&answers) }, squares))
+    }
+    let mut number: i64 = 1
+    while number <= 100 {
+        sync.send(&*numbers, number)
+        number += 1
+    }
+    sync.close(&*numbers)
+    task.wait(&group)
+    sync.close(&*answers)
+
+    let mut sum: i64 = 0
+    loop {
+        match sync.receive(&*answers) {
+            Option.Some(square) => sum += square,
+            Option.None => break,
+        }
+    }
+    print(sum)
+}
+```
+
+```text
+338350
+```
+
+## `std/task`
+
+Work on other threads. A task is a function with state, made with `bind`, that runs on a thread of its own. Every task belongs to a `Group`, and the group waits for its tasks when it ends, at the end of the block that holds it. So no task outlives the function that started it, and what a task owned has been released when the group has waited.
+
+| Function | What it does |
+|---|---|
+| `group()` | a `Group` with no tasks |
+| `start(&group, work)` | runs `work`, a `Bound<fn()>`, on a new thread; false if the system gave no thread |
+| `wait(&group)` | waits until every task of the group is done |
+| `running(&group)` | how many tasks of the group are running now |
+
+What a task can reach is what was moved into its state, and that state is only read. A borrow cannot be put into the state of a bound function, so a task never holds a borrow of a value that belongs to another thread. What tasks change together goes through `std/sync`, as in the two examples above.
+
+A task is a thread of the system: starting one and waiting for it takes about 12 microseconds on an Apple M4 Max, against 8 nanoseconds for a `with` on a mutex that nobody else wants and 1 for `add` on an atomic. A server with a thread for every connection is what `std/net` builds on it. A failed `assert`, or any other stop, in a task stops the whole program. There is no way to stop a task from outside: it ends when its function returns, so a task that waits must wait with a time (`receive_within`, `when_within`, `read_within`) or for something that is sure to come, such as the close of a channel.
+
 ## `std/database/sql`
 
 What a program needs from a SQL database, whichever one it is. A driver gives a type with the trait `Connection`; `packages/sqlite` is the one there is, and its guide has the examples that run.
@@ -651,11 +781,16 @@ What a program needs from a SQL database, whichever one it is. A driver gives a 
 | `db.query(statement, &with)` | runs a statement and reads all its rows into a `Rows` |
 | `count(&rows)`, `column(&rows, "name")` | how many rows, and the position of a column by its name, or -1 |
 | `int_at`, `real_at`, `text_at`, `is_null`, `value` | the value at a row and a column; the first three give `Option.None` for a null |
+| `statement(first)`, `add(&mut statement, part)` | a statement put together at run time, from pieces of source text only |
+| `each(&mut db, &statement, &with, &mut state, row)` | the rows one at a time, to a function that returns false to stop |
+| `run`, `rows` | `execute` and `query` for a `Statement` |
 | `begin`, `commit`, `rollback` | a transaction by hand |
 | `transaction(&mut db, &work)` | runs `work` in a transaction, undone if it returns an error |
 | `Error { kind, code, message }` | `kind` is `Constraint`, `Busy`, or `Other`; `code` is the driver's |
 
-**The text of a statement is a `str`**, text written in the source. The compiler refuses a `String`, so a statement cannot be built from what a user sent; that goes in a parameter. This is the rule the plan asked for, and the type system keeps it without a check at run time.
+**The text of a statement is a `str`**, text written in the source. The compiler refuses a `String`, so a statement cannot be built from what a user sent; that goes in a parameter. A `Statement` holds a list of `str`, so one that is put together at run time keeps the same promise. This is the rule the plan asked for, and the type system keeps it without a check at run time.
+
+A driver makes a `Cursor` with `sql.cursor(address)` and reads the address back with `sql.handle_of(&cursor)`. A cursor cannot be cloned, since `end` takes it; any address can be given to `sql.cursor`, so a driver checks that a cursor it is handed is one its connection started, as `packages/sqlite` does.
 
 There is no driver chosen at run time: traits have static dispatch, so a function that works on any database is generic, `fn save<C: sql.Connection>(db: &mut C, ...)`, and the program names its driver where it opens the connection.
 
@@ -665,7 +800,7 @@ There is no driver chosen at run time: traits have static dispatch, so a functio
 
 Reading and writing wait without end unless a time is set: `read_within(conn, length)` gives all reads from now on that long together, after which a read fails with an error for which `timed_out(error)` is true. A server sets these, or a client that says nothing holds a thread for ever.
 
-`lookup(name)` gives the addresses of a name. `udp(host, port)`, `send_to`, and `receive` are for packets. `serve(listener, entry, context, most)` is what a server is built on: a thread for every connection, with a limit on how many are open. It takes addresses of functions, and the compiler does not check what the threads share; `std/net/http` uses it so that a program does not have to.
+`lookup(name)` gives the addresses of a name. `udp(host, port)`, `send_to`, and `receive` are for packets. `serve(listener, handler, most)` is what a server is built on: a thread for every connection, with a limit on how many are open. `handler` is a `Bound<fn(Conn)>`, and every thread is an owner of it: its state is only read, and what the connections change together is a `sync.Mutex` or a `sync.Atomic` in that state. The loop that accepts and the threads are NEXUS on `std/task`; `stop()` makes `serve` return once the open connections have ended.
 
 ```nexus
 import "std/net"
@@ -876,8 +1011,8 @@ X-Request-Id: req-7
 
 `bearer` knows nothing of how a token is made: `check` is a function from the token to who it stands for. For a JWT it calls `jwt.verify` (see `packages/jwt` and `examples/service`).
 
-Three things a reader may look for are not here. An answer for a handler that fails, for the reason given above. A limit on the time a handler takes: nothing can stop a handler from outside, and the limits of the server are on reading and writing. And gzip, which waits for `compress/gzip`. The counts of `rate_limit` are kept in C behind a lock, in one table of 8192 addresses for the whole program, since NEXUS has nothing yet that threads can change together.
+Three things a reader may look for are not here. An answer for a handler that fails, for the reason given above. A limit on the time a handler takes: nothing can stop a handler from outside, and the limits of the server are on reading and writing. And gzip, which waits for `compress/gzip`. Each `rate_limit` has a table of 8192 addresses of its own, in a `sync.Mutex` that the threads of the server share; with more addresses than that at a time, some share a count, which can refuse a client early and never lets one through.
 
 ## What is not here
 
-The plan in `docs/24-production-plan.md` has the order of what comes next: concurrency that the compiler checks, TLS, databases across a network, HTTP/2. Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no value that the threads of a server can change together, and no way to start another program.
+The plan in `docs/24-production-plan.md` has the order of what comes next: a scheduler with non-blocking I/O and cancellation, TLS, databases across a network, HTTP/2. Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to stop a task from outside, no result that a task hands back by itself (it sends it on a channel or leaves it in a mutex), and no way to start another program.

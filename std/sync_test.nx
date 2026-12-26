@@ -1,0 +1,243 @@
+// A mutex, an atomic number and a channel, used by one thread and by
+// many. The tests with threads are the ones that the thread sanitizer
+// is run on.
+
+import "std/sync"
+import "std/task"
+import "std/time"
+
+fn add(total: &mut i64, by: i64) -> i64 {
+    total += by
+    total
+}
+
+fn push(names: &mut List<String>, name: String) -> i32 {
+    list_push(names, name)
+    list_len(names)
+}
+
+fn test_a_mutex_gives_the_way_to_its_value() {
+    let count: sync.Mutex<i64> = sync.mutex(40)
+    let two: i64 = 2
+    assert(sync.with(&count, two, add) == 42)
+    assert(sync.into_value(count) == 42)
+
+    // What goes in is moved in; what comes out is what the work gives.
+    let names: sync.Mutex<List<String>> = sync.mutex(list_new())
+    assert(sync.with(&names, string_from("Ann"), push) == 1)
+    assert(sync.with(&names, string_from("Bob"), push) == 2)
+    let all = sync.into_value(names)
+    assert(string_eq(&all[1], &string_from("Bob")))
+}
+
+struct Adding {
+    total: Shared<sync.Mutex<i64>>,
+    hits: Shared<sync.Atomic>,
+    times: i32,
+}
+
+fn adding(state: &Adding) {
+    let one: i64 = 1
+    for _ in 0..state.times {
+        sync.with(&*state.total, one, add)
+        sync.add(&*state.hits, 1)
+    }
+}
+
+fn test_threads_change_one_value_through_a_mutex() {
+    let total: Shared<sync.Mutex<i64>> = shared_new(sync.mutex(0))
+    let hits = shared_new(sync.atomic(0))
+    {
+        let group = task.group()
+        for _ in 0..8 {
+            assert(task.start(&group, bind(Adding { total: clone(&total), hits: clone(&hits), times: 5000 }, adding)))
+        }
+    }
+    let zero: i64 = 0
+    assert(sync.with(&*total, zero, add) == 40000)
+    assert(sync.load(&*hits) == 40000)
+}
+
+fn test_an_atomic_number() {
+    let number = sync.atomic(5)
+    assert(sync.add(&number, 3) == 8)
+    assert(sync.add(&number, -10) == -2)
+    sync.store(&number, 7)
+    assert(!sync.swap_if(&number, 8, 1) && sync.load(&number) == 7)
+    assert(sync.swap_if(&number, 7, 1) && sync.load(&number) == 1)
+    // It wraps at the ends.
+    sync.store(&number, 9223372036854775807)
+    assert(sync.add(&number, 1) < 0)
+}
+
+fn is_ready(count: &i64) -> bool {
+    count >= 3
+}
+
+fn take_all(count: &mut i64, unused: i32) -> i64 {
+    let had = count
+    count = 0
+    had
+}
+
+struct Late {
+    count: Shared<sync.Mutex<i64>>,
+}
+
+fn late(state: &Late) {
+    let one: i64 = 1
+    for _ in 0..3 {
+        time.sleep(20 * time.MILLISECOND)
+        sync.with(&*state.count, one, add)
+    }
+}
+
+fn test_when_waits_until_the_value_is_ready() {
+    let count: Shared<sync.Mutex<i64>> = shared_new(sync.mutex(0))
+    // Nobody makes it ready: nothing after the time, and the work was
+    // not done.
+    let before = time.steady()
+    match sync.when_within(&*count, is_ready, 30 * time.MILLISECOND, 0, take_all) {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+    assert(time.steady() - before >= 30 * time.MILLISECOND)
+
+    let group = task.group()
+    assert(task.start(&group, bind(Late { count: clone(&count) }, late)))
+    assert(sync.when(&*count, is_ready, 0, take_all) == 3)
+    task.wait(&group)
+
+    // A wait longer than the clock can tell is a long wait, and not
+    // one that has ended: the value is made ready meanwhile.
+    assert(task.start(&group, bind(Late { count: clone(&count) }, late)))
+    match sync.when_within(&*count, is_ready, 9223372036854775807, 0, take_all) {
+        Option.Some(had) => assert(had == 3),
+        Option.None => assert(false),
+    }
+    task.wait(&group)
+
+    // Ready already: no wait, also with no time at all.
+    let three: i64 = 3
+    sync.with(&*count, three, add)
+    match sync.when_within(&*count, is_ready, 0, 0, take_all) {
+        Option.Some(had) => assert(had == 3),
+        Option.None => assert(false),
+    }
+}
+
+fn test_a_channel_keeps_the_order() {
+    let line: sync.Channel<i32> = sync.channel(100)
+    // Sent and received in turns of different lengths, so that the
+    // places of received values are given back along the way.
+    let mut next = 0
+    let mut wanted = 0
+    for round in 0..40 {
+        for _ in 0..(round % 7 + 1) {
+            assert(sync.send(&line, next))
+            next += 1
+        }
+        for _ in 0..(round % 5 + 1) {
+            match sync.receive_within(&line, 0) {
+                Option.Some(value) => {
+                    assert(value == wanted)
+                    wanted += 1
+                }
+                Option.None => assert(wanted == next),
+            }
+        }
+    }
+    sync.close(&line)
+    loop {
+        match sync.receive(&line) {
+            Option.Some(value) => {
+                assert(value == wanted)
+                wanted += 1
+            }
+            Option.None => break,
+        }
+    }
+    assert(wanted == next)
+}
+
+fn test_a_closed_channel() {
+    let line: sync.Channel<String> = sync.channel(2)
+    assert(sync.send(&line, string_from("a")))
+    assert(sync.send(&line, string_from("b")))
+    sync.close(&line)
+    // No more go in; what is there comes out, then nothing.
+    assert(!sync.send(&line, string_from("c")))
+    match sync.receive(&line) {
+        Option.Some(value) => assert(string_eq(&value, &string_from("a"))),
+        Option.None => assert(false),
+    }
+    // The second value is never received: the channel ends it.
+}
+
+struct Sending {
+    line: Shared<sync.Channel<i64>>,
+    from: i64,
+    count: i64,
+}
+
+fn sending(state: &Sending) {
+    let mut value = state.from
+    while value < state.from + state.count {
+        assert(sync.send(&*state.line, value))
+        value += 1
+    }
+}
+
+struct Receiving {
+    line: Shared<sync.Channel<i64>>,
+    sum: Shared<sync.Mutex<i64>>,
+    got: Shared<sync.Atomic>,
+}
+
+fn receiving(state: &Receiving) {
+    loop {
+        match sync.receive(&*state.line) {
+            Option.Some(value) => {
+                sync.with(&*state.sum, value, add)
+                sync.add(&*state.got, 1)
+            }
+            Option.None => return,
+        }
+    }
+}
+
+fn test_many_senders_and_receivers() {
+    // Room for two, so the senders wait for the receivers most of the
+    // time.
+    let line: Shared<sync.Channel<i64>> = shared_new(sync.channel(2))
+    let sum: Shared<sync.Mutex<i64>> = shared_new(sync.mutex(0))
+    let got = shared_new(sync.atomic(0))
+    let receivers = task.group()
+    for _ in 0..3 {
+        assert(task.start(&receivers, bind(Receiving { line: clone(&line), sum: clone(&sum), got: clone(&got) }, receiving)))
+    }
+    {
+        let senders = task.group()
+        for sender in 0..4 {
+            assert(task.start(&senders, bind(Sending { line: clone(&line), from: sender as i64 * 1000, count: 1000 }, sending)))
+        }
+    }
+    // Every sender is done; the receivers end when the channel is
+    // closed and empty.
+    sync.close(&*line)
+    task.wait(&receivers)
+    assert(sync.load(&*got) == 4000)
+    // 0..4000 added up.
+    let zero: i64 = 0
+    assert(sync.with(&*sum, zero, add) == 7998000)
+}
+
+fn test_a_receiver_gives_up_after_its_time() {
+    let line: sync.Channel<i32> = sync.channel(1)
+    let before = time.steady()
+    match sync.receive_within(&line, 30 * time.MILLISECOND) {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+    assert(time.steady() - before >= 30 * time.MILLISECOND)
+}

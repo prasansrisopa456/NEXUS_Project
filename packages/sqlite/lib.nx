@@ -7,6 +7,7 @@
 // file at once and makes writers wait for each other.
 
 import "std/database/sql"
+import "std/sync"
 
 extern "sqlite.c" "sqlite3" fn nxsqlite_open(path: Ptr, how: i32) -> Ptr
 extern "sqlite.c" "sqlite3" fn nxsqlite_code(db: Ptr) -> i32
@@ -15,7 +16,10 @@ extern "sqlite.c" "sqlite3" fn nxsqlite_close(db: Ptr)
 extern "sqlite.c" "sqlite3" fn nxsqlite_close_now(db: Ptr) -> i32
 extern "sqlite.c" "sqlite3" fn nxsqlite_wait(db: Ptr, milliseconds: i32)
 extern "sqlite.c" "sqlite3" fn nxsqlite_prepare(db: Ptr, text: Ptr, length: i32) -> Ptr
-extern "sqlite.c" "sqlite3" fn nxsqlite_finish(statement: Ptr)
+extern "sqlite.c" "sqlite3" fn nxsqlite_finish(db: Ptr, statement: Ptr)
+extern "sqlite.c" "sqlite3" fn nxsqlite_kept(db: Ptr) -> i32
+extern "sqlite.c" "sqlite3" fn nxsqlite_owns(db: Ptr, statement: Ptr) -> bool
+extern "sqlite.c" "sqlite3" fn nxsqlite_full(db: Ptr) -> bool
 extern "sqlite.c" "sqlite3" fn nxsqlite_wants(statement: Ptr) -> i32
 extern "sqlite.c" "sqlite3" fn nxsqlite_bind_null(statement: Ptr, at: i32) -> i32
 extern "sqlite.c" "sqlite3" fn nxsqlite_bind_int(statement: Ptr, at: i32, value: i64) -> i32
@@ -32,10 +36,7 @@ extern "sqlite.c" "sqlite3" fn nxsqlite_bytes(statement: Ptr, at: i32) -> Ptr
 extern "sqlite.c" "sqlite3" fn nxsqlite_length(statement: Ptr, at: i32) -> i32
 extern "sqlite.c" "sqlite3" fn nxsqlite_changed(db: Ptr) -> i64
 extern "sqlite.c" "sqlite3" fn nxsqlite_last_id(db: Ptr) -> i64
-extern "sqlite.c" "sqlite3" fn nxsqlite_pool_new() -> i64
-extern "sqlite.c" "sqlite3" fn nxsqlite_pool_take(pool: i64) -> Ptr
-extern "sqlite.c" "sqlite3" fn nxsqlite_pool_give(pool: i64, db: Ptr, most: i32)
-extern "sqlite.c" "sqlite3" fn nxsqlite_pool_drain(pool: i64) -> i32
+extern "sqlite.c" "sqlite3" fn nxsqlite_clean(db: Ptr) -> bool
 
 /// The code this package gives a statement that SQLite did not refuse
 /// and that it will not run: a text that is not exactly one statement,
@@ -43,37 +44,76 @@ extern "sqlite.c" "sqlite3" fn nxsqlite_pool_drain(pool: i64) -> i32
 /// SQLite's own number for a wrong use.
 pub const MISUSE: i32 = 21
 
+// The connections of a pool that wait for their next user. They are
+// closed when the last owner of the pool ends.
+struct Idle {
+    handles: List<Ptr>,
+}
+
+impl Drop for Idle {
+    fn drop(self: &mut Idle) {
+        close_all(self, 0)
+    }
+}
+
+struct Given {
+    handle: Ptr,
+    most: i32,
+}
+
+// Keeps a connection for the next user, unless the pool already keeps
+// `most`.
+fn keep(idle: &mut Idle, given: Given) -> bool {
+    if list_len(&idle.handles) >= given.most {
+        return false
+    }
+    list_push(&mut idle.handles, given.handle)
+    true
+}
+
+// The connection that was given back last, or the null address.
+fn last(idle: &mut Idle, unused: i32) -> Ptr {
+    if list_len(&idle.handles) == 0 {
+        return ptr_null()
+    }
+    list_pop(&mut idle.handles)
+}
+
+fn close_all(idle: &mut Idle, unused: i32) -> i32 {
+    let mut closed = 0
+    while list_len(&idle.handles) > 0 {
+        unsafe { nxsqlite_close(list_pop(&mut idle.handles)) }
+        closed += 1
+    }
+    closed
+}
+
 /// A connection to a database. When its owner ends it is closed, or,
 /// if it came from a `Pool`, given back to it.
 pub struct Database {
-    handle: Ptr,
-    // The pool it goes back to and how many that pool keeps, or 0.
-    pool: i64,
-    most: i32,
+    // Private, so that a connection has one owner: a second `Database`
+    // with the same handle would close it twice, and two threads could
+    // use it at once.
+    private handle: Ptr,
+    // The pool it goes back to, and how many that pool keeps.
+    private pool: Option<Shared<sync.Mutex<Idle>>>,
+    private most: i32,
 }
 
 impl Drop for Database {
     fn drop(self: &mut Database) {
-        if !ptr_is_null(self.handle) {
-            if self.pool != 0 {
-                unsafe { nxsqlite_pool_give(self.pool, self.handle, self.most) }
-            } else {
-                unsafe { nxsqlite_close(self.handle) }
-            }
-            self.handle = ptr_null()
+        if ptr_is_null(self.handle) {
+            return
         }
-    }
-}
-
-// A statement that SQLite has read, finished when its owner ends, so
-// that no path out of `run` leaves one behind.
-struct Statement {
-    handle: Ptr,
-}
-
-impl Drop for Statement {
-    fn drop(self: &mut Statement) {
-        unsafe { nxsqlite_finish(self.handle) }
+        let pool = &self.pool
+        let kept = match pool {
+            Option.Some(idle) => unsafe { nxsqlite_clean(self.handle) } && sync.with(&*idle, Given { handle: self.handle, most: self.most }, keep),
+            Option.None => false,
+        }
+        if !kept {
+            unsafe { nxsqlite_close(self.handle) }
+        }
+        self.handle = ptr_null()
     }
 }
 
@@ -102,7 +142,7 @@ fn open_as(path: &String, how: i32) -> Result<Database, sql.Error> {
     let handle = unsafe { nxsqlite_open(string_cstr(path), how) }
     // The handle is owned from here on, so it is closed on the way out
     // if the file could not be opened.
-    let db = Database { handle: handle, pool: 0, most: 0 }
+    let db = Database { handle: handle, pool: Option.None, most: 0 }
     if ptr_is_null(handle) || unsafe { nxsqlite_code(handle) } != 0 {
         return Result.Err(failure(handle))
     }
@@ -138,7 +178,7 @@ pub fn memory() -> Result<Database, sql.Error> {
 pub fn close(db: Database) -> Result<i32, sql.Error> {
     let mut db = db
     let handle = db.handle
-    db.pool = 0
+    db.pool = Option.None
     if unsafe { nxsqlite_close_now(handle) } != 0 {
         // Still open; the end of `db` closes it as far as it can be.
         return Result.Err(failure(handle))
@@ -152,11 +192,11 @@ pub fn close(db: Database) -> Result<i32, sql.Error> {
 /// has one pool, and each request takes a connection from it; opening
 /// one for every request reads the whole schema of the database again.
 ///
-/// A `Pool` has nothing a thread can change, so the handlers of a
-/// server can each hold a copy from `same`. The connections that wait
-/// are kept outside NEXUS, behind a lock.
+/// The handlers of a server each hold the pool, from `same`. The
+/// connections that wait are in a `sync.Mutex`, and are closed when
+/// the last owner of the pool ends.
 pub struct Pool {
-    id: i64,
+    private idle: Shared<sync.Mutex<Idle>>,
     path: String,
     // How many connections it keeps while nobody uses them.
     most: i32,
@@ -167,12 +207,12 @@ pub struct Pool {
 /// for can be in use at once. The file is opened when a connection is
 /// first taken, and must be there.
 pub fn pool(path: &String, most: i32) -> Pool {
-    Pool { id: unsafe { nxsqlite_pool_new() }, path: string_clone(path), most: most }
+    Pool { idle: shared_new(sync.mutex(Idle { handles: list_new() })), path: string_clone(path), most: most }
 }
 
 /// The same pool, for another owner.
 pub fn same(pool: &Pool) -> Pool {
-    Pool { id: pool.id, path: string_clone(&pool.path), most: pool.most }
+    Pool { idle: clone(&pool.idle), path: string_clone(&pool.path), most: pool.most }
 }
 
 /// A connection of the pool: one that waits, or a new one. It goes
@@ -181,21 +221,22 @@ pub fn same(pool: &Pool) -> Pool {
 /// else a statement set on the connection, such as a `PRAGMA` or a
 /// temporary table, is still there for whoever takes it next.
 pub fn take(pool: &Pool) -> Result<Database, sql.Error> {
-    let waiting = unsafe { nxsqlite_pool_take(pool.id) }
+    let waiting = sync.with(&*pool.idle, 0, last)
     if !ptr_is_null(waiting) {
-        return Result.Ok(Database { handle: waiting, pool: pool.id, most: pool.most })
+        return Result.Ok(Database { handle: waiting, pool: Option.Some(clone(&pool.idle)), most: pool.most })
     }
     let mut db = open_as(&pool.path, 1)?
-    db.pool = pool.id
+    db.pool = Option.Some(clone(&pool.idle))
     db.most = pool.most
     Result.Ok(db)
 }
 
 /// Closes the connections of the pool that nobody uses, and says how
 /// many there were. One that is in use is closed when it would have
-/// gone back only if the pool is full; call this when the work is over.
+/// gone back only if the pool is full. The end of the last owner of
+/// the pool does the same.
 pub fn drain(pool: &Pool) -> i32 {
-    unsafe { nxsqlite_pool_drain(pool.id) }
+    sync.with(&*pool.idle, 0, close_all)
 }
 
 /// How long a statement waits for another connection that holds the
@@ -212,19 +253,19 @@ pub fn wait(db: &mut Database, length: i64) {
     unsafe { nxsqlite_wait(db.handle, milliseconds as i32) }
 }
 
-fn give(db: &Database, statement: &Statement, with: &sql.Params) -> Result<i32, sql.Error> {
+fn give(db: &Database, statement: Ptr, with: &sql.Params) -> Result<i32, sql.Error> {
     let given = list_len(&with.values)
-    if given != unsafe { nxsqlite_wants(statement.handle) } {
+    if given != unsafe { nxsqlite_wants(statement) } {
         return Result.Err(misuse("the statement has another number of parameters than were given"))
     }
     for i in 0..given {
         let value = &with.values[i]
         let code = match value {
-            sql.Value.Null => unsafe { nxsqlite_bind_null(statement.handle, i + 1) },
-            sql.Value.Int(number) => unsafe { nxsqlite_bind_int(statement.handle, i + 1, number) },
-            sql.Value.Real(number) => unsafe { nxsqlite_bind_real(statement.handle, i + 1, number) },
-            sql.Value.Text(text) => unsafe { nxsqlite_bind_text(statement.handle, i + 1, string_ptr(text), string_len(text)) },
-            sql.Value.Blob(bytes) => unsafe { nxsqlite_bind_blob(statement.handle, i + 1, string_ptr(bytes), string_len(bytes)) },
+            sql.Value.Null => unsafe { nxsqlite_bind_null(statement, i + 1) },
+            sql.Value.Int(number) => unsafe { nxsqlite_bind_int(statement, i + 1, number) },
+            sql.Value.Real(number) => unsafe { nxsqlite_bind_real(statement, i + 1, number) },
+            sql.Value.Text(text) => unsafe { nxsqlite_bind_text(statement, i + 1, string_ptr(text), string_len(text)) },
+            sql.Value.Blob(bytes) => unsafe { nxsqlite_bind_blob(statement, i + 1, string_ptr(bytes), string_len(bytes)) },
         }
         if code != 0 {
             return Result.Err(failure(db.handle))
@@ -233,21 +274,21 @@ fn give(db: &Database, statement: &Statement, with: &sql.Params) -> Result<i32, 
     Result.Ok(given)
 }
 
-fn cell(statement: &Statement, at: i32) -> sql.Value {
-    let kind = unsafe { nxsqlite_kind(statement.handle, at) }
+fn cell(statement: Ptr, at: i32) -> sql.Value {
+    let kind = unsafe { nxsqlite_kind(statement, at) }
     if kind == 1 {
-        return sql.Value.Int(unsafe { nxsqlite_int(statement.handle, at) })
+        return sql.Value.Int(unsafe { nxsqlite_int(statement, at) })
     }
     if kind == 2 {
-        return sql.Value.Real(unsafe { nxsqlite_real(statement.handle, at) })
+        return sql.Value.Real(unsafe { nxsqlite_real(statement, at) })
     }
     if kind == 5 {
         return sql.Value.Null
     }
     // The address is asked for before the length, the order in which
     // SQLite says the two agree.
-    let address = unsafe { nxsqlite_bytes(statement.handle, at) }
-    let length = unsafe { nxsqlite_length(statement.handle, at) }
+    let address = unsafe { nxsqlite_bytes(statement, at) }
+    let length = unsafe { nxsqlite_length(statement, at) }
     let bytes = if length == 0 { string_new() } else { unsafe { string_from_bytes(address, length) } }
     if kind == 3 {
         return sql.Value.Text(bytes)
@@ -255,51 +296,109 @@ fn cell(statement: &Statement, at: i32) -> sql.Value {
     sql.Value.Blob(bytes)
 }
 
-// Runs one statement to its end. With `keep`, the rows are read; if
-// not, rows that the statement gives are passed over.
-fn run(db: &mut Database, text: str, with: &sql.Params, keep: bool) -> Result<sql.Rows, sql.Error> {
-    let text = string_from(text)
-    let handle = unsafe { nxsqlite_prepare(db.handle, string_ptr(&text), string_len(&text)) }
-    if ptr_is_null(handle) {
+// Makes a statement ready to step: read by SQLite, or taken from the
+// ones the connection keeps, with its parameters in place. The
+// statement is given back with `nxsqlite_finish` on every path from
+// here on: here if the parameters are wrong, and by `end` after.
+fn started(db: &mut Database, text: &String, with: &sql.Params) -> Result<sql.Cursor, sql.Error> {
+    let statement = unsafe { nxsqlite_prepare(db.handle, string_ptr(text), string_len(text)) }
+    if ptr_is_null(statement) {
+        if unsafe { nxsqlite_full(db.handle) } {
+            return Result.Err(misuse("too many statements are open on this connection"))
+        }
         if unsafe { nxsqlite_code(db.handle) } == 0 {
             return Result.Err(misuse("the text is not exactly one statement"))
         }
         return Result.Err(failure(db.handle))
     }
-    let statement = Statement { handle: handle }
-    give(db, &statement, with)?
-    let mut rows = sql.Rows { columns: list_new(), rows: list_new() }
-    let width = unsafe { nxsqlite_columns(handle) }
-    if keep {
-        for i in 0..width {
-            list_push(&mut rows.columns, unsafe { string_from_ptr(nxsqlite_column_name(handle, i)) })
-        }
+    match give(db, statement, with) {
+        Result.Ok(_) => Result.Ok(sql.cursor(statement)),
+        Result.Err(error) => {
+            unsafe { nxsqlite_finish(db.handle, statement) }
+            Result.Err(error)
+        },
     }
-    loop {
-        let step = unsafe { nxsqlite_step(handle) }
-        if step < 0 {
-            return Result.Err(failure(db.handle))
-        }
-        if step == 0 {
-            return Result.Ok(rows)
-        }
-        if keep {
-            let mut row: List<sql.Value> = list_new()
-            for i in 0..width {
-                list_push(&mut row, cell(&statement, i))
+}
+
+// The statement of a cursor, if this connection started it and has
+// not ended it. A cursor is a value that a program can hold on to, or
+// hand to another connection, so its address is used only after the
+// connection has found it among its own.
+fn owned(db: &Database, cursor: &sql.Cursor) -> Result<Ptr, sql.Error> {
+    let statement = sql.handle_of(cursor)
+    if !unsafe { nxsqlite_owns(db.handle, statement) } {
+        return Result.Err(misuse("the cursor is not of a statement that this connection has open"))
+    }
+    Result.Ok(statement)
+}
+
+fn done(db: &mut Database, cursor: sql.Cursor) -> sql.Done {
+    // Leaves alone a cursor that is not of this connection.
+    unsafe { nxsqlite_finish(db.handle, sql.handle_of(&cursor)) }
+    sql.Done { changed: unsafe { nxsqlite_changed(db.handle) }, last_id: unsafe { nxsqlite_last_id(db.handle) } }
+}
+
+fn step(db: &mut Database, cursor: &sql.Cursor, into: &mut List<sql.Value>) -> Result<bool, sql.Error> {
+    while list_len(into) > 0 {
+        list_pop(into)
+    }
+    let statement = owned(db, cursor)?
+    let more = unsafe { nxsqlite_step(statement) }
+    if more < 0 {
+        return Result.Err(failure(db.handle))
+    }
+    if more == 0 {
+        return Result.Ok(false)
+    }
+    for i in 0..unsafe { nxsqlite_columns(statement) } {
+        list_push(into, cell(statement, i))
+    }
+    Result.Ok(true)
+}
+
+fn names(db: &Database, cursor: &sql.Cursor) -> List<String> {
+    let mut columns: List<String> = list_new()
+    match owned(db, cursor) {
+        Result.Ok(statement) => {
+            for i in 0..unsafe { nxsqlite_columns(statement) } {
+                list_push(&mut columns, unsafe { string_from_ptr(nxsqlite_column_name(statement, i)) })
             }
-            list_push(&mut rows.rows, row)
-        }
+        },
+        Result.Err(_) => {},
     }
+    columns
+}
+
+/// How many statements the connection keeps ready for their next use.
+/// A statement that was run is kept, up to 32 of them, and the one
+/// asked for longest ago makes room; running the same text again does
+/// not make SQLite read it again.
+pub fn kept(db: &Database) -> i32 {
+    unsafe { nxsqlite_kept(db.handle) }
 }
 
 impl sql.Connection for Database {
     fn execute(self: &mut Database, statement: str, with: &sql.Params) -> Result<sql.Done, sql.Error> {
-        run(self, statement, with, false)?
-        Result.Ok(sql.Done { changed: unsafe { nxsqlite_changed(self.handle) }, last_id: unsafe { nxsqlite_last_id(self.handle) } })
+        sql.run(self, &sql.statement(statement), with)
     }
 
     fn query(self: &mut Database, statement: str, with: &sql.Params) -> Result<sql.Rows, sql.Error> {
-        run(self, statement, with, true)
+        sql.rows(self, &sql.statement(statement), with)
+    }
+
+    fn start(self: &mut Database, statement: &sql.Statement, with: &sql.Params) -> Result<sql.Cursor, sql.Error> {
+        started(self, &sql.text_of(statement), with)
+    }
+
+    fn columns(self: &mut Database, cursor: &sql.Cursor) -> List<String> {
+        names(self, cursor)
+    }
+
+    fn next(self: &mut Database, cursor: &sql.Cursor, into: &mut List<sql.Value>) -> Result<bool, sql.Error> {
+        step(self, cursor, into)
+    }
+
+    fn end(self: &mut Database, cursor: sql.Cursor) -> sql.Done {
+        done(self, cursor)
     }
 }

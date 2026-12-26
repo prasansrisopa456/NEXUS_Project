@@ -33,7 +33,7 @@ curl -s -X DELETE localhost:8080/notes/1 -H "Authorization: Bearer <token>"
 | `GET /me` | yes | the subject of the token |
 | `POST /sum` | yes | adds `a` and `b` of the JSON body; 422 for a body that is not that |
 | `POST /notes` | yes | stores `text` of the JSON body, 1 to 4000 bytes, as a note of the user; 201 with the note and its `Location` |
-| `GET /notes` | yes | the notes of the user, the newest first, at most 100 |
+| `GET /notes` | yes | the notes of the user, the newest first, at most 100; `?before=<number>` gives the page after one that ended at that number |
 | `GET /notes/:id` | yes | one note; 404 if the user has none with that number, whoever else may |
 | `DELETE /notes/:id` | yes | removes it; 204, or 404 |
 
@@ -56,7 +56,7 @@ curl -s -X DELETE localhost:8080/notes/1 -H "Authorization: Bearer <token>"
 
 ## What it is not
 
-- It keeps nothing in memory between requests. A NEXUS program has no value yet that its threads can change together, so there is no session and no cache; what lasts is in the database. There is one user, from the settings, and no route to add another.
+- It keeps nothing in memory between requests but the counts of the rate limit and the connections of the pool, each in a `sync.Mutex`. There is no session and no cache; what lasts is in the database. There is one user, from the settings, and no route to add another.
 - Every statement is text written in `store.nx`. The compiler refuses a statement that the program built, so nothing a client sends can become SQL; `packages/sqlite/README.md` says what that costs.
 - It speaks HTTP without TLS. Put it behind a reverse proxy.
 - A handler that panics ends the service.

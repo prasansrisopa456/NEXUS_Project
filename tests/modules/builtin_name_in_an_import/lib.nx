@@ -1,0 +1,18 @@
+// A private function and a public one, each with the name of a
+// function of the language.
+
+struct Slot { n: i64 }
+
+fn bind(slot: &Slot, n: i64) -> i64 {
+    slot.n + n
+}
+
+// Always true, so that a caller can tell it from the language's.
+pub fn equal(a: i64, b: i64) -> bool {
+    true
+}
+
+// Inside the module, its own function is the one that is meant.
+pub fn sum() -> i64 {
+    bind(&Slot { n: 40 }, 2)
+}

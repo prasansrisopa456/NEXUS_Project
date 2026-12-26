@@ -1,0 +1,8 @@
+fn bump(n: &mut i32) {
+    n += 1
+}
+
+fn main() {
+    unsafe { bump(mut_of(&(1 + 2))) }
+}
+// error: `mut_of` takes a place: a name, a field, or an element

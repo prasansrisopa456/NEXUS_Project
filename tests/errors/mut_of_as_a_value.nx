@@ -1,0 +1,5 @@
+fn main() {
+    let n = 1
+    let m = unsafe { mut_of(&n) }
+}
+// error: `mut_of` is not a value: it is written where a function takes a `&mut` borrow, as in `change(mut_of(&cell.value))`

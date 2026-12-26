@@ -134,17 +134,29 @@ pub fn add_note(store: &Store, owner: &String, text: &String) -> Result<Note, sq
     Result.Ok(Note { id: done.last_id, text: string_clone(text), created: created })
 }
 
-/// The notes of `owner`, the newest first, at most `MOST_LISTED`.
-pub fn notes(store: &Store, owner: &String) -> Result<List<Note>, sql.Error> {
+fn keep_note(all: &mut List<Note>, row: &sql.Rows) -> bool {
+    list_push(all, note_at(row, 0))
+    true
+}
+
+/// The notes of `owner`, the newest first, at most `MOST_LISTED`. With
+/// `before` above 0, only those with a number below it: the next page
+/// after a page that ended at `before`.
+pub fn notes(store: &Store, owner: &String, before: i64) -> Result<List<Note>, sql.Error> {
+    // The statement has one shape or the other. Its pieces are text
+    // of this file; what the client sent is in the parameters.
+    let mut find = sql.statement("SELECT id, text, created FROM notes WHERE owner = ?")
     let mut with = sql.params()
     sql.text(&mut with, owner)
+    if before > 0 {
+        sql.add(&mut find, " AND id < ?")
+        sql.int(&mut with, before)
+    }
+    sql.add(&mut find, " ORDER BY id DESC LIMIT ?")
     sql.int(&mut with, MOST_LISTED)
     let mut db = connect(store)?
-    let rows = db.query("SELECT id, text, created FROM notes WHERE owner = ? ORDER BY id DESC LIMIT ?", &with)?
     let mut all: List<Note> = list_new()
-    for row in 0..sql.count(&rows) {
-        list_push(&mut all, note_at(&rows, row))
-    }
+    sql.each(&mut db, &find, &with, &mut all, keep_note)?
     Result.Ok(all)
 }
 

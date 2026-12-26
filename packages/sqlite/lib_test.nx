@@ -14,7 +14,8 @@ fn opened(result: Result<sqlite.Database, sql.Error>) -> sqlite.Database {
         Result.Err(error) => {
             print(&error.message)
             assert(false)
-            sqlite.Database { handle: ptr_null(), pool: 0, most: 0 }
+            // Never reached; a value of the type for the compiler.
+            opened(sqlite.memory())
         },
     }
 }
@@ -508,4 +509,265 @@ fn test_pools_are_apart_and_a_pool_of_none_keeps_none() {
         Result.Err(error) => assert(error.code == 14),
     }
     fs.remove(&here)
+}
+
+struct Names { all: String, most: i32, seen: i32 }
+
+fn collect(names: &mut Names, row: &sql.Rows) -> bool {
+    match sql.text_at(row, 0, sql.column(row, "name")) {
+        Option.Some(name) => {
+            string_append(&mut names.all, name)
+            string_push_str(&mut names.all, " ")
+        },
+        Option.None => {},
+    }
+    names.seen += 1
+    names.seen < names.most
+}
+
+fn three_people() -> sqlite.Database {
+    let mut db = people()
+    assert(code_of(add(&mut db, "ann")) == 0)
+    assert(code_of(add(&mut db, "bob")) == 0)
+    assert(code_of(add(&mut db, "cat")) == 0)
+    db
+}
+
+fn test_rows_are_given_one_at_a_time() {
+    let mut db = three_people()
+    let all = sql.statement("SELECT id, name FROM people ORDER BY id")
+    let mut names = Names { all: string_new(), most: 100, seen: 0 }
+    match sql.each(&mut db, &all, &sql.params(), &mut names, collect) {
+        Result.Ok(count) => assert(count == 3),
+        Result.Err(error) => assert(false),
+    }
+    assert(string_eq(&names.all, &string_from("ann bob cat ")))
+    // Stopped after two rows: the statement is ended, so the
+    // connection can write and can be closed.
+    let mut two = Names { all: string_new(), most: 2, seen: 0 }
+    match sql.each(&mut db, &all, &sql.params(), &mut two, collect) {
+        Result.Ok(count) => assert(count == 2),
+        Result.Err(error) => assert(false),
+    }
+    assert(string_eq(&two.all, &string_from("ann bob ")))
+    assert(code_of(add(&mut db, "dan")) == 0)
+    // A statement that is wrong gives its error and no rows.
+    let mut none = Names { all: string_new(), most: 100, seen: 0 }
+    match sql.each(&mut db, &sql.statement("SELECT name FROM absent"), &sql.params(), &mut none, collect) {
+        Result.Ok(count) => assert(false),
+        Result.Err(error) => assert(error.code == 1),
+    }
+    assert(none.seen == 0)
+    match sqlite.close(db) {
+        Result.Ok(_) => {},
+        Result.Err(error) => assert(false),
+    }
+}
+
+// The people whose name is `name`, if one is given, and whose id is at
+// least `from`, if that is above 0: a statement with a shape for each.
+fn search(db: &mut sqlite.Database, name: str, from: i64) -> String {
+    let mut find = sql.statement("SELECT name FROM people WHERE 1 = 1")
+    let mut with = sql.params()
+    if str_len(name) > 0 {
+        sql.add(&mut find, " AND name = ?")
+        sql.text(&mut with, &string_from(name))
+    }
+    if from > 0 {
+        sql.add(&mut find, " AND id >= ?")
+        sql.int(&mut with, from)
+    }
+    sql.add(&mut find, " ORDER BY id")
+    let mut names = Names { all: string_new(), most: 100, seen: 0 }
+    match sql.each(db, &find, &with, &mut names, collect) {
+        Result.Ok(_) => names.all,
+        Result.Err(error) => string_clone(&error.message),
+    }
+}
+
+fn test_a_statement_put_together_from_pieces() {
+    let mut db = three_people()
+    assert(string_eq(&search(&mut db, "", 0), &string_from("ann bob cat ")))
+    assert(string_eq(&search(&mut db, "bob", 0), &string_from("bob ")))
+    assert(string_eq(&search(&mut db, "", 2), &string_from("bob cat ")))
+    assert(string_eq(&search(&mut db, "cat", 2), &string_from("cat ")))
+    assert(string_eq(&search(&mut db, "ann", 2), &string_new()))
+    // The rules of one statement hold for the pieces together.
+    let mut two = sql.statement("DELETE FROM people")
+    sql.add(&mut two, "; DELETE FROM people")
+    assert(code_of(sql.run(&mut db, &two, &sql.params())) == sqlite.MISUSE)
+    assert(how_many(&mut db) == 3)
+    let done = match sql.run(&mut db, &sql.statement("DELETE FROM people WHERE id > 1"), &sql.params()) {
+        Result.Ok(done) => done.changed,
+        Result.Err(error) => -1,
+    }
+    assert(done == 2)
+}
+
+fn name_of(db: &mut sqlite.Database, id: i64) -> String {
+    let mut with = sql.params()
+    sql.int(&mut with, id)
+    let rows = asks(db, "SELECT name FROM people WHERE id = ?", &with)
+    if sql.count(&rows) == 0 {
+        return string_new()
+    }
+    match sql.text_at(&rows, 0, 0) {
+        Option.Some(name) => string_clone(name),
+        Option.None => string_new(),
+    }
+}
+
+fn test_a_statement_is_kept_for_its_next_use() {
+    let mut db = opened(sqlite.memory())
+    assert(sqlite.kept(&db) == 0)
+    does(&mut db, PEOPLE, &sql.params())
+    assert(sqlite.kept(&db) == 1)
+    // One statement however often it runs, and each run has its own
+    // parameters.
+    assert(code_of(add(&mut db, "ann")) == 0)
+    assert(code_of(add(&mut db, "bob")) == 0)
+    assert(code_of(add(&mut db, "ann")) == 2067)
+    assert(code_of(add(&mut db, "cat")) == 0)
+    assert(sqlite.kept(&db) == 2)
+    assert(string_eq(&name_of(&mut db, 2), &string_from("bob")))
+    assert(string_eq(&name_of(&mut db, 1), &string_from("ann")))
+    assert(string_eq(&name_of(&mut db, 9), &string_new()))
+    assert(sqlite.kept(&db) == 3)
+    // A parameter of the run before is not there for a run that gives
+    // fewer: that run is refused.
+    assert(code_of(db.execute("INSERT INTO people (name) VALUES (?)", &sql.params())) == sqlite.MISUSE)
+    assert(how_many(&mut db) == 3)
+    // A statement that was kept sees a table that changed after.
+    let before = asks(&mut db, "SELECT * FROM people", &sql.params())
+    does(&mut db, "ALTER TABLE people ADD COLUMN age INTEGER", &sql.params())
+    let after = asks(&mut db, "SELECT * FROM people", &sql.params())
+    assert(list_len(&after.columns) == list_len(&before.columns) + 1)
+    match sqlite.close(db) {
+        Result.Ok(_) => {},
+        Result.Err(error) => assert(false),
+    }
+}
+
+fn test_at_most_32_statements_are_kept() {
+    let mut db = three_people()
+    // Forty statements that differ by a piece of source text.
+    for i in 0..40 {
+        let mut find = sql.statement("SELECT name FROM people WHERE id = 1")
+        for j in 0..i {
+            sql.add(&mut find, " AND 1 = 1")
+        }
+        match sql.rows(&mut db, &find, &sql.params()) {
+            Result.Ok(rows) => assert(is_text(&rows, 0, 0, &string_from("ann"))),
+            Result.Err(error) => assert(false),
+        }
+        assert(sqlite.kept(&db) <= 32)
+    }
+    assert(sqlite.kept(&db) == 32)
+    // The ones that made room still run.
+    assert(how_many(&mut db) == 3)
+    assert(string_eq(&name_of(&mut db, 3), &string_from("cat")))
+}
+
+fn test_a_statement_that_is_kept_holds_no_lock() {
+    let path = string_from("nexus_sqlite_test_kept.tmp")
+    file_with_people(&path)
+    {
+        let mut reader = opened(sqlite.open_existing(&path))
+        let mut writer = opened(sqlite.open_existing(&path))
+        sqlite.wait(&mut writer, 0)
+        assert(code_of(add(&mut writer, "ann")) == 0)
+        assert(code_of(add(&mut writer, "bob")) == 0)
+        // Stopped at the first of two rows, and kept: if it still
+        // stood on its row, the writer could not finish.
+        let mut one = Names { all: string_new(), most: 1, seen: 0 }
+        match sql.each(&mut reader, &sql.statement("SELECT name FROM people ORDER BY id"), &sql.params(), &mut one, collect) {
+            Result.Ok(count) => assert(count == 1),
+            Result.Err(error) => assert(false),
+        }
+        assert(sqlite.kept(&reader) == 1)
+        does(&mut writer, "BEGIN EXCLUSIVE", &sql.params())
+        assert(code_of(add(&mut writer, "cat")) == 0)
+        does(&mut writer, "COMMIT", &sql.params())
+        assert(how_many(&mut reader) == 3)
+    }
+    fs.remove(&path)
+}
+
+fn started(db: &mut sqlite.Database, text: str) -> sql.Cursor {
+    match db.start(&sql.statement(text), &sql.params()) {
+        Result.Ok(cursor) => cursor,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            sql.cursor(ptr_null())
+        },
+    }
+}
+
+fn refused(result: Result<bool, sql.Error>) -> bool {
+    match result {
+        Result.Ok(_) => false,
+        Result.Err(error) => error.code == sqlite.MISUSE,
+    }
+}
+
+fn test_a_cursor_is_used_only_by_the_connection_that_started_it() {
+    let mut first = three_people()
+    let mut second = three_people()
+    let mut row: List<sql.Value> = list_new()
+
+    // A cursor of another connection: refused, and both connections
+    // go on working.
+    let cursor = started(&mut first, "SELECT name FROM people ORDER BY id")
+    assert(refused(second.next(&cursor, &mut row)))
+    assert(list_len(&second.columns(&cursor)) == 0)
+    match first.next(&cursor, &mut row) {
+        Result.Ok(more) => assert(more && list_len(&row) == 1),
+        Result.Err(_) => assert(false),
+    }
+    assert(list_len(&first.columns(&cursor)) == 1)
+    // Ended by the wrong connection: nothing happens, and the right
+    // one still has it.
+    let address = sql.handle_of(&cursor)
+    second.end(sql.cursor(address))
+    match first.next(&cursor, &mut row) {
+        Result.Ok(more) => assert(more),
+        Result.Err(_) => assert(false),
+    }
+    first.end(cursor)
+
+    // A cursor made from the address of a statement that has ended,
+    // and one made from nothing: refused, and ended without harm.
+    let stale = sql.cursor(address)
+    assert(refused(first.next(&stale, &mut row)))
+    first.end(stale)
+    let nothing = sql.cursor(ptr_null())
+    assert(refused(first.next(&nothing, &mut row)))
+    first.end(nothing)
+    assert(how_many(&mut first) == 3 && how_many(&mut second) == 3)
+}
+
+fn test_more_statements_open_than_a_connection_keeps() {
+    let mut db = three_people()
+    // 32 are kept and in use; 32 more are known and not kept; the next
+    // is refused, and a place is free again when one has ended.
+    let mut open: List<sql.Cursor> = list_new()
+    for _ in 0..64 {
+        list_push(&mut open, started(&mut db, "SELECT name FROM people"))
+    }
+    match db.start(&sql.statement("SELECT name FROM people"), &sql.params()) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(error.code == sqlite.MISUSE),
+    }
+    let mut row: List<sql.Value> = list_new()
+    while list_len(&open) > 0 {
+        let cursor = list_pop(&mut open)
+        match db.next(&cursor, &mut row) {
+            Result.Ok(more) => assert(more),
+            Result.Err(_) => assert(false),
+        }
+        db.end(cursor)
+    }
+    assert(sqlite.kept(&db) == 32)
+    assert(how_many(&mut db) == 3)
 }

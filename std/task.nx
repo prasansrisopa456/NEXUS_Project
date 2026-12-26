@@ -1,0 +1,101 @@
+// Work on other threads, owned by a group that waits for it.
+//
+// A task is a function with state, made with `bind`, that runs on a
+// thread of its own. Every task belongs to a `Group`, and the group
+// waits for its tasks when it ends, so a task never outlives the
+// function that holds its group: there is no thread that somebody
+// forgot.
+//
+// What a task can reach is what was moved into its state. The state
+// of a bound function is only read, so two tasks that share state
+// cannot change it; what they change together goes through
+// `std/sync`: a `Mutex`, an `Atomic`, a `Channel`, shared with
+// `Shared`.
+
+import "std/sync"
+
+extern "task.c" "pthread" fn nxtask_start(entry: Ptr, context: Ptr) -> bool
+
+/// The owner of tasks. When it ends, at the end of the block that
+/// holds it, it waits until every task it started is done.
+pub struct Group {
+    private running: Shared<sync.Mutex<i32>>,
+}
+
+impl Drop for Group {
+    fn drop(self: &mut Group) {
+        sync.when(&*self.running, none_left, 0, nothing)
+    }
+}
+
+pub fn group() -> Group {
+    Group { running: shared_new(sync.mutex(0)) }
+}
+
+// What the thread of a task owns: the work, and the count of its
+// group to take itself off when the work is done.
+struct Job {
+    work: Bound<fn()>,
+    running: Shared<sync.Mutex<i32>>,
+}
+
+fn change(count: &mut i32, by: i32) -> i32 {
+    count += by
+    count
+}
+
+fn none_left(count: &i32) -> bool {
+    count == 0
+}
+
+fn nothing(count: &mut i32, unused: i32) {
+}
+
+fn run(job: &Job) -> Shared<sync.Mutex<i32>> {
+    let work = &job.work
+    work()
+    clone(&job.running)
+}
+
+// Where a new thread starts. `context` is the owner that `start` put
+// into an address, and it is taken back here, once.
+fn enter(context: Ptr) {
+    let running = {
+        let job: Bound<fn() -> Shared<sync.Mutex<i32>>> = unsafe { ptr_into_bound(context) }
+        job()
+    }
+    // The job has ended here, and with it what the work owned. Only
+    // then is the task off the count, so a group that has waited finds
+    // everything its tasks held released.
+    sync.with(&*running, -1, change)
+}
+
+/// Runs `work` on a new thread. False if the system gave no thread;
+/// `work` is then not called.
+///
+/// A failed `assert`, or any other stop, in a task stops the whole
+/// program.
+pub fn start(group: &Group, work: Bound<fn()>) -> bool {
+    sync.with(&*group.running, 1, change)
+    let job = bind(Job { work: work, running: clone(&group.running) }, run)
+    let context = unsafe { bound_into_ptr(job) }
+    if unsafe { nxtask_start(fn_ptr(enter), context) } {
+        return true
+    }
+    // No thread: take the owner back so the state is ended, and the
+    // task off the count.
+    let unused: Bound<fn() -> Shared<sync.Mutex<i32>>> = unsafe { ptr_into_bound(context) }
+    sync.with(&*group.running, -1, change)
+    false
+}
+
+/// Waits until every task of the group is done. The group can start
+/// tasks again after it.
+pub fn wait(group: &Group) {
+    sync.when(&*group.running, none_left, 0, nothing)
+}
+
+/// How many tasks of the group are running now.
+pub fn running(group: &Group) -> i32 {
+    sync.with(&*group.running, 0, change)
+}

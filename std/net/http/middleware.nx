@@ -18,13 +18,12 @@
 
 import "std/net/http"
 import "std/log"
+import "std/sync"
 import "std/time"
 import "std/crypto/rand"
 import "std/crypto/sha256"
 import "std/encoding/hex"
 
-extern "middleware.c" "pthread" fn nxhttp_count(key: i64, now: i64, window: i64, most: i32) -> i64
-extern "middleware.c" "pthread" fn nxhttp_forget()
 
 // ---- the id of a request ----
 
@@ -303,10 +302,34 @@ pub fn bearer(next: Bound<fn(&mut http.Request) -> http.Response>, check: Bound<
 
 // ---- how often a client may ask ----
 
+// A table of counts by key, which the threads of a server change
+// together, so it is in a mutex. Each key has a window of time and how
+// often it was seen in it. The table has a fixed size: a key that
+// finds its place taken by another key whose window is over takes the
+// place; while all places near it are in use by others, the key is
+// counted with one of them, which can only refuse more.
+const SLOTS: i32 = 8192
+const PROBES: i32 = 8
+
+struct Slot {
+    // 0 marks an empty place.
+    key: i64,
+    start: i64,
+    count: i32,
+}
+
 struct Limited {
     next: Bound<fn(&mut http.Request) -> http.Response>,
     most: i32,
     window: i64,
+    slots: sync.Mutex<List<Slot>>,
+}
+
+struct Seen {
+    key: i64,
+    now: i64,
+    window: i64,
+    most: i32,
 }
 
 // A number for an address, which the table of counts is kept by.
@@ -316,11 +339,47 @@ fn key_of(address: &String) -> i64 {
     for i in 0..8 {
         key = key << 8 | string_byte(&sum, i) as i64
     }
-    key
+    if key == 0 { 1 } else { key }
+}
+
+// Counts one more for the key. Gives 0 if that is within `most` for
+// the window, else how long is left of the window, which is above 0.
+fn count(slots: &mut List<Slot>, seen: Seen) -> i64 {
+    let mut found = -1
+    let mut over = -1
+    for i in 0..PROBES {
+        let at = ((seen.key +% i as i64) & (SLOTS - 1) as i64) as i32
+        if slots[at].key == seen.key {
+            found = at
+            break
+        }
+        if over < 0 && (slots[at].key == 0 || seen.now - slots[at].start >= seen.window) {
+            over = at
+        }
+    }
+    if found < 0 {
+        if over >= 0 {
+            found = over
+            slots[found] = Slot { key: seen.key, start: seen.now, count: 0 }
+        } else {
+            found = (seen.key & (SLOTS - 1) as i64) as i32
+        }
+    }
+    if seen.now - slots[found].start >= seen.window {
+        slots[found].start = seen.now
+        slots[found].count = 0
+    }
+    if slots[found].count < seen.most {
+        slots[found].count += 1
+        return 0
+    }
+    let left = seen.window - (seen.now - slots[found].start)
+    if left <= 0 { 1 } else { left }
 }
 
 fn limited(state: &Limited, request: &mut http.Request) -> http.Response {
-    let left = unsafe { nxhttp_count(key_of(&request.remote), time.steady(), state.window, state.most) }
+    let seen = Seen { key: key_of(&request.remote), now: time.steady(), window: state.window, most: state.most }
+    let left = sync.with(&state.slots, seen, count)
     if left == 0 {
         return state.next(request)
     }
@@ -336,17 +395,15 @@ fn limited(state: &Limited, request: &mut http.Request) -> http.Response {
 /// address is `request.remote`: behind a proxy every client has the
 /// address of the proxy, so there the limit belongs in the proxy.
 ///
-/// The counts are one table for the whole program, kept in C behind a
-/// lock, since NEXUS has nothing yet that threads can change together.
-/// Two limits in one program count together. The table holds 8192
+/// Each limit has a table of counts of its own, in a `sync.Mutex`
+/// that the threads of the server share. The table holds 8192
 /// addresses at a time; with more, some share a count, which can
 /// refuse a client early and never lets one through.
 pub fn rate_limit(next: Bound<fn(&mut http.Request) -> http.Response>, most: i32, window: i64) -> Bound<fn(&mut http.Request) -> http.Response> {
     assert(most > 0 && window > 0)
-    bind(Limited { next: next, most: most, window: window }, limited)
-}
-
-/// Forgets all counts of `rate_limit`: for tests.
-pub fn forget_counts() {
-    unsafe { nxhttp_forget() }
+    let mut slots: List<Slot> = list_new()
+    for _ in 0..SLOTS {
+        list_push(&mut slots, Slot { key: 0, start: 0, count: 0 })
+    }
+    bind(Limited { next: next, most: most, window: window, slots: sync.mutex(slots) }, limited)
 }

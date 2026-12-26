@@ -4,11 +4,10 @@
 import "std/net/http"
 import "std/net"
 import "std/io"
+import "std/sync"
+import "std/task"
 import "std/time"
 import "std/encoding/json"
-
-extern "../net_test.c" "pthread" fn nxtest_start(entry: Ptr, number: i32, context: Ptr)
-extern "../net_test.c" "pthread" fn nxtest_join()
 
 fn is(text: &String, expected: str) -> bool {
     string_eq(text, &string_from(expected))
@@ -442,8 +441,21 @@ fn empty(request: &mut http.Request) -> http.Response {
     response
 }
 
-// The thread of the server.
-fn serve(number: i32, context: Ptr) {
+// The server of a test: its port, and the group whose one task runs
+// it.
+struct Running {
+    port: i32,
+    group: task.Group,
+}
+
+// What the task of the server gets: the channel on which the test
+// hands it the listener.
+struct Serving {
+    listener: Shared<sync.Channel<net.Listener>>,
+}
+
+// The task of the server.
+fn serve(state: &Serving) {
     let mut router = http.router()
     http.route(&mut router, "GET", "/big", bound(big))
     http.route(&mut router, "GET", "/empty", bound(empty))
@@ -456,22 +468,26 @@ fn serve(number: i32, context: Ptr) {
     limits.head_time = 300 * time.MILLISECOND
     limits.body_time = 300 * time.MILLISECOND
     limits.idle_time = 2 * time.SECOND
-    http.run(net.listener_of(number), http.handler(router), limits)
+    match sync.receive(&*state.listener) {
+        Option.Some(listener) => http.run(listener, http.handler(router), limits),
+        Option.None => assert(false),
+    }
 }
 
-// Starts the server; returns its port.
-fn start() -> i32 {
+// Starts the server.
+fn start() -> Running {
     match net.listen(&string_from("127.0.0.1"), 0) {
         Result.Err(_) => {
             assert(false)
-            0
+            Running { port: 0, group: task.group() }
         }
         Result.Ok(listener) => {
-            let mut listener = listener
             let port = net.port(&listener)
-            unsafe { nxtest_start(fn_ptr(serve), listener.fd, ptr_null()) }
-            listener.fd = -1
-            port
+            let hand: Shared<sync.Channel<net.Listener>> = shared_new(sync.channel(1))
+            assert(sync.send(&*hand, listener))
+            let group = task.group()
+            assert(task.start(&group, bind(Serving { listener: hand }, serve)))
+            Running { port: port, group: group }
         }
     }
 }
@@ -483,16 +499,17 @@ fn address(port: i32, path: str) -> String {
     url
 }
 
-fn stop_server(port: i32) {
-    match http.fetch(&http.client(), "POST", &address(port, "/stop"), &list_new(), &string_new()) {
+fn stop_server(server: &Running) {
+    match http.fetch(&http.client(), "POST", &address(server.port, "/stop"), &list_new(), &string_new()) {
         Result.Ok(response) => assert(response.status == 200),
         Result.Err(_) => assert(false),
     }
-    unsafe { nxtest_join() }
+    task.wait(&server.group)
 }
 
 fn test_the_client_asks_the_server() {
-    let port = start()
+    let server = start()
+    let port = server.port
     let client = http.client()
     match http.get(&client, &address(port, "/hello/world?x=1")) {
         Result.Err(_) => assert(false),
@@ -560,7 +577,7 @@ fn test_the_client_asks_the_server() {
         Result.Ok(_) => assert(false),
         Result.Err(_) => {},
     }
-    stop_server(port)
+    stop_server(&server)
     // Nothing listens there now.
     match http.get(&client, &address(port, "/")) {
         Result.Ok(_) => assert(false),
@@ -612,7 +629,8 @@ fn count(text: &String, part: str) -> i32 {
 }
 
 fn test_what_a_server_does_with_raw_bytes() {
-    let port = start()
+    let server = start()
+    let port = server.port
     // Three requests sent at once, the last asks to close: three
     // answers in order on one connection.
     let three = raw(port, "GET /one HTTP/1.1\r\nHost: a\r\n\r\nPOST /two HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabcGET /three HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
@@ -666,7 +684,7 @@ fn test_what_a_server_does_with_raw_bytes() {
     assert(took >= 800 * time.MILLISECOND && took < 8 * time.SECOND)
     // A connection that says nothing is closed without an answer.
     assert(string_len(&raw_open(port, "")) == 0)
-    stop_server(port)
+    stop_server(&server)
 }
 
 // As `raw`, but the connection stays open for writing, as that of a

@@ -1,0 +1,4 @@
+fn main() {
+    let job: Bound<fn()> = ptr_into_bound(ptr_null())
+}
+// error: `ptr_into_bound` trusts what C code did; call it inside `unsafe { ... }`

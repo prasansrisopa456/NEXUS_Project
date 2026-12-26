@@ -77,6 +77,7 @@ Rules fixed by the v0.2 implementation so far:
 - `import a.b` at the top level of a file makes the `pub` functions, structs, and enums of the file `a/b.nx` usable by their names; the path is relative to the directory of the package, which is that of its `nexus.mod`, or of the main file for a program without one;
 - `import "github.com/someone/textkit/words"` names a file of a package by path: the longest `module` path at its start says which package, this one or one that its `nexus.mod` requires with a version or a directory, and the rest is the file `words.nx` or `words/lib.nx` of it; the path of a package alone is its `lib.nx`;
 - a declaration without `pub` is private to its file; cyclic imports are allowed, because a module has no code that runs when it is loaded.
+- the fields of a struct can be named from every module, unless a field is declared `private name: T`: then only the module of the struct reads it, writes it, or makes the struct with a literal, and the functions that the language writes for every type (`equal`, `hash`, `compare`, `clone`, `to_string`, `print`) are refused for a type that holds such a struct. A type that guards a value, as `sync.Mutex` does, needs it;
 
 ## 4. Mutability
 

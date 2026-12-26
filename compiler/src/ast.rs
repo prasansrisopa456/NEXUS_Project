@@ -303,6 +303,8 @@ pub struct StructDecl {
 #[derive(Clone, Debug)]
 pub struct FieldDecl {
     pub name: String,
+    /// Written `private name: T`: only the module of the struct names it.
+    pub private: bool,
     pub ty: TypeExpr,
     pub span: Span,
 }

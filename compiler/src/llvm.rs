@@ -1611,6 +1611,12 @@ impl<'a> Gen<'a> {
             self.emit(format!("{result} = load ptr, ptr {slot}"));
             return Some(result);
         }
+        if name.starts_with("bound_into_ptr<") || name.starts_with("ptr_into_bound<") {
+            // The owner goes into the address or comes out of it: the
+            // count of owners stays as it is.
+            let (address, _) = self.operand(f, &args[0]);
+            return Some(address);
+        }
         if name.starts_with("ptr_to_bound<") {
             let (address, _) = self.operand(f, &args[0]);
             let result = self.tmp();

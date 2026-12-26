@@ -1,0 +1,7 @@
+import "std/sync"
+
+fn main() {
+    let a: List<sync.Mutex<i32>> = list_new()
+    print(hash(&a))
+}
+// error: a `List<std.sync.Mutex<i32>>` cannot be given to `hash`: `std.sync.Mutex<i32>` has a private field, which only its module reads; use a function of that module

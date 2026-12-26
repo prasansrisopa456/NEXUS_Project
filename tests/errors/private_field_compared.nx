@@ -1,0 +1,10 @@
+import "std/sync"
+
+struct Pair { left: sync.Atomic, right: i32 }
+
+fn main() {
+    let a = Pair { left: sync.atomic(1), right: 2 }
+    let b = Pair { left: sync.atomic(1), right: 2 }
+    print(equal(&a, &b))
+}
+// error: a `Pair` cannot be given to `equal`: `std.sync.Atomic` has a private field, which only its module reads; use a function of that module

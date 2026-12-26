@@ -2,6 +2,8 @@
 
 import "std/os"
 import "std/fs"
+import "std/sync"
+import "std/task"
 
 fn text_of(value: Option<String>) -> String {
     match value {
@@ -103,4 +105,57 @@ fn test_a_file_sets_what_is_not_set() {
 fn test_output_is_written() {
     assert(os.write_out(&string_new()))
     assert(os.write_err(&string_new()))
+}
+
+struct Reading {
+    torn: Shared<sync.Atomic>,
+}
+
+fn filled(byte: i32, length: i32) -> String {
+    let mut text = string_new()
+    for _ in 0..length {
+        string_push(&mut text, byte)
+    }
+    text
+}
+
+fn setting() {
+    let name = string_from("NEXUS_TEST_THREADS")
+    let short = filled('a', 4000)
+    let long = filled('b', 9000)
+    for _ in 0..2000 {
+        os.set_env(&name, &short)
+        os.set_env(&name, &long)
+    }
+}
+
+fn reading(state: &Reading) {
+    for _ in 0..4000 {
+        match os.env("NEXUS_TEST_THREADS") {
+            Option.Some(value) => {
+                // All of one value or all of the other.
+                let length = string_len(&value)
+                let whole = (length == 4000 || length == 9000) && string_byte(&value, 0) == string_byte(&value, length - 1)
+                if !whole {
+                    sync.add(&*state.torn, 1)
+                }
+            },
+            Option.None => {
+                sync.add(&*state.torn, 1)
+            },
+        }
+    }
+}
+
+// One thread sets a variable while another reads it. Before the lock
+// in `os.c` the reader copied a value that the writer had released.
+fn test_the_environment_is_read_while_another_thread_sets_it() {
+    let torn = shared_new(sync.atomic(0))
+    os.set_env(&string_from("NEXUS_TEST_THREADS"), &filled('a', 4000))
+    {
+        let group = task.group()
+        assert(task.start(&group, bound(setting)))
+        assert(task.start(&group, bind(Reading { torn: clone(&torn) }, reading)))
+    }
+    assert(sync.load(&*torn) == 0)
 }

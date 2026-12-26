@@ -71,7 +71,79 @@ So what a user sent can only go in as a parameter, where SQLite never reads it a
 - the text must be exactly one statement. `"DELETE FROM a; DROP TABLE b"` runs neither, and fails with the code `sqlite.MISUSE`;
 - the count of parameters must be the count of `?` marks. SQLite itself would put a null where one is missing.
 
-The price is that a statement cannot be put together at run time, for a search with filters that a user chooses, say. Write one statement for each shape, or a statement whose parameters switch a filter off: `WHERE (? IS NULL OR age >= ?)`.
+## A statement with a shape chosen at run time, and rows one at a time
+
+A search with filters that a user chooses needs a statement that is put together when the program runs. A `sql.Statement` is that: pieces of source text, joined in the order the program adds them. Each piece is a `str`, so there is still no way to put a `String` into a statement.
+
+`sql.each` gives the rows to a function one at a time, so a statement with a million rows needs the memory of one. The function returns false to stop.
+
+```nexus
+import "github.com/prasansrisopa456/NEXUS_Project/packages/sqlite"
+import "std/database/sql"
+
+struct Found { names: String, most: i32, seen: i32 }
+
+// Gets one row at a time. False stops the statement.
+fn keep(found: &mut Found, row: &sql.Rows) -> bool {
+    match sql.text_at(row, 0, 0) {
+        Option.Some(name) => {
+            if found.seen > 0 {
+                string_push(&mut found.names, ' ')
+            }
+            string_append(&mut found.names, name)
+        },
+        Option.None => {},
+    }
+    found.seen += 1
+    found.seen < found.most
+}
+
+// People, at least `age` old if that is above 0, at most `most`.
+fn search(db: &mut sqlite.Database, age: i64, most: i32) -> Result<String, sql.Error> {
+    let mut find = sql.statement("SELECT name FROM people")
+    let mut with = sql.params()
+    if age > 0 {
+        sql.add(&mut find, " WHERE age >= ?")
+        sql.int(&mut with, age)
+    }
+    sql.add(&mut find, " ORDER BY name")
+    let mut found = Found { names: string_new(), most: most, seen: 0 }
+    sql.each(db, &find, &with, &mut found, keep)?
+    Result.Ok(found.names)
+}
+
+fn run() -> Result<i32, sql.Error> {
+    let mut db = sqlite.memory()?
+    db.execute("CREATE TABLE people (name TEXT, age INTEGER)", &sql.params())?
+    db.execute("INSERT INTO people VALUES ('Ann', 31), ('Bob', 17), ('Cat', 52), ('Dan', 40)", &sql.params())?
+    print(&search(&mut db, 0, 100)?)
+    print(&search(&mut db, 18, 100)?)
+    print(&search(&mut db, 18, 2)?)
+    Result.Ok(0)
+}
+
+fn main() {
+    match run() {
+        Result.Ok(_) => {},
+        Result.Err(error) => print(&error.message),
+    }
+}
+```
+
+```text
+Ann Bob Cat Dan
+Ann Cat Dan
+Ann Cat
+```
+
+| | |
+|---|---|
+| `sql.statement(first)`, `sql.add(&mut statement, part)` | a statement from pieces of source text |
+| `sql.each(&mut db, &statement, &with, &mut state, row)` | runs it and calls `row(&mut state, &rows)` for each row, which is at position 0 of `rows`; gives how many rows `row` got |
+| `sql.run(&mut db, &statement, &with)` | `execute` for a `Statement` |
+| `sql.rows(&mut db, &statement, &with)` | `query` for a `Statement` |
+
+While `each` runs, the connection is lent to it, so the function cannot run another statement on the same connection; the compiler refuses that.
 
 ## Values
 
@@ -83,7 +155,7 @@ The price is that a statement cannot be put together at run time, for a search w
 | `BLOB` | `Blob(String)` | `sql.text_at` |
 | `NULL` | `Null` | `sql.is_null`; the others give `Option.None` |
 
-A null is not a zero and not an empty text: each `_at` function gives an `Option`, and the program says what a missing value means. `query` reads every row before it returns, so a statement that gives a million rows needs the memory for them; ask for a part with `LIMIT`.
+A null is not a zero and not an empty text: each `_at` function gives an `Option`, and the program says what a missing value means. `query` reads every row before it returns, so a statement that gives a million rows needs the memory for them; ask for a part with `LIMIT`, or read them with `sql.each`, above.
 
 ## Transactions
 
@@ -190,18 +262,21 @@ Opening a connection reads the schema of the database, which costs more than a s
 - `sqlite.same(&pool)` is the same pool for another owner: each handler of a server holds one.
 - `sqlite.take(&pool)` gives a connection that waits, or opens one. The file must be there.
 - When the connection's owner ends it goes back. A transaction that is still open is undone first, so a handler that returned early with `?` leaves nothing for the next request. A `PRAGMA` or a temporary table stays on the connection.
-- `sqlite.drain(&pool)` closes the ones that wait.
+- `sqlite.drain(&pool)` closes the ones that wait. The end of the last owner of the pool does the same.
+
+The pool is NEXUS: the connections that wait are a list in a `sync.Mutex`, shared by every owner of the pool, and a connection that goes back is pushed onto it by `Drop`.
 
 In `examples/service`, 16 clients read a row 128,000 times a second through a pool. With a connection opened for every request it was 40,000.
 
 ## What it does not do
 
-- Rows one at a time. `query` reads them all.
-- Statements kept prepared between calls. Each call prepares its statement again.
+- Trust a cursor. `start`, `next`, and `end` are for `sql.each`, and a program that calls them holds a `sql.Cursor`, a value it could hand to another connection or keep after the statement has ended. The connection looks for the cursor among the statements it has open before it uses it: `next` fails with `MISUSE` for one it does not know, and `end` leaves it alone. A `Database` cannot be written out as a literal or copied, so a connection has one owner.
+
+- A statement that the program holds prepared, as a value. The connection does that by itself: it keeps the last 32 statements it ran, by their text, and a statement that is run again is not read by SQLite again. `sqlite.kept(&db)` says how many it keeps. A connection can have 64 statements open at once, the 32 it keeps and 32 more; one more is refused with the code `MISUSE`. A small query takes 0.54 microseconds this way and 1.32 without, on an Apple M4 Max.
 - Names for parameters (`:name`), and functions or collations defined by the program.
 - A copy of SQLite of its own. It uses the one of the system, whose version and options differ from one system to another.
 - Other databases. `std/database/sql` is the interface they would share; PostgreSQL and MySQL need TLS and the network, which is M5 of `docs/24-production-plan.md`.
 
 ## Tests
 
-`nexus test lib_test.nx` in this directory: values of every kind in and out, text that would change a statement if it were joined in, two statements in one text, the wrong count of parameters, each kind of failure by its documented code, transactions, files, two connections on one file, and the pool. The suite of the compiler runs them, and runs the examples above against the output shown.
+`nexus test lib_test.nx` in this directory: values of every kind in and out, text that would change a statement if it were joined in, two statements in one text, the wrong count of parameters, each kind of failure by its documented code, transactions, files, two connections on one file, the pool, rows one at a time, statements from pieces, and the statements a connection keeps. The suite of the compiler runs them, and runs the examples above against the output shown.

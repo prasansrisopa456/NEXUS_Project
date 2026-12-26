@@ -9,7 +9,8 @@ extern "os.c" fn nxos_arg(index: i32) -> Ptr
 extern "os.c" fn nxos_set(name: Ptr, value: Ptr, replace: i32) -> i32
 extern "os.c" fn nxos_write(fd: i32, from: Ptr, count: i32) -> i32
 extern "os.c" fn nxos_exit(code: i32)
-extern "stdlib.h" fn getenv(name: Ptr) -> Ptr
+extern "os.c" fn nxos_get(name: Ptr) -> Ptr
+extern "stdlib.h" fn free(address: Ptr)
 
 /// The arguments the program was started with. The first is the name
 /// of the program itself.
@@ -24,11 +25,14 @@ pub fn args() -> List<String> {
 /// The value of a variable of the environment, if it is set.
 pub fn env(name: str) -> Option<String> {
     let name = string_from(name)
-    let found = unsafe { getenv(string_cstr(&name)) }
+    // A copy made while no other thread could change the variable.
+    let found = unsafe { nxos_get(string_cstr(&name)) }
     if ptr_is_null(found) {
         return Option.None
     }
-    Option.Some(unsafe { string_from_ptr(found) })
+    let value = unsafe { string_from_ptr(found) }
+    unsafe { free(found) }
+    Option.Some(value)
 }
 
 /// The value of a variable, or `otherwise` if it is not set or empty.
@@ -45,8 +49,10 @@ pub fn env_or(name: str, otherwise: str) -> String {
 }
 
 /// Sets a variable of the environment, for this program and those it
-/// starts. Set variables before threads are started: the environment
-/// is not safe to change while another thread reads it.
+/// starts. `env` and `set_env` can be called from any thread. A C
+/// library that reads the environment by itself, as the lookup of a
+/// name may, does not wait for `set_env`, so a program that uses one
+/// sets its variables before it starts tasks.
 pub fn set_env(name: &String, value: &String) -> bool {
     unsafe { nxos_set(string_cstr(name), string_cstr(value), 1) == 0 }
 }

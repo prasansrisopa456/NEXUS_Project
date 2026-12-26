@@ -6,12 +6,12 @@
 // `write_within`: a server sets them, or a client that says nothing
 // holds a thread for ever.
 //
-// A server gets a thread for every connection from `serve`. The
-// compiler does not check what threads share; `serve` is safe because
-// the threads share only what cannot change. Concurrency that the
-// compiler checks is a later milestone.
+// A server gets a thread for every connection from `serve`, which is
+// written on `std/task`: the threads share the handler, whose state
+// they only read.
 
 import "std/io"
+import "std/task"
 import "std/time"
 
 extern "net.c" "pthread" fn nxnet_reason(code: i32, into: Ptr, room: i32) -> i32
@@ -29,7 +29,9 @@ extern "net.c" "pthread" fn nxnet_peer(fd: i32, into: Ptr, room: i32) -> i32
 extern "net.c" "pthread" fn nxnet_lookup(name: Ptr, into: Ptr, room: i32) -> i32
 extern "net.c" "pthread" fn nxnet_send_to(fd: i32, from: Ptr, count: i32, host: Ptr, port: i32) -> i32
 extern "net.c" "pthread" fn nxnet_receive(fd: i32, into: Ptr, room: i32, wait: i64, from: Ptr, from_room: i32) -> i32
-extern "net.c" "pthread" fn nxnet_serve(listener: i32, entry: Ptr, context: Ptr, most: i32)
+extern "net.c" "pthread" fn nxnet_stopping() -> bool
+extern "net.c" "pthread" fn nxnet_served()
+extern "net.c" "pthread" fn nxnet_count(by: i32)
 extern "net.c" "pthread" fn nxnet_stop()
 extern "net.c" "pthread" fn nxnet_open() -> i32
 
@@ -75,7 +77,7 @@ fn address_of(text: &String) -> Address {
 /// A socket that waits for connections. It is closed when its owner
 /// ends.
 pub struct Listener {
-    fd: i32,
+    private fd: i32,
 }
 
 impl Drop for Listener {
@@ -89,11 +91,11 @@ impl Drop for Listener {
 
 /// One connection. It is closed when its owner ends.
 pub struct Conn {
-    fd: i32,
+    private fd: i32,
     // The reading of the steady clock by which a read or a write must
     // be done; 0 for no end.
-    read_by: i64,
-    write_by: i64,
+    private read_by: i64,
+    private write_by: i64,
 }
 
 impl Drop for Conn {
@@ -114,13 +116,6 @@ pub fn listen(host: &String, port: i32) -> Result<Listener, io.Error> {
         return Result.Err(failure(fd))
     }
     Result.Ok(Listener { fd: fd })
-}
-
-/// A listener for a socket that listens already and has the number
-/// `number`: one that whoever started the program made and passed on.
-/// The listener owns the socket from here on.
-pub fn listener_of(number: i32) -> Listener {
-    Listener { fd: number }
 }
 
 /// The port that a listener has.
@@ -258,7 +253,7 @@ pub fn lookup(name: &String) -> Result<List<String>, io.Error> {
 
 /// A socket for packets. It is closed when its owner ends.
 pub struct Udp {
-    fd: i32,
+    private fd: i32,
 }
 
 impl Drop for Udp {
@@ -314,23 +309,54 @@ pub fn receive(socket: &Udp, into: &mut String, most: i32, wait: i64) -> Result<
 
 // ---- a server ----
 
+// What the thread of a connection owns. The state of a task is only
+// read, so the connection crosses as its number and is made on the
+// thread.
+struct Accepted {
+    fd: i32,
+    handler: Bound<fn(Conn)>,
+}
+
+fn hand(accepted: &Accepted) {
+    let handler = &accepted.handler
+    handler(conn_of(accepted.fd))
+    unsafe { nxnet_count(-1) }
+}
+
 /// Accepts connections until `stop` is called. Each connection gets a
-/// thread of its own, which calls `entry` with the number of the
-/// connection and with `context`. `entry` is `fn_ptr` of a function
-/// that takes an `i32` and a `Ptr` and returns nothing; it makes the
-/// number a connection with `conn_of`, and the connection is closed
-/// when that function is done with it.
+/// thread of its own, which calls `handler` with the connection; the
+/// connection is closed when that call is done with it.
 ///
 /// With `most` connections open, one more is closed at once: a limit
 /// on the threads and the memory that clients can make the server use.
 ///
-/// The threads share nothing that NEXUS owns: a NEXUS program has no
-/// global values, and each call of `entry` has its own. `context` is
-/// an address that every thread gets, such as `bound_to_ptr` of a
-/// function with state, which no thread can change. Returns when
-/// `stop` was called and every connection has ended.
-pub fn serve(listener: Listener, entry: Ptr, context: Ptr, most: i32) {
-    unsafe { nxnet_serve(listener.fd, entry, context, most) }
+/// Every thread is an owner of `handler` (`bind(state, function)`, or
+/// `bound(function)` if it has no state), and its state is only read.
+/// What the connections change together is a `sync.Mutex` or a
+/// `sync.Atomic` in that state. Returns when `stop` was called and
+/// every connection has ended.
+pub fn serve(listener: Listener, handler: Bound<fn(Conn)>, most: i32) {
+    let group = task.group()
+    while !unsafe { nxnet_stopping() } {
+        // A short wait, so that `stop` is seen with no client coming.
+        let fd = unsafe { nxnet_accept(listener.fd, 50000000) }
+        if fd < 0 {
+            continue
+        }
+        if task.running(&group) >= most {
+            unsafe { nxnet_close(fd) }
+            continue
+        }
+        unsafe { nxnet_count(1) }
+        if !task.start(&group, bind(Accepted { fd: fd, handler: clone(&handler) }, hand)) {
+            unsafe {
+                nxnet_count(-1)
+                nxnet_close(fd)
+            }
+        }
+    }
+    task.wait(&group)
+    unsafe { nxnet_served() }
 }
 
 /// Makes `serve` return, once the connections that are open have ended.
@@ -343,8 +369,9 @@ pub fn open_connections() -> i32 {
     unsafe { nxnet_open() }
 }
 
-/// The connection with the number that `serve` gave to its function.
-/// Call it once for a number: the connection it gives owns the number.
-pub fn conn_of(number: i32) -> Conn {
+// The connection with the number of a socket that is connected. Not
+// public: called twice for one number it would make two owners of one
+// socket.
+fn conn_of(number: i32) -> Conn {
     Conn { fd: number, read_by: 0, write_by: 0 }
 }

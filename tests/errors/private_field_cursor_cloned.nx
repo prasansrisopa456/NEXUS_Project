@@ -1,0 +1,8 @@
+// A cursor is ended by giving it up, so it cannot be copied first.
+import "std/database/sql"
+
+fn main() {
+    let cursor = sql.cursor(ptr_null())
+    let copy = clone(&cursor)
+}
+// error: a `std.database.sql.Cursor` cannot be cloned: `std.database.sql.Cursor` has a private field, which only its module reads; use a function of that module

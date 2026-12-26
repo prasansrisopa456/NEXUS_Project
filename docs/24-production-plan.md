@@ -8,12 +8,12 @@ It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that 
 
 | There is | There is not |
 |---|---|
-| A compiler for macOS Apple Silicon and Linux x86-64, with ownership, borrows, arenas, generics, traits with static dispatch, `Option`/`Result`, `for`, C FFI, operators on bits, and a destructor (`Drop`) | Concurrency in the language. `std/net` starts a thread for every connection in C, through FFI, and nothing checks what the threads share. No value that threads change together |
+| A compiler for macOS Apple Silicon and Linux x86-64, with ownership, borrows, arenas, generics, traits with static dispatch, `Option`/`Result`, `for`, C FFI, operators on bits, and a destructor (`Drop`) | Tasks that are not threads, non-blocking I/O, and a way to stop a task. Since M4's first stage there are threads owned by a group, a mutex that owns its value, an atomic number, and a channel (`std/task`, `std/sync`, `25-concurrency-threads.md`) |
 | Packages: `nexus.mod`, `nexus get`, `nexus.sum`, `nexus doc`, `nexus serve` | A package fetched from a real git host. `jwt` is in this repository, without a tag |
 | A standard library, `std/`, that a program imports without a `require`: encodings, JSON, a hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random bytes, `io`, `fs`, `os`, `time`, `log` | Bytes as a type, a common error type, a struct filled from JSON by its field names |
 | `std/net` and `std/net/http`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client | TLS, HTTP/2, HTTP/3, gzip, recovery from a handler that fails |
 | `packages/jwt`: HS256, HS384, HS512, and ML-DSA-44, 65, 87 | RS256, ES256, EdDSA, JWKS. A review of the ML-DSA code by anyone outside the project |
-| `std/database/sql`, a database interface, and `packages/sqlite`, a driver with a pool of connections | A driver for a database across a network; rows one at a time; migrations |
+| `std/database/sql`, a database interface, and `packages/sqlite`, a driver with a pool of connections | A driver for a database across a network; migrations |
 | `examples/service`: a REST service with JSON, JWT, and its data in SQLite, measured against Go | A value that the threads of the service change together: a cache, a session |
 | A test runner (`nexus test`), and guides whose examples the suite runs | |
 
@@ -35,6 +35,8 @@ Two things from `22-v0.3-evaluation.md` are still open, and both can change the 
 - The owner has not confirmed the target user, the thesis, and the names (recommendation 4).
 
 Milestones 1 to 3 are safe to start now: they are small, they are the first real users of the package commands, and writing them is itself evidence for the first kill criterion. Milestone 4, concurrency, should not start before the two points above are settled, because it is the second half of the thesis and the most expensive part to redo.
+
+It did start before: the owner ordered it, with both points still open. The first stage is built (section 5, M4), and the risk named here stands: if the borrow rules change after Go developers have tried them, that stage is redone with them.
 
 ## 4. Decisions to make first
 
@@ -124,6 +126,8 @@ Size: large. It changes the compiler, the runtime, and `std/net`. It needs its o
 
 Done when: the HTTP server has no thread in C, a connection pool is written in safe NEXUS, and the review finds no accepted race.
 
+**First stage done: threads.** `std/task` and `std/sync` are there; the loop that accepts and the threads of `std/net` are NEXUS; the table of the rate limit and the pool of `packages/sqlite` are each a value in a `sync.Mutex`, and their C is gone. The language got `private` fields, without which a mutex could be read around its lock, and three `unsafe` built-ins. `25-concurrency-threads.md` has the design, the rule for what crosses threads (every value may, because no value can be written through a `&` borrow), the kill criterion, and the review. Of the list above, three items wait for a second stage: a scheduler with non-blocking I/O, cancellation and deadlines, and a borrow that crosses into a scope.
+
 ### M5 — TLS, and the databases across a network
 
 | Package | Contents | Write or wrap |
@@ -187,7 +191,7 @@ In their own repositories, in the rough order that services ask for them:
 | `validate` for request bodies | `json` | write |
 | `compress/gzip`, `zstd` | — | wrap zlib, zstd |
 | `redis` | `net`, M4 for the pool | write |
-| `migrate` for database schemas; a builder for statements with optional parts, from `str` pieces only | `database/sql` | write |
+| `migrate` for database schemas | `database/sql` | write |
 | `websocket` | `http`, `sha1`, `base64` | write |
 | `html/template`, `text/template` | — | write |
 | metrics (Prometheus text), tracing (OpenTelemetry over HTTP) | `http` | write |

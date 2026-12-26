@@ -63,6 +63,9 @@ pub struct Types {
     pub enums: BTreeMap<String, EnumInfo>,
     pub fns: BTreeMap<String, FnSig>,
     generic_structs: HashMap<String, StructDecl>,
+    /// The private fields of every struct that has some, by the name of
+    /// its declaration, with the module that may name them.
+    private_fields: HashMap<String, (usize, Vec<String>)>,
     generic_enums: HashMap<String, EnumDecl>,
     generic_fns: HashMap<String, FnDecl>,
     /// Every declared type name -> (is a struct, number of type parameters).
@@ -174,6 +177,16 @@ struct Names {
     ambiguous: Vec<HashMap<String, (String, String)>>,
     /// The dotted name of each module.
     module_names: Vec<String>,
+    /// Per module: the short names it declares itself.
+    own: Vec<HashSet<String>>,
+}
+
+/// True for the name of a function or a type that the language has.
+fn is_builtin_name(name: &str) -> bool {
+    name == "print"
+        || BUILTIN_TYPES.contains(&name)
+        || is_builtin_generic(name)
+        || builtins(Ty::Unit, Ty::Unit).iter().any(|(builtin, _)| *builtin == name)
 }
 
 impl Names {
@@ -200,6 +213,14 @@ impl Names {
                 "`{name}` is exported by both `{first}` and `{second}`; write `{first}.{name}` or `{second}.{name}`"
             );
             return err(span, message);
+        }
+        // A name of the language means the language's, unless the
+        // module itself declares it: what an import brings, with `pub`
+        // or without, does not change what `bind` or `equal` is here.
+        // The import's own is written with its module, `hmac.equal`.
+        let own = self.own.get(module).is_some_and(|names| names.contains(name));
+        if !own && is_builtin_name(name) {
+            return Ok(name.to_string());
         }
         if let Some(full) = self.visible.get(module).and_then(|names| names.get(name)) {
             return Ok(full.clone());
@@ -347,6 +368,7 @@ fn resolve_names(prog: &mut Program) -> Result<Names> {
         hidden: vec![HashSet::new(); count],
         ambiguous: vec![HashMap::new(); count],
         module_names: prog.modules.iter().map(|module| module.shown.clone()).collect(),
+        own: vec![HashSet::new(); count],
     };
 
     for item in &mut prog.items {
@@ -360,6 +382,7 @@ fn resolve_names(prog: &mut Program) -> Result<Names> {
             Item::Impl(_) => continue,
         };
         let short = name.clone();
+        names.own[module].insert(short.clone());
         if module == 0 {
             names.main.insert(short.clone());
         } else {
@@ -802,6 +825,27 @@ impl Types {
         }
     }
 
+    /// The struct with a private field that a value of this type holds,
+    /// if any. `through_shared` also looks at the value of a `Shared`,
+    /// which a comparison or a text of it reads and a copy of the owner
+    /// does not.
+    fn private_in(&self, ty: &Ty, through_shared: bool) -> Option<String> {
+        self.private_among(ty, through_shared, &mut HashSet::new())
+    }
+
+    fn private_among(&self, ty: &Ty, through_shared: bool, seen: &mut HashSet<String>) -> Option<String> {
+        match ty {
+            Ty::List(element) | Ty::Arena(element) => self.private_among(element, through_shared, seen),
+            Ty::Shared(value) if through_shared => self.private_among(value, through_shared, seen),
+            Ty::Struct(name) if self.private_fields.contains_key(name.split('<').next().unwrap_or(name)) => Some(name.clone()),
+            Ty::Struct(name) if seen.insert(name.clone()) => self.structs[name].fields.iter().find_map(|(_, ty)| self.private_among(ty, through_shared, seen)),
+            Ty::Enum(name) if seen.insert(name.clone()) => {
+                self.enums[name].variants.iter().find_map(|(_, payload)| payload.iter().find_map(|ty| self.private_among(ty, through_shared, seen)))
+            }
+            _ => None,
+        }
+    }
+
     /// Number of 8-byte words reserved for the largest variant payload.
     pub fn payload_words(&self, info: &EnumInfo) -> u64 {
         info.variants
@@ -964,6 +1008,21 @@ impl Types {
         if instance.len() > MAX_INSTANCE_NAME {
             return err(span, format!("function `{name}` is used with type arguments that are nested too deeply"));
         }
+        // The functions that the language writes for every type read
+        // every field, so they would be a way around a private one: a
+        // value in a mutex could be printed with the lock not held.
+        if let "equal" | "hash" | "compare" | "to_string" | "clone" | "shared_unique" = name {
+            let reads_shared = !matches!(name, "clone" | "shared_unique");
+            if let Some(found) = args.first().and_then(|ty| self.private_in(ty, reads_shared)) {
+                let what = match name {
+                    "clone" => "cloned".to_string(),
+                    "shared_unique" => "written to inside a `Shared`, which copies it for the owner that writes".to_string(),
+                    "to_string" => "printed or made into text".to_string(),
+                    other => format!("given to `{other}`"),
+                };
+                return err(span, format!("a `{}` cannot be {what}: `{found}` has a private field, which only its module reads; use a function of that module", args[0]));
+            }
+        }
         // A copy of a value with a `Drop` would be given to `drop` as
         // well: a file would be closed twice.
         if let ("clone" | "shared_unique", Some(found)) = (name, args.first().and_then(|ty| self.destructor_in(ty))) {
@@ -1083,6 +1142,9 @@ impl Types {
                     };
                     values.push((field.clone(), self.const_of_type(value, ty, module, stack)?));
                 }
+                if let Some((private, _, at)) = fields.iter().find(|(given, _, _)| self.is_private(module, name, given)) {
+                    return err(*at, format!("field `{private}` of `{name}` is private, so only the module of the struct makes one"));
+                }
                 if let Some((unknown, _, at)) = fields.iter().find(|(given, _, _)| !info.fields.iter().any(|(field, _)| field == given)) {
                     return err(*at, format!("struct `{name}` has no field `{unknown}`"));
                 }
@@ -1092,6 +1154,9 @@ impl Types {
             ExprKind::Field(base, name) if !matches!(&base.kind, ExprKind::Ident(qualifier) if self.names.is_qualifier(module, qualifier)) => {
                 let (ty, value) = self.const_value(base, module, stack)?;
                 let (Ty::Struct(struct_name), Const::Struct(_, values)) = (&ty, value) else { return not_constant() };
+                if self.is_private(module, struct_name, name) {
+                    return err(span, format!("field `{name}` of `{struct_name}` is private: only the module of the struct reads or writes it"));
+                }
                 let Some(index) = values.iter().position(|(field, _)| field == name) else {
                     return err(span, format!("struct `{struct_name}` has no field `{name}`"));
                 };
@@ -1226,6 +1291,14 @@ impl Types {
         }
     }
 
+    /// True if `module` may not name this field: it is declared
+    /// `private` in another module. `struct_name` may be an instance of
+    /// a generic struct.
+    fn is_private(&self, module: usize, struct_name: &str, field: &str) -> bool {
+        let declared = struct_name.split('<').next().unwrap_or(struct_name);
+        matches!(self.private_fields.get(declared), Some((home, fields)) if *home != module && fields.iter().any(|name| name == field))
+    }
+
     /// A field, parameter or payload type; `()` is not allowed there.
     fn member(&mut self, ty: &TypeExpr, env: &Env) -> Result<Ty> {
         match ty {
@@ -1310,9 +1383,14 @@ const BUILTIN_TYPES: [&str; 12] = ["i32", "i64", "f64", "bool", "str", "String",
 /// called in an `unsafe` block: `string_added` says that C code wrote
 /// bytes after the end of a string, and the others read or write the
 /// memory at an address.
-pub const UNSAFE_FNS: [&str; 17] = [
+/// `mut_of(&place)`, written as an argument for a `&mut` parameter
+/// inside `unsafe`: see `check_arg`.
+pub const MUT_OF: &str = "mut_of";
+
+pub const UNSAFE_FNS: [&str; 18] = [
     "ptr_to_fn",
     "ptr_to_bound",
+    "ptr_into_bound",
     "string_added",
     "string_from_ptr",
     "string_from_bytes",
@@ -1403,6 +1481,8 @@ fn builtins(option_float: Ty, option_int: Ty) -> Vec<(&'static str, FnSig)> {
         ("bound", FnSig::builtin(&[(Ty::Ptr, Own)], Ty::Ptr)),
         ("bound_to_ptr", FnSig::builtin(&[(Ty::Ptr, Shared)], Ty::Ptr)),
         ("ptr_to_bound", FnSig::builtin(&[(Ty::Ptr, Own)], Ty::Ptr)),
+        ("bound_into_ptr", FnSig::builtin(&[(Ty::Ptr, Own)], Ty::Ptr)),
+        ("ptr_into_bound", FnSig::builtin(&[(Ty::Ptr, Own)], Ty::Ptr)),
         (DISTINCT, FnSig::builtin(&[(Ty::I32, Own), (Ty::I32, Own)], Ty::Unit)),
     ]
 }
@@ -1590,6 +1670,12 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
     let no_types = Env::new();
     let mut type_spans: Vec<(&str, Span)> = Vec::new();
     for item in &prog.items {
+        if let Item::Struct(decl) = item {
+            let private: Vec<String> = decl.fields.iter().filter(|field| field.private).map(|field| field.name.clone()).collect();
+            if !private.is_empty() {
+                types.private_fields.insert(decl.name.clone(), (decl.module, private));
+            }
+        }
         match item {
             Item::Struct(decl) if !decl.generics.is_empty() => {
                 types.generic_structs.insert(decl.name.clone(), decl.clone());
@@ -2548,9 +2634,31 @@ impl<'a> Checker<'a> {
             }
             return Ok((self.check_expr(arg, expected)?, arg_span));
         }
+        // `mut_of(&place)`: a `&mut` borrow of a place that the function
+        // itself only has a `&` borrow of. The compiler cannot know that
+        // nobody else reads or writes the place meanwhile, so it is for
+        // `unsafe` code that has made sure of it, as a lock does.
+        let mut unchecked = false;
+        if let ExprKind::Call { callee, args, .. } = &mut arg.kind {
+            if matches!(&callee.kind, ExprKind::Ident(name) if name == MUT_OF) {
+                if self.unsafe_depth == 0 {
+                    let message = format!("`{MUT_OF}` trusts that nothing else uses the value meanwhile; call it inside `unsafe {{ ... }}`");
+                    return err(arg_span, message);
+                }
+                if !wants_mut {
+                    return err(arg_span, format!("`{MUT_OF}` gives a `&mut` borrow, and this parameter takes `&`"));
+                }
+                let [Expr { kind: ExprKind::Borrow { mutable: false, expr: inner }, .. }] = args.as_mut_slice() else {
+                    return err(arg_span, format!("`{MUT_OF}` takes one `&` borrow of a place, as in `{MUT_OF}(&cell.value)`"));
+                };
+                let inner = std::mem::replace(inner, Box::new(Expr::new(ExprKind::Bool(false), arg_span)));
+                arg.kind = ExprKind::Borrow { mutable: true, expr: inner };
+                unchecked = true;
+            }
+        }
         // A name that is itself a borrow is passed on as it is, and so is
         // a field or an element of the value it refers to.
-        if self.passed_on(arg) {
+        if !unchecked && self.passed_on(arg) {
             let inner = Expr::new(std::mem::replace(&mut arg.kind, ExprKind::Bool(false)), arg_span);
             arg.kind = ExprKind::Borrow { mutable: wants_mut, expr: Box::new(inner) };
         }
@@ -2595,7 +2703,10 @@ impl<'a> Checker<'a> {
             return err(inner.span, "a part of a string or a list cannot be changed; `&mut` takes the whole value");
         }
         let is_place = matches!(inner.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Deref(_));
-        if wants_mut && (is_place || self.borrow_root(inner).is_some()) {
+        if unchecked && !is_place {
+            return err(inner.span, format!("`{MUT_OF}` takes a place: a name, a field, or an element"));
+        }
+        if wants_mut && !unchecked && (is_place || self.borrow_root(inner).is_some()) {
             self.check_mutable(inner, "mutably borrow")?;
             self.written_through(inner)?;
         }
@@ -2932,18 +3043,36 @@ impl<'a> Checker<'a> {
                     expr.kind = ExprKind::FnCall { name: instance, args };
                     return Ok(Ty::Ptr);
                 }
-                if name == "ptr_to_bound" {
-                    // Another owner of the function at an address that
-                    // `bound_to_ptr` gave. Only the program knows what
-                    // is at an address.
+                if name == "bound_into_ptr" {
+                    // A function with its state, given away as an
+                    // address: this owner is not ended here, and lives
+                    // until `ptr_into_bound` takes it back, once. It is
+                    // how a function goes to another thread, which may
+                    // start after its maker has gone on.
+                    self.arg_count(&what, 1, args.len(), span)?;
+                    let found = self.check_expr(&mut args[0], None)?;
+                    if !matches!(found, Ty::Bound(_)) {
+                        return err(args[0].span, format!("`bound_into_ptr` takes a function with state, found `{found}`"));
+                    }
+                    let instance = format!("bound_into_ptr<{found}>");
+                    self.types.fns.insert(instance.clone(), FnSig::builtin(&[(found, Mode::Own)], Ty::Ptr));
+                    expr.kind = ExprKind::FnCall { name: instance, args };
+                    return Ok(Ty::Ptr);
+                }
+                if name == "ptr_to_bound" || name == "ptr_into_bound" {
+                    // `ptr_to_bound`: another owner of the function at
+                    // an address that `bound_to_ptr` gave.
+                    // `ptr_into_bound`: the owner that `bound_into_ptr`
+                    // gave away. Only the program knows what is at an
+                    // address.
                     self.arg_count(&what, 1, args.len(), span)?;
                     let found = self.check_expr(&mut args[0], Some(&Ty::Ptr))?;
                     self.unify(&Ty::Ptr, &found, args[0].span)?;
                     let Some(ty @ Ty::Bound(_)) = expected.cloned() else {
-                        let message = "`ptr_to_bound` needs to know the type of the function; write it on the `let`, as in `let f: Bound<fn(i32) -> i32> = unsafe { ptr_to_bound(address) }`";
+                        let message = format!("`{name}` needs to know the type of the function; write it on the `let`, as in `let f: Bound<fn(i32) -> i32> = unsafe {{ {name}(address) }}`");
                         return err(span, message);
                     };
-                    let instance = format!("ptr_to_bound<{ty}>");
+                    let instance = format!("{name}<{ty}>");
                     self.types.fns.insert(instance.clone(), FnSig::builtin(&[(Ty::Ptr, Mode::Own)], ty.clone()));
                     expr.kind = ExprKind::FnCall { name: instance, args };
                     return Ok(ty);
@@ -3030,6 +3159,9 @@ impl<'a> Checker<'a> {
                             expr.kind = ExprKind::FnCall { name: method, args };
                             return Ok(sig.ret);
                         }
+                    }
+                    if name == MUT_OF {
+                        return err(callee.span, format!("`{MUT_OF}` is not a value: it is written where a function takes a `&mut` borrow, as in `change({MUT_OF}(&cell.value))`"));
                     }
                     return err(callee.span, format!("unknown function `{name}`"));
                 };
@@ -3249,6 +3381,9 @@ impl<'a> Checker<'a> {
         let Ty::Struct(struct_name) = &base_ty else {
             return err(span, format!("type `{base_ty}` has no field `{field}`"));
         };
+        if self.types.is_private(self.module, struct_name, field) {
+            return err(span, format!("field `{field}` of `{struct_name}` is private: only the module of the struct reads or writes it"));
+        }
         match self.types.structs[struct_name].fields.iter().find(|(name, _)| name == field) {
             Some((_, ty)) => Ok(ty.clone()),
             None => err(span, format!("struct `{struct_name}` has no field `{field}`")),
@@ -3550,6 +3685,9 @@ impl<'a> Checker<'a> {
                         let Some((_, field_ty)) = declared.iter().find(|(declared, _)| declared == field) else {
                             return err(*field_span, format!("struct `{name}` has no field `{field}`"));
                         };
+                        if self.types.is_private(self.module, name, field) {
+                            return err(*field_span, format!("field `{field}` of `{name}` is private, so only the module of the struct makes one"));
+                        }
                         if !seen.insert(field.clone()) {
                             return err(*field_span, format!("field `{field}` is set more than once"));
                         }
@@ -3572,6 +3710,9 @@ impl<'a> Checker<'a> {
                     let Some((_, field_ty)) = declared.iter().find(|(declared, _)| declared == field) else {
                         return err(*field_span, format!("struct `{name}` has no field `{field}`"));
                     };
+                    if self.types.is_private(self.module, name, field) {
+                        return err(*field_span, format!("field `{field}` of `{name}` is private, so only the module of the struct makes one"));
+                    }
                     if !seen.insert(field.clone()) {
                         return err(*field_span, format!("field `{field}` is set more than once"));
                     }

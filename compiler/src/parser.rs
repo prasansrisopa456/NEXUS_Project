@@ -444,10 +444,15 @@ impl Parser {
             if self.eat(&Tok::RBrace) {
                 break;
             }
-            let (fname, span) = self.ident("a field name")?;
+            let (mut fname, mut span) = self.ident("a field name")?;
+            // `private name: T`. `private` alone is still a field name.
+            let private = fname == "private" && matches!(self.peek(), Tok::Ident(_));
+            if private {
+                (fname, span) = self.ident("a field name")?;
+            }
             self.expect(Tok::Colon)?;
             let ty = self.parse_type()?;
-            fields.push(FieldDecl { name: fname, ty, span });
+            fields.push(FieldDecl { name: fname, private, ty, span });
             self.list_separator()?;
         }
         Ok(StructDecl { name, name_span, module: 0, public: false, generics, fields })

@@ -1,0 +1,8 @@
+import "std/sync"
+
+fn main() {
+    let a: sync.Mutex<i32> = sync.mutex(1)
+    let b = &a.value
+    print(b)
+}
+// error: field `value` of `std.sync.Mutex<i32>` is private: only the module of the struct reads or writes it

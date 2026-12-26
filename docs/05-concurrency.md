@@ -1,5 +1,7 @@
 # 05 — Concurrency and Parallel Execution
 
+> This document is the proposal. What is built is in `25-concurrency-threads.md`: threads owned by a group, a mutex that owns its value, an atomic number, and a channel. The syntax of section 3 below, `async`, a scheduler, and actors are not built.
+
 ## 1. Model
 
 NEXUS should provide a unified task model with multiple execution strategies:

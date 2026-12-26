@@ -132,7 +132,15 @@ fn add_note(state: &Notes, request: &mut http.Request) -> http.Response {
 }
 
 fn list_notes(state: &Notes, request: &mut http.Request) -> http.Response {
-    match store.notes(&state.store, &subject(request)) {
+    // `?before=<number>` asks for the page after one that ended there.
+    let before = match http.query_value(request, "before") {
+        Option.Some(text) => match string_to_int(&text) {
+            Option.Some(before) => before,
+            Option.None => return problem(422, "`before` must be a number"),
+        },
+        Option.None => 0,
+    }
+    match store.notes(&state.store, &subject(request), before) {
         Result.Ok(notes) => {
             let mut all: List<json.Value> = list_new()
             for note in &notes {

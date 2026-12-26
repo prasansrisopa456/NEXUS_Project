@@ -319,56 +319,20 @@ int32_t nxnet_receive(int32_t fd, char *into, int32_t room, int64_t wait, char *
     }
 }
 
-// ---- a thread for every connection ----
+// ---- what `serve` keeps for the whole program ----
 
+// NEXUS has no values that live outside a function, so the request to
+// stop and the count that `open_connections` gives are here. The loop
+// that accepts and the threads are in `net.nx`.
 static atomic_bool stopping = false;
 static atomic_int threads = 0;
 
-struct start {
-    int fd;
-    void (*entry)(int32_t, void *);
-    void *context;
-};
+int32_t nxnet_stopping(void) { return atomic_load(&stopping); }
 
-static void *run(void *argument) {
-    struct start start = *(struct start *)argument;
-    free(argument);
-    // The function owns the connection and closes it.
-    start.entry(start.fd, start.context);
-    atomic_fetch_sub(&threads, 1);
-    return NULL;
-}
+// `serve` has returned: the next one runs until it is stopped itself.
+void nxnet_served(void) { atomic_store(&stopping, false); }
 
-// Accepts connections until `nxnet_stop` is called, and calls `entry`
-// for each in a thread of its own, with `context` as it was given
-// here. With `most` connections open, one more is closed at once.
-// Returns when every thread has ended.
-void nxnet_serve(int32_t listener, void (*entry)(int32_t, void *), void *context, int32_t most) {
-    while (!atomic_load(&stopping)) {
-        int fd = nxnet_accept(listener, 50000000);
-        if (fd < 0) continue;
-        struct start *start = malloc(sizeof *start);
-        pthread_t thread;
-        if (start == NULL || atomic_load(&threads) >= most) {
-            free(start);
-            close(fd);
-            continue;
-        }
-        *start = (struct start){fd, entry, context};
-        atomic_fetch_add(&threads, 1);
-        if (pthread_create(&thread, NULL, run, start) != 0) {
-            atomic_fetch_sub(&threads, 1);
-            free(start);
-            close(fd);
-            continue;
-        }
-        pthread_detach(thread);
-    }
-    while (atomic_load(&threads) > 0) {
-        usleep(1000);
-    }
-    atomic_store(&stopping, false);
-}
+void nxnet_count(int32_t by) { atomic_fetch_add(&threads, by); }
 
 void nxnet_stop(void) { atomic_store(&stopping, true); }
 

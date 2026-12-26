@@ -1,0 +1,105 @@
+// Tasks on threads of their own, and the group that waits for them.
+
+import "std/sync"
+import "std/task"
+import "std/time"
+
+struct Slow {
+    done: Shared<sync.Atomic>,
+    name: String,
+}
+
+fn slow(state: &Slow) {
+    time.sleep(30 * time.MILLISECOND)
+    assert(string_len(&state.name) == 4)
+    sync.add(&*state.done, 1)
+}
+
+fn test_a_group_waits_for_its_tasks_when_it_ends() {
+    let done = shared_new(sync.atomic(0))
+    {
+        let group = task.group()
+        for _ in 0..4 {
+            assert(task.start(&group, bind(Slow { done: clone(&done), name: string_from("task") }, slow)))
+        }
+        // Started, and not done yet.
+        assert(sync.load(&*done) < 4)
+        assert(task.running(&group) > 0)
+    }
+    assert(sync.load(&*done) == 4)
+    // The tasks ended what they owned: this is the only owner left.
+    assert(shared_count(&done) == 1)
+}
+
+fn test_a_group_is_used_again_after_a_wait() {
+    let done = shared_new(sync.atomic(0))
+    let group = task.group()
+    for round in 1..4 {
+        assert(task.start(&group, bind(Slow { done: clone(&done), name: string_from("task") }, slow)))
+        task.wait(&group)
+        assert(task.running(&group) == 0)
+        assert(sync.load(&*done) == round as i64)
+    }
+}
+
+fn nothing() {
+}
+
+fn test_a_group_with_no_task_and_a_task_with_no_state() {
+    let empty = task.group()
+    task.wait(&empty)
+    assert(task.running(&empty) == 0)
+    let group = task.group()
+    for _ in 0..50 {
+        assert(task.start(&group, bound(nothing)))
+    }
+}
+
+struct Outer {
+    done: Shared<sync.Atomic>,
+}
+
+// A task that has a group of its own.
+fn outer(state: &Outer) {
+    let group = task.group()
+    for _ in 0..3 {
+        assert(task.start(&group, bind(Slow { done: clone(&state.done), name: string_from("task") }, slow)))
+    }
+}
+
+fn test_tasks_start_tasks() {
+    let done = shared_new(sync.atomic(0))
+    {
+        let group = task.group()
+        for _ in 0..3 {
+            assert(task.start(&group, bind(Outer { done: clone(&done) }, outer)))
+        }
+    }
+    assert(sync.load(&*done) == 9)
+}
+
+fn deep(left: i32) -> i32 {
+    if left == 0 {
+        return 0
+    }
+    1 + deep(left - 1)
+}
+
+struct Deep {
+    reached: Shared<sync.Atomic>,
+}
+
+fn descending(state: &Deep) {
+    sync.store(&*state.reached, deep(60000) as i64)
+}
+
+// A task has the stack that `main` has: with the 512 KB that a thread
+// of macOS gets when nothing is said, this stopped the program.
+fn test_a_task_has_room_for_deep_calls() {
+    let reached = shared_new(sync.atomic(0))
+    {
+        let group = task.group()
+        assert(task.start(&group, bind(Deep { reached: clone(&reached) }, descending)))
+    }
+    assert(sync.load(&*reached) == 60000)
+}

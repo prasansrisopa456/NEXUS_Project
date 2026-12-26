@@ -1,0 +1,9 @@
+fn bump(n: &mut i32) {
+    n += 1
+}
+
+fn main() {
+    let n = 1
+    bump(mut_of(&n))
+}
+// error: `mut_of` trusts that nothing else uses the value meanwhile; call it inside `unsafe { ... }`

@@ -1,0 +1,6 @@
+import "std/sync"
+
+fn main() {
+    let number = sync.Atomic { cell: ptr_null() }
+}
+// error: field `cell` of `std.sync.Atomic` is private, so only the module of the struct makes one

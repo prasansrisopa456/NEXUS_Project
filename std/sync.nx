@@ -1,0 +1,283 @@
+// Values that threads share and change: a mutex that owns what it
+// guards, a number that changes without a lock, and a channel.
+//
+// A NEXUS value has one owner, and a `&` borrow only reads, so two
+// threads cannot change a value together by accident. They can share
+// one, as the state of a function made with `bind` or inside a
+// `Shared`, and then both only read it. To change something that is
+// shared, put it in a `Mutex`: the only way to its value is `with`,
+// which lets one thread in at a time.
+//
+// Every `unsafe` block of this module is a call of `sync.c`, or the
+// one place in `enter` where the lock that was just taken is what
+// makes a `&mut` borrow of the value right.
+
+extern "sync.c" "pthread" fn nxsync_lock_new() -> Ptr
+extern "sync.c" "pthread" fn nxsync_lock_free(lock: Ptr)
+extern "sync.c" "pthread" fn nxsync_acquire(lock: Ptr)
+extern "sync.c" "pthread" fn nxsync_release(lock: Ptr)
+extern "sync.c" "pthread" fn nxsync_wait(lock: Ptr, until: i64) -> bool
+extern "sync.c" "pthread" fn nxsync_clock() -> i64
+extern "sync.c" "pthread" fn nxsync_atomic_new(value: i64) -> Ptr
+extern "sync.c" "pthread" fn nxsync_atomic_free(cell: Ptr)
+extern "sync.c" "pthread" fn nxsync_atomic_load(cell: Ptr) -> i64
+extern "sync.c" "pthread" fn nxsync_atomic_store(cell: Ptr, value: i64)
+extern "sync.c" "pthread" fn nxsync_atomic_add(cell: Ptr, by: i64) -> i64
+extern "sync.c" "pthread" fn nxsync_atomic_swap_if(cell: Ptr, expected: i64, value: i64) -> bool
+
+// The lock of the system. Having a destructor, it also keeps a `Mutex`
+// from being cloned or written over inside a `Shared`: either would
+// make a second value that the first lock does not guard.
+struct Lock {
+    handle: Ptr,
+}
+
+impl Drop for Lock {
+    fn drop(self: &mut Lock) {
+        unsafe { nxsync_lock_free(self.handle) }
+    }
+}
+
+/// A value that many threads can change, one at a time. Share it by
+/// putting it in a `Shared`, or in the state of a function made with
+/// `bind`; change it with `with`.
+pub struct Mutex<T> {
+    private lock: Lock,
+    // Private, so that the only way to it is through the lock: read
+    // from outside, it would be read while another thread writes it.
+    private value: T,
+}
+
+/// A mutex that guards `value`.
+pub fn mutex<T>(value: T) -> Mutex<T> {
+    Mutex { lock: Lock { handle: unsafe { nxsync_lock_new() } }, value: value }
+}
+
+/// Calls `work` with the value and `with` while no other thread is
+/// inside this mutex, and gives what `work` returns. `with` is what
+/// `work` needs from outside, moved in: a number, a value to store, a
+/// struct of several.
+///
+/// `work` must not use the same mutex again; that stops the program. A
+/// second mutex taken inside `work` can stop two threads for ever if
+/// another thread takes the two in the other order.
+pub fn with<T, A, R>(mutex: &Mutex<T>, with: A, work: fn(&mut T, A) -> R) -> R {
+    unsafe { nxsync_acquire(mutex.lock.handle) }
+    // The lock is held, so this is the only borrow of the value there
+    // is until the release below.
+    let result = unsafe { work(mut_of(&mutex.value), with) }
+    unsafe { nxsync_release(mutex.lock.handle) }
+    result
+}
+
+/// `with`, once `ready` says that the value is as `work` needs it: a
+/// queue that is not empty, a count that is zero. Until then the
+/// thread waits, and looks again each time another thread has been
+/// inside the mutex.
+pub fn when<T, A, R>(mutex: &Mutex<T>, ready: fn(&T) -> bool, with: A, work: fn(&mut T, A) -> R) -> R {
+    unsafe { nxsync_acquire(mutex.lock.handle) }
+    while !ready(&mutex.value) {
+        unsafe { nxsync_wait(mutex.lock.handle, -1) }
+    }
+    let result = unsafe { work(mut_of(&mutex.value), with) }
+    unsafe { nxsync_release(mutex.lock.handle) }
+    result
+}
+
+/// `when`, but for at most `wait` nanoseconds: if the value is not
+/// ready by then, `work` is not called and the result is nothing.
+pub fn when_within<T, A, R>(mutex: &Mutex<T>, ready: fn(&T) -> bool, wait: i64, with: A, work: fn(&mut T, A) -> R) -> Option<R> {
+    let until = end_of(wait)
+    unsafe { nxsync_acquire(mutex.lock.handle) }
+    while !ready(&mutex.value) {
+        if !unsafe { nxsync_wait(mutex.lock.handle, until) } {
+            // Out of time, but the value may have become ready in the
+            // same moment.
+            if ready(&mutex.value) {
+                break
+            }
+            unsafe { nxsync_release(mutex.lock.handle) }
+            return Option.None
+        }
+    }
+    let result = unsafe { work(mut_of(&mutex.value), with) }
+    unsafe { nxsync_release(mutex.lock.handle) }
+    Option.Some(result)
+}
+
+// The time of the clock at which a wait of `wait` nanoseconds is over.
+// A wait too long for the clock ends at the last time it can tell.
+fn end_of(wait: i64) -> i64 {
+    let now = unsafe { nxsync_clock() }
+    if wait <= 0 {
+        return now
+    }
+    if wait > 9223372036854775807 - now {
+        return 9223372036854775807
+    }
+    now + wait
+}
+
+/// Takes the value out of a mutex that has no other owner.
+pub fn into_value<T>(mutex: Mutex<T>) -> T {
+    mutex.value
+}
+
+/// A whole number that threads read and change without a lock. Every
+/// operation is whole: another thread sees the number before it or
+/// after it, never half.
+pub struct Atomic {
+    private cell: Ptr,
+}
+
+impl Drop for Atomic {
+    fn drop(self: &mut Atomic) {
+        unsafe { nxsync_atomic_free(self.cell) }
+    }
+}
+
+pub fn atomic(value: i64) -> Atomic {
+    Atomic { cell: unsafe { nxsync_atomic_new(value) } }
+}
+
+pub fn load(number: &Atomic) -> i64 {
+    unsafe { nxsync_atomic_load(number.cell) }
+}
+
+pub fn store(number: &Atomic, value: i64) {
+    unsafe { nxsync_atomic_store(number.cell, value) }
+}
+
+/// Adds `by` and gives the number after it. It wraps at the ends of
+/// `i64` and does not stop the program.
+pub fn add(number: &Atomic, by: i64) -> i64 {
+    unsafe { nxsync_atomic_add(number.cell, by) }
+}
+
+/// Stores `value` if the number is `expected`, and says whether it did.
+pub fn swap_if(number: &Atomic, expected: i64, value: i64) -> bool {
+    unsafe { nxsync_atomic_swap_if(number.cell, expected, value) }
+}
+
+// What a channel holds: the values in the order they were sent, of
+// which those before `next` have been received.
+struct Line<T> {
+    items: List<Option<T>>,
+    next: i32,
+    room: i32,
+    closed: bool,
+}
+
+/// A queue between threads: `send` puts a value in at one end and
+/// `receive` takes it out at the other, in the order they were sent.
+/// Share it in a `Shared`.
+pub struct Channel<T> {
+    private line: Mutex<Line<T>>,
+}
+
+/// A channel that holds at most `room` values that nobody has received
+/// yet; a `room` below 1 is 1. `send` waits while it is full, which is
+/// what keeps a fast sender from filling the memory.
+pub fn channel<T>(room: i32) -> Channel<T> {
+    Channel { line: mutex(Line { items: list_new(), next: 0, room: if room < 1 { 1 } else { room }, closed: false }) }
+}
+
+fn has_room<T>(line: &Line<T>) -> bool {
+    line.closed || list_len(&line.items) - line.next < line.room
+}
+
+fn has_value<T>(line: &Line<T>) -> bool {
+    line.closed || list_len(&line.items) > line.next
+}
+
+fn put<T>(line: &mut Line<T>, value: T) -> bool {
+    if line.closed {
+        return false
+    }
+    list_push(&mut line.items, Option.Some(value))
+    true
+}
+
+fn take<T>(line: &mut Line<T>) -> Option<T> {
+    if list_len(&line.items) == line.next {
+        return Option.None
+    }
+    let value = exchange(&mut line.items[line.next], Option.None)
+    line.next += 1
+    // The places of values that were received are given back when
+    // they are half of the list, so the list does not grow for ever
+    // and taking a value does not move the others each time.
+    if line.next * 2 >= list_len(&line.items) {
+        let mut rest: List<Option<T>> = list_new()
+        while list_len(&line.items) > line.next {
+            list_push(&mut rest, list_pop(&mut line.items))
+        }
+        while list_len(&line.items) > 0 {
+            list_pop(&mut line.items)
+        }
+        while list_len(&rest) > 0 {
+            list_push(&mut line.items, list_pop(&mut rest))
+        }
+        line.next = 0
+    }
+    value
+}
+
+fn shut<T>(line: &mut Line<T>) {
+    line.closed = true
+}
+
+/// Sends `value`, after waiting for room if the channel is full. False
+/// if the channel is closed; the value is then ended.
+pub fn send<T>(channel: &Channel<T>, value: T) -> bool {
+    // A function with a type parameter is not a value, so the channel
+    // does by hand what `when` does: the lock, the wait, the one
+    // `&mut` borrow while the lock is held.
+    let lock = channel.line.lock.handle
+    unsafe { nxsync_acquire(lock) }
+    while !has_room(&channel.line.value) {
+        unsafe { nxsync_wait(lock, -1) }
+    }
+    let sent = unsafe { put(mut_of(&channel.line.value), value) }
+    unsafe { nxsync_release(lock) }
+    sent
+}
+
+/// The next value, after waiting for one if there is none. Nothing if
+/// the channel is closed and everything sent has been received.
+pub fn receive<T>(channel: &Channel<T>) -> Option<T> {
+    let lock = channel.line.lock.handle
+    unsafe { nxsync_acquire(lock) }
+    while !has_value(&channel.line.value) {
+        unsafe { nxsync_wait(lock, -1) }
+    }
+    let value = unsafe { take(mut_of(&channel.line.value)) }
+    unsafe { nxsync_release(lock) }
+    value
+}
+
+/// The next value if one comes within `wait` nanoseconds. Nothing if
+/// none came, or if the channel is closed and empty.
+pub fn receive_within<T>(channel: &Channel<T>, wait: i64) -> Option<T> {
+    let until = end_of(wait)
+    let lock = channel.line.lock.handle
+    unsafe { nxsync_acquire(lock) }
+    while !has_value(&channel.line.value) {
+        if !unsafe { nxsync_wait(lock, until) } {
+            break
+        }
+    }
+    let value = unsafe { take(mut_of(&channel.line.value)) }
+    unsafe { nxsync_release(lock) }
+    value
+}
+
+/// No more values: a `send` from now on gives false, and `receive`
+/// gives what is left and then nothing. Threads that wait in either
+/// are woken.
+pub fn close<T>(channel: &Channel<T>) {
+    let lock = channel.line.lock.handle
+    unsafe { nxsync_acquire(lock) }
+    unsafe { shut(mut_of(&channel.line.value)) }
+    unsafe { nxsync_release(lock) }
+}
