@@ -324,6 +324,54 @@ fn get_fetches_versions_and_checks_their_sums() {
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
+/// `nexus doc` lists what a package declares with `pub`, with the
+/// comments above, for a package, a package it requires, and a file.
+#[test]
+fn doc_lists_what_a_package_declares() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+    let package = root.join("tests/modules/package_requires_a_package");
+    let (output, code) = nexus_in(&package, &["doc"]);
+    assert!(code == 0, "{output}");
+    for part in [
+        "# github.com/someone/shop\n",
+        "- `github.com/someone/textkit` (a directory)",
+        "Outside what the compiler checks: no `unsafe` code.",
+        "## import \"github.com/someone/shop/stock\"",
+        "```nexus\npub fn item(name: str, count: i32) -> Item\n```",
+        "pub struct Item { name: String, count: i32 }",
+    ] {
+        assert!(output.contains(part), "expected `{part}` in\n{output}");
+    }
+    // The main file and the package inside the directory are not part of it.
+    assert!(!output.contains("fn main") && !output.contains("shout"), "{output}");
+
+    let (output, code) = nexus_in(&package, &["doc", "github.com/someone/textkit"]);
+    assert!(code == 0, "{output}");
+    for part in [
+        "## import \"github.com/someone/textkit\"\n",
+        "Passes on what these export: `github.com/someone/textkit/words`.",
+        "## import \"github.com/someone/textkit/words\"\n",
+        "## import \"github.com/someone/textkit/case\"\n",
+        "pub fn shout(text: &String) -> String\n```",
+    ] {
+        assert!(output.contains(part), "expected `{part}` in\n{output}");
+    }
+    let (output, code) = nexus_in(&package, &["doc", "github.com/someone/other"]);
+    assert!(code == 1 && output.contains("does not require `github.com/someone/other`"), "{output}");
+
+    let (output, code) = nexus_in(&root, &["doc", "examples/json/map.nx"]);
+    assert!(code == 0, "{output}");
+    for part in [
+        "# map\n\nA hash map from keys of any type",
+        "```nexus\npub fn map_find<K, V>(m: &Map<K, V>, key: &K) -> Option<i32>\n```\n\nThe index of the entry with this key",
+        "pub struct Map<K, V> {\n    entries: List<Entry<K, V>>,",
+    ] {
+        assert!(output.contains(part), "expected `{part}` in\n{output}");
+    }
+    // A function without `pub` is not shown.
+    assert!(!output.contains("fn probe"), "{output}");
+}
+
 /// A build keeps one object file for every source file. After a change
 /// to one file, only that file is compiled again.
 #[test]

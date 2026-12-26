@@ -6,6 +6,7 @@
 
 pub mod ast;
 pub mod borrow;
+pub mod doc;
 pub mod fetch;
 pub mod package;
 pub mod check;

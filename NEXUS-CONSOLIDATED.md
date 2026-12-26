@@ -902,9 +902,9 @@ nexus package add example/library
 
 ## 2. Package manager
 
-What exists, as the first three of five steps (see `20-v0.1-scope.md`, "Packages"): a package is a directory with a file `nexus.mod`, which says the path of the package, its main file, and the packages it requires, each with a version or with the directory it is in. `import "path"` names a file of a package by the path of the package, as in Go. `nexus build`, `run`, `test`, and `check` without a file work on the package of the current directory, and `nexus new <name>` makes one. `nexus get <path>` fetches a package with `git` from the address that its path is, at a tag `v1.2.0`, into a cache on the machine, and `nexus.sum` keeps a SHA-256 of each version. `nexus get` and `nexus list` say which packages have `unsafe` blocks and C code.
+What exists, as the first four of five steps (see `20-v0.1-scope.md`, "Packages"): a package is a directory with a file `nexus.mod`, which says the path of the package, its main file, and the packages it requires, each with a version or with the directory it is in. `import "path"` names a file of a package by the path of the package, as in Go. `nexus build`, `run`, `test`, and `check` without a file work on the package of the current directory, and `nexus new <name>` makes one. `nexus get <path>` fetches a package with `git` from the address that its path is, at a tag `v1.2.0`, into a cache on the machine, and `nexus.sum` keeps a SHA-256 of each version. `nexus get` and `nexus list` say which packages have `unsafe` blocks and C code. `nexus doc` writes what a package declares with `pub`, with its comments, as one page of Markdown.
 
-What does not exist: a rule for two versions of one package in a program, sums checked at every build, a proxy that keeps packages that were deleted where they were published, signatures, an audit of dependencies, and a place that shows the documentation of packages.
+What does not exist: a rule for two versions of one package in a program, sums checked at every build, a proxy that keeps packages that were deleted where they were published, signatures, an audit of dependencies, and a site that shows the documentation of every package, which is the fifth step.
 
 The design is Go's and not a central registry: the path of a package is the address of its repository, a version is a tag of it, `nexus.mod` lists the versions, and `nexus.sum` keeps their sums. It needs no server.
 
@@ -1933,9 +1933,9 @@ The verdict for the first kill criterion: iterators as values are rejected by th
 
 - Tests: 2 new programs in `tests/run` and 14 in `tests/errors`. The suite has 245, 496, and 58 of them; the 245 and the examples run under the sanitizers without a report.
 
-### Packages: the first three steps
+### Packages: the first four steps
 
-Asked for by the owner, outside the four recommendations: libraries that are installed, as in Go. Five steps were proposed: a file that makes a directory a package; imports by the path of a package; fetching a version with one command; documentation from the source; a site and a proxy. The first three are done, and nothing of the other two.
+Asked for by the owner, outside the four recommendations: libraries that are installed, as in Go. Five steps were proposed: a file that makes a directory a package; imports by the path of a package; fetching a version with one command; documentation from the source; a site and a proxy. The first four are done. The fifth needs a server that someone runs, and is not started.
 
 Done:
 - **`nexus.mod`** makes a directory a package. `module github.com/someone/shop` is the path that others import it by, `main cmd/shop.nx` the file a build starts from (`main.nx` without the line), and `require github.com/someone/textkit v1.2.0` a package that this one imports, with its version, or with the directory it is in, `../textkit`. The format is lines of words, as in `go.mod`;
@@ -1947,6 +1947,7 @@ Done:
 - **`nexus.sum`** has a SHA-256 for each version over the names and the bytes of its files. `nexus get` refuses a package whose sum is not the one in the file, from the network or from the cache, so a tag that was moved and a cache that was changed are both noticed, and it leaves `nexus.mod` as it was when it fails. The file belongs in the repository of the program;
 - **what the compiler cannot check is said**: `nexus get` and `nexus list` say for each package how many `unsafe` blocks it has and in which files, and which headers, libraries, and C files its `extern` lines name. The claim of the language is memory safety, and a package is where code that is outside it comes in unseen;
 - in messages a module of another package is called by the path that was written, `github.com/someone/textkit`.
+- **`nexus doc`** writes what a package declares with `pub`, as Markdown: for each file that can be imported, its constants, types, traits, and functions as they are written, a function without its body, each with the comment above it; the comment that opens a file as what the file says about itself; what the package requires; and its `unsafe` blocks and C code. `nexus doc <path>` does it for a package that this one requires, from the cache, and `nexus doc file.nx` for one file. It reads the text and not the checked program, so a package that does not compile has documentation too.
 
 What it is not, to be plain about it:
 - **a package is not all the files of a directory**, as it is in Go. A module is still one file, with what it marks `pub`. The entry of a package or of a directory is `lib.nx`, which passes on what the other files export with `pub import`. This kept the compiler's idea of a module as it was; whether it should be Go's is for the owner;
@@ -1954,9 +1955,10 @@ What it is not, to be plain about it:
 - **a build does not check the sums**, only `nexus get` does, so a cache that is changed after the last `nexus get` is used as it is;
 - **it was tried against repositories on this machine only**: `git` was told to read `https://example.test/` from a directory. No package was fetched from a real host, because none exists yet, and a repository that needs a password is treated as one that is not there;
 - a tag is the only kind of version: no branch, no commit, no `v1.2.0-rc1`, and no range of versions;
+- `nexus doc` shows a type with all its fields, also those that a user of the package has no reason to know, because a field cannot be marked `pub`; it does not link a name to its declaration, does not say which trait a type implements, and writes one page and not a site;
 - what C code a package needs is what its `extern` lines say, as for any program. Nothing installs a C library, and nothing asks before a package with `unsafe` code is added: it is shown, not gated.
 
-- Tests: 9 directories in `tests/modules`, 1 program in `tests/errors`, 2 tests of the commands, one of which makes repositories and fetches from them, and 3 unit tests (SHA-256 against its published values, versions, and the repositories that a path is tried at). The suite has 245, 497, and 67 programs, and 15 and 12 tests.
+- Tests: 9 directories in `tests/modules`, 1 program in `tests/errors`, 3 tests of the commands, one of which makes repositories and fetches from them, and 3 unit tests (SHA-256 against its published values, versions, and the repositories that a path is tried at). The suite has 245, 497, and 67 programs, and 15 and 13 tests.
 
 ---
 

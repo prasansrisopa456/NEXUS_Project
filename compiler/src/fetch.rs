@@ -306,6 +306,11 @@ pub fn unsafe_in(dir: &Path) -> Unsafe {
         if !file.ends_with(".nx") {
             continue;
         }
+        // A directory with a `nexus.mod` of its own is another package.
+        let parents = Path::new(&file).ancestors().skip(1).filter(|parent| !parent.as_os_str().is_empty());
+        if parents.into_iter().any(|parent| dir.join(parent).join(package::FILE).is_file()) {
+            continue;
+        }
         let Ok(text) = std::fs::read_to_string(dir.join(&file)) else { continue };
         let Ok(tokens) = lexer::lex(&text) else { continue };
         let mut blocks = 0;

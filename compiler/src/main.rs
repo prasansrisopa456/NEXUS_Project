@@ -16,6 +16,7 @@ Usage:
   nexus new <name>                      make a directory with a new package
   nexus get [path[@v1.2.0]]             fetch a package, or all that `nexus.mod` requires
   nexus list                            the packages of the program and their `unsafe` code
+  nexus doc [file.nx | path] [-o file]  what a package declares with `pub`, as Markdown
 
 Without a file, the program is the package of this directory: the
 nearest `nexus.mod` here or above, which names the main file.
@@ -71,6 +72,13 @@ fn main() {
     };
     if command == "new" {
         new_package(args.get(1));
+        return;
+    }
+    if command == "doc" {
+        if let Err(message) = write_doc(&args[1..]) {
+            eprint!("{message}");
+            exit(1);
+        }
         return;
     }
     if command == "get" || command == "list" {
@@ -211,6 +219,42 @@ fn list_packages(root: &nexus::package::Package) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `nexus doc [file.nx | path of a required package] [-o file]`.
+fn write_doc(args: &[String]) -> Result<(), String> {
+    let target = args.first().filter(|arg| !arg.starts_with('-'));
+    let rest = if target.is_some() { &args[1..] } else { args };
+    let output = match rest {
+        [] => None,
+        [flag, file] if flag == "-o" => Some(file),
+        _ => return Err(format!("error: after `nexus doc` comes a file or the path of a package, and `-o <file>`\n\n{USAGE}")),
+    };
+    let here = || match nexus::package::Package::find(Path::new(".")) {
+        Some(found) => found,
+        None => Err("error: `nexus doc` works in a package, or on a file: there is no `nexus.mod` in this directory or above it\n".to_string()),
+    };
+    let text = match target {
+        None => nexus::doc::of_package(&here()?)?,
+        Some(file) if file.ends_with(".nx") => nexus::doc::of_file(Path::new(file))?,
+        Some(path) => {
+            let package = here()?;
+            let Some(require) = package.requires.iter().find(|require| require.path == *path) else {
+                return Err(format!("error: `{}` does not require `{path}`\n", package.dir.join(nexus::package::FILE).display()));
+            };
+            if !require.dir.join(nexus::package::FILE).is_file() {
+                return Err(format!("error: `{path}` is not on this machine; run `nexus get`\n"));
+            }
+            nexus::doc::of_package(&nexus::package::Package::read(&require.dir)?)?
+        }
+    };
+    match output {
+        Some(file) => std::fs::write(file, text).map_err(|error| format!("error: cannot write `{file}`: {error}\n")),
+        None => {
+            print!("{text}");
+            Ok(())
+        }
+    }
 }
 
 /// `nexus new <name>`: a directory with a `nexus.mod` and a main file.
