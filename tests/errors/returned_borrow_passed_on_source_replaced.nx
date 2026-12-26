@@ -1,0 +1,31 @@
+struct User { name: String, tags: List<String>, age: i32 }
+enum Shape { Named(String), Plain }
+fn make() -> User { User { name: string_from("Somchai"), tags: list_new(), age: 3 } }
+fn name_of(user: &User) -> &String { &user.name }
+fn name_mut(user: &mut User) -> &mut String { &mut user.name }
+fn first(xs: &List<String>) -> &String { &xs[0] }
+fn first_mut(xs: &mut List<String>) -> &mut String { &mut xs[0] }
+fn longer(a: &String, b: &String) -> &String {
+    if string_len(a) > string_len(b) {
+        return a
+    }
+    b
+}
+fn find(xs: &List<String>, n: i32) -> Option<&String> {
+    if n < list_len(xs) {
+        return Option.Some(&xs[n])
+    }
+    Option.None
+}
+fn rename(user: &mut User) { user.name = string_from("a new name that is long enough to move") }
+fn take(user: User) {}
+fn show(text: &String) { print(text) }
+
+fn main() {
+    let mut user = make()
+    let name = name_of(&user)
+    let again = longer(name, name)
+    user.name = string_from("replaced by another text, long")
+    show(again)
+}
+// error: cannot assign to `user` here, because `again` borrows from it and is used later

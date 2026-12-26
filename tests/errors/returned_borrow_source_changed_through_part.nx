@@ -24,4 +24,4 @@ fn main() {
     rename(&mut user)
     print(start)
 }
-// error: cannot mutably borrow `user` here, because `start` borrows from it and is used later
+// error: cannot mutably borrow `user` here, because `name` borrows from it and is used later

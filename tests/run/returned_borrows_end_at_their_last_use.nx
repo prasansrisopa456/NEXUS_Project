@@ -1,0 +1,88 @@
+// Borrows that calls return, each used for as long as the analysis
+// allows: up to the last use, on each path apart, and again after the
+// value they came from was changed.
+struct User { name: String, tags: List<String>, age: i32 }
+enum Shape { Named(String), Plain }
+fn make() -> User { User { name: string_from("Somchai"), tags: list_new(), age: 3 } }
+fn name_of(user: &User) -> &String { &user.name }
+fn name_mut(user: &mut User) -> &mut String { &mut user.name }
+fn first(xs: &List<String>) -> &String { &xs[0] }
+fn first_mut(xs: &mut List<String>) -> &mut String { &mut xs[0] }
+fn longer(a: &String, b: &String) -> &String {
+    if string_len(a) > string_len(b) {
+        return a
+    }
+    b
+}
+fn find(xs: &List<String>, n: i32) -> Option<&String> {
+    if n < list_len(xs) {
+        return Option.Some(&xs[n])
+    }
+    Option.None
+}
+fn rename(user: &mut User) { user.name = string_from("a new name that is long enough to move") }
+fn take(user: User) {}
+fn show(text: &String) { print(text) }
+
+fn part1() {
+    let mut user = make()
+    let name = name_of(&user)
+    show(name)
+    rename(&mut user)
+    let again = name_of(&user)
+    show(again)
+}
+
+fn part2() {
+    let mut user = make()
+    let mut i = 0
+    while i < 3 {
+        let name = name_of(&user)
+        show(name)
+        rename(&mut user)
+        i += 1
+    }
+}
+
+fn part3() {
+    let mut xs: List<String> = list_new()
+    list_push(&mut xs, string_from("one"))
+    let n = string_len(first(&xs))
+    list_push(&mut xs, string_from("two"))
+    print(n)
+    match find(&xs, 1) {
+        Option.Some(text) => show(text),
+        Option.None => {},
+    }
+    list_push(&mut xs, string_from("three"))
+}
+
+fn part4() {
+    let mut user = make()
+    if user.age > 1 {
+        let name = name_of(&user)
+        show(name)
+    } else {
+        rename(&mut user)
+    }
+    rename(&mut user)
+    let name = name_mut(&mut user)
+    string_push(name, 33)
+    show(&user.name)
+}
+
+fn main() {
+    part1()
+    part2()
+    part3()
+    part4()
+}
+// expect: Somchai
+// expect: a new name that is long enough to move
+// expect: Somchai
+// expect: a new name that is long enough to move
+// expect: a new name that is long enough to move
+// expect: 3
+// expect: two
+// expect: Somchai
+// expect: a new name that is long enough to move!

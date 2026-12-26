@@ -1,0 +1,9 @@
+fn set(s: &mut str) { s = "new text" }
+fn id<T>(v: &T) -> &T { v }
+fn main() {
+    let mut name = "old text"
+    let r = id(&name)
+    set(&mut name)
+    print(r)
+}
+// error: cannot mutably borrow `name` here, because `r` borrows from it and is used later

@@ -1,0 +1,9 @@
+fn bad(dummy: &i32) -> &str {
+    let s = "abc"
+    return &s
+}
+fn main() {
+    let d = 1
+    print(bad(&d))
+}
+// error: cannot return a borrow of `s`, because it ends with this function; a returned borrow comes from a `&` or `&mut` parameter

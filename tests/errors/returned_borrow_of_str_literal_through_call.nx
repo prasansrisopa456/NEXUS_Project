@@ -1,0 +1,9 @@
+fn id<T>(v: &T) -> &T { v }
+fn bad(dummy: &i32) -> &str {
+    return id(&"abc")
+}
+fn main() {
+    let d = 1
+    print(bad(&d))
+}
+// error: cannot return a borrow of this value, because it may refer to a value that ends with this function; a returned borrow comes from a `&` or `&mut` parameter

@@ -46,13 +46,12 @@ enum LockKind {
     Inside,
     /// So does the place itself.
     Whole,
-    /// A borrow that a call returned may refer to the place, to a part of
-    /// it or to what contains it: none of them is written to, borrowed
-    /// with `&mut` or moved.
-    Shared,
-    /// The same for a `&mut` borrow that a call returned, which is the
-    /// only way to the value: it is not borrowed with `&` either.
-    Exclusive,
+    /// Nothing is forbidden here: a borrow that a call returned may
+    /// refer to the place. Whether the borrow stays good is checked on
+    /// the IR, in `borrow.rs`; the lock only says that the value being
+    /// worked out depends on a borrow, so that it is read in time
+    /// (see `settle`).
+    Mark,
 }
 
 /// Who holds a lock.
@@ -62,8 +61,8 @@ enum Holder {
     Pattern,
     /// `let name = &place`.
     Let(String),
-    /// A borrow that a call returned, under its name if it has one.
-    Call(Option<String>),
+    /// A borrow that a call returned.
+    Call,
 }
 
 #[derive(Clone)]
@@ -73,23 +72,13 @@ struct Lock {
     holder: Holder,
 }
 
-/// A local that holds the borrow a call returned.
-struct Bound {
-    /// The places it may refer to, each with the lock that keeps it valid.
-    sources: Vec<Lock>,
-    /// True if all of them belong to the caller of this function, so
-    /// that the borrow can be returned.
-    escapable: bool,
-}
-
 struct Builder<'a> {
     types: &'a Types,
     lines: &'a Lines,
     ret: Ty,
     ret_mode: Mode,
-    params: usize,
     /// The locals that hold a borrow a call returned.
-    bound: HashMap<LocalId, Bound>,
+    bound: HashSet<LocalId>,
     locals: Vec<nir::Local>,
     blocks: Vec<(Vec<nir::Stmt>, Option<(Terminator, Span)>)>,
     current: BlockId,
@@ -100,8 +89,9 @@ struct Builder<'a> {
     /// `match` arm locks the enum whose payload it refers to, until the
     /// arm ends. A `let` that borrows locks what contains the value, up
     /// to the last statement of its block that uses the name. A borrow
-    /// that a call returned locks what it was made from: up to the last
-    /// use of its name, or to the end of the statement if it has none.
+    /// that a call returned leaves a mark until the value it is part of
+    /// has been worked out; what it must not be broken by is checked
+    /// in `borrow.rs`.
     locks: Vec<Lock>,
     diags: Vec<Diag>,
 }
@@ -167,8 +157,7 @@ impl<'a> Builder<'a> {
             lines,
             ret: types.fns[&decl.name].ret.clone(),
             ret_mode: types.fns[&decl.name].ret_mode,
-            params: decl.params.len(),
-            bound: HashMap::new(),
+            bound: HashSet::new(),
             locals: Vec::new(),
             blocks: vec![(Vec::new(), None)],
             current: 0,
@@ -299,14 +288,19 @@ impl<'a> Builder<'a> {
     /// Reports a write to, a borrow of, or a move of a place that is
     /// locked: an enum that a pattern of an enclosing `match` arm refers
     /// into, whose variant such a change could replace while its payload
-    /// is still in use, or a value that a borrow still in use was made
-    /// from. `verb` is "assign to", "mutably borrow", "borrow" or "move".
+    /// is still in use, or what contains a place that a `let` gave a
+    /// name to. `verb` is "assign to", "mutably borrow", "borrow" or
+    /// "move". A borrow that a call returned is not checked here but in
+    /// `borrow.rs`.
     fn check_lock(&mut self, place: &Place, verb: &str, span: Span) -> bool {
         // Two elements or parts of one list may be the same memory.
         let part = |proj: &Proj| matches!(proj, Proj::Index(_) | Proj::Range(..));
         let same = |x: &Proj, y: &Proj| x == y || (part(x) && part(y));
         let reads = verb == "borrow";
         let lock = self.locks.iter().find(|lock| {
+            if lock.kind == LockKind::Mark {
+                return false;
+            }
             let held = &lock.place;
             if held.local != place.local {
                 return false;
@@ -316,7 +310,7 @@ impl<'a> Builder<'a> {
             // into that value, whichever part it is of. A name that a
             // `let` made is a place that is worked out again at each
             // use, so it follows the owner.
-            if !reads && !matches!(lock.holder, Holder::Let(_)) {
+            if !reads && matches!(lock.holder, Holder::Pattern) {
                 let shared = place.path.iter().zip(&held.path).position(|(x, y)| *x == Proj::Deref && *y == Proj::Deref);
                 if let Some(at) = shared {
                     if place.path[..at].iter().zip(&held.path).all(|(x, y)| same(x, y)) {
@@ -325,20 +319,17 @@ impl<'a> Builder<'a> {
                 }
             }
             let contains = || place.path.iter().zip(&held.path).all(|(x, y)| same(x, y));
-            let overlaps = contains;
             match lock.kind {
                 LockKind::Inside => !reads && place.path.len() < held.path.len() && contains(),
                 LockKind::Whole => !reads && place.path.len() <= held.path.len() && contains(),
-                LockKind::Shared => !reads && overlaps(),
-                LockKind::Exclusive => overlaps(),
+                LockKind::Mark => false,
             }
         });
         let Some(lock) = lock else { return true };
         let why = match &lock.holder {
             Holder::Let(name) => format!("`{name}` borrows a value inside it and is used later"),
             Holder::Pattern => "a pattern of this `match` arm refers to a value inside it".to_string(),
-            Holder::Call(Some(name)) => format!("`{name}` borrows from it and is used later"),
-            Holder::Call(None) => "a borrow that a call returned may refer to it and is still in use".to_string(),
+            Holder::Call => unreachable!("a mark forbids nothing"),
         };
         let name = self.locals[place.local].name.clone();
         let what = if name.is_empty() { "this value".to_string() } else { format!("`{name}`") };
@@ -380,7 +371,7 @@ impl<'a> Builder<'a> {
             Some(Operand::Copy(place)) => {
                 // A borrow that a call returned may refer to a value of this scope.
                 let root = &self.locals[place.local];
-                (self.types.needs_drop(&root.ty) && !root.by_ref) || self.bound.contains_key(&place.local)
+                (self.types.needs_drop(&root.ty) && !root.by_ref) || self.bound.contains(&place.local)
             }
             _ => false,
         };
@@ -671,34 +662,14 @@ impl<'a> Builder<'a> {
 
     /// Calls a function that returns a borrow. The result is a local
     /// that holds the borrow: the places rooted at it are what the
-    /// borrow refers to. What the borrow may have been made from is
-    /// locked until the statement ends; a `let` that names the borrow
-    /// keeps the locks for as long as the name is used.
+    /// borrow refers to. Nothing may break the borrow while the local
+    /// is in use, which `borrow.rs` checks on the IR.
     fn bind_call(&mut self, name: &str, args: &[Expr], ty: &Ty, span: Span) -> Option<Place> {
-        let returns_mut = self.types.fns[name].ret_mode == Mode::Mut;
         let operands = self.call_args(args)?;
-        let mut sources = Vec::new();
-        let mut escapable = true;
-        for operand in &operands {
-            // A `&mut` borrow can only come from a `&mut` parameter.
-            let Operand::Borrow(place, mutable) = operand else { continue };
-            if returns_mut && !*mutable {
-                continue;
-            }
-            let kind = if returns_mut { LockKind::Exclusive } else { LockKind::Shared };
-            sources.push(Lock { place: place.clone(), kind, holder: Holder::Call(None) });
-            match self.bound.get(&place.local) {
-                Some(bound) => {
-                    sources.extend(bound.sources.iter().cloned());
-                    escapable &= bound.escapable;
-                }
-                None => escapable &= place.local < self.params && self.locals[place.local].by_ref,
-            }
-        }
         let local = self.raw_local("", ty.clone(), true);
         self.assign(span, Place::local(local), Rvalue::Call(name.to_string(), operands));
-        self.locks.extend(sources.iter().cloned());
-        self.bound.insert(local, Bound { sources, escapable });
+        self.locks.push(Lock { place: Place::local(local), kind: LockKind::Mark, holder: Holder::Call });
+        self.bound.insert(local);
         Some(Place::local(local))
     }
 
@@ -738,23 +709,8 @@ impl<'a> Builder<'a> {
             let Some(place) = self.place(inner) else { return };
             place
         };
-        let root = &self.locals[place.local];
-        // A part of a `str` is a part of the program's own text.
-        let of_str = matches!(&inner.kind, ExprKind::Slice { base, .. } if base.ty == Ty::Str);
-        let stays = match self.bound.get(&place.local) {
-            Some(bound) => bound.escapable,
-            None => root.by_ref && place.local < self.params,
-        };
-        if !stays && !of_str {
-            let what = if root.name.is_empty() { "this value".to_string() } else { format!("`{}`", root.name) };
-            let why = match self.bound.contains_key(&place.local) {
-                true => "it may refer to a value that ends with this function",
-                false => "it ends with this function",
-            };
-            let message = format!("cannot return a borrow of {what}, because {why}; a returned borrow comes from a `&` or `&mut` parameter");
-            self.error(span, message);
-            return;
-        }
+        // That the place belongs to the caller is checked on the IR, in
+        // `borrow.rs`.
         let verb = if mutable { "mutably borrow" } else { "borrow" };
         if !self.check_lock(&place, verb, span) {
             return;
@@ -790,7 +746,7 @@ impl<'a> Builder<'a> {
                     }
                     // The local that holds a borrow a call returned is
                     // known by the name it is given.
-                    if place.path.is_empty() && self.bound.contains_key(&place.local) && self.locals[place.local].name.is_empty() {
+                    if place.path.is_empty() && self.bound.contains(&place.local) && self.locals[place.local].name.is_empty() {
                         self.locals[place.local].name = name.clone();
                     }
                     // The borrow is in use up to the last statement that
@@ -815,13 +771,6 @@ impl<'a> Builder<'a> {
                     }
                     if let Some(last) = last {
                         held.push((Lock { place: place.clone(), kind: LockKind::Inside, holder: Holder::Let(name.clone()) }, last));
-                        // A borrow that a call returned stays valid for
-                        // as long as the name is used.
-                        if let Some(bound) = self.bound.get(&place.local) {
-                            for source in &bound.sources {
-                                held.push((Lock { holder: Holder::Call(Some(name.clone())), ..source.clone() }, last));
-                            }
-                        }
                     }
                     let scope = self.scopes.last_mut().unwrap();
                     scope.names.remove(name);

@@ -5,6 +5,7 @@
 //! after the ownership analysis.
 
 pub mod ast;
+pub mod borrow;
 pub mod check;
 pub mod cshim;
 pub mod diag;
@@ -150,7 +151,15 @@ pub fn compile(file: &str, src: &str, tests: bool) -> Result<Output, String> {
     if !diags.is_empty() {
         return Err(render(&diags));
     }
+    let diags = borrow::returns(&generic_module, &generic_types);
+    if !diags.is_empty() {
+        return Err(render(&diags));
+    }
     let diags = own::analyze(&mut generic_module, &generic_types, src);
+    if !diags.is_empty() {
+        return Err(render(&diags));
+    }
+    let diags = borrow::analyze(&generic_module, &generic_types);
     if !diags.is_empty() {
         return Err(render(&diags));
     }
@@ -168,7 +177,15 @@ pub fn compile(file: &str, src: &str, tests: bool) -> Result<Output, String> {
         return Err(internal_error(problems));
     }
 
+    let diags = borrow::returns(&module, &types);
+    if !diags.is_empty() {
+        return Err(render(&diags));
+    }
     let diags = own::analyze(&mut module, &types, src);
+    if !diags.is_empty() {
+        return Err(render(&diags));
+    }
+    let diags = borrow::analyze(&module, &types);
     if !diags.is_empty() {
         return Err(render(&diags));
     }

@@ -1,0 +1,8 @@
+fn id<T>(v: &T) -> &T { v }
+fn main() {
+    let mut name = "abc"
+    let r = id(&name)
+    name = "xyz"
+    print(r)
+}
+// error: cannot assign to `name` here, because `r` borrows from it and is used later
