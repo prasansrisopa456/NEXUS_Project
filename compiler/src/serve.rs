@@ -1,0 +1,435 @@
+//! `nexus serve`: a site with the documentation of packages, and a
+//! proxy that `nexus get` can fetch them from.
+//!
+//! It is one program with one cache, the cache of `nexus get`
+//! (`package::cache_dir`). A version that is asked for and is not there
+//! is fetched from its repository, once, and kept. So the site shows
+//! every package that anyone asked it for, and the proxy still has a
+//! version after its repository is gone.
+//!
+//! ```text
+//! /                                   the packages in the cache
+//! /<path>                             documentation of the highest version
+//! /<path>@<version>                   documentation of one version
+//! /<path>/@v/list                     its versions, one on a line
+//! /<path>/@v/<version>.files          its files: SHA-256, two spaces, path
+//! /<path>/@v/<version>/file/<file>    one file
+//! ```
+//!
+//! The last three are what `nexus get` reads when `NEXUS_PROXY` names
+//! this server. The SHA-256 of the list of files is the sum that
+//! `nexus.sum` keeps, so a client that has the sum can tell a proxy
+//! that sends something else.
+//!
+//! It answers `GET` over HTTP/1.1 and nothing more: no TLS, which a
+//! server in front of it provides, and no limit on what a repository
+//! may weigh. It fetches only from the hosts it is told to.
+
+use crate::package::{self, Package};
+use crate::{doc, fetch};
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// The hosts that packages are fetched from when none are named.
+pub const HOSTS: &str = "github.com,gitlab.com,codeberg.org,bitbucket.org";
+
+/// How many requests are answered at one time.
+const BUSY: usize = 64;
+
+pub struct Server {
+    /// The hosts that a package may be fetched from; `None` for any.
+    pub hosts: Option<Vec<String>>,
+    /// Held while a version is fetched, so that two requests for one
+    /// version do not write it at the same time.
+    fetching: Mutex<()>,
+    busy: AtomicUsize,
+}
+
+/// What a request is answered with.
+struct Answer {
+    status: &'static str,
+    kind: &'static str,
+    body: Vec<u8>,
+    location: Option<String>,
+}
+
+impl Answer {
+    fn text(status: &'static str, body: String) -> Answer {
+        Answer { status, kind: "text/plain; charset=utf-8", body: body.into_bytes(), location: None }
+    }
+
+    fn page(status: &'static str, title: &str, body: String) -> Answer {
+        Answer { status, kind: "text/html; charset=utf-8", body: page(title, &body).into_bytes(), location: None }
+    }
+
+    fn problem(status: &'static str, message: &str) -> Answer {
+        let body = format!("<h1>{}</h1>\n<p>{}</p>\n<p><a href=\"/\">All packages</a></p>\n", doc::escape(status), doc::escape(message));
+        Answer::page(status, status, body)
+    }
+}
+
+impl Server {
+    pub fn new(hosts: &str) -> Server {
+        let hosts = match hosts {
+            "any" => None,
+            hosts => Some(hosts.split(',').map(|host| host.trim().to_string()).filter(|host| !host.is_empty()).collect()),
+        };
+        Server { hosts, fetching: Mutex::new(()), busy: AtomicUsize::new(0) }
+    }
+
+    /// Answers requests on `address` until the process is stopped.
+    pub fn run(self, address: &str) -> Result<(), String> {
+        let listener = TcpListener::bind(address).map_err(|error| format!("error: cannot listen on `{address}`: {error}\n"))?;
+        let local = listener.local_addr().map(|address| address.to_string()).unwrap_or(address.to_string());
+        println!("serving packages on http://{local} (cache: {})", package::cache_root().display());
+        let server = Arc::new(self);
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let server = Arc::clone(&server);
+            if server.busy.fetch_add(1, Ordering::SeqCst) >= BUSY {
+                server.busy.fetch_sub(1, Ordering::SeqCst);
+                let _ = send(&stream, &Answer::text("503 Service Unavailable", "busy\n".to_string()));
+                continue;
+            }
+            std::thread::spawn(move || {
+                server.connection(stream);
+                server.busy.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+        Ok(())
+    }
+
+    fn connection(&self, mut stream: TcpStream) {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+        // The head of the request: up to the empty line, and not long.
+        let mut head = Vec::new();
+        let mut buffer = [0u8; 1024];
+        while !head.windows(4).any(|window| window == b"\r\n\r\n") && head.len() < 8192 {
+            match stream.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => head.extend_from_slice(&buffer[..count]),
+            }
+        }
+        let head = String::from_utf8_lossy(&head);
+        let mut words = head.lines().next().unwrap_or("").split(' ');
+        let answer = match (words.next(), words.next()) {
+            (Some("GET"), Some(target)) => self.answer(target),
+            (Some(_), Some(_)) => Answer::text("405 Method Not Allowed", "this server answers GET\n".to_string()),
+            _ => Answer::text("400 Bad Request", "not a request\n".to_string()),
+        };
+        let _ = send(&stream, &answer);
+    }
+
+    fn answer(&self, target: &str) -> Answer {
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        let Some(path) = decode(path) else {
+            return Answer::problem("400 Bad Request", "the address has a `%` that is not followed by two hex digits");
+        };
+        let path = path.trim_start_matches('/').trim_end_matches('/');
+        if path.is_empty() {
+            // The box on the front page asks for a package by its path.
+            let asked = query.split('&').find_map(|pair| pair.strip_prefix("q=")).and_then(decode).unwrap_or_default();
+            let asked = asked.trim().trim_start_matches("https://").trim_matches('/').to_string();
+            return match asked.is_empty() {
+                true => self.front(),
+                false => Answer { status: "303 See Other", kind: "text/plain; charset=utf-8", body: Vec::new(), location: Some(format!("/{}", encode(&asked))) },
+            };
+        }
+        if let Some((package, rest)) = path.split_once("/@v/") {
+            return self.proxy(package, rest);
+        }
+        let (package, version) = match path.rsplit_once('@') {
+            Some((package, version)) => (package, Some(version)),
+            None => (path, None),
+        };
+        self.documentation(package, version)
+    }
+
+    /// The directory of a version in the cache, fetched if it is not
+    /// there yet.
+    fn version(&self, path: &str, version: &str) -> Result<PathBuf, Answer> {
+        self.allowed(path)?;
+        if package::version_of(version).is_none() {
+            return Err(Answer::problem("400 Bad Request", "a version is written `v1.2.0`"));
+        }
+        let dir = package::cache_dir(path, version);
+        if !dir.join(package::FILE).is_file() {
+            let _held = self.fetching.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !dir.join(package::FILE).is_file() {
+                fetch::fetch_direct(path, version, &dir).map_err(|error| Answer::problem("404 Not Found", &error))?;
+            }
+        }
+        Ok(dir)
+    }
+
+    /// Refuses a path that is not one, and a host that is not served.
+    fn allowed(&self, path: &str) -> Result<(), Answer> {
+        if !package::valid(path) || path.starts_with('-') || !path.contains('/') {
+            return Err(Answer::problem("400 Bad Request", "the path of a package is written as `github.com/someone/textkit`"));
+        }
+        let host = path.split('/').next().unwrap_or("");
+        match &self.hosts {
+            Some(hosts) if !hosts.iter().any(|known| known == host) => {
+                Err(Answer::problem("403 Forbidden", &format!("this server does not fetch from `{host}`; it fetches from: {}", hosts.join(", "))))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn proxy(&self, path: &str, rest: &str) -> Answer {
+        if let Err(answer) = self.allowed(path) {
+            return answer;
+        }
+        if rest == "list" {
+            // The versions of the repository, and those that are only
+            // in the cache because the repository lost them.
+            let mut versions = fetch::versions_direct(path).unwrap_or_default();
+            versions.extend(cached().remove(path).unwrap_or_default());
+            versions.sort_by_key(|version| package::version_of(version));
+            versions.dedup();
+            return Answer::text("200 OK", versions.iter().map(|version| format!("{version}\n")).collect());
+        }
+        if let Some(version) = rest.strip_suffix(".files") {
+            let dir = match self.version(path, version) {
+                Ok(dir) => dir,
+                Err(answer) => return answer,
+            };
+            return match fetch::list_of(&dir) {
+                Ok(list) => Answer::text("200 OK", list),
+                Err(error) => Answer::problem("500 Internal Server Error", &error),
+            };
+        }
+        if let Some((version, file)) = rest.split_once("/file/") {
+            let dir = match self.version(path, version) {
+                Ok(dir) => dir,
+                Err(answer) => return answer,
+            };
+            // Only a file that the list names is read, so the name
+            // cannot lead out of the directory.
+            let known = fetch::files(&dir).unwrap_or_default();
+            return match known.iter().find(|known| known.as_str() == file).map(|file| std::fs::read(dir.join(file))) {
+                Some(Ok(body)) => Answer { status: "200 OK", kind: "application/octet-stream", body, location: None },
+                _ => Answer::problem("404 Not Found", "this version has no such file"),
+            };
+        }
+        Answer::problem("404 Not Found", "after `/@v/` comes `list`, `<version>.files`, or `<version>/file/<file>`")
+    }
+
+    fn documentation(&self, path: &str, version: Option<&str>) -> Answer {
+        if let Err(answer) = self.allowed(path) {
+            return answer;
+        }
+        let known = cached().remove(path).unwrap_or_default();
+        let version = match version {
+            Some(version) => version.to_string(),
+            // The highest version that is here; the repository is asked
+            // only for a package that is new to this server.
+            None => match known.last() {
+                Some(version) => version.clone(),
+                None => match fetch::latest_direct(path) {
+                    Ok(version) => version,
+                    Err(error) => return Answer::problem("404 Not Found", &error),
+                },
+            },
+        };
+        let dir = match self.version(path, &version) {
+            Ok(dir) => dir,
+            Err(answer) => return answer,
+        };
+        let documented = Package::read(&dir).and_then(|package| doc::html_of_package(&package));
+        let body = match documented {
+            Ok(body) => body,
+            Err(error) => return Answer::problem("500 Internal Server Error", &error),
+        };
+        let (name, tag) = (doc::escape(path), doc::escape(&version));
+        let mut versions = cached().remove(path).unwrap_or_default();
+        versions.reverse();
+        let others: Vec<String> = versions
+            .iter()
+            .map(|other| match *other == version {
+                true => format!("<strong>{}</strong>", doc::escape(other)),
+                false => format!("<a href=\"/{name}@{}\">{}</a>", doc::escape(other), doc::escape(other)),
+            })
+            .collect();
+        let head = format!(
+            "<h1>{name}</h1>\n<p class=\"meta\">Version {tag} · sum <code>{}</code></p>\n<pre class=\"get\"><code>nexus get {name}@{tag}</code></pre>\n<p class=\"meta\">Versions here: {}</p>\n",
+            doc::escape(&fetch::sum_of(&dir).unwrap_or_default()),
+            others.join(" · ")
+        );
+        Answer::page("200 OK", path, head + &body)
+    }
+
+    fn front(&self) -> Answer {
+        let packages = cached();
+        let mut body = String::from(
+            "<h1>NEXUS packages</h1>\n<p>The path of a package is the address of its repository. Ask for one, and this server fetches it and shows what it declares.</p>\n<form action=\"/\" method=\"get\"><input name=\"q\" placeholder=\"github.com/someone/textkit\" aria-label=\"The path of a package\" autofocus> <button>Show</button></form>\n",
+        );
+        match packages.is_empty() {
+            true => body.push_str("<p class=\"meta\">No package has been asked for yet.</p>\n"),
+            false => {
+                body.push_str("<h2>Packages here</h2>\n<ul class=\"packages\">\n");
+                for (path, versions) in &packages {
+                    let name = doc::escape(path);
+                    body.push_str(&format!("<li><a href=\"/{name}\">{name}</a> <span class=\"meta\">{}</span></li>\n", doc::escape(versions.last().map_or("", |version| version.as_str()))));
+                }
+                body.push_str("</ul>\n");
+            }
+        }
+        if let Some(hosts) = &self.hosts {
+            body.push_str(&format!("<p class=\"meta\">Fetches from: {}.</p>\n", doc::escape(&hosts.join(", "))));
+        }
+        Answer::page("200 OK", "NEXUS packages", body)
+    }
+}
+
+/// The packages in the cache, each with its versions, the lowest first.
+fn cached() -> BTreeMap<String, Vec<String>> {
+    fn walk(dir: &Path, prefix: &str, out: &mut BTreeMap<String, Vec<String>>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) || name.starts_with('.') {
+                continue;
+            }
+            match name.rsplit_once('@') {
+                Some((last, version)) if package::version_of(version).is_some() => {
+                    if entry.path().join(package::FILE).is_file() {
+                        out.entry(format!("{prefix}{last}")).or_default().push(version.to_string());
+                    }
+                }
+                _ => walk(&entry.path(), &format!("{prefix}{name}/"), out),
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(&package::cache_root(), "", &mut out);
+    for versions in out.values_mut() {
+        versions.sort_by_key(|version| package::version_of(version));
+    }
+    out
+}
+
+/// The text that `%41` and the like stand for, or `None` if the text
+/// is not written that way or has a byte that no address needs.
+fn decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' => {
+                let pair = text.get(index + 1..index + 3)?;
+                out.push(u8::from_str_radix(pair, 16).ok()?);
+                index += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    let text = String::from_utf8(out).ok()?;
+    match text.chars().any(|c| c.is_control()) {
+        true => None,
+        false => Some(text),
+    }
+}
+
+/// A path as it can stand in an address.
+fn encode(text: &str) -> String {
+    text.bytes().map(|byte| if byte.is_ascii_alphanumeric() || b"/.-_@".contains(&byte) { (byte as char).to_string() } else { format!("%{byte:02X}") }).collect()
+}
+
+fn send(mut stream: &TcpStream, answer: &Answer) -> std::io::Result<()> {
+    let mut head = format!(
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'\r\n",
+        answer.status,
+        answer.kind,
+        answer.body.len()
+    );
+    if let Some(location) = &answer.location {
+        head.push_str(&format!("Location: {location}\r\n"));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(&answer.body)?;
+    stream.flush()
+}
+
+const STYLE: &str = "
+:root { color-scheme: light dark; --ink: #1c2024; --soft: #5b6470; --line: #d9dee4; --paper: #ffffff; --code: #f4f6f8; --link: #0b5cad; --warn: #8a4b00; --ok: #1a6b3c; }
+@media (prefers-color-scheme: dark) { :root { --ink: #e6e9ed; --soft: #9aa4b0; --line: #2c333b; --paper: #14171a; --code: #1d2227; --link: #7ab8f5; --warn: #f0b060; --ok: #6fcf97; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.6 -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+header { border-bottom: 1px solid var(--line); padding: 14px 24px; }
+header a { color: var(--ink); font-weight: 700; letter-spacing: .04em; text-decoration: none; }
+main { max-width: 860px; margin: 0 auto; padding: 24px; }
+h1 { font-size: 1.7rem; margin: 8px 0 4px; overflow-wrap: anywhere; }
+h2 { font-size: 1.25rem; margin: 40px 0 8px; padding-top: 16px; border-top: 1px solid var(--line); }
+h3 { font-size: .8rem; letter-spacing: .08em; text-transform: uppercase; color: var(--soft); margin: 28px 0 0; }
+h4 { font-size: 1.05rem; margin: 20px 0 6px; }
+a { color: var(--link); }
+h4 a { color: inherit; text-decoration: none; }
+h4 a:hover { text-decoration: underline; }
+code, pre { font: .9em/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+code { background: var(--code); padding: 1px 5px; border-radius: 4px; }
+pre { background: var(--code); padding: 12px 14px; border-radius: 8px; overflow-x: auto; margin: 8px 0; }
+pre code { background: none; padding: 0; }
+.meta { color: var(--soft); font-size: .9rem; overflow-wrap: anywhere; }
+.unchecked { color: var(--warn); }
+.checked { color: var(--ok); }
+form { display: flex; gap: 8px; margin: 20px 0; }
+input { flex: 1; min-width: 0; padding: 9px 12px; font: inherit; color: inherit; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; }
+button { padding: 9px 18px; font: inherit; color: var(--paper); background: var(--link); border: 0; border-radius: 8px; cursor: pointer; }
+.packages { list-style: none; padding: 0; }
+.packages li { padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+";
+
+fn page(title: &str, body: &str) -> String {
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n<header><a href=\"/\">NEXUS packages</a></header>\n<main>\n{body}</main>\n</body>\n</html>\n",
+        doc::escape(title)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses() {
+        assert_eq!(decode("/a%2Fb%40v1.0.0").as_deref(), Some("/a/b@v1.0.0"));
+        assert_eq!(decode("a+b").as_deref(), Some("a b"));
+        for bad in ["%", "%4", "%zz", "a%00b", "a%0Ab", "%ff"] {
+            assert_eq!(decode(bad), None, "{bad}");
+        }
+        assert_eq!(encode("github.com/a b/<x>"), "github.com/a%20b/%3Cx%3E");
+    }
+
+    #[test]
+    fn paths_and_hosts() {
+        let server = Server::new("example.test, github.com");
+        assert!(server.allowed("github.com/someone/kit").is_ok());
+        for bad in ["evil.test/someone/kit", "kit", "../kit", "github.com/../kit", "-x/y", "github.com//kit", "github.com/a b"] {
+            assert!(server.allowed(bad).is_err(), "{bad}");
+        }
+        assert!(Server::new("any").allowed("evil.test/someone/kit").is_ok());
+    }
+
+    #[test]
+    fn nothing_from_a_package_is_markup() {
+        let answer = Answer::problem("404 Not Found", "<script>alert(1)</script>");
+        let body = String::from_utf8(answer.body).unwrap();
+        assert!(!body.contains("<script>") && body.contains("&lt;script&gt;"), "{body}");
+    }
+}

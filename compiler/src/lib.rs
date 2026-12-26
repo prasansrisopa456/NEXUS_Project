@@ -9,6 +9,7 @@ pub mod borrow;
 pub mod doc;
 pub mod fetch;
 pub mod package;
+pub mod serve;
 pub mod check;
 pub mod cshim;
 pub mod diag;

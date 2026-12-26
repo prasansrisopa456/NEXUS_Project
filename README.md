@@ -49,6 +49,7 @@ cargo run -- test tests/testcmd/passing.nx    # run the `test_...` functions in 
 cargo run -- new shop                         # make a directory with a new package
 cargo run -- get github.com/someone/textkit   # in a package: fetch a package it requires
 cargo run -- doc examples/json/map.nx         # what a file or a package declares with `pub`
+cargo run -- serve                            # a site with package documentation, and a proxy, on http://127.0.0.1:8080
 cargo run -- emit-ir examples/fizzbuzz.nx     # print the NEXUS IR
 cargo run -- run examples/http/server.nx      # an HTTP server on http://127.0.0.1:8080
 cargo test                                    # run the compiler test suite

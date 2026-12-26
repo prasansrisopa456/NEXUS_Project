@@ -176,6 +176,114 @@ fn get_all(root: &Package, target: Option<&str>) -> Result<Vec<Fetched>, String>
     Ok(fetched)
 }
 
+/// Where versions come from: the proxies of `NEXUS_PROXY`, in order,
+/// and `direct` for the repository itself. Without the variable it is
+/// the repository.
+///
+/// A proxy is a `nexus serve` (see `serve.rs`). The next source is
+/// asked only if one cannot be reached or does not have the package.
+fn sources() -> Vec<String> {
+    let setting = std::env::var("NEXUS_PROXY").unwrap_or_default();
+    let listed: Vec<String> = setting.split(',').map(|part| part.trim().trim_end_matches('/').to_string()).filter(|part| !part.is_empty()).collect();
+    match listed.is_empty() {
+        true => vec!["direct".to_string()],
+        false => listed,
+    }
+}
+
+/// Reads a URL with `curl`, which is how the compiler speaks https
+/// without a dependency.
+fn http(url: &str) -> Result<Vec<u8>, String> {
+    let output = Command::new("curl")
+        .args(["--fail", "--silent", "--show-error", "--location", "--max-time", "120", "--proto", "=http,https", "--", url])
+        .output()
+        .map_err(|error| format!("cannot run `curl`: {error}"))?;
+    match output.status.success() {
+        true => Ok(output.stdout),
+        false => Err(String::from_utf8_lossy(&output.stderr).trim().lines().next().unwrap_or("").to_string()),
+    }
+}
+
+/// The highest version of a package.
+pub fn latest(path: &str) -> Result<String, String> {
+    let mut last = String::new();
+    for source in sources() {
+        let found = match source.as_str() {
+            "direct" => latest_direct(path),
+            proxy => http(&format!("{proxy}/{path}/@v/list")).and_then(|listing| {
+                let listing = String::from_utf8_lossy(&listing).into_owned();
+                let versions = listing.lines().map(|line| line.trim()).filter(|line| package::version_of(line).is_some());
+                match versions.max_by_key(|version| package::version_of(version)) {
+                    Some(version) => Ok(version.to_string()),
+                    None => Err(format!("`{proxy}` knows no version of `{path}`")),
+                }
+            }),
+        };
+        match found {
+            Ok(version) => return Ok(version),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
+}
+
+/// Puts one version of a package into the cache at `dir`.
+pub fn fetch(path: &str, version: &str, dir: &Path) -> Result<(), String> {
+    let mut last = String::new();
+    for source in sources() {
+        let done = match source.as_str() {
+            "direct" => fetch_direct(path, version, dir),
+            proxy => fetch_from_proxy(proxy, path, version, dir),
+        };
+        match done {
+            Ok(()) => return Ok(()),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
+}
+
+/// A path of a file inside a package, as a proxy may name it: parts
+/// with `/` between them, none of them `.` or `..`.
+fn inside(file: &str) -> bool {
+    !file.is_empty() && file.len() < 1024 && !file.contains(['\\', '\0']) && file.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// Fetches a version from a proxy: the list of its files with the
+/// SHA-256 of each, and then each file, which must have that SHA-256.
+fn fetch_from_proxy(proxy: &str, path: &str, version: &str, dir: &Path) -> Result<(), String> {
+    let base = format!("{proxy}/{path}/@v/{version}");
+    let listing = http(&format!("{base}.files")).map_err(|error| format!("cannot fetch `{path}` {version} from `{proxy}`: {error}"))?;
+    let listing = String::from_utf8(listing).map_err(|_| format!("`{proxy}` sent a list of files that is not text"))?;
+    let mut wanted = Vec::new();
+    for line in listing.lines() {
+        match line.split_once("  ") {
+            Some((sum, file)) if sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit()) && inside(file) => wanted.push((sum.to_string(), file.to_string())),
+            _ => return Err(format!("`{proxy}` sent a list of files with a line that is not a sum and a path: `{line}`")),
+        }
+    }
+    if !wanted.iter().any(|(_, file)| file == package::FILE) {
+        return Err(format!("`{proxy}` sent `{path}` {version} without a `{}`", package::FILE));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    let written = (|| {
+        for (sum, file) in &wanted {
+            let bytes = http(&format!("{base}/file/{file}"))?;
+            if hex(&sha256(&bytes)) != *sum {
+                return Err(format!("`{file}` of `{path}` {version} from `{proxy}` is not the file that its list names"));
+            }
+            let target = dir.join(file);
+            let parent = target.parent().unwrap_or(dir);
+            std::fs::create_dir_all(parent).and_then(|_| std::fs::write(&target, bytes)).map_err(|error| format!("cannot write `{}`: {error}", target.display()))?;
+        }
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    written
+}
+
 /// Runs `git` and gives what it printed, or what it said went wrong.
 fn git(args: &[&str]) -> Result<String, String> {
     // No question is asked at a terminal: a repository that needs a
@@ -194,16 +302,19 @@ fn candidates(path: &str) -> Vec<(String, String)> {
     (2..=parts.len()).rev().map(|count| (format!("https://{}", parts[..count].join("/")), parts[count..].join("/"))).collect()
 }
 
-/// The highest version that the repository of a package has a tag for.
-fn latest(path: &str) -> Result<String, String> {
+/// The versions that the repository of a package has tags for.
+pub fn versions_direct(path: &str) -> Result<Vec<String>, String> {
     let mut last = String::new();
     for (url, _) in candidates(path) {
         match git(&["ls-remote", "--tags", "--", &url]) {
             Ok(listing) => {
-                let versions = listing.lines().filter_map(|line| line.split("refs/tags/").nth(1)).filter(|tag| package::version_of(tag).is_some());
-                return match versions.max_by_key(|tag| package::version_of(tag)) {
-                    Some(version) => Ok(version.to_string()),
-                    None => Err(format!("`{url}` has no version: a version is a tag such as `v0.1.0`")),
+                let mut versions: Vec<String> =
+                    listing.lines().filter_map(|line| line.split("refs/tags/").nth(1)).filter(|tag| package::version_of(tag).is_some()).map(|tag| tag.to_string()).collect();
+                versions.sort_by_key(|version| package::version_of(version));
+                versions.dedup();
+                return match versions.is_empty() {
+                    true => Err(format!("`{url}` has no version: a version is a tag such as `v0.1.0`")),
+                    false => Ok(versions),
                 };
             }
             // What the whole path answered says most.
@@ -214,8 +325,14 @@ fn latest(path: &str) -> Result<String, String> {
     Err(format!("cannot find a repository for `{path}`: {last}"))
 }
 
-/// Puts one version of a package into the cache at `dir`.
-fn fetch(path: &str, version: &str, dir: &Path) -> Result<(), String> {
+/// The highest version that the repository of a package has a tag for.
+pub fn latest_direct(path: &str) -> Result<String, String> {
+    versions_direct(path).map(|mut versions| versions.pop().unwrap_or_default())
+}
+
+/// Puts one version of a package into the cache at `dir`, from its
+/// repository.
+pub fn fetch_direct(path: &str, version: &str, dir: &Path) -> Result<(), String> {
     let parent = dir.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent).map_err(|error| format!("cannot write `{}`: {error}", parent.display()))?;
     let work = parent.join(format!(".fetch-{}", std::process::id()));
@@ -267,7 +384,7 @@ fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// The files of a directory and below, as paths from it, sorted.
-fn files(dir: &Path) -> std::io::Result<Vec<String>> {
+pub fn files(dir: &Path) -> std::io::Result<Vec<String>> {
     fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) -> std::io::Result<()> {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
@@ -287,16 +404,21 @@ fn files(dir: &Path) -> std::io::Result<Vec<String>> {
     Ok(out)
 }
 
-/// The sum of a package: SHA-256 of a list with one line for each file,
-/// the SHA-256 of its bytes and its path, in the order of the paths.
-pub fn sum_of(dir: &Path) -> Result<String, String> {
+/// The list of the files of a package: one line for each, the SHA-256
+/// of its bytes, two spaces, and its path, in the order of the paths.
+pub fn list_of(dir: &Path) -> Result<String, String> {
     let problem = |error: std::io::Error| format!("cannot read `{}`: {error}", dir.display());
     let mut list = String::new();
     for file in files(dir).map_err(problem)? {
         let bytes = std::fs::read(dir.join(&file)).map_err(problem)?;
         list.push_str(&format!("{}  {file}\n", hex(&sha256(&bytes))));
     }
-    Ok(format!("sha256:{}", hex(&sha256(list.as_bytes()))))
+    Ok(list)
+}
+
+/// The sum of a package: the SHA-256 of the list of its files.
+pub fn sum_of(dir: &Path) -> Result<String, String> {
+    Ok(format!("sha256:{}", hex(&sha256(list_of(dir)?.as_bytes()))))
 }
 
 /// What in the package at `dir` is outside what the compiler checks.
@@ -385,7 +507,7 @@ fn write_require(dir: &Path, path: &str, version: &str) -> Result<(), String> {
     std::fs::write(&file, lines.join("\n") + "\n").map_err(|error| format!("cannot write `{}`: {error}", file.display()))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -457,6 +579,16 @@ mod tests {
         let long = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
         assert_eq!(hex(&sha256(long)), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
         assert_eq!(hex(&sha256(&vec![b'a'; 1_000_000])), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+    }
+
+    #[test]
+    fn paths_that_a_proxy_may_name() {
+        for good in ["lib.nx", "words/lib.nx", "a/b/c.txt", ".hidden", "nexus.mod"] {
+            assert!(inside(good), "{good}");
+        }
+        for bad in ["", "/etc/passwd", "../x", "a/../../x", "a//b", "a/./b", "a\\b", "a/", "..", "."] {
+            assert!(!inside(bad), "{bad}");
+        }
     }
 
     #[test]

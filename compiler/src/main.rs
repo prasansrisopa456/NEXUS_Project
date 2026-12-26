@@ -17,6 +17,10 @@ Usage:
   nexus get [path[@v1.2.0]]             fetch a package, or all that `nexus.mod` requires
   nexus list                            the packages of the program and their `unsafe` code
   nexus doc [file.nx | path] [-o file]  what a package declares with `pub`, as Markdown
+  nexus serve [--addr host:port]        a site with the documentation of packages, and a proxy
+
+`NEXUS_PROXY=https://host` makes `nexus get` ask a `nexus serve` there; add `,direct`
+to ask the repository after it.
 
 Without a file, the program is the package of this directory: the
 nearest `nexus.mod` here or above, which names the main file.
@@ -72,6 +76,26 @@ fn main() {
     };
     if command == "new" {
         new_package(args.get(1));
+        return;
+    }
+    if command == "serve" {
+        // `nexus serve [--addr host:port] [--hosts a,b | any]`.
+        let (mut address, mut hosts) = ("127.0.0.1:8080".to_string(), nexus::serve::HOSTS.to_string());
+        let mut rest = args[1..].iter();
+        while let Some(flag) = rest.next() {
+            match (flag.as_str(), rest.next()) {
+                ("--addr", Some(value)) => address = value.clone(),
+                ("--hosts", Some(value)) => hosts = value.clone(),
+                _ => {
+                    eprintln!("error: after `nexus serve` comes `--addr <host:port>` and `--hosts <a,b>` or `--hosts any`\n\n{USAGE}");
+                    exit(2);
+                }
+            }
+        }
+        if let Err(message) = nexus::serve::Server::new(&hosts).run(&address) {
+            eprint!("{message}");
+            exit(1);
+        }
         return;
     }
     if command == "doc" {

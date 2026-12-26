@@ -372,6 +372,128 @@ fn doc_lists_what_a_package_declares() {
     assert!(!output.contains("fn probe"), "{output}");
 }
 
+/// `nexus serve` as a site and as a proxy: a client that can reach the
+/// server and not the repositories gets the same package with the same
+/// sum, and the pages show nothing from a package as markup.
+#[test]
+fn serve_shows_packages_and_is_a_proxy() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let scratch = std::env::temp_dir().join(format!("nexus-serve-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let remote = scratch.join("remote");
+    let write = |file: PathBuf, text: &str| {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    let git = |dir: &Path, args: &[&str]| {
+        let base = ["-c", "user.name=test", "-c", "user.email=test@example.test", "-c", "init.defaultBranch=main"];
+        let output = Command::new("git").args(base).args(args).current_dir(dir).output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    };
+    let kit = remote.join("someone/kit");
+    write(kit.join("nexus.mod"), "module example.test/someone/kit\n");
+    let lib = "// A kit. <script>alert(1)</script>\n\n// Gives `1`, & nothing else.\npub fn one() -> i32 { 1 }\n\npub fn root(x: f64) -> f64 { unsafe { sqrt(x) } }\nextern \"math.h\" fn sqrt(x: f64) -> f64\n";
+    write(kit.join("lib.nx"), lib);
+    write(kit.join("words/count.nx"), "pub fn two() -> i32 { 2 }\n");
+    git(&kit, &["init", "-q"]);
+    git(&kit, &["add", "-A"]);
+    git(&kit, &["commit", "-q", "-m", "one"]);
+    git(&kit, &["tag", "v1.2.0"]);
+
+    // The server reads `https://example.test/` from the directory. Port 0
+    // is a free port, which the first line it prints names.
+    let mut server = Command::new(env!("CARGO_BIN_EXE_nexus"))
+        .args(["serve", "--addr", "127.0.0.1:0", "--hosts", "example.test"])
+        .env("NEXUS_HOME", scratch.join("server"))
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", format!("url.file://{}/.insteadOf", remote.display()))
+        .env("GIT_CONFIG_VALUE_0", "https://example.test/")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(server.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let address = line.split("http://").nth(1).and_then(|rest| rest.split(' ').next()).unwrap_or_else(|| panic!("no address in `{line}`")).to_string();
+    let get = |target: &str| {
+        let mut stream = std::net::TcpStream::connect(&address).unwrap();
+        write!(stream, "GET {target} HTTP/1.1\r\nHost: test\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer
+    };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let page = get("/example.test/someone/kit");
+        assert!(page.starts_with("HTTP/1.1 200 OK"), "{page}");
+        for part in [
+            "<h1>example.test/someone/kit</h1>",
+            "nexus get example.test/someone/kit@v1.2.0",
+            "<pre><code>pub fn one() -&gt; i32</code></pre>\n<p>Gives <code>1</code>, &amp; nothing else.</p>",
+            "import \"example.test/someone/kit/words/count\"",
+            "1 <code>unsafe</code> block (lib.nx); C code: math.h",
+            "&lt;script&gt;alert(1)&lt;/script&gt;",
+            "Content-Security-Policy: default-src 'none'",
+        ] {
+            assert!(page.contains(part), "expected `{part}` in\n{page}");
+        }
+        assert!(!page.contains("<script>"), "{page}");
+        assert!(get("/").contains("<a href=\"/example.test/someone/kit\">"), "the front page lists what was asked for");
+        assert!(get("/example.test/someone/kit/@v/list").ends_with("\r\n\r\nv1.2.0\n"));
+        for (target, status) in [
+            ("/other.test/someone/kit", "403"),
+            ("/example.test/someone/nothing", "404"),
+            ("/example.test/someone/kit@nightly", "400"),
+            ("/example.test/someone/kit/@v/v1.2.0/file/../../../../etc/passwd", "404"),
+            ("/example.test/someone/kit/@v/v1.2.0/file/%2e%2e/%2e%2e/nexus.mod", "404"),
+            ("/example.test/someone/kit/@v/v9.9.9.files", "404"),
+            ("/%zz", "400"),
+        ] {
+            let answer = get(target);
+            assert!(answer.starts_with(&format!("HTTP/1.1 {status}")), "{target}: {answer}");
+        }
+
+        // A client with the proxy and without the repositories.
+        let app = scratch.join("app");
+        write(app.join("nexus.mod"), "module app\n");
+        write(app.join("main.nx"), "import \"example.test/someone/kit\"\nfn main() {\n    print(kit.one())\n}\n");
+        let run = |args: &[&str], proxy: &str| {
+            let output = Command::new(env!("CARGO_BIN_EXE_nexus"))
+                .args(args)
+                .current_dir(&app)
+                .env("NEXUS_HOME", scratch.join("client"))
+                .env("NEXUS_PROXY", proxy)
+                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", "url.file:///nowhere/.insteadOf")
+                .env("GIT_CONFIG_VALUE_0", "https://example.test/")
+                .output()
+                .unwrap();
+            (format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)), output.status.code().unwrap_or(-1))
+        };
+        let proxy = format!("http://{address}");
+        let (output, code) = run(&["get", "example.test/someone/kit"], "direct");
+        assert!(code == 1 && output.contains("cannot find a repository"), "without the proxy: {output}");
+        let (output, code) = run(&["get", "example.test/someone/kit"], &proxy);
+        assert!(code == 0 && output.contains("fetched example.test/someone/kit v1.2.0: 1 `unsafe` block"), "{output}");
+        let (output, code) = run(&["run"], &proxy);
+        assert!(code == 0 && output == "1\n", "{output}");
+        // The sum is the one of the server's copy, which came from the repository.
+        let sums = std::fs::read_to_string(app.join("nexus.sum")).unwrap();
+        let sum = sums.split_whitespace().nth(2).unwrap().to_string();
+        assert!(page.contains(&sum), "the page shows the sum `{sum}` that the client wrote");
+        // A proxy that cannot be reached, then the next source.
+        std::fs::remove_dir_all(scratch.join("client")).unwrap();
+        let (output, code) = run(&["get"], "http://127.0.0.1:9");
+        assert!(code == 1, "{output}");
+        let (output, code) = run(&["get"], &format!("http://127.0.0.1:9,{proxy}"));
+        assert!(code == 0 && output.contains("fetched example.test/someone/kit v1.2.0"), "{output}");
+    }));
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&scratch);
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 /// A build keeps one object file for every source file. After a change
 /// to one file, only that file is compiled again.
 #[test]

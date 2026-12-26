@@ -150,8 +150,8 @@ fn sources(dir: &Path) -> Vec<String> {
     out
 }
 
-/// The documentation of a package, as Markdown.
-pub fn of_package(package: &Package) -> Result<String, String> {
+/// The files of a package that offer something, the entry file first.
+fn load(package: &Package) -> Result<Vec<File>, String> {
     let mut files = Vec::new();
     for path in sources(&package.dir) {
         if path == package.main {
@@ -169,7 +169,12 @@ pub fn of_package(package: &Package) -> Result<String, String> {
             files.push(file);
         }
     }
+    Ok(files)
+}
 
+/// The documentation of a package, as Markdown.
+pub fn of_package(package: &Package) -> Result<String, String> {
+    let files = load(package)?;
     let mut out = format!("# {}\n\n", package.path);
     if let Some(first) = files.first().filter(|file| file.import == package.path && !file.overview.is_empty()) {
         out.push_str(&format!("{}\n\n", first.overview));
@@ -231,4 +236,84 @@ fn render(file: &File, with_overview: bool) -> String {
         }
     }
     out
+}
+
+/// Text as it can stand in a page: nothing in it is markup.
+pub fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+/// A comment as paragraphs, with what stands between backticks as code.
+fn prose(text: &str) -> String {
+    let mut out = String::new();
+    for paragraph in text.split("\n\n").filter(|paragraph| !paragraph.trim().is_empty()) {
+        out.push_str("<p>");
+        for (index, part) in paragraph.split('`').enumerate() {
+            match index % 2 {
+                0 => out.push_str(&escape(part)),
+                _ => out.push_str(&format!("<code>{}</code>", escape(part))),
+            }
+        }
+        out.push_str("</p>\n");
+    }
+    out
+}
+
+/// A name as the target of a link inside a page.
+fn anchor(text: &str) -> String {
+    text.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
+/// The documentation of a package as the body of a page: what stands
+/// between `<main>` and `</main>`. Everything that comes from the
+/// package is escaped.
+pub fn html_of_package(package: &Package) -> Result<String, String> {
+    let files = load(package)?;
+    let mut out = String::new();
+    if let Some(first) = files.first().filter(|file| file.import == package.path && !file.overview.is_empty()) {
+        out.push_str(&prose(&first.overview));
+    }
+    if !package.requires.is_empty() {
+        out.push_str("<h2>Requires</h2>\n<ul>\n");
+        for require in &package.requires {
+            let path = escape(&require.path);
+            match &require.version {
+                Some(version) => out.push_str(&format!("<li><a href=\"/{path}@{}\">{path}</a> {}</li>\n", escape(version), escape(version))),
+                None => out.push_str(&format!("<li>{path} (a directory)</li>\n")),
+            }
+        }
+        out.push_str("</ul>\n");
+    }
+    let unchecked = fetch::unsafe_in(&package.dir);
+    let class = if unchecked.blocks.is_empty() && unchecked.foreign.is_empty() { "checked" } else { "unchecked" };
+    out.push_str(&format!("<p class=\"{class}\">Outside what the compiler checks: {}.</p>\n", prose(&unchecked.describe()).replace("<p>", "").replace("</p>\n", "")));
+    if files.is_empty() {
+        out.push_str("<p>No file of this package declares anything with <code>pub</code>.</p>\n");
+    }
+    for file in &files {
+        let import = escape(&file.import);
+        out.push_str(&format!("<section>\n<h2 id=\"{}\"><code>import \"{import}\"</code></h2>\n", anchor(&file.import)));
+        if file.import != package.path && !file.overview.is_empty() {
+            out.push_str(&prose(&file.overview));
+        }
+        if !file.passes_on.is_empty() {
+            let list: Vec<String> = file.passes_on.iter().map(|path| format!("<code>{}</code>", escape(path))).collect();
+            out.push_str(&format!("<p>Passes on what these export: {}.</p>\n", list.join(", ")));
+        }
+        for kind in ["Constants", "Types", "Traits", "Functions"] {
+            let mut entries: Vec<&Entry> = file.entries.iter().filter(|entry| entry.kind == kind).collect();
+            if entries.is_empty() {
+                continue;
+            }
+            entries.sort_by(|a, b| a.name.cmp(&b.name));
+            out.push_str(&format!("<h3>{kind}</h3>\n"));
+            for entry in entries {
+                let id = anchor(&format!("{}.{}", file.import, entry.name));
+                out.push_str(&format!("<h4 id=\"{id}\"><a href=\"#{id}\">{}</a></h4>\n<pre><code>{}</code></pre>\n", escape(&entry.name), escape(&entry.code)));
+                out.push_str(&prose(&entry.comment));
+            }
+        }
+        out.push_str("</section>\n");
+    }
+    Ok(out)
 }
