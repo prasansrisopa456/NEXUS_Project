@@ -1,0 +1,74 @@
+// The map against a plain list of what each key should hold: -1 if the
+// key is not in the map.
+import map
+
+fn key_text(k: i32) -> String {
+    let mut text = string_from("key-")
+    string_push_int(&mut text, k as i64)
+    text
+}
+
+fn main() {
+    let keys = 2000
+    let mut want: List<i64> = list_new()
+    let mut i = 0
+    while i < keys {
+        list_push(&mut want, -1)
+        i += 1
+    }
+    let mut numbers: Map<i64, i64> = map_new()
+    let mut texts: Map<String, i64> = map_new()
+    let mut x: i64 = 7
+    let mut size = 0
+    let mut step = 0
+    let mut wrong = 0
+    while step < 400000 {
+        x = (x * 1103515245 + 12345) % 2147483648
+        let k = ((x / 16) % keys as i64) as i32
+        // Keys of the number map are multiples of 13, some negative.
+        let number = (k as i64 - 1000) * 13
+        let action = (x / 65536) % 10
+        // Phases: mostly inserts, then mostly removals, and again.
+        let inserts: i64 = if (step / 50000) % 2 == 0 { 7 } else { 2 }
+        if action < inserts {
+            let old = map_insert(&mut numbers, number, step as i64)
+            let old_text = map_insert(&mut texts, key_text(k), step as i64)
+            let before = match old { Option.Some(v) => v, Option.None => -1 }
+            let before_text = match old_text { Option.Some(v) => v, Option.None => -1 }
+            if before != want[k] || before_text != want[k] { wrong += 1 }
+            if want[k] < 0 { size += 1 }
+            want[k] = step as i64
+        } else if action < 9 {
+            let old = map_remove(&mut numbers, &number)
+            let old_text = map_remove(&mut texts, &key_text(k))
+            let before = match old { Option.Some(v) => v, Option.None => -1 }
+            let before_text = match old_text { Option.Some(v) => v, Option.None => -1 }
+            if before != want[k] || before_text != want[k] { wrong += 1 }
+            if want[k] >= 0 { size -= 1 }
+            want[k] = -1
+        } else {
+            let have = match map_get(&numbers, &number) { Option.Some(v) => v, Option.None => -1 }
+            let have_text = match map_get(&texts, &key_text(k)) { Option.Some(v) => v, Option.None => -1 }
+            if have != want[k] || have_text != want[k] { wrong += 1 }
+        }
+        if map_len(&numbers) != size || map_len(&texts) != size { wrong += 1 }
+        step += 1
+    }
+    // Every key once more, and the sizes of the tables.
+    i = 0
+    while i < keys {
+        let number = (i as i64 - 1000) * 13
+        let have = match map_get(&numbers, &number) { Option.Some(v) => v, Option.None => -1 }
+        if have != want[i] { wrong += 1 }
+        if map_contains(&texts, &key_text(i)) != (want[i] >= 0) { wrong += 1 }
+        i += 1
+    }
+    print(wrong)
+    print(size)
+    print((map_len(&numbers) + numbers.removed) * 2 <= list_len(&numbers.slots))
+    print(list_len(&numbers.slots) < 20000)
+}
+// expect: 0
+// expect: 457
+// expect: true
+// expect: true

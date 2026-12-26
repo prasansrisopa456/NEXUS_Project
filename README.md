@@ -118,38 +118,39 @@ Measured against Rust and Go on 2026-12-26. Lower is better. Each number is the 
 
 | Benchmark | NEXUS | Rust | Go | NEXUS against Rust | NEXUS against Go | NEXUS before |
 |---|---:|---:|---:|---:|---:|---:|
-| `parse`: build a text of 2,000,000 numbers, read it 5 times | 57 ms | 45 ms | 60 ms | 1.28x | 0.96x | 139 ms |
-| `sort`: quicksort of 2,000,000 numbers | 119 ms | 110 ms | 124 ms | 1.08x | 0.96x | 178 ms |
-| `hashmap`: 500,000 inserts, 1,000,000 lookups, every second key removed | 58 ms | 34 ms | 52 ms | 1.71x | 1.12x | 82 ms |
-| `alloc`: 4,000,000 short strings made and released | 132 ms | 151 ms | 115 ms | 0.88x | 1.15x | 250 ms |
-| `graph`: 20,000,000 steps along links between 1,000,000 nodes | 70 ms | 78 ms | 78 ms | 0.89x | 0.89x | 115 ms |
+| `parse`: build a text of 2,000,000 numbers, read it 5 times | 58 ms | 44 ms | 59 ms | 1.31x | 0.97x | 139 ms |
+| `sort`: quicksort of 2,000,000 numbers | 120 ms | 117 ms | 124 ms | 1.02x | 0.96x | 178 ms |
+| `hashmap`: 500,000 inserts, 1,000,000 lookups, every second key removed | 26 ms | 33 ms | 51 ms | 0.79x | 0.51x | 82 ms |
+| `alloc`: 4,000,000 short strings made and released | 131 ms | 146 ms | 115 ms | 0.90x | 1.14x | 250 ms |
+| `graph`: 20,000,000 steps along links between 1,000,000 nodes | 70 ms | 80 ms | 71 ms | 0.87x | 0.98x | 115 ms |
 
 Peak memory:
 
 | Benchmark | NEXUS | Rust | Go |
 |---|---:|---:|---:|
 | `parse` | 16.8 MB | 17.0 MB | 37.1 MB |
-| `sort` | 17.9 MB | 19.1 MB | 37.5 MB |
-| `hashmap` | 39.3 MB | 19.0 MB | 17.3 MB |
+| `sort` | 17.9 MB | 19.1 MB | 44.5 MB |
+| `hashmap` | 24.4 MB | 19.0 MB | 17.3 MB |
 | `alloc` | 2.6 MB | 2.8 MB | 10.4 MB |
-| `graph` | 43.9 MB | 26.2 MB | 44.2 MB |
+| `graph` | 43.9 MB | 26.2 MB | 43.1 MB |
 
 What the numbers say:
-- NEXUS is faster than Rust on `graph` and `alloc`, within 8% on `sort`, 28% slower on `parse`, and 71% slower on `hashmap`. Against Go it is faster on `parse`, `sort`, and `graph`, and slower on `hashmap` and `alloc`.
+- NEXUS is faster than Rust on `graph`, `alloc`, and `hashmap`, within 2% on `sort`, and 31% slower on `parse`. Against Go it is faster on every program but `alloc`.
 - `graph` is the test of handles, the third part of the thesis. NEXUS reads every node through a checked `Handle`; the Rust program uses an index into a `Vec`, which is checked against the length only. NEXUS takes about 0.9 times as long. The limit in `docs/00-positioning.md` is 10 to 15% slower than Rust, so this program is inside the limit. It is one program: it does not settle the question.
-- `hashmap` is the largest gap. The NEXUS map is the one in `examples/json/map.nx`, with a separate list for every bucket; Rust's `HashMap` keeps everything in one table. The gap is in the design of that library, and it also shows in memory: 39 MB against 19 MB.
-- NEXUS uses about the same memory as Rust on `parse`, `sort`, and `alloc`, and 1.7 times as much on `graph`, where every value in an arena has an 8-byte header and the program also keeps a list of handles. An executable is 37 to 56 KB, against 480 KB for Rust and 2.4 MB for Go.
+- `hashmap` was the largest gap, 1.71 times Rust, when the map of `examples/json/map.nx` kept a separate list for every bucket. The map is now one flat table of slots beside the list of entries, and the program takes 26 ms where it took 58, with 24 MB where it had 39. Nothing in the compiler changed for this. The comparison favours NEXUS in one way: the keys are numbers, the built-in `hash` of a number is the number, and Rust's `HashMap` runs SipHash on every key to resist chosen keys. A map with keys of text was not measured.
+- NEXUS uses about the same memory as Rust on `parse`, `sort`, and `alloc`, and 1.7 times as much on `graph`, where every value in an arena has an 8-byte header and the program also keeps a list of handles. An executable is 55 to 75 KB, against 480 KB for Rust and 2.4 MB for Go.
 - NEXUS stops the program on integer overflow and Rust in release mode does not, so the NEXUS programs do more checking.
 
 What changed between the two measurements:
 - reaching a list element, an arena value, or a byte of a string, and the common case of `list_push`, `list_pop`, and `string_push`, are written in LLVM IR and placed inline, with the same checks as before. They were calls into the C runtime;
 - the generated code is built with `clang -O2` instead of `-O1`;
-- `string_push_int` writes the digits itself instead of calling `snprintf`.
+- `string_push_int` writes the digits itself instead of calling `snprintf`;
+- the map of the `hashmap` program is one flat table, as described above. The other numbers are from the same run and differ from the earlier ones by what one run differs from the next.
 
 How it was measured:
 - Machine: Apple M4 Max, macOS 27.3.1. NEXUS with Apple clang 21.0.0 and `-O2`; rustc 1.101.0 with `-C opt-level=3`; Go 1.27.4.
 - The three programs of a benchmark use the same algorithm and must print the same text, or the run fails. The time includes starting the process.
-- `hashmap` is not like for like, as described above, and Go uses its built-in `map`. In `graph`, Go uses pointers and a garbage collector.
+- `hashmap` is not like for like, as described above: the three maps hash a number in three ways, and Go uses its built-in `map`. In `graph`, Go uses pointers and a garbage collector.
 - These are five small programs on one machine. They do not show how a server or a large program behaves.
 
 The sources are in `benchmarks/nexus`, `benchmarks/rust`, and `benchmarks/go`. Every run is in `benchmarks/results/raw.csv`, with build times and executable sizes in `benchmarks/results/summary.md` and the versions in `benchmarks/results/environment.txt`. To repeat the measurement, with `cargo`, `rustc`, `go`, and `clang` installed:

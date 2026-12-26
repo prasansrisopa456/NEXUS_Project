@@ -2,11 +2,16 @@
 // NEXUS. Keys are compared with the built-in `equal` and placed with the
 // built-in `hash`, which work on every type.
 //
-// The entries sit in one list, in the order they were added. Each bucket
-// holds the indexes of the entries whose key hashes to it. `map_get` and
-// `map_get_mut` give the value of a key where it is, as a borrow that
-// may not be there. `map_find` gives the index of an entry, for a caller
-// that wants the place `m.entries[i]` itself.
+// The entries sit in one list, in the order they were added. Beside it
+// is one flat table of slots: a slot holds the number of an entry, and a
+// key is looked for from the slot that its hash names onwards, one slot
+// after the other, until an empty slot says that it is not there. A
+// lookup reads a short run of one list and then one entry. At most half
+// of the slots are in use, so the runs stay short.
+//
+// `map_get` and `map_get_mut` give the value of a key where it is, as a
+// borrow that may not be there. `map_find` gives the index of an entry,
+// for a caller that wants the place `m.entries[i]` itself.
 
 pub struct Entry<K, V> {
     key: K,
@@ -16,11 +21,15 @@ pub struct Entry<K, V> {
 
 pub struct Map<K, V> {
     entries: List<Entry<K, V>>,
-    buckets: List<List<i32>>,
+    // For each slot: 0 if it was never used, -1 if its entry was taken
+    // out, and otherwise the index of its entry plus 1.
+    slots: List<i32>,
+    // How many slots hold -1.
+    removed: i32,
 }
 
 pub fn map_new<K, V>() -> Map<K, V> {
-    Map { entries: list_new(), buckets: new_buckets(8) }
+    Map { entries: list_new(), slots: new_slots(size_for(0)), removed: 0 }
 }
 
 pub fn map_len<K, V>(m: &Map<K, V>) -> i32 {
@@ -29,17 +38,35 @@ pub fn map_len<K, V>(m: &Map<K, V>) -> i32 {
 
 // The index of the entry with this key, for use as `m.entries[i]`.
 pub fn map_find<K, V>(m: &Map<K, V>, key: &K) -> Option<i32> {
-    let code = hash(&key)
-    let b = bucket_of(code, list_len(&m.buckets))
-    let mut n = 0
-    while n < list_len(&m.buckets[b]) {
-        let i = m.buckets[b][n]
-        if m.entries[i].hash == code && equal(&m.entries[i].key, &key) {
-            return Option.Some(i)
+    let at = probe(m, key, hash(&key))
+    if at >= 0 { Option.Some(at) } else { Option.None }
+}
+
+// Looks for a key whose hash is `code`. Gives the index of its entry,
+// or, if it is not there, a negative number `-(slot + 1)` that names
+// the slot where an entry with this key goes.
+fn probe<K, V>(m: &Map<K, V>, key: &K, code: i64) -> i32 {
+    let count = list_len(&m.slots)
+    let mut slot = first_slot(code, count)
+    // The first slot on the way whose entry was taken out.
+    let mut free = -1
+    loop {
+        let at = m.slots[slot]
+        if at == 0 {
+            return if free >= 0 { -(free + 1) } else { -(slot + 1) }
         }
-        n += 1
+        if at > 0 {
+            if m.entries[at - 1].hash == code && equal(&m.entries[at - 1].key, &key) {
+                return at - 1
+            }
+        } else if free < 0 {
+            free = slot
+        }
+        slot += 1
+        if slot == count {
+            slot = 0
+        }
     }
-    Option.None
 }
 
 // The value of a key, where it is: nothing is copied.
@@ -69,27 +96,27 @@ pub fn map_contains<K, V>(m: &Map<K, V>, key: &K) -> bool {
 // the value that was replaced.
 pub fn map_insert<K, V>(m: &mut Map<K, V>, key: K, value: V) -> Option<V> {
     let code = hash(&key)
-    let found = map_find(&m, &key)
+    let at = probe(&m, &key, code)
     list_push(&mut m.entries, Entry { key: key, hash: code, value: value })
     let last = list_len(&m.entries) - 1
-    match found {
-        Option.Some(i) => {
-            // The new entry takes the place of the old one, which is
-            // then the last and can be taken out whole.
-            list_swap(&mut m.entries, i, last)
-            let old = list_pop(&mut m.entries)
-            Option.Some(old.value)
-        }
-        Option.None => {
-            if list_len(&m.entries) > list_len(&m.buckets) * 2 {
-                rebuild(&mut m, list_len(&m.buckets) * 4)
-            } else {
-                let b = bucket_of(code, list_len(&m.buckets))
-                list_push(&mut m.buckets[b], last)
-            }
-            Option.None
-        }
+    if at >= 0 {
+        // The new entry takes the place of the old one, which is then
+        // the last and can be taken out whole. The slot stays as it is.
+        list_swap(&mut m.entries, at, last)
+        let old = list_pop(&mut m.entries)
+        return Option.Some(old.value)
     }
+    let slot = -(at + 1)
+    if m.slots[slot] < 0 {
+        m.removed -= 1
+    }
+    m.slots[slot] = last + 1
+    // More than half of the slots in use: the table is made again,
+    // larger if it is the entries that fill it.
+    if (list_len(&m.entries) + m.removed) * 2 > list_len(&m.slots) {
+        rebuild(&mut m, size_for(list_len(&m.entries) * 4))
+    }
+    Option.None
 }
 
 // Takes an entry out and gives back its value. The last entry moves
@@ -97,64 +124,106 @@ pub fn map_insert<K, V>(m: &mut Map<K, V>, key: K, value: V) -> Option<V> {
 pub fn map_remove<K, V>(m: &mut Map<K, V>, key: &K) -> Option<V> {
     let i = map_find(&m, &key)?
     let last = list_len(&m.entries) - 1
-    unlink(&mut m, m.entries[i].hash, i)
+    let gap = slot_of(&m, m.entries[i].hash, i)
+    m.slots[gap] = -1
+    m.removed += 1
     if i != last {
-        relink(&mut m, m.entries[last].hash, last, i)
+        let moved = slot_of(&m, m.entries[last].hash, last)
+        m.slots[moved] = i + 1
         list_swap(&mut m.entries, i, last)
     }
     let old = list_pop(&mut m.entries)
     Option.Some(old.value)
 }
 
-fn bucket_of(code: i64, count: i32) -> i32 {
-    (code % count as i64) as i32
+// The slot where the search for a hash starts.
+fn first_slot(code: i64, count: i32) -> i32 {
+    let slot = (code % count as i64) as i32
+    if slot < 0 { slot + count } else { slot }
 }
 
-fn new_buckets(count: i32) -> List<List<i32>> {
-    let mut buckets: List<List<i32>> = list_new()
+// The slot that holds the entry `i`, whose hash is `code`.
+fn slot_of<K, V>(m: &Map<K, V>, code: i64, i: i32) -> i32 {
+    let count = list_len(&m.slots)
+    let mut slot = first_slot(code, count)
+    while m.slots[slot] != i + 1 {
+        slot += 1
+        if slot == count {
+            slot = 0
+        }
+    }
+    slot
+}
+
+fn new_slots(count: i32) -> List<i32> {
+    let mut slots: List<i32> = list_new()
     let mut i = 0
     while i < count {
-        let empty: List<i32> = list_new()
-        list_push(&mut buckets, empty)
+        list_push(&mut slots, 0)
         i += 1
     }
-    buckets
+    slots
 }
 
+// Makes the table again with `count` slots, without the marks of the
+// entries that were taken out.
 fn rebuild<K, V>(m: &mut Map<K, V>, count: i32) {
-    m.buckets = new_buckets(count)
+    m.slots = new_slots(count)
+    m.removed = 0
     let mut i = 0
     while i < list_len(&m.entries) {
-        let b = bucket_of(m.entries[i].hash, count)
-        list_push(&mut m.buckets[b], i)
+        let mut slot = first_slot(m.entries[i].hash, count)
+        while m.slots[slot] != 0 {
+            slot += 1
+            if slot == count {
+                slot = 0
+            }
+        }
+        m.slots[slot] = i + 1
         i += 1
     }
 }
 
-// Removes the index `i` from the bucket of `code`.
-fn unlink<K, V>(m: &mut Map<K, V>, code: i64, i: i32) {
-    let b = bucket_of(code, list_len(&m.buckets))
-    let end = list_len(&m.buckets[b]) - 1
-    let mut n = 0
-    while n <= end {
-        if m.buckets[b][n] == i {
-            list_swap(&mut m.buckets[b], n, end)
-            list_pop(&mut m.buckets[b])
-            return
-        }
-        n += 1
+// A number of slots that is at least `needed`. The sizes are primes, the
+// largest below each power of two, so that keys with a pattern, such as
+// the multiples of a number, still start at different slots.
+fn size_for(needed: i32) -> i32 {
+    let mut power = 4
+    while prime_below_power(power) < needed && power < 31 {
+        power += 1
     }
+    prime_below_power(power)
 }
 
-// Changes the index `from` to `to` in the bucket of `code`.
-fn relink<K, V>(m: &mut Map<K, V>, code: i64, from: i32, to: i32) {
-    let b = bucket_of(code, list_len(&m.buckets))
-    let mut n = 0
-    while n < list_len(&m.buckets[b]) {
-        if m.buckets[b][n] == from {
-            m.buckets[b][n] = to
-            return
-        }
-        n += 1
+fn prime_below_power(power: i32) -> i32 {
+    match power {
+        4 => 13,
+        5 => 31,
+        6 => 61,
+        7 => 127,
+        8 => 251,
+        9 => 509,
+        10 => 1021,
+        11 => 2039,
+        12 => 4093,
+        13 => 8191,
+        14 => 16381,
+        15 => 32749,
+        16 => 65521,
+        17 => 131071,
+        18 => 262139,
+        19 => 524287,
+        20 => 1048573,
+        21 => 2097143,
+        22 => 4194301,
+        23 => 8388593,
+        24 => 16777213,
+        25 => 33554393,
+        26 => 67108859,
+        27 => 134217689,
+        28 => 268435399,
+        29 => 536870909,
+        30 => 1073741789,
+        _ => 2147483647,
     }
 }
