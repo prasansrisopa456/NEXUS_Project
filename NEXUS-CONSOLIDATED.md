@@ -2002,6 +2002,39 @@ Not done from M0 and M1: a common error type beyond `io.Error`; `sha1` and `sha5
 
 - Tests: 5 programs in `tests/run`, 15 in `tests/errors`, 19 tests in `std/`, which one new test of the suite runs, with a program in no package that imports `std`, and with `NEXUS_STD`. The suite has 250, 512, and 67 programs, and 20 and 15 tests. The tests of `std` and the new programs run under the sanitizers without a report.
 
+### The production plan, second part: the rest of M1, and a guide
+
+- **`std/crypto/sha1`, `std/crypto/sha512`** (with SHA-384), in the shape of `sha256`. The tables of SHA-512 are checked against their definition, the roots of the first primes, by the script that wrote them. `hmac` now has `sum_sha1`, `sum_sha384`, `sum_sha512`: one function that takes the hash as a function value does the work for all four.
+- **`std/crypto/rand`**: `bytes` and `below`, over `getentropy` of the system. A system that gives no random bytes stops the program.
+- **`std/collections/map` and `std/encoding/json`**: the code of `examples/json`, with the names a module of a library has (`json.parse`, `map.insert`), and with `at`, `int_at`, `object`, `set`, `text` for objects. `examples/json` stays as it is: the suite and a benchmark read it, and it is what v0.2 showed. The two copies will drift; the one in `std` is the one that is kept up.
+- **`std/time`**: `unix()`, the one thing `jwt` needs from a clock.
+- **`packages/jwt`**: `sign` and `verify` for HS256, HS384, HS512. It is a package of its own with its own `nexus.mod`, in this repository until it has one. The one who verifies names the algorithm, so a token that says `none` or names another is refused; the signature is compared before anything of the claims is read; `exp`, `nbf`, `iss`, `aud`, and a leeway are checked; a `crit` header is refused.
+- **A guide**: `std/README.md` and `packages/jwt/README.md` say what each module is for, with an example and its output. A test of the suite runs every example and compares what it prints, so the guides cannot fall behind the code without the suite failing.
+
+How they were checked. Each expected value comes from outside the code under test:
+
+| Module | Against |
+|---|---|
+| `sha1`, `sha512` | the sums NIST publishes; 13 lengths around the edges of a block for each of SHA-1, SHA-384, SHA-512, from `shasum`; the same input in parts of every size up to two blocks |
+| `hmac` | RFC 4231 and RFC 2202, and keys of exactly one block and one byte more, from Python's `hmac` |
+| `rand` | lengths, two draws that differ, every byte value in 100,000 bytes within 7 standard deviations of its share |
+| `json` | RFC 8259: values, escapes, pairs of escapes, 26 texts that are not JSON, bytes that are not UTF-8, 200 levels and 201 |
+| `jwt` | the example of RFC 7515, the token that jwt.io shows, tokens signed by Python for each algorithm, which `sign` must write byte for byte; then one character changed at each of the 127 places of a token, and 28 other checks of a token that must be refused, each for its own reason |
+
+The lengths at the edges of a block found a fault: SHA-512 was wrong for 112 to 119 bytes past a block, where the padding needs another block. The published sums of "abc" did not show it. Two faults were then put into `jwt` on purpose, a comparison that always agrees and `>` for `>=` at the time of expiry, and the tests failed both times.
+
+What it showed:
+
+- **a `require` cannot name a directory with a space in its path.** `nexus.mod` splits its lines at spaces. The test of the guides works around it with a path relative to the package.
+- **a function that returns a borrow that may be absent cannot pass on one that it got from a call**: `json.at` could not be `map.get(...)`, and looks the entry up itself.
+- **a list written out needs its type said** when the numbers are in base 16: `let mut k: List<i64> = list_new()`.
+- **`jwt.verify` takes the time from the caller.** It is right for tests, and one more thing to get wrong in a server; a `verify_now` waits for a decision on whether a package may read the clock by itself.
+- still true from the first part: a `Hasher` builds its table when it is made, so an HMAC builds two; nothing closes a file.
+
+Not done: tokens signed with a public key, which wait for TLS in M5; a struct filled from JSON by its field names; a common error type across modules.
+
+- Tests: 45 in `std/` and 8 in `packages/jwt`, and 13 examples in the two guides, run by two tests of the suite. The suite has 250, 512, and 67 programs, and 20 and 16 tests. Every test of `std` and of `jwt` runs under the sanitizers without a report.
+
 ---
 
 # 21 — Competitive Assessment
@@ -2532,7 +2565,7 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 and a part of M1 are built; nothing else is. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 and M1 are built; nothing else is. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -2588,7 +2621,7 @@ Done when: a file reads bytes from a file through `Reader`, hashes them, and pri
 
 ### M1 — Encodings and hashes, and the first package outside `std`
 
-**Partly done:** `hex`, `base64`, `sha256`, `hmac` are in `std/` with their tests. Not yet: `json`, `sha1`, `sha512`, `rand`, `jwt`.
+**Done:** `hex`, `base64`, `json`, `sha1`, `sha256`, `sha512`, `hmac`, `rand` are in `std/`, and `jwt` is in `packages/jwt` until it has a repository of its own. Not done of the "done when" below: `nexus get` has still not fetched a package from a real git host. See "The production plan, second part" in `20-v0.1-scope.md`, and the guides `std/README.md` and `packages/jwt/README.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|

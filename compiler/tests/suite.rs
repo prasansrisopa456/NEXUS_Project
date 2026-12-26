@@ -224,6 +224,46 @@ fn the_standard_library_is_imported_and_passes_its_tests() {
     std::fs::remove_dir_all(&scratch).unwrap();
 }
 
+/// The package `jwt` passes its tests, and every example in the guide
+/// of the standard library and in that of `jwt` prints what the guide
+/// shows under it.
+#[test]
+fn packages_pass_their_tests_and_the_guides_show_what_runs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let (output, code) = nexus_in(&root.join("packages/jwt"), &["test", "lib_test.nx"]);
+    assert!(code == 0 && output.contains(" passed, 0 failed"), "the tests of jwt: {output}");
+
+    // The examples run two directories below the root, so that a
+    // `require` can name the package by a path without the root in it.
+    let scratch = root.join("target").join(format!("guides-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let guides = [("std/README.md", ""), ("packages/jwt/README.md", "require github.com/prasansrisopa456/NEXUS_Project/packages/jwt ../../packages/jwt\n")];
+    for (guide, requires) in guides {
+        let text = std::fs::read_to_string(root.join(guide)).unwrap();
+        let mut examples = 0;
+        let mut rest = text.as_str();
+        while let Some(start) = rest.find("```nexus\n") {
+            let code_start = start + "```nexus\n".len();
+            let code_end = code_start + rest[code_start..].find("```").unwrap();
+            let program = &rest[code_start..code_end];
+            let after = &rest[code_end + 3..];
+            let shown = after.strip_prefix("\n\n```text\n").unwrap_or_else(|| panic!("{guide}: an example has no output under it:\n{program}"));
+            let expected = &shown[..shown.find("```").unwrap()];
+            std::fs::create_dir_all(&scratch).unwrap();
+            std::fs::write(scratch.join("main.nx"), program).unwrap();
+            if !requires.is_empty() {
+                std::fs::write(scratch.join("nexus.mod"), format!("module example.test/guide\n{requires}")).unwrap();
+            }
+            let (output, _) = nexus_in(&scratch, &["run", "main.nx"]);
+            assert!(output == expected, "{guide}: this example\n{program}\nprints\n{output}\nand the guide shows\n{expected}");
+            std::fs::remove_dir_all(&scratch).unwrap();
+            examples += 1;
+            rest = after;
+        }
+        assert!(examples >= 2, "{guide}: the examples were not found");
+    }
+}
+
 /// Without a file, a command works on the package of the directory it
 /// is run in, and `nexus new` makes a package that runs.
 #[test]

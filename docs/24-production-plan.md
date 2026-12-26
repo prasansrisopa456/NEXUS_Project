@@ -1,6 +1,6 @@
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 and a part of M1 are built; nothing else is. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 and M1 are built; nothing else is. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -56,7 +56,7 @@ Done when: a file reads bytes from a file through `Reader`, hashes them, and pri
 
 ### M1 — Encodings and hashes, and the first package outside `std`
 
-**Partly done:** `hex`, `base64`, `sha256`, `hmac` are in `std/` with their tests. Not yet: `json`, `sha1`, `sha512`, `rand`, `jwt`.
+**Done:** `hex`, `base64`, `json`, `sha1`, `sha256`, `sha512`, `hmac`, `rand` are in `std/`, and `jwt` is in `packages/jwt` until it has a repository of its own. Not done of the "done when" below: `nexus get` has still not fetched a package from a real git host. See "The production plan, second part" in `20-v0.1-scope.md`, and the guides `std/README.md` and `packages/jwt/README.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|

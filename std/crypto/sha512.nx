@@ -1,0 +1,280 @@
+// SHA-512 and SHA-384 (FIPS 180-4), written in NEXUS.
+//
+// A word of the algorithm is an `i64`. SHA-384 is the same algorithm
+// from another start, with the last 16 bytes of the sum left off.
+
+/// The number of bytes in a SHA-512 sum, and in a SHA-384 sum.
+pub const SIZE: i32 = 64
+pub const SIZE_384: i32 = 48
+
+/// The number of bytes that the algorithm takes in at a time.
+pub const BLOCK: i32 = 128
+
+/// A sum that is being made. `write` takes in bytes, in as many parts
+/// as the caller has them, and `finish` gives the sum of all of them.
+pub struct Hasher {
+    state: List<i64>,
+    // The number of bytes of the sum: 64, or 48 for SHA-384.
+    size: i32,
+    // Bytes that do not fill a block yet: fewer than 128.
+    pending: String,
+    // The number of bytes written so far.
+    length: i64,
+    // The 80 constants of the algorithm, and room for the 80 words
+    // that a block is spread into.
+    k: List<i64>,
+    words: List<i64>,
+}
+
+// The first 64 bits of the fractions of the cube roots of the first 80
+// primes.
+fn constants() -> List<i64> {
+    let mut k: List<i64> = list_new()
+    list_push(&mut k, 0x428a2f98d728ae22)
+    list_push(&mut k, 0x7137449123ef65cd)
+    list_push(&mut k, 0xb5c0fbcfec4d3b2f)
+    list_push(&mut k, 0xe9b5dba58189dbbc)
+    list_push(&mut k, 0x3956c25bf348b538)
+    list_push(&mut k, 0x59f111f1b605d019)
+    list_push(&mut k, 0x923f82a4af194f9b)
+    list_push(&mut k, 0xab1c5ed5da6d8118)
+    list_push(&mut k, 0xd807aa98a3030242)
+    list_push(&mut k, 0x12835b0145706fbe)
+    list_push(&mut k, 0x243185be4ee4b28c)
+    list_push(&mut k, 0x550c7dc3d5ffb4e2)
+    list_push(&mut k, 0x72be5d74f27b896f)
+    list_push(&mut k, 0x80deb1fe3b1696b1)
+    list_push(&mut k, 0x9bdc06a725c71235)
+    list_push(&mut k, 0xc19bf174cf692694)
+    list_push(&mut k, 0xe49b69c19ef14ad2)
+    list_push(&mut k, 0xefbe4786384f25e3)
+    list_push(&mut k, 0x0fc19dc68b8cd5b5)
+    list_push(&mut k, 0x240ca1cc77ac9c65)
+    list_push(&mut k, 0x2de92c6f592b0275)
+    list_push(&mut k, 0x4a7484aa6ea6e483)
+    list_push(&mut k, 0x5cb0a9dcbd41fbd4)
+    list_push(&mut k, 0x76f988da831153b5)
+    list_push(&mut k, 0x983e5152ee66dfab)
+    list_push(&mut k, 0xa831c66d2db43210)
+    list_push(&mut k, 0xb00327c898fb213f)
+    list_push(&mut k, 0xbf597fc7beef0ee4)
+    list_push(&mut k, 0xc6e00bf33da88fc2)
+    list_push(&mut k, 0xd5a79147930aa725)
+    list_push(&mut k, 0x06ca6351e003826f)
+    list_push(&mut k, 0x142929670a0e6e70)
+    list_push(&mut k, 0x27b70a8546d22ffc)
+    list_push(&mut k, 0x2e1b21385c26c926)
+    list_push(&mut k, 0x4d2c6dfc5ac42aed)
+    list_push(&mut k, 0x53380d139d95b3df)
+    list_push(&mut k, 0x650a73548baf63de)
+    list_push(&mut k, 0x766a0abb3c77b2a8)
+    list_push(&mut k, 0x81c2c92e47edaee6)
+    list_push(&mut k, 0x92722c851482353b)
+    list_push(&mut k, 0xa2bfe8a14cf10364)
+    list_push(&mut k, 0xa81a664bbc423001)
+    list_push(&mut k, 0xc24b8b70d0f89791)
+    list_push(&mut k, 0xc76c51a30654be30)
+    list_push(&mut k, 0xd192e819d6ef5218)
+    list_push(&mut k, 0xd69906245565a910)
+    list_push(&mut k, 0xf40e35855771202a)
+    list_push(&mut k, 0x106aa07032bbd1b8)
+    list_push(&mut k, 0x19a4c116b8d2d0c8)
+    list_push(&mut k, 0x1e376c085141ab53)
+    list_push(&mut k, 0x2748774cdf8eeb99)
+    list_push(&mut k, 0x34b0bcb5e19b48a8)
+    list_push(&mut k, 0x391c0cb3c5c95a63)
+    list_push(&mut k, 0x4ed8aa4ae3418acb)
+    list_push(&mut k, 0x5b9cca4f7763e373)
+    list_push(&mut k, 0x682e6ff3d6b2b8a3)
+    list_push(&mut k, 0x748f82ee5defb2fc)
+    list_push(&mut k, 0x78a5636f43172f60)
+    list_push(&mut k, 0x84c87814a1f0ab72)
+    list_push(&mut k, 0x8cc702081a6439ec)
+    list_push(&mut k, 0x90befffa23631e28)
+    list_push(&mut k, 0xa4506cebde82bde9)
+    list_push(&mut k, 0xbef9a3f7b2c67915)
+    list_push(&mut k, 0xc67178f2e372532b)
+    list_push(&mut k, 0xca273eceea26619c)
+    list_push(&mut k, 0xd186b8c721c0c207)
+    list_push(&mut k, 0xeada7dd6cde0eb1e)
+    list_push(&mut k, 0xf57d4f7fee6ed178)
+    list_push(&mut k, 0x06f067aa72176fba)
+    list_push(&mut k, 0x0a637dc5a2c898a6)
+    list_push(&mut k, 0x113f9804bef90dae)
+    list_push(&mut k, 0x1b710b35131c471b)
+    list_push(&mut k, 0x28db77f523047d84)
+    list_push(&mut k, 0x32caab7b40c72493)
+    list_push(&mut k, 0x3c9ebe0a15c9bebc)
+    list_push(&mut k, 0x431d67c49c100d4c)
+    list_push(&mut k, 0x4cc5d4becb3e42b6)
+    list_push(&mut k, 0x597f299cfc657e2a)
+    list_push(&mut k, 0x5fcb6fab3ad6faec)
+    list_push(&mut k, 0x6c44198c4a475817)
+    k
+}
+
+fn start(state: List<i64>, size: i32) -> Hasher {
+    let mut words: List<i64> = list_new()
+    for _ in 0..80 {
+        list_push(&mut words, 0)
+    }
+    Hasher { state: state, size: size, pending: string_new(), length: 0, k: constants(), words: words }
+}
+
+/// A SHA-512 sum to be made.
+pub fn new() -> Hasher {
+    // The fractions of the square roots of the first 8 primes.
+    let mut state: List<i64> = list_new()
+    list_push(&mut state, 0x6a09e667f3bcc908)
+    list_push(&mut state, 0xbb67ae8584caa73b)
+    list_push(&mut state, 0x3c6ef372fe94f82b)
+    list_push(&mut state, 0xa54ff53a5f1d36f1)
+    list_push(&mut state, 0x510e527fade682d1)
+    list_push(&mut state, 0x9b05688c2b3e6c1f)
+    list_push(&mut state, 0x1f83d9abfb41bd6b)
+    list_push(&mut state, 0x5be0cd19137e2179)
+    start(state, SIZE)
+}
+
+/// A SHA-384 sum to be made.
+pub fn new_384() -> Hasher {
+    // The same of the ninth to the sixteenth prime.
+    let mut state: List<i64> = list_new()
+    list_push(&mut state, 0xcbbb9d5dc1059ed8)
+    list_push(&mut state, 0x629a292a367cd507)
+    list_push(&mut state, 0x9159015a3070dd17)
+    list_push(&mut state, 0x152fecd8f70e5939)
+    list_push(&mut state, 0x67332667ffc00b31)
+    list_push(&mut state, 0x8eb44a8768581511)
+    list_push(&mut state, 0xdb0c2e0d64f98fa7)
+    list_push(&mut state, 0x47b5481dbefa4fa4)
+    start(state, SIZE_384)
+}
+
+fn rotate(word: i64, by: i64) -> i64 {
+    word >>> by | word << (64 - by)
+}
+
+// Takes in the 128 bytes of `bytes` that start at `at`.
+fn block(state: &mut List<i64>, words: &mut List<i64>, k: &List<i64>, bytes: &String, at: i32) {
+    for i in 0..16 {
+        let mut word: i64 = 0
+        for j in 0..8 {
+            word = word << 8 | string_byte(bytes, at + i * 8 + j) as i64
+        }
+        words[i] = word
+    }
+    for i in 16..80 {
+        let x = words[i - 15]
+        let y = words[i - 2]
+        let small0 = rotate(x, 1) ^ rotate(x, 8) ^ x >>> 7
+        let small1 = rotate(y, 19) ^ rotate(y, 61) ^ y >>> 6
+        words[i] = words[i - 16] +% small0 +% words[i - 7] +% small1
+    }
+    let mut a = state[0]
+    let mut b = state[1]
+    let mut c = state[2]
+    let mut d = state[3]
+    let mut e = state[4]
+    let mut f = state[5]
+    let mut g = state[6]
+    let mut h = state[7]
+    for i in 0..80 {
+        let big1 = rotate(e, 14) ^ rotate(e, 18) ^ rotate(e, 41)
+        let choice = e & f ^ (e ^ -1) & g
+        let first = h +% big1 +% choice +% k[i] +% words[i]
+        let big0 = rotate(a, 28) ^ rotate(a, 34) ^ rotate(a, 39)
+        let majority = a & b ^ a & c ^ b & c
+        let second = big0 +% majority
+        h = g
+        g = f
+        f = e
+        e = d +% first
+        d = c
+        c = b
+        b = a
+        a = first +% second
+    }
+    state[0] = state[0] +% a
+    state[1] = state[1] +% b
+    state[2] = state[2] +% c
+    state[3] = state[3] +% d
+    state[4] = state[4] +% e
+    state[5] = state[5] +% f
+    state[6] = state[6] +% g
+    state[7] = state[7] +% h
+}
+
+/// Takes in `bytes`, after what was written before.
+pub fn write(hasher: &mut Hasher, bytes: &String) {
+    let count = string_len(bytes)
+    hasher.length += count as i64
+    let mut at = 0
+    if string_len(&hasher.pending) > 0 {
+        while at < count && string_len(&hasher.pending) < BLOCK {
+            string_push(&mut hasher.pending, string_byte(bytes, at))
+            at += 1
+        }
+        if string_len(&hasher.pending) < BLOCK {
+            return
+        }
+        block(&mut hasher.state, &mut hasher.words, &hasher.k, &hasher.pending, 0)
+        hasher.pending = string_new()
+    }
+    while count - at >= BLOCK {
+        block(&mut hasher.state, &mut hasher.words, &hasher.k, bytes, at)
+        at += BLOCK
+    }
+    while at < count {
+        string_push(&mut hasher.pending, string_byte(bytes, at))
+        at += 1
+    }
+}
+
+/// The sum of everything that was written: 64 bytes, or 48 for a
+/// hasher that `new_384` made.
+pub fn finish(hasher: Hasher) -> String {
+    let mut hasher = hasher
+    let bits = hasher.length * 8
+    // One bit, then zeros up to 16 bytes before the end of a block,
+    // then the number of bits that were written, of which the first 8
+    // bytes are zero: the length of a `String` fits in the other 8.
+    let mut tail = string_new()
+    string_push(&mut tail, 0x80)
+    let mut used = (hasher.length % 128) as i32 + 1
+    while used % 128 != 112 {
+        string_push(&mut tail, 0)
+        used += 1
+    }
+    for _ in 0..8 {
+        string_push(&mut tail, 0)
+    }
+    for i in 0..8 {
+        string_push(&mut tail, (bits >>> (56 - i as i64 * 8) & 255) as i32)
+    }
+    write(&mut hasher, &tail)
+    let mut sum = string_new()
+    for word in &hasher.state {
+        for i in 0..8 {
+            string_push(&mut sum, (word >>> (56 - i as i64 * 8) & 255) as i32)
+        }
+    }
+    if hasher.size == SIZE {
+        return sum
+    }
+    string_slice(&sum, 0, hasher.size)
+}
+
+/// The SHA-512 sum of `bytes`: 64 bytes.
+pub fn sum(bytes: &String) -> String {
+    let mut hasher = new()
+    write(&mut hasher, bytes)
+    finish(hasher)
+}
+
+/// The SHA-384 sum of `bytes`: 48 bytes.
+pub fn sum_384(bytes: &String) -> String {
+    let mut hasher = new_384()
+    write(&mut hasher, bytes)
+    finish(hasher)
+}

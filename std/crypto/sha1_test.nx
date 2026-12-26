@@ -1,0 +1,62 @@
+// The sums that NIST publishes, and lengths around the edges of a
+// block, whose sums are those of `shasum`.
+
+import "std/crypto/sha1"
+import "std/encoding/hex"
+
+fn repeated(byte: i32, count: i32) -> String {
+    let mut text = string_new()
+    for _ in 0..count {
+        string_push(&mut text, byte)
+    }
+    text
+}
+
+fn is(sum: &String, expected: str) -> bool {
+    string_eq(&hex.encode(sum), &string_from(expected))
+}
+
+fn test_published_sums() {
+    assert(is(&sha1.sum(&string_from("abc")), "a9993e364706816aba3e25717850c26c9cd0d89d"))
+    assert(is(&sha1.sum(&string_new()), "da39a3ee5e6b4b0d3255bfef95601890afd80709"))
+    assert(is(&sha1.sum(&string_from("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")), "84983e441c3bd26ebaae4aa1f95129e5e54670f1"))
+    assert(is(&sha1.sum(&repeated('a', 1000000)), "34aa973cd4c4daa4f61eeb2bdbad27316534016f"))
+}
+
+fn test_lengths_at_the_edges_of_a_block() {
+    assert(is(&sha1.sum(&repeated('a', 0)), "da39a3ee5e6b4b0d3255bfef95601890afd80709"))
+    assert(is(&sha1.sum(&repeated('a', 3)), "7e240de74fb1ed08fa08d38063f6a6a91462a815"))
+    assert(is(&sha1.sum(&repeated('a', 55)), "c1c8bbdc22796e28c0e15163d20899b65621d65a"))
+    assert(is(&sha1.sum(&repeated('a', 56)), "c2db330f6083854c99d4b5bfb6e8f29f201be699"))
+    assert(is(&sha1.sum(&repeated('a', 64)), "0098ba824b5c16427bd7a1122a5a442a25ec644d"))
+    assert(is(&sha1.sum(&repeated('a', 111)), "ac877859d427d9192054eea8feb3b8a403ef83a5"))
+    assert(is(&sha1.sum(&repeated('a', 112)), "689993727ba37386bb032495e9dbdfb4dd1ba744"))
+    assert(is(&sha1.sum(&repeated('a', 119)), "ee971065aaa017e0632a8ca6c77bb3bf8b1dfc56"))
+    assert(is(&sha1.sum(&repeated('a', 120)), "f34c1488385346a55709ba056ddd08280dd4c6d6"))
+    assert(is(&sha1.sum(&repeated('a', 127)), "89d95fa32ed44a7c610b7ee38517ddf57e0bb975"))
+    assert(is(&sha1.sum(&repeated('a', 128)), "ad5b3fdbcb526778c2839d2f151ea753995e26a0"))
+    assert(is(&sha1.sum(&repeated('a', 129)), "d96debf1bdcbc896e6c134ea76e8141f40d78536"))
+    assert(is(&sha1.sum(&repeated('a', 300)), "003ef1ba9ea9f2f4dab3a2004e505ca8a4e7e5a3"))
+}
+
+// Written in parts of every size, the sum is that of the whole.
+fn test_parts_give_the_sum_of_the_whole() {
+    let mut whole = string_new()
+    for i in 0..600 {
+        string_push(&mut whole, i * 31 % 256)
+    }
+    let expected = sha1.sum(&whole)
+    for size in 1..131 {
+        let mut hasher = sha1.new()
+        let mut at = 0
+        while at < 600 {
+            let mut end = at + size
+            if end > 600 {
+                end = 600
+            }
+            sha1.write(&mut hasher, &string_slice(&whole, at, end))
+            at = end
+        }
+        assert(string_eq(&sha1.finish(hasher), &expected))
+    }
+}

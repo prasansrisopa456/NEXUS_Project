@@ -1,0 +1,252 @@
+// JSON Web Tokens (RFC 7519) signed with HMAC (RFC 7515): HS256,
+// HS384, and HS512.
+//
+//     let token = jwt.sign(&claims, &key, jwt.Algorithm.HS256)
+//     match jwt.verify(&token, &key, &jwt.rules(jwt.Algorithm.HS256, time.unix())) {
+//         Result.Ok(claims) => ...
+//         Result.Err(error) => ...
+//     }
+//
+// The one who verifies names the algorithm. What the token says about
+// its own algorithm is only compared with that, so a token that says
+// `none`, or names another algorithm than the key is for, is refused.
+//
+// Not here: signatures with a public key (RS256, ES256, EdDSA), which
+// need a library for them, and encrypted tokens (JWE).
+
+import "std/encoding/json"
+import "std/encoding/base64"
+import "std/crypto/hmac"
+
+/// The way a token is signed.
+pub enum Algorithm {
+    HS256,
+    HS384,
+    HS512,
+}
+
+/// Why a token was refused. A server tells its client only that the
+/// token was refused, and keeps the reason for its log.
+pub enum Error {
+    /// Not three parts of base 64 with JSON objects in the first two,
+    /// or a claim of the wrong type, or a header this code must not
+    /// ignore (`crit`).
+    Malformed,
+    /// The token names another algorithm than the rules.
+    Algorithm,
+    /// The signature is not that of the key.
+    Signature,
+    /// The time in `exp` has come.
+    Expired,
+    /// The time in `nbf` has not come.
+    NotYet,
+    /// `iss` is not the issuer the rules name.
+    Issuer,
+    /// `aud` does not name the audience the rules name.
+    Audience,
+    /// The key is empty.
+    Key,
+}
+
+/// What a token must meet beyond its signature.
+pub struct Rules {
+    algorithm: Algorithm,
+    /// The time now, in seconds since 1970: `time.unix()`.
+    now: i64,
+    /// Seconds by which the clocks of the signer and of this machine
+    /// may differ.
+    leeway: i64,
+    /// The `iss` the token must have; empty for any.
+    issuer: String,
+    /// The `aud` the token must name; empty for any.
+    audience: String,
+}
+
+/// Rules that check the signature and the times `exp` and `nbf`, with
+/// no leeway. Set `issuer`, `audience`, and `leeway` on the result.
+pub fn rules(algorithm: Algorithm, now: i64) -> Rules {
+    Rules { algorithm: algorithm, now: now, leeway: 0, issuer: string_new(), audience: string_new() }
+}
+
+fn name_of(algorithm: &Algorithm) -> str {
+    match algorithm {
+        Algorithm.HS256 => "HS256",
+        Algorithm.HS384 => "HS384",
+        Algorithm.HS512 => "HS512",
+    }
+}
+
+fn signature(algorithm: &Algorithm, key: &String, signed: &String) -> String {
+    match algorithm {
+        Algorithm.HS256 => hmac.sum_sha256(key, signed),
+        Algorithm.HS384 => hmac.sum_sha384(key, signed),
+        Algorithm.HS512 => hmac.sum_sha512(key, signed),
+    }
+}
+
+/// A token with the claims `claims`, which must be a JSON object,
+/// signed with `key`. The program stops if `claims` is not an object
+/// or the key is empty. A key should have as many random bytes as the
+/// sum of the algorithm: 32, 48, or 64 from `rand.bytes`.
+pub fn sign(claims: &json.Value, key: &String, algorithm: Algorithm) -> String {
+    assert(string_len(key) > 0)
+    match claims {
+        json.Value.Object(_) => {},
+        _ => assert(false),
+    }
+    let mut header = json.object()
+    json.set(&mut header, "alg", json.text(name_of(&algorithm)))
+    json.set(&mut header, "typ", json.text("JWT"))
+    let mut token = base64.encode_url(&json.write(&header))
+    string_push(&mut token, '.')
+    string_append(&mut token, &base64.encode_url(&json.write(claims)))
+    let sum = signature(&algorithm, key, &token)
+    string_push(&mut token, '.')
+    string_append(&mut token, &base64.encode_url(&sum))
+    token
+}
+
+// The JSON object in a part of a token.
+fn object_in(part: &String) -> Result<json.Value, Error> {
+    let bytes = ok_or(base64.decode_url(part), Error.Malformed)?
+    match json.parse(&bytes) {
+        Result.Ok(value) => match value {
+            json.Value.Object(_) => Result.Ok(value),
+            _ => Result.Err(Error.Malformed),
+        },
+        Result.Err(_) => Result.Err(Error.Malformed),
+    }
+}
+
+// The time in the claim `name`: nothing if the claim is not there, an
+// error if it is not a number.
+fn time_at(claims: &json.Value, name: str) -> Result<Option<f64>, Error> {
+    match json.at(claims, name) {
+        Option.None => Result.Ok(Option.None),
+        Option.Some(member) => match member {
+            json.Value.Number(seconds) => Result.Ok(Option.Some(seconds)),
+            _ => Result.Err(Error.Malformed),
+        },
+    }
+}
+
+// Whether `aud` names `audience`: it is a string, or a list of them.
+fn names(claims: &json.Value, audience: &String) -> bool {
+    match json.at(claims, "aud") {
+        Option.None => false,
+        Option.Some(member) => match member {
+            json.Value.Text(text) => string_eq(text, audience),
+            json.Value.Array(items) => {
+                let mut found = false
+                for item in &items {
+                    match item {
+                        json.Value.Text(text) => {
+                            if string_eq(text, audience) {
+                                found = true
+                            }
+                        }
+                        _ => {},
+                    }
+                }
+                found
+            }
+            _ => false,
+        },
+    }
+}
+
+/// The claims of `token`, if it was signed with `key` and meets
+/// `rules`. Nothing of the claims is read before the signature has
+/// been found right.
+pub fn verify(token: &String, key: &String, rules: &Rules) -> Result<json.Value, Error> {
+    if string_len(key) == 0 {
+        return Result.Err(Error.Key)
+    }
+    // Exactly two dots.
+    let length = string_len(token)
+    let mut first = -1
+    let mut second = -1
+    for i in 0..length {
+        if string_byte(token, i) == '.' {
+            if first < 0 {
+                first = i
+            } else if second < 0 {
+                second = i
+            } else {
+                return Result.Err(Error.Malformed)
+            }
+        }
+    }
+    if second < 0 {
+        return Result.Err(Error.Malformed)
+    }
+
+    let header = object_in(&string_slice(token, 0, first))?
+    match json.text_at(&header, "alg") {
+        Option.None => return Result.Err(Error.Malformed),
+        Option.Some(named) => {
+            if !string_eq(&named, &string_from(name_of(&rules.algorithm))) {
+                return Result.Err(Error.Algorithm)
+            }
+        }
+    }
+    // `crit` lists headers that must be understood, and none are.
+    match json.at(&header, "crit") {
+        Option.Some(_) => return Result.Err(Error.Malformed),
+        Option.None => {},
+    }
+
+    let given = ok_or(base64.decode_url(&string_slice(token, second + 1, length)), Error.Malformed)?
+    let expected = signature(&rules.algorithm, key, &string_slice(token, 0, second))
+    if !hmac.equal(&given, &expected) {
+        return Result.Err(Error.Signature)
+    }
+
+    let claims = object_in(&string_slice(token, first + 1, second))?
+    let now = rules.now as f64
+    let leeway = rules.leeway as f64
+    match time_at(&claims, "exp")? {
+        Option.Some(end) => {
+            if now >= end + leeway {
+                return Result.Err(Error.Expired)
+            }
+        }
+        Option.None => {},
+    }
+    match time_at(&claims, "nbf")? {
+        Option.Some(start) => {
+            if now + leeway < start {
+                return Result.Err(Error.NotYet)
+            }
+        }
+        Option.None => {},
+    }
+    if string_len(&rules.issuer) > 0 {
+        match json.text_at(&claims, "iss") {
+            Option.Some(issuer) => {
+                if !string_eq(&issuer, &rules.issuer) {
+                    return Result.Err(Error.Issuer)
+                }
+            }
+            Option.None => return Result.Err(Error.Issuer),
+        }
+    }
+    if string_len(&rules.audience) > 0 && !names(&claims, &rules.audience) {
+        return Result.Err(Error.Audience)
+    }
+    Result.Ok(claims)
+}
+
+/// The reason in words, for a log.
+pub fn describe(error: &Error) -> str {
+    match error {
+        Error.Malformed => "the token is malformed",
+        Error.Algorithm => "the token names another algorithm",
+        Error.Signature => "the signature is wrong",
+        Error.Expired => "the token has expired",
+        Error.NotYet => "the token is not valid yet",
+        Error.Issuer => "the token is from another issuer",
+        Error.Audience => "the token is for another audience",
+        Error.Key => "the key is empty",
+    }
+}

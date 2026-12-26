@@ -1,0 +1,161 @@
+// Tokens that other code made are verified: the example of RFC 7515,
+// the one that jwt.io shows, and tokens signed by Python's `hmac`.
+// Then every way a token must be refused.
+
+import "github.com/prasansrisopa456/NEXUS_Project/packages/jwt"
+import "std/encoding/json"
+import "std/encoding/base64"
+
+const KEY: str = "a key of the test, 32 bytes long"
+
+// 0 if the token is taken, else a number for the reason.
+fn code(result: Result<json.Value, jwt.Error>) -> i32 {
+    match result {
+        Result.Ok(_) => 0,
+        Result.Err(error) => match error {
+            jwt.Error.Malformed => 1,
+            jwt.Error.Algorithm => 2,
+            jwt.Error.Signature => 3,
+            jwt.Error.Expired => 4,
+            jwt.Error.NotYet => 5,
+            jwt.Error.Issuer => 6,
+            jwt.Error.Audience => 7,
+            jwt.Error.Key => 8,
+        },
+    }
+}
+
+fn check(token: str, algorithm: jwt.Algorithm, now: i64) -> i32 {
+    code(jwt.verify(&string_from(token), &string_from(KEY), &jwt.rules(algorithm, now)))
+}
+
+fn test_the_example_of_rfc_7515() {
+    let token = string_from("eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+    match base64.decode_url(&string_from("AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow")) {
+        Option.None => assert(false),
+        Option.Some(key) => {
+            // One second before it expires, and at the second it does.
+            match jwt.verify(&token, &key, &jwt.rules(jwt.Algorithm.HS256, 1300819379)) {
+                Result.Ok(claims) => match json.text_at(&claims, "iss") {
+                    Option.Some(issuer) => assert(string_eq(&issuer, &string_from("joe"))),
+                    Option.None => assert(false),
+                },
+                Result.Err(_) => assert(false),
+            }
+            assert(code(jwt.verify(&token, &key, &jwt.rules(jwt.Algorithm.HS256, 1300819380))) == 4)
+        }
+    }
+}
+
+fn test_the_token_that_jwt_io_shows() {
+    let token = string_from("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c")
+    match jwt.verify(&token, &string_from("your-256-bit-secret"), &jwt.rules(jwt.Algorithm.HS256, 1700000000)) {
+        Result.Ok(claims) => match json.int_at(&claims, "iat") {
+            Option.Some(issued) => assert(issued == 1516239022),
+            Option.None => assert(false),
+        },
+        Result.Err(_) => assert(false),
+    }
+}
+
+// `sign` writes the same bytes as the other code did for the same
+// claims, for each algorithm, and `verify` takes them.
+fn test_sign_gives_the_token_of_the_other_code() {
+    let mut claims = json.object()
+    json.set(&mut claims, "sub", json.text("someone"))
+    json.set(&mut claims, "exp", json.Value.Number(2000000000.0))
+    let key = string_from(KEY)
+    assert(string_eq(&jwt.sign(&claims, &key, jwt.Algorithm.HS256), &string_from("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzb21lb25lIiwiZXhwIjoyMDAwMDAwMDAwfQ._Ae44yQw7AjnRjEwz9nZz7kDYPhsvJZVa27L2ee2V60")))
+    assert(string_eq(&jwt.sign(&claims, &key, jwt.Algorithm.HS384), &string_from("eyJhbGciOiJIUzM4NCIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzb21lb25lIiwiZXhwIjoyMDAwMDAwMDAwfQ.l1foAh3el2p28hBz2gUjD3oiMZhYIjp2jjcDlQCLLZZxFC0BHSpmzJ28lBTn_bH7")))
+    assert(string_eq(&jwt.sign(&claims, &key, jwt.Algorithm.HS512), &string_from("eyJhbGciOiJIUzUxMiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzb21lb25lIiwiZXhwIjoyMDAwMDAwMDAwfQ.Lr9SqGWf5-GUny5TqzqfWde88sj1dzukaEhv5d8cTqgo9TO2BxiF9ylBMiKCNzbDbv-IYkJ6CU6G5ibO0GxOGA")))
+    assert(check("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzb21lb25lIiwiZXhwIjoyMDAwMDAwMDAwfQ._Ae44yQw7AjnRjEwz9nZz7kDYPhsvJZVa27L2ee2V60", jwt.Algorithm.HS256, 1700000000) == 0)
+    assert(check("eyJhbGciOiJIUzM4NCIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzb21lb25lIiwiZXhwIjoyMDAwMDAwMDAwfQ.l1foAh3el2p28hBz2gUjD3oiMZhYIjp2jjcDlQCLLZZxFC0BHSpmzJ28lBTn_bH7", jwt.Algorithm.HS384, 1700000000) == 0)
+    assert(check("eyJhbGciOiJIUzUxMiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzb21lb25lIiwiZXhwIjoyMDAwMDAwMDAwfQ.Lr9SqGWf5-GUny5TqzqfWde88sj1dzukaEhv5d8cTqgo9TO2BxiF9ylBMiKCNzbDbv-IYkJ6CU6G5ibO0GxOGA", jwt.Algorithm.HS512, 1700000000) == 0)
+    assert(check("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.d0jxNn6-Eb3Elz-EOKr6h8mxz8eXUd5yugZ3OoAxwaM", jwt.Algorithm.HS256, 0) == 0)
+}
+
+fn test_the_algorithm_is_the_one_the_rules_name() {
+    // A right token for one algorithm, asked for as another.
+    assert(check("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzb21lb25lIiwiZXhwIjoyMDAwMDAwMDAwfQ._Ae44yQw7AjnRjEwz9nZz7kDYPhsvJZVa27L2ee2V60", jwt.Algorithm.HS512, 1700000000) == 2)
+    assert(check("eyJhbGciOiJIUzUxMiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzb21lb25lIiwiZXhwIjoyMDAwMDAwMDAwfQ.Lr9SqGWf5-GUny5TqzqfWde88sj1dzukaEhv5d8cTqgo9TO2BxiF9ylBMiKCNzbDbv-IYkJ6CU6G5ibO0GxOGA", jwt.Algorithm.HS256, 1700000000) == 2)
+    // A token that says it needs no signature, without one and with one.
+    assert(check("eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzb21lb25lIn0.", jwt.Algorithm.HS256, 0) == 2)
+    assert(check("eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJzb21lb25lIn0.aNh8UHxVN7G4Bu-iHHT-RxHbYNU-5fU0HwYaPZyhFsg", jwt.Algorithm.HS256, 0) == 2)
+    assert(check("eyJ0eXAiOiJKV1QifQ.eyJzdWIiOiJzb21lb25lIn0.3BDD9H4bcmtXuk9-w4Vt6vb9cYfGj2GE5rrHdXx3knU", jwt.Algorithm.HS256, 0) == 1)
+    assert(check("eyJhbGciOjI1Nn0.eyJzdWIiOiJzb21lb25lIn0.hXlcgKozJoQFkaQJaJCx1hy-5_W7NYpgLT-331FQbIU", jwt.Algorithm.HS256, 0) == 1)
+    assert(check("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImNyaXQiOlsieCJdLCJ4IjoxfQ.eyJzdWIiOiJzb21lb25lIn0.d5sdWaycU4HaCMP70z-BpVQnG2-uZMdI0XNdyNWL4VY", jwt.Algorithm.HS256, 0) == 1)
+}
+
+// The token with one character changed, at every place: none is taken.
+fn test_a_changed_token_is_refused() {
+    let token = string_from("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzb21lb25lIiwiZXhwIjoyMDAwMDAwMDAwfQ._Ae44yQw7AjnRjEwz9nZz7kDYPhsvJZVa27L2ee2V60")
+    let key = string_from(KEY)
+    let rules = jwt.rules(jwt.Algorithm.HS256, 1700000000)
+    for at in 0..string_len(&token) {
+        let mut changed = string_slice(&token, 0, at)
+        let mut other = 'A'
+        if string_byte(&token, at) == 'A' {
+            other = 'B'
+        }
+        string_push(&mut changed, other)
+        string_append(&mut changed, &string_slice(&token, at + 1, string_len(&token)))
+        assert(code(jwt.verify(&changed, &key, &rules)) != 0)
+    }
+    // Another key, and no key.
+    assert(code(jwt.verify(&token, &string_from("another key of the test, 32 byte"), &rules)) == 3)
+    assert(code(jwt.verify(&token, &string_new(), &rules)) == 8)
+}
+
+fn test_what_is_not_a_token() {
+    assert(check("", jwt.Algorithm.HS256, 0) == 1)
+    assert(check("..", jwt.Algorithm.HS256, 0) == 1)
+    assert(check("abc", jwt.Algorithm.HS256, 0) == 1)
+    assert(check("a.b", jwt.Algorithm.HS256, 0) == 1)
+    assert(check("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzb21lb25lIiwiZXhwIjoyMDAwMDAwMDAwfQ._Ae44yQw7AjnRjEwz9nZz7kDYPhsvJZVa27L2ee2V60.x", jwt.Algorithm.HS256, 1700000000) == 1)
+    // Fill characters, which a token does not have.
+    assert(check("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzb21lb25lIiwiZXhwIjoyMDAwMDAwMDAwfQ._Ae44yQw7AjnRjEwz9nZz7kDYPhsvJZVa27L2ee2V60=", jwt.Algorithm.HS256, 1700000000) == 1)
+    // Signed by the key, but the claims are no JSON object.
+    assert(check("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.WzEsMl0.ecnjrGRAOH17K2YAKZkg2jKEQP-mLZggWokwfIA8s58", jwt.Algorithm.HS256, 0) == 1)
+    assert(check("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.bm90IGpzb24.umIa1VzxuCJg5HfuGSKjFyrT-Jkix_a-kccMmtMx8_M", jwt.Algorithm.HS256, 0) == 1)
+    assert(check("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOiIyMDAwIn0.7E1K9DoSYi9yOSDPHZXVLnb0FgBqhz6RFFKVfEIiVgw", jwt.Algorithm.HS256, 0) == 1)
+}
+
+// `nbf` is 1000 and `exp` is 2000.
+fn test_times() {
+    let token = string_from("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJuYmYiOjEwMDAsImV4cCI6MjAwMH0.aj88fOc3ZQcyE_4WeR6yrM8CbSPkDfWGMDIFFgW4JmY")
+    let key = string_from(KEY)
+    assert(check("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJuYmYiOjEwMDAsImV4cCI6MjAwMH0.aj88fOc3ZQcyE_4WeR6yrM8CbSPkDfWGMDIFFgW4JmY", jwt.Algorithm.HS256, 999) == 5)
+    assert(check("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJuYmYiOjEwMDAsImV4cCI6MjAwMH0.aj88fOc3ZQcyE_4WeR6yrM8CbSPkDfWGMDIFFgW4JmY", jwt.Algorithm.HS256, 1000) == 0)
+    assert(check("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJuYmYiOjEwMDAsImV4cCI6MjAwMH0.aj88fOc3ZQcyE_4WeR6yrM8CbSPkDfWGMDIFFgW4JmY", jwt.Algorithm.HS256, 1999) == 0)
+    assert(check("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJuYmYiOjEwMDAsImV4cCI6MjAwMH0.aj88fOc3ZQcyE_4WeR6yrM8CbSPkDfWGMDIFFgW4JmY", jwt.Algorithm.HS256, 2000) == 4)
+    let mut rules = jwt.rules(jwt.Algorithm.HS256, 990)
+    rules.leeway = 10
+    assert(code(jwt.verify(&token, &key, &rules)) == 0)
+    rules.now = 989
+    assert(code(jwt.verify(&token, &key, &rules)) == 5)
+    rules.now = 2009
+    assert(code(jwt.verify(&token, &key, &rules)) == 0)
+    rules.now = 2010
+    assert(code(jwt.verify(&token, &key, &rules)) == 4)
+}
+
+fn with(issuer: str, audience: str, token: str) -> i32 {
+    let mut rules = jwt.rules(jwt.Algorithm.HS256, 0)
+    rules.issuer = string_from(issuer)
+    rules.audience = string_from(audience)
+    code(jwt.verify(&string_from(token), &string_from(KEY), &rules))
+}
+
+fn test_issuer_and_audience() {
+    assert(with("issuer", "service", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpc3N1ZXIiLCJhdWQiOiJzZXJ2aWNlIn0.3wS1lAlFC7FkGF38JvssxoFX0M2XnzyraCH-oiKgwUk") == 0)
+    assert(with("", "", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpc3N1ZXIiLCJhdWQiOiJzZXJ2aWNlIn0.3wS1lAlFC7FkGF38JvssxoFX0M2XnzyraCH-oiKgwUk") == 0)
+    assert(with("another", "", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpc3N1ZXIiLCJhdWQiOiJzZXJ2aWNlIn0.3wS1lAlFC7FkGF38JvssxoFX0M2XnzyraCH-oiKgwUk") == 6)
+    assert(with("", "another", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJpc3N1ZXIiLCJhdWQiOiJzZXJ2aWNlIn0.3wS1lAlFC7FkGF38JvssxoFX0M2XnzyraCH-oiKgwUk") == 7)
+    // The audience is one of a list.
+    assert(with("", "service", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOlsib3RoZXIiLCJzZXJ2aWNlIl19.xDzfGXEWfAyweL_0G6IEyBhwoW41Kk802RWig6HMM50") == 0)
+    assert(with("", "other", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOlsib3RoZXIiLCJzZXJ2aWNlIl19.xDzfGXEWfAyweL_0G6IEyBhwoW41Kk802RWig6HMM50") == 0)
+    assert(with("", "another", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOlsib3RoZXIiLCJzZXJ2aWNlIl19.xDzfGXEWfAyweL_0G6IEyBhwoW41Kk802RWig6HMM50") == 7)
+    // The rules name them and the token has none.
+    assert(with("issuer", "", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.d0jxNn6-Eb3Elz-EOKr6h8mxz8eXUd5yugZ3OoAxwaM") == 6)
+    assert(with("", "service", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.d0jxNn6-Eb3Elz-EOKr6h8mxz8eXUd5yugZ3OoAxwaM") == 7)
+}

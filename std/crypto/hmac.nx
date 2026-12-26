@@ -1,15 +1,17 @@
 // HMAC (RFC 2104): a sum of a message that only someone with the key
 // can make, and a comparison for such sums.
 
+import "std/crypto/sha1"
 import "std/crypto/sha256"
+import "std/crypto/sha512"
 
-// The key as one block of the hash: a longer key is replaced by its
-// sum, and a shorter one is filled with zeros. Every byte is then
-// combined with `pad`.
-fn block_of(key: &String, pad: i32) -> String {
+// The key as one block of the hash, every byte combined with `pad`: a
+// key longer than a block is replaced by its sum, and a shorter one is
+// filled with zeros.
+fn block_of(hash: fn(&String) -> String, size: i32, key: &String, pad: i32) -> String {
     let mut block = string_new()
-    if string_len(key) > sha256.BLOCK {
-        let short = sha256.sum(key)
+    if string_len(key) > size {
+        let short = hash(key)
         for i in 0..string_len(&short) {
             string_push(&mut block, string_byte(&short, i) ^ pad)
         }
@@ -18,21 +20,40 @@ fn block_of(key: &String, pad: i32) -> String {
             string_push(&mut block, string_byte(key, i) ^ pad)
         }
     }
-    while string_len(&block) < sha256.BLOCK {
+    while string_len(&block) < size {
         string_push(&mut block, pad)
     }
     block
 }
 
+// HMAC with the hash `hash`, which takes in `size` bytes at a time.
+fn sum_with(hash: fn(&String) -> String, size: i32, key: &String, message: &String) -> String {
+    let mut inner = block_of(hash, size, key, 0x36)
+    string_append(&mut inner, message)
+    let mut outer = block_of(hash, size, key, 0x5c)
+    string_append(&mut outer, &hash(&inner))
+    hash(&outer)
+}
+
 /// HMAC with SHA-256 of `message` under `key`: 32 bytes.
 pub fn sum_sha256(key: &String, message: &String) -> String {
-    let mut inner = sha256.new()
-    sha256.write(&mut inner, &block_of(key, 0x36))
-    sha256.write(&mut inner, message)
-    let mut outer = sha256.new()
-    sha256.write(&mut outer, &block_of(key, 0x5c))
-    sha256.write(&mut outer, &sha256.finish(inner))
-    sha256.finish(outer)
+    sum_with(sha256.sum, sha256.BLOCK, key, message)
+}
+
+/// HMAC with SHA-384: 48 bytes.
+pub fn sum_sha384(key: &String, message: &String) -> String {
+    sum_with(sha512.sum_384, sha512.BLOCK, key, message)
+}
+
+/// HMAC with SHA-512: 64 bytes.
+pub fn sum_sha512(key: &String, message: &String) -> String {
+    sum_with(sha512.sum, sha512.BLOCK, key, message)
+}
+
+/// HMAC with SHA-1: 20 bytes. For protocols that name it; see
+/// `std/crypto/sha1`.
+pub fn sum_sha1(key: &String, message: &String) -> String {
+    sum_with(sha1.sum, sha1.BLOCK, key, message)
 }
 
 /// Whether `a` and `b` are the same bytes. Use this, and not

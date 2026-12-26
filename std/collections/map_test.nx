@@ -1,0 +1,104 @@
+// The map against what each key should hold.
+
+import "std/collections/map"
+
+fn key_text(k: i32) -> String {
+    let mut text = string_from("key-")
+    string_push_int(&mut text, k as i64)
+    text
+}
+
+fn value_of(m: &Map<String, i32>, key: &String) -> i32 {
+    match map.get(m, key) {
+        Option.Some(value) => value,
+        Option.None => -1,
+    }
+}
+
+fn test_insert_get_remove() {
+    let mut m: Map<String, i32> = map.new()
+    assert(map.len(&m) == 0)
+    assert(!map.contains(&m, &key_text(1)))
+    match map.insert(&mut m, key_text(1), 10) {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+    // A second value for a key takes the place of the first, which
+    // comes back.
+    match map.insert(&mut m, key_text(1), 11) {
+        Option.Some(old) => assert(old == 10),
+        Option.None => assert(false),
+    }
+    assert(map.len(&m) == 1)
+    assert(value_of(&m, &key_text(1)) == 11)
+    assert(value_of(&m, &key_text(2)) == -1)
+    match map.remove(&mut m, &key_text(1)) {
+        Option.Some(value) => assert(value == 11),
+        Option.None => assert(false),
+    }
+    match map.remove(&mut m, &key_text(1)) {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+    assert(map.len(&m) == 0)
+    assert(!map.contains(&m, &key_text(1)))
+}
+
+fn test_a_value_is_changed_where_it_is() {
+    let mut m: Map<i64, i64> = map.new()
+    map.insert(&mut m, 7, 1)
+    match map.get_mut(&mut m, &7) {
+        Option.Some(value) => value += 41,
+        Option.None => assert(false),
+    }
+    match map.get(&m, &7) {
+        Option.Some(value) => assert(value == 42),
+        Option.None => assert(false),
+    }
+}
+
+// 20,000 keys go in, the odd ones come out, and half of those go back
+// in: every key holds what was put there last, through the times the
+// table grows.
+fn test_many_keys() {
+    let mut m: Map<String, i32> = map.new()
+    for k in 0..20000 {
+        map.insert(&mut m, key_text(k), k)
+    }
+    assert(map.len(&m) == 20000)
+    for k in 0..20000 {
+        if k % 2 == 1 {
+            match map.remove(&mut m, &key_text(k)) {
+                Option.Some(value) => assert(value == k),
+                Option.None => assert(false),
+            }
+        }
+    }
+    assert(map.len(&m) == 10000)
+    for k in 0..20000 {
+        if k % 4 == 1 {
+            map.insert(&mut m, key_text(k), k * 2)
+        }
+    }
+    assert(map.len(&m) == 15000)
+    for k in 0..20000 {
+        let mut expected = k
+        if k % 4 == 1 {
+            expected = k * 2
+        }
+        if k % 4 == 3 {
+            expected = -1
+        }
+        assert(value_of(&m, &key_text(k)) == expected)
+    }
+}
+
+fn test_entries_are_in_the_order_they_were_added() {
+    let mut m: Map<i32, i32> = map.new()
+    map.insert(&mut m, 30, 0)
+    map.insert(&mut m, 10, 0)
+    map.insert(&mut m, 20, 0)
+    assert(m.entries[0].key == 30)
+    assert(m.entries[1].key == 10)
+    assert(m.entries[2].key == 20)
+}

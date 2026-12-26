@@ -1,0 +1,142 @@
+// SHA-1 (FIPS 180-4), written in NEXUS.
+//
+// SHA-1 is broken as a way to tell that two documents differ: two with
+// the same sum have been made. It is here for the protocols that name
+// it (WebSocket, the old MySQL password check, HMAC-SHA1). For anything
+// new use `std/crypto/sha256`.
+
+/// The number of bytes in a sum.
+pub const SIZE: i32 = 20
+
+/// The number of bytes that the algorithm takes in at a time.
+pub const BLOCK: i32 = 64
+
+/// A sum that is being made. `write` takes in bytes, in as many parts
+/// as the caller has them, and `finish` gives the sum of all of them.
+pub struct Hasher {
+    state: List<i32>,
+    // Bytes that do not fill a block yet: fewer than 64.
+    pending: String,
+    // The number of bytes written so far.
+    length: i64,
+    // Room for the 80 words that a block is spread into.
+    words: List<i32>,
+}
+
+pub fn new() -> Hasher {
+    let mut state = list_new()
+    list_push(&mut state, 0x67452301)
+    list_push(&mut state, 0xefcdab89)
+    list_push(&mut state, 0x98badcfe)
+    list_push(&mut state, 0x10325476)
+    list_push(&mut state, 0xc3d2e1f0)
+    let mut words = list_new()
+    for _ in 0..80 {
+        list_push(&mut words, 0)
+    }
+    Hasher { state: state, pending: string_new(), length: 0, words: words }
+}
+
+fn rotate_left(word: i32, by: i32) -> i32 {
+    word << by | word >>> (32 - by)
+}
+
+// Takes in the 64 bytes of `bytes` that start at `at`.
+fn block(state: &mut List<i32>, words: &mut List<i32>, bytes: &String, at: i32) {
+    for i in 0..16 {
+        let from = at + i * 4
+        words[i] = string_byte(bytes, from) << 24 | string_byte(bytes, from + 1) << 16 | string_byte(bytes, from + 2) << 8 | string_byte(bytes, from + 3)
+    }
+    for i in 16..80 {
+        words[i] = rotate_left(words[i - 3] ^ words[i - 8] ^ words[i - 14] ^ words[i - 16], 1)
+    }
+    let mut a = state[0]
+    let mut b = state[1]
+    let mut c = state[2]
+    let mut d = state[3]
+    let mut e = state[4]
+    for i in 0..80 {
+        let mut mixed = b ^ c ^ d
+        let mut constant: i32 = 0x6ed9eba1
+        if i < 20 {
+            mixed = b & c | (b ^ -1) & d
+            constant = 0x5a827999
+        } else if i >= 40 && i < 60 {
+            mixed = b & c | b & d | c & d
+            constant = 0x8f1bbcdc
+        } else if i >= 60 {
+            constant = 0xca62c1d6
+        }
+        let next = rotate_left(a, 5) +% mixed +% e +% constant +% words[i]
+        e = d
+        d = c
+        c = rotate_left(b, 30)
+        b = a
+        a = next
+    }
+    state[0] = state[0] +% a
+    state[1] = state[1] +% b
+    state[2] = state[2] +% c
+    state[3] = state[3] +% d
+    state[4] = state[4] +% e
+}
+
+/// Takes in `bytes`, after what was written before.
+pub fn write(hasher: &mut Hasher, bytes: &String) {
+    let count = string_len(bytes)
+    hasher.length += count as i64
+    let mut at = 0
+    if string_len(&hasher.pending) > 0 {
+        while at < count && string_len(&hasher.pending) < BLOCK {
+            string_push(&mut hasher.pending, string_byte(bytes, at))
+            at += 1
+        }
+        if string_len(&hasher.pending) < BLOCK {
+            return
+        }
+        block(&mut hasher.state, &mut hasher.words, &hasher.pending, 0)
+        hasher.pending = string_new()
+    }
+    while count - at >= BLOCK {
+        block(&mut hasher.state, &mut hasher.words, bytes, at)
+        at += BLOCK
+    }
+    while at < count {
+        string_push(&mut hasher.pending, string_byte(bytes, at))
+        at += 1
+    }
+}
+
+/// The sum of everything that was written: 20 bytes.
+pub fn finish(hasher: Hasher) -> String {
+    let mut hasher = hasher
+    let bits = hasher.length * 8
+    // One bit, then zeros up to 8 bytes before the end of a block, then
+    // the number of bits that were written.
+    let mut tail = string_new()
+    string_push(&mut tail, 0x80)
+    let mut used = (hasher.length % 64) as i32 + 1
+    while used % 64 != 56 {
+        string_push(&mut tail, 0)
+        used += 1
+    }
+    for i in 0..8 {
+        string_push(&mut tail, (bits >>> (56 - i as i64 * 8) & 255) as i32)
+    }
+    write(&mut hasher, &tail)
+    let mut sum = string_new()
+    for word in &hasher.state {
+        string_push(&mut sum, word >>> 24)
+        string_push(&mut sum, word >>> 16 & 255)
+        string_push(&mut sum, word >>> 8 & 255)
+        string_push(&mut sum, word & 255)
+    }
+    sum
+}
+
+/// The SHA-1 sum of `bytes`: 20 bytes.
+pub fn sum(bytes: &String) -> String {
+    let mut hasher = new()
+    write(&mut hasher, bytes)
+    finish(hasher)
+}

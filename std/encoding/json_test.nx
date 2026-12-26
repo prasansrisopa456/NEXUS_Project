@@ -1,0 +1,160 @@
+// Documents that RFC 8259 allows, read and written back, and text that
+// it does not allow.
+
+import "std/encoding/json"
+
+// What `text` is when it is read and written back, or "error".
+fn back(text: &String) -> String {
+    match json.parse(text) {
+        Result.Ok(value) => json.write(&value),
+        Result.Err(_) => string_from("error"),
+    }
+}
+
+fn gives(text: str, expected: str) -> bool {
+    string_eq(&back(&string_from(text)), &string_from(expected))
+}
+
+fn refused(text: str) -> bool {
+    gives(text, "error")
+}
+
+fn test_values() {
+    assert(gives("null", "null"))
+    assert(gives("true", "true"))
+    assert(gives("false", "false"))
+    assert(gives("0", "0"))
+    assert(gives("-0.5", "-0.5"))
+    assert(gives("1516239022", "1516239022"))
+    assert(gives("-3e2", "-300"))
+    assert(gives("2.5E-1", "0.25"))
+    assert(gives("\"\"", "\"\""))
+    assert(gives("[]", "[]"))
+    assert(gives("{}", "{}"))
+    assert(gives(" \t\r\n[ 1 , 2 ]\n", "[1,2]"))
+    assert(gives("{\"a\":[1,2.5,true,false,null,\"x\",{\"b\":[]}]}", "{\"a\":[1,2.5,true,false,null,\"x\",{\"b\":[]}]}"))
+}
+
+fn test_members_keep_their_order_and_the_last_value() {
+    assert(gives("{\"z\":1,\"a\":2,\"m\":3}", "{\"z\":1,\"a\":2,\"m\":3}"))
+    assert(gives("{\"a\":1,\"b\":2,\"a\":3}", "{\"a\":3,\"b\":2}"))
+}
+
+fn test_strings() {
+    // The escapes of the RFC, and what is written for them.
+    assert(gives("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"", "\"\\\"\\\\/\\u0008\\u000c\\n\\r\\t\""))
+    assert(gives("\"\\u0041\\u00e9\\u20ac\"", "\"Aé€\""))
+    // Two escapes that together are one character outside the first 65536.
+    assert(gives("\"\\ud83d\\ude00\"", "\"😀\""))
+    assert(gives("\"ภาษา\"", "\"ภาษา\""))
+}
+
+fn test_text_that_is_not_json() {
+    assert(refused(""))
+    assert(refused(" "))
+    assert(refused("{"))
+    assert(refused("[1,]"))
+    assert(refused("[1 2]"))
+    assert(refused("{\"a\":1,}"))
+    assert(refused("{\"a\" 1}"))
+    assert(refused("{a:1}"))
+    assert(refused("{1:1}"))
+    assert(refused("01"))
+    assert(refused("1."))
+    assert(refused(".5"))
+    assert(refused("+1"))
+    assert(refused("1e"))
+    assert(refused("-"))
+    assert(refused("nul"))
+    assert(refused("True"))
+    assert(refused("[1] 2"))
+    assert(refused("\"abc"))
+    assert(refused("\"\\x\""))
+    assert(refused("\"\\u12g4\""))
+    assert(refused("'a'"))
+    // Half of a pair, and the halves the wrong way round.
+    assert(refused("\"\\ud83d\""))
+    assert(refused("\"\\ude00\\ud83d\""))
+    // A line end inside a string.
+    assert(refused("\"a\nb\""))
+    assert(refused("1e999"))
+}
+
+fn test_bytes_that_are_not_utf8() {
+    let mut text = string_from("\"")
+    string_push(&mut text, 0xff)
+    string_push(&mut text, '"')
+    assert(string_eq(&back(&text), &string_from("error")))
+    // The two-byte form of a character that one byte holds.
+    let mut long = string_from("\"")
+    string_push(&mut long, 0xc0)
+    string_push(&mut long, 0xaf)
+    string_push(&mut long, '"')
+    assert(string_eq(&back(&long), &string_from("error")))
+    let mut control = string_from("\"")
+    string_push(&mut control, 1)
+    string_push(&mut control, '"')
+    assert(string_eq(&back(&control), &string_from("error")))
+}
+
+fn nested(depth: i32) -> String {
+    let mut text = string_new()
+    for _ in 0..depth {
+        string_push(&mut text, '[')
+    }
+    for _ in 0..depth {
+        string_push(&mut text, ']')
+    }
+    text
+}
+
+fn test_depth_has_a_limit() {
+    assert(string_eq(&back(&nested(200)), &nested(200)))
+    assert(string_eq(&back(&nested(201)), &string_from("error")))
+    assert(string_eq(&back(&nested(100000)), &string_from("error")))
+}
+
+fn test_an_error_says_where() {
+    match json.parse(&string_from("[1, 2, x]")) {
+        Result.Ok(_) => assert(false),
+        Result.Err(e) => assert(e.position == 7),
+    }
+}
+
+fn test_members_of_an_object() {
+    let mut value = json.object()
+    json.set(&mut value, "sub", json.text("someone"))
+    json.set(&mut value, "exp", json.Value.Number(1516239022.0))
+    json.set(&mut value, "half", json.Value.Number(0.5))
+    json.set(&mut value, "sub", json.text("someone else"))
+    assert(string_eq(&json.write(&value), &string_from("{\"sub\":\"someone else\",\"exp\":1516239022,\"half\":0.5}")))
+    match json.text_at(&value, "sub") {
+        Option.Some(text) => assert(string_eq(&text, &string_from("someone else"))),
+        Option.None => assert(false),
+    }
+    match json.int_at(&value, "exp") {
+        Option.Some(number) => assert(number == 1516239022),
+        Option.None => assert(false),
+    }
+    // Not a whole number, not a number, not there.
+    match json.int_at(&value, "half") {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+    match json.int_at(&value, "sub") {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+    match json.at(&value, "missing") {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+    match json.at(&value, "half") {
+        Option.Some(member) => assert(string_eq(&json.write(member), &string_from("0.5"))),
+        Option.None => assert(false),
+    }
+    match json.number_at(&json.Value.Null, "x") {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+}

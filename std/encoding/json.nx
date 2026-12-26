@@ -1,0 +1,553 @@
+// JSON (RFC 8259): text into a tree of values, and a tree back into
+// text.
+//
+// An object is a hash map, so its members keep the order they were
+// read in, and a member that appears twice keeps its last value. A
+// number is an `f64`: it is read to the nearest `f64` and written as
+// the shortest text that reads back as the same number, so a whole
+// number is exact up to 2^53. A string must be valid UTF-8.
+//
+// `parse` stops at 200 levels of arrays and objects inside each other.
+// It has no limit on the length of the text: a caller that reads from
+// a network sets one before it calls.
+
+import "std/collections/map"
+
+/// A JSON value.
+pub enum Value {
+    Null,
+    Bool(bool),
+    Number(f64),
+    Text(String),
+    Array(List<Value>),
+    Object(Map<String, Value>),
+}
+
+/// Why text is not JSON, and where.
+pub struct Error {
+    message: str,
+    // The byte offset in the text where parsing stopped.
+    position: i32,
+}
+
+struct Cursor {
+    pos: i32,
+    depth: i32,
+}
+
+/// The value that `text` is, which must be one whole JSON document.
+pub fn parse(text: &String) -> Result<Value, Error> {
+    let mut c = Cursor { pos: 0, depth: 0 }
+    skip_space(&text, &mut c)
+    let value = parse_value(&text, &mut c)?
+    skip_space(&text, &mut c)
+    if c.pos < string_len(&text) {
+        return fail(&c, "unexpected text after the value")
+    }
+    Result.Ok(value)
+}
+
+/// The value as JSON text, without spaces.
+pub fn write(value: &Value) -> String {
+    let mut out = string_new()
+    write_value(&mut out, &value)
+    out
+}
+
+/// The member `name` of an object, if `value` is an object that has it.
+pub fn at(value: &Value, name: str) -> Option<&Value> {
+    match value {
+        Value.Object(members) => match map.find(members, &string_from(name)) {
+            Option.Some(i) => return Option.Some(&members.entries[i].value),
+            Option.None => return Option.None,
+        },
+        _ => return Option.None,
+    }
+}
+
+/// An object without members, to `set` members in.
+pub fn object() -> Value {
+    Value.Object(map.new())
+}
+
+/// Sets the member `name` of an object; the program stops if `value`
+/// is not an object.
+pub fn set(value: &mut Value, name: str, member: Value) {
+    match value {
+        Value.Object(members) => {
+            map.insert(members, string_from(name), member)
+        }
+        _ => assert(false),
+    }
+}
+
+/// A string as a value.
+pub fn text(text: str) -> Value {
+    Value.Text(string_from(text))
+}
+
+/// The whole number in the member `name` of an object, if it is one
+/// that an `f64` holds exactly.
+pub fn int_at(value: &Value, name: str) -> Option<i64> {
+    let number = number_at(value, name)?
+    if number < -9007199254740992.0 || number > 9007199254740992.0 {
+        return Option.None
+    }
+    let whole = number as i64
+    if whole as f64 != number {
+        return Option.None
+    }
+    Option.Some(whole)
+}
+
+/// The number in the member `name` of an object.
+pub fn number_at(value: &Value, name: str) -> Option<f64> {
+    match value {
+        Value.Object(members) => {
+            let i = map.find(&members, &string_from(name))?
+            match members.entries[i].value {
+                Value.Number(n) => Option.Some(n),
+                _ => Option.None,
+            }
+        }
+        _ => Option.None,
+    }
+}
+
+/// A copy of the text in the member `name` of an object.
+pub fn text_at(value: &Value, name: str) -> Option<String> {
+    match value {
+        Value.Object(members) => {
+            let i = map.find(&members, &string_from(name))?
+            match members.entries[i].value {
+                Value.Text(s) => Option.Some(string_clone(&s)),
+                _ => Option.None,
+            }
+        }
+        _ => Option.None,
+    }
+}
+
+// ---- reading ----
+
+fn fail<T>(c: &Cursor, message: str) -> Result<T, Error> {
+    Result.Err(Error { message: message, position: c.pos })
+}
+
+// The byte at the cursor, or -1 at the end of the text.
+fn peek(text: &String, c: &Cursor) -> i32 {
+    if c.pos < string_len(&text) {
+        string_byte(&text, c.pos)
+    } else {
+        -1
+    }
+}
+
+fn skip_space(text: &String, c: &mut Cursor) {
+    loop {
+        let b = peek(&text, &c)
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            c.pos += 1
+        } else {
+            break
+        }
+    }
+}
+
+fn is_digit(b: i32) -> bool {
+    b >= '0' && b <= '9'
+}
+
+fn parse_value(text: &String, c: &mut Cursor) -> Result<Value, Error> {
+    let b = peek(&text, &c)
+    if b == '{' {
+        parse_object(&text, &mut c)
+    } else if b == '[' {
+        parse_array(&text, &mut c)
+    } else if b == '"' {
+        Result.Ok(Value.Text(parse_string(&text, &mut c)?))
+    } else if b == '-' || is_digit(b) {
+        Result.Ok(Value.Number(parse_number(&text, &mut c)?))
+    } else if b == 't' {
+        parse_word(&text, &mut c, "true", Value.Bool(true))
+    } else if b == 'f' {
+        parse_word(&text, &mut c, "false", Value.Bool(false))
+    } else if b == 'n' {
+        parse_word(&text, &mut c, "null", Value.Null)
+    } else if b == -1 {
+        fail(&c, "unexpected end of text")
+    } else {
+        fail(&c, "expected a value")
+    }
+}
+
+fn parse_word(text: &String, c: &mut Cursor, word: str, value: Value) -> Result<Value, Error> {
+    for i in 0..str_len(word) {
+        if peek(&text, &c) != str_byte(word, i) {
+            return fail(&c, "expected a value")
+        }
+        c.pos += 1
+    }
+    Result.Ok(value)
+}
+
+fn enter(c: &mut Cursor) -> Result<bool, Error> {
+    if c.depth >= 200 {
+        return fail(&c, "nested too deeply")
+    }
+    c.depth += 1
+    c.pos += 1
+    Result.Ok(true)
+}
+
+fn parse_array(text: &String, c: &mut Cursor) -> Result<Value, Error> {
+    enter(&mut c)?
+    let mut items: List<Value> = list_new()
+    skip_space(&text, &mut c)
+    if peek(&text, &c) == ']' {
+        c.pos += 1
+        c.depth -= 1
+        return Result.Ok(Value.Array(items))
+    }
+    loop {
+        skip_space(&text, &mut c)
+        list_push(&mut items, parse_value(&text, &mut c)?)
+        skip_space(&text, &mut c)
+        let b = peek(&text, &c)
+        if b == ',' {
+            c.pos += 1
+        } else if b == ']' {
+            c.pos += 1
+            c.depth -= 1
+            return Result.Ok(Value.Array(items))
+        } else {
+            return fail(&c, "expected `,` or `]`")
+        }
+    }
+}
+
+fn parse_object(text: &String, c: &mut Cursor) -> Result<Value, Error> {
+    enter(&mut c)?
+    let mut members: Map<String, Value> = map.new()
+    skip_space(&text, &mut c)
+    if peek(&text, &c) == '}' {
+        c.pos += 1
+        c.depth -= 1
+        return Result.Ok(Value.Object(members))
+    }
+    loop {
+        skip_space(&text, &mut c)
+        if peek(&text, &c) != '"' {
+            return fail(&c, "expected a member name in quotes")
+        }
+        let key = parse_string(&text, &mut c)?
+        skip_space(&text, &mut c)
+        if peek(&text, &c) != ':' {
+            return fail(&c, "expected `:` after the member name")
+        }
+        c.pos += 1
+        skip_space(&text, &mut c)
+        let value = parse_value(&text, &mut c)?
+        map.insert(&mut members, key, value)
+        skip_space(&text, &mut c)
+        let b = peek(&text, &c)
+        if b == ',' {
+            c.pos += 1
+        } else if b == '}' {
+            c.pos += 1
+            c.depth -= 1
+            return Result.Ok(Value.Object(members))
+        } else {
+            return fail(&c, "expected `,` or `}`")
+        }
+    }
+}
+
+fn hex_digit(b: i32) -> i32 {
+    if is_digit(b) {
+        b - '0'
+    } else if b >= 'a' && b <= 'f' {
+        b - 'a' + 10
+    } else if b >= 'A' && b <= 'F' {
+        b - 'A' + 10
+    } else {
+        -1
+    }
+}
+
+// Reads the four hex digits of a `\u` escape.
+fn parse_hex4(text: &String, c: &mut Cursor) -> Result<i32, Error> {
+    let mut code = 0
+    for _ in 0..4 {
+        let digit = hex_digit(peek(&text, &c))
+        if digit < 0 {
+            return fail(&c, "expected four hex digits after `\\u`")
+        }
+        code = code * 16 + digit
+        c.pos += 1
+    }
+    Result.Ok(code)
+}
+
+// Appends a code point as UTF-8.
+fn push_code_point(out: &mut String, code: i32) {
+    if code < 128 {
+        string_push(&mut out, code)
+    } else if code < 2048 {
+        string_push(&mut out, 192 + code / 64)
+        string_push(&mut out, 128 + code % 64)
+    } else if code < 65536 {
+        string_push(&mut out, 224 + code / 4096)
+        string_push(&mut out, 128 + code / 64 % 64)
+        string_push(&mut out, 128 + code % 64)
+    } else {
+        string_push(&mut out, 240 + code / 262144)
+        string_push(&mut out, 128 + code / 4096 % 64)
+        string_push(&mut out, 128 + code / 64 % 64)
+        string_push(&mut out, 128 + code % 64)
+    }
+}
+
+fn parse_escape(text: &String, c: &mut Cursor, out: &mut String) -> Result<bool, Error> {
+    let b = peek(&text, &c)
+    if b == 'u' {
+        c.pos += 1
+        let mut code = parse_hex4(&text, &mut c)?
+        if code >= 56320 && code <= 57343 {
+            return fail(&c, "a `\\u` escape is the second half of a pair without the first")
+        }
+        if code >= 55296 && code <= 56319 {
+            // The first half of a surrogate pair; the second must follow.
+            if peek(&text, &c) != '\\' {
+                return fail(&c, "a `\\u` escape is the first half of a pair without the second")
+            }
+            c.pos += 1
+            if peek(&text, &c) != 'u' {
+                return fail(&c, "a `\\u` escape is the first half of a pair without the second")
+            }
+            c.pos += 1
+            let low = parse_hex4(&text, &mut c)?
+            if low < 56320 || low > 57343 {
+                return fail(&c, "a `\\u` escape is the first half of a pair without the second")
+            }
+            code = 65536 + (code - 55296) * 1024 + (low - 56320)
+        }
+        push_code_point(&mut out, code)
+        return Result.Ok(true)
+    }
+    let byte = if b == '"' || b == '\\' || b == '/' {
+        b
+    } else if b == 'b' {
+        8
+    } else if b == 'f' {
+        12
+    } else if b == 'n' {
+        '\n'
+    } else if b == 'r' {
+        '\r'
+    } else if b == 't' {
+        '\t'
+    } else {
+        return fail(&c, "unknown escape in a string")
+    }
+    string_push(&mut out, byte)
+    c.pos += 1
+    Result.Ok(true)
+}
+
+// How many bytes follow the first byte `b` of a UTF-8 sequence, or -1
+// if `b` cannot start one.
+fn utf8_rest(b: i32) -> i32 {
+    if b >= 194 && b <= 223 {
+        1
+    } else if b >= 224 && b <= 239 {
+        2
+    } else if b >= 240 && b <= 244 {
+        3
+    } else {
+        -1
+    }
+}
+
+// Copies one UTF-8 sequence of more than one byte, whose first byte `b`
+// is at the cursor.
+fn parse_utf8(text: &String, c: &mut Cursor, out: &mut String, b: i32) -> Result<bool, Error> {
+    let rest = utf8_rest(b)
+    if rest < 0 {
+        return fail(&c, "a string is not valid UTF-8")
+    }
+    string_push(&mut out, b)
+    c.pos += 1
+    for i in 0..rest {
+        let next = peek(&text, &c)
+        // The second byte is limited further, so that no code point has
+        // two encodings and none is a surrogate or above U+10FFFF.
+        let mut low = 128
+        let mut high = 191
+        if i == 0 {
+            if b == 224 {
+                low = 160
+            } else if b == 237 {
+                high = 159
+            } else if b == 240 {
+                low = 144
+            } else if b == 244 {
+                high = 143
+            }
+        }
+        if next < low || next > high {
+            return fail(&c, "a string is not valid UTF-8")
+        }
+        string_push(&mut out, next)
+        c.pos += 1
+    }
+    Result.Ok(true)
+}
+
+fn parse_string(text: &String, c: &mut Cursor) -> Result<String, Error> {
+    c.pos += 1
+    let mut out = string_new()
+    loop {
+        let b = peek(&text, &c)
+        if b == -1 {
+            return fail(&c, "a string is not closed")
+        }
+        if b < ' ' {
+            return fail(&c, "a control character in a string must be escaped")
+        }
+        if b >= 128 {
+            parse_utf8(&text, &mut c, &mut out, b)?
+        } else {
+            c.pos += 1
+            if b == '"' {
+                return Result.Ok(out)
+            }
+            if b == '\\' {
+                parse_escape(&text, &mut c, &mut out)?
+            } else {
+                string_push(&mut out, b)
+            }
+        }
+    }
+}
+
+fn skip_digits(text: &String, c: &mut Cursor) {
+    while is_digit(peek(&text, &c)) {
+        c.pos += 1
+    }
+}
+
+// Checks the form of the number, then has `string_to_float` read it.
+fn parse_number(text: &String, c: &mut Cursor) -> Result<f64, Error> {
+    let start = c.pos
+    if peek(&text, &c) == '-' {
+        c.pos += 1
+    }
+    if !is_digit(peek(&text, &c)) {
+        return fail(&c, "expected a digit")
+    }
+    if peek(&text, &c) == '0' {
+        c.pos += 1
+        if is_digit(peek(&text, &c)) {
+            return fail(&c, "a number cannot start with an extra 0")
+        }
+    } else {
+        skip_digits(&text, &mut c)
+    }
+    if peek(&text, &c) == '.' {
+        c.pos += 1
+        if !is_digit(peek(&text, &c)) {
+            return fail(&c, "expected a digit after the decimal point")
+        }
+        skip_digits(&text, &mut c)
+    }
+    let b = peek(&text, &c)
+    if b == 'e' || b == 'E' {
+        c.pos += 1
+        let sign = peek(&text, &c)
+        if sign == '+' || sign == '-' {
+            c.pos += 1
+        }
+        if !is_digit(peek(&text, &c)) {
+            return fail(&c, "expected a digit in the exponent")
+        }
+        skip_digits(&text, &mut c)
+    }
+    match string_to_float(&string_slice(&text, start, c.pos)) {
+        Option.Some(value) => Result.Ok(value),
+        Option.None => fail(&c, "a number is too large"),
+    }
+}
+
+// ---- writing ----
+
+fn write_value(out: &mut String, value: &Value) {
+    match value {
+        Value.Null => string_push_str(&mut out, "null"),
+        Value.Bool(b) => string_push_str(&mut out, if b { "true" } else { "false" }),
+        Value.Number(n) => {
+            // JSON has no text for an infinity or for a value that is
+            // not a number.
+            if n - n == 0.0 {
+                string_push_float(&mut out, n)
+            } else {
+                string_push_str(&mut out, "null")
+            }
+        }
+        Value.Text(s) => write_string(&mut out, &s),
+        Value.Array(items) => {
+            string_push(&mut out, '[')
+            for i, item in &items {
+                if i > 0 {
+                    string_push(&mut out, ',')
+                }
+                write_value(&mut out, item)
+            }
+            string_push(&mut out, ']')
+        }
+        Value.Object(members) => {
+            string_push(&mut out, '{')
+            for i, entry in &members.entries {
+                if i > 0 {
+                    string_push(&mut out, ',')
+                }
+                write_string(&mut out, &entry.key)
+                string_push(&mut out, ':')
+                write_value(&mut out, &entry.value)
+            }
+            string_push(&mut out, '}')
+        }
+    }
+}
+
+fn hex_char(n: i32) -> i32 {
+    if n < 10 {
+        '0' + n
+    } else {
+        'a' + n - 10
+    }
+}
+
+fn write_string(out: &mut String, s: &String) {
+    string_push(&mut out, '"')
+    for i in 0..string_len(&s) {
+        let b = string_byte(&s, i)
+        if b == '"' || b == '\\' {
+            string_push(&mut out, '\\')
+            string_push(&mut out, b)
+        } else if b == '\n' {
+            string_push_str(&mut out, "\\n")
+        } else if b == '\r' {
+            string_push_str(&mut out, "\\r")
+        } else if b == '\t' {
+            string_push_str(&mut out, "\\t")
+        } else if b < ' ' {
+            string_push_str(&mut out, "\\u00")
+            string_push(&mut out, hex_char(b / 16))
+            string_push(&mut out, hex_char(b % 16))
+        } else {
+            string_push(&mut out, b)
+        }
+    }
+    string_push(&mut out, '"')
+}

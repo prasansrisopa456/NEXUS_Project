@@ -1,0 +1,33 @@
+// Random bytes that cannot be guessed, from the operating system: for
+// keys, tokens, and salts. There is no seed and nothing to set up.
+
+extern "rand.c" fn nxrand_fill(into: Ptr, count: i32)
+
+/// `count` random bytes. If the system cannot give them, the program
+/// stops: there is no safe way to go on without.
+pub fn bytes(count: i32) -> String {
+    let mut out = string_new()
+    if count > 0 {
+        unsafe {
+            nxrand_fill(string_spare(&mut out, count), count)
+            string_added(&mut out, count)
+        }
+    }
+    out
+}
+
+/// A whole number from 0 up to, and not including, `below`, each as
+/// likely as the others. `below` must be more than 0.
+pub fn below(below: i32) -> i32 {
+    assert(below > 0)
+    // 31 random bits. Values in the last, incomplete run of `below`
+    // would make the low numbers more likely, so they are drawn again.
+    let limit = 0x7fffffff - 0x7fffffff % below
+    loop {
+        let drawn = bytes(4)
+        let value = (string_byte(&drawn, 0) << 24 | string_byte(&drawn, 1) << 16 | string_byte(&drawn, 2) << 8 | string_byte(&drawn, 3)) & 0x7fffffff
+        if value < limit {
+            return value % below
+        }
+    }
+}

@@ -46,3 +46,30 @@ fn test_equal() {
     // Bytes that differ in the high bit only.
     assert(!hmac.equal(&repeated(0x80, 4), &repeated(0, 4)))
 }
+
+// The other hashes: the first cases of RFC 4231 and RFC 2202, and keys
+// at the size of a block, with the values of Python's `hmac`.
+
+fn test_sha384() {
+    assert(string_eq(&hex.encode(&hmac.sum_sha384(&repeated(0x0b, 20), &string_from("Hi There"))), &string_from("afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6")))
+    assert(string_eq(&hex.encode(&hmac.sum_sha384(&string_from("Jefe"), &string_from("what do ya want for nothing?"))), &string_from("af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649")))
+    assert(string_eq(&hex.encode(&hmac.sum_sha384(&repeated(0xaa, 131), &string_from("Test Using Larger Than Block-Size Key - Hash Key First"))), &string_from("4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c60c2ef6ab4030fe8296248df163f44952")))
+    assert(string_eq(&hex.encode(&hmac.sum_sha384(&repeated('k', 128), &string_from("m"))), &string_from("a9b9b43fb316fb78f4f8820ed77fd71553b966487091736a4aa1f5d025912b79d905660271ccad7da483018e47768be6")))
+    assert(string_eq(&hex.encode(&hmac.sum_sha384(&repeated('k', 129), &string_from("m"))), &string_from("b9eec37e6938ffdd800f84c5bb14f806320efb7745978e6e1f3f526d93ccffea8536429b86c1e9dd69bb6cc5da171531")))
+}
+
+fn test_sha512() {
+    assert(string_eq(&hex.encode(&hmac.sum_sha512(&repeated(0x0b, 20), &string_from("Hi There"))), &string_from("87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854")))
+    assert(string_eq(&hex.encode(&hmac.sum_sha512(&string_from("Jefe"), &string_from("what do ya want for nothing?"))), &string_from("164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737")))
+    assert(string_eq(&hex.encode(&hmac.sum_sha512(&repeated(0xaa, 131), &string_from("Test Using Larger Than Block-Size Key - Hash Key First"))), &string_from("80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598")))
+    assert(string_eq(&hex.encode(&hmac.sum_sha512(&repeated('k', 128), &string_from("m"))), &string_from("9592ecd80ce4ede3e27656eda4ba50730bb9f3220571039ccd3970f290c3aed45ae9ec0522d64471f8628a1a57e686d758a1881724e54a67a9f8868d425caa02")))
+    assert(string_eq(&hex.encode(&hmac.sum_sha512(&repeated('k', 129), &string_from("m"))), &string_from("1a960aeb80731a01e1b88da7d4379138aed9e5778f86ca8d9b1fce9d1f5dea33ac12e8ff60126388cbbd55eae65f426e0aa2a3bbda1a5fc589f61c00a21fbc98")))
+}
+
+fn test_sha1() {
+    assert(string_eq(&hex.encode(&hmac.sum_sha1(&repeated(0x0b, 20), &string_from("Hi There"))), &string_from("b617318655057264e28bc0b6fb378c8ef146be00")))
+    assert(string_eq(&hex.encode(&hmac.sum_sha1(&string_from("Jefe"), &string_from("what do ya want for nothing?"))), &string_from("effcdf6ae5eb2fa2d27416d5f184df9c259a7c79")))
+    assert(string_eq(&hex.encode(&hmac.sum_sha1(&repeated(0xaa, 131), &string_from("Test Using Larger Than Block-Size Key - Hash Key First"))), &string_from("90d0dace1c1bdc957339307803160335bde6df2b")))
+    assert(string_eq(&hex.encode(&hmac.sum_sha1(&repeated('k', 128), &string_from("m"))), &string_from("b098373abf07fcd83a91af236c18cb3153354735")))
+    assert(string_eq(&hex.encode(&hmac.sum_sha1(&repeated('k', 129), &string_from("m"))), &string_from("7ba005948b35446770721e1b7a7b7f4e7f97090f")))
+}

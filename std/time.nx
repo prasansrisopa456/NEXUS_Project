@@ -1,0 +1,11 @@
+// The clock. Only what `jwt` needs so far; durations, timers, and
+// dates as text come with the network modules.
+
+extern "time.h" fn time(into: Ptr) -> i64
+
+/// The time now, in whole seconds since the start of 1970 (UTC), as
+/// the clock of the machine has it. It can go back when the clock is
+/// set.
+pub fn unix() -> i64 {
+    unsafe { time(ptr_null()) }
+}

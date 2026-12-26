@@ -1,0 +1,55 @@
+// What can be tested of random bytes: how many there are, that two
+// draws differ, and that every value turns up.
+
+import "std/crypto/rand"
+
+fn test_lengths() {
+    assert(string_len(&rand.bytes(0)) == 0)
+    assert(string_len(&rand.bytes(1)) == 1)
+    assert(string_len(&rand.bytes(32)) == 32)
+    // More than one call of the system, which gives 256 at a time.
+    assert(string_len(&rand.bytes(1000)) == 1000)
+}
+
+// Two keys of 32 bytes are the same once in 2^256 draws.
+fn test_two_draws_differ() {
+    assert(!string_eq(&rand.bytes(32), &rand.bytes(32)))
+}
+
+// In 100,000 bytes every value is there, the last bytes of a long
+// draw are filled too, and no value is far from its share of 390.
+fn test_every_value_turns_up() {
+    let drawn = rand.bytes(100000)
+    let mut seen = list_new()
+    for _ in 0..256 {
+        list_push(&mut seen, 0)
+    }
+    for i in 0..100000 {
+        let value = string_byte(&drawn, i)
+        seen[value] = seen[value] + 1
+    }
+    for count in &seen {
+        assert(count > 250 && count < 550)
+    }
+    let mut tail = 0
+    for i in 99000..100000 {
+        tail |= string_byte(&drawn, i)
+    }
+    assert(tail != 0)
+}
+
+fn test_below() {
+    assert(rand.below(1) == 0)
+    let mut seen = list_new()
+    for _ in 0..6 {
+        list_push(&mut seen, 0)
+    }
+    for _ in 0..6000 {
+        let value = rand.below(6)
+        assert(value >= 0 && value < 6)
+        seen[value] = seen[value] + 1
+    }
+    for count in &seen {
+        assert(count > 800 && count < 1200)
+    }
+}
