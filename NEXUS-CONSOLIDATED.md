@@ -1769,7 +1769,15 @@ Third measurement, after the map of `examples/json/map.nx` became one flat table
 - `hashmap` takes 26 ms where it took 58, and 0.79 times as long as Rust where it took 1.71; peak memory is 24 MB where it was 39. The compiler did not change;
 - the keys of the program are numbers, which hash to themselves in NEXUS, and Rust's map runs SipHash on each. With keys of text the result may differ, and that was not measured;
 - `examples/json/map_test.nx` runs 400,000 inserts, removals, and lookups on a map of numbers and a map of text against a plain list of what each key should hold;
-- the gap that is left is `parse`, 1.31 times Rust. Its cause has not been measured.
+- the gap that is left is `parse`, 1.3 times Rust.
+
+The cause of the gap on `parse`, measured by timing the two halves of the program apart and by changing the generated LLVM IR by hand:
+- building the text is not slower: 19 ms against 22 ms in Rust. All of the gap is in the loop that reads it, which takes 1.7 times as long;
+- the check of the index costs 4% of that loop. The checks for overflow in `value = value * 10 + digit` cost the rest: without them the loop takes 242 ms for 50 passes where Rust takes 251. With them the path of a digit has about twice the instructions and a second taken branch;
+- removing the checks while clang is free to rewrite the loop without branches made it twice as slow, so the first reading of that experiment was wrong, and it shows how much the shape of this loop depends on its branches;
+- what was changed: a product with a constant, `x * 10`, is tested by comparing `x` with the range of values whose product fits, and then multiplied without a check. The loop is 3% faster, and the whole program by less than a run differs from the next. 616 products at the ends of those ranges, for `i32` and `i64` and for positive and negative constants, give the result or the panic that exact arithmetic says, and 4 programs in `tests/run` keep that (238 there now);
+- what was tried and taken back: telling clang that the length of a string or a list fits in an `i32`, so that it drops the check of an index in a loop that stays below the length. It made the loop another 8% faster, but it needs the runtime to stop a string or a list from growing past that length, and that test in the function that grows a string made `alloc` 3% slower; `sort` and `graph` did not change. It is worth another look with a guard that is not on that path;
+- what is left is the price of stopping on overflow. It can be lowered only by proving that a value cannot overflow, which needs an analysis of ranges that the compiler does not have, or by giving the language arithmetic that wraps, which is a decision about the language and not about the compiler.
 
 Still to do in this stage: the measurement on Linux x86-64, a benchmark of the HTTP server, a benchmark where values are added to and removed from an arena, and compile time on a larger program.
 

@@ -1,0 +1,26 @@
+// A product with a constant is checked against the range of values
+// whose product fits; these are the ends of those ranges.
+fn main() {
+    let most: i64 = 922337203685477580
+    print(most * 10)
+    print(10 * (0 - most))
+    let least: i64 = 0 - 9223372036854775807 - 1
+    print(least * 1)
+    print((least + 1) * -1)
+    print((least / 2) * 2)
+    let small: i32 = 214748364
+    print(small * 10)
+    print((0 - small) * 10)
+    let third: i32 = 715827882
+    print(third * 3)
+    print(third * -3)
+}
+// expect: 9223372036854775800
+// expect: -9223372036854775800
+// expect: -9223372036854775808
+// expect: 9223372036854775807
+// expect: -9223372036854775808
+// expect: 2147483640
+// expect: -2147483640
+// expect: 2147483646
+// expect: -2147483646

@@ -1,0 +1,5 @@
+fn main() {
+    let x: i64 = 922337203685477581
+    print(x * 10)
+}
+// panic: integer overflow (line 3)

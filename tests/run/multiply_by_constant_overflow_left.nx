@@ -1,0 +1,5 @@
+fn main() {
+    let x: i32 = 715827883
+    print(3 * x)
+}
+// panic: integer overflow (line 3)

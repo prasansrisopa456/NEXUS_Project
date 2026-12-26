@@ -118,28 +118,28 @@ Measured against Rust and Go on 2026-12-26. Lower is better. Each number is the 
 
 | Benchmark | NEXUS | Rust | Go | NEXUS against Rust | NEXUS against Go | NEXUS before |
 |---|---:|---:|---:|---:|---:|---:|
-| `parse`: build a text of 2,000,000 numbers, read it 5 times | 58 ms | 44 ms | 59 ms | 1.31x | 0.97x | 139 ms |
-| `sort`: quicksort of 2,000,000 numbers | 120 ms | 117 ms | 124 ms | 1.02x | 0.96x | 178 ms |
-| `hashmap`: 500,000 inserts, 1,000,000 lookups, every second key removed | 26 ms | 33 ms | 51 ms | 0.79x | 0.51x | 82 ms |
-| `alloc`: 4,000,000 short strings made and released | 131 ms | 146 ms | 115 ms | 0.90x | 1.14x | 250 ms |
-| `graph`: 20,000,000 steps along links between 1,000,000 nodes | 70 ms | 80 ms | 71 ms | 0.87x | 0.98x | 115 ms |
+| `parse`: build a text of 2,000,000 numbers, read it 5 times | 59 ms | 46 ms | 62 ms | 1.29x | 0.95x | 139 ms |
+| `sort`: quicksort of 2,000,000 numbers | 121 ms | 111 ms | 124 ms | 1.09x | 0.97x | 178 ms |
+| `hashmap`: 500,000 inserts, 1,000,000 lookups, every second key removed | 26 ms | 38 ms | 52 ms | 0.71x | 0.51x | 82 ms |
+| `alloc`: 4,000,000 short strings made and released | 132 ms | 151 ms | 115 ms | 0.87x | 1.15x | 250 ms |
+| `graph`: 20,000,000 steps along links between 1,000,000 nodes | 72 ms | 78 ms | 74 ms | 0.92x | 0.97x | 115 ms |
 
 Peak memory:
 
 | Benchmark | NEXUS | Rust | Go |
 |---|---:|---:|---:|
 | `parse` | 16.8 MB | 17.0 MB | 37.1 MB |
-| `sort` | 17.9 MB | 19.1 MB | 44.5 MB |
+| `sort` | 17.9 MB | 19.1 MB | 39.0 MB |
 | `hashmap` | 24.4 MB | 19.0 MB | 17.3 MB |
 | `alloc` | 2.6 MB | 2.8 MB | 10.4 MB |
-| `graph` | 43.9 MB | 26.2 MB | 43.1 MB |
+| `graph` | 43.9 MB | 26.2 MB | 40.6 MB |
 
 What the numbers say:
-- NEXUS is faster than Rust on `graph`, `alloc`, and `hashmap`, within 2% on `sort`, and 31% slower on `parse`. Against Go it is faster on every program but `alloc`.
+- NEXUS is faster than Rust on `graph`, `alloc`, and `hashmap`, 9% slower on `sort`, and 29% slower on `parse`. From one run to the next a number moves by 2 to 3%. Against Go it is faster on every program but `alloc`.
 - `graph` is the test of handles, the third part of the thesis. NEXUS reads every node through a checked `Handle`; the Rust program uses an index into a `Vec`, which is checked against the length only. NEXUS takes about 0.9 times as long. The limit in `docs/00-positioning.md` is 10 to 15% slower than Rust, so this program is inside the limit. It is one program: it does not settle the question.
 - `hashmap` was the largest gap, 1.71 times Rust, when the map of `examples/json/map.nx` kept a separate list for every bucket. The map is now one flat table of slots beside the list of entries, and the program takes 26 ms where it took 58, with 24 MB where it had 39. Nothing in the compiler changed for this. The comparison favours NEXUS in one way: the keys are numbers, the built-in `hash` of a number is the number, and Rust's `HashMap` runs SipHash on every key to resist chosen keys. A map with keys of text was not measured.
 - NEXUS uses about the same memory as Rust on `parse`, `sort`, and `alloc`, and 1.7 times as much on `graph`, where every value in an arena has an 8-byte header and the program also keeps a list of handles. An executable is 55 to 75 KB, against 480 KB for Rust and 2.4 MB for Go.
-- NEXUS stops the program on integer overflow and Rust in release mode does not, so the NEXUS programs do more checking.
+- NEXUS stops the program on integer overflow and Rust in release mode does not, so the NEXUS programs do more checking. That is the whole gap on `parse`, and it was measured: the building of the text takes 19 ms in NEXUS and 22 ms in Rust, and the loop that reads it, `value = value * 10 + digit` for every byte, takes 1.7 times as long as in Rust. With the overflow checks taken out of the generated code by hand the loop is as fast as Rust's; with the check of the index taken out instead it gains 4%. A language that keeps the checks pays this in a loop that does nothing but arithmetic. The compiler now tests a product with a constant against a range, one comparison where the general test is a second multiply, which makes this loop 3% faster.
 
 What changed between the two measurements:
 - reaching a list element, an arena value, or a byte of a string, and the common case of `list_push`, `list_pop`, and `string_push`, are written in LLVM IR and placed inline, with the same checks as before. They were calls into the C runtime;

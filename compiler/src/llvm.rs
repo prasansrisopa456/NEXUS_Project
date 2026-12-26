@@ -1884,8 +1884,56 @@ let converts = matches!(name.as_str(), "string_to_float" | "string_to_int")
         out
     }
 
+    /// `x * factor` for a constant factor, trapping on overflow: `x` is
+    /// tested against the smallest and the largest value whose product
+    /// fits. `None` if the factor does not make this simpler.
+    fn times_constant(&mut self, t: &str, x: &str, factor: i128, line: usize) -> Option<String> {
+        let bits = match t {
+            "i32" => 32,
+            "i64" => 64,
+            _ => return None,
+        };
+        if factor == 0 || factor == 1 {
+            return None;
+        }
+        let (min, max) = (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1);
+        // The values of `x` with `min <= x * factor <= max`.
+        let floor = |a: i128, b: i128| {
+            let quotient = a / b;
+            if a % b != 0 && (a < 0) != (b < 0) { quotient - 1 } else { quotient }
+        };
+        let (from, to) = if factor > 0 { (min, max) } else { (max, min) };
+        let lowest = (-floor(-from, factor)).max(min);
+        let highest = floor(to, factor).min(max);
+        // `x - lowest`, as an unsigned number, is at most `highest - lowest`.
+        // A constant is written as the signed number with the same bits.
+        let signed = |value: i128| if value > max { value - (1i128 << bits) } else { value };
+        let (moved, outside, value) = (self.tmp(), self.tmp(), self.tmp());
+        self.emit(format!("{moved} = sub {t} {x}, {}", signed(lowest)));
+        self.emit(format!("{outside} = icmp ugt {t} {moved}, {}", signed(highest - lowest)));
+        self.trap_if(&outside, "integer overflow", line);
+        self.emit(format!("{value} = mul nsw {t} {x}, {factor}"));
+        Some(value)
+    }
+
     /// Integer add, subtract or multiply that traps on overflow.
     fn checked(&mut self, op: &str, t: &str, a: &str, b: &str, line: usize) -> String {
+        if op == "smul" {
+            // A product with a constant overflows exactly when the other
+            // side is outside a range that is known here, which is one
+            // comparison where the general test is a second multiply.
+            let constant = |text: &str| text.parse::<i128>().ok();
+            let known = match (constant(a), constant(b)) {
+                (None, Some(factor)) => Some((a, factor)),
+                (Some(factor), None) => Some((b, factor)),
+                _ => None,
+            };
+            if let Some((x, factor)) = known {
+                if let Some(value) = self.times_constant(t, x, factor, line) {
+                    return value;
+                }
+            }
+        }
         let (pair, value, overflow) = (self.tmp(), self.tmp(), self.tmp());
         self.emit(format!("{pair} = call {{ {t}, i1 }} @llvm.{op}.with.overflow.{t}({t} {a}, {t} {b})"));
         self.emit(format!("{value} = extractvalue {{ {t}, i1 }} {pair}, 0"));
