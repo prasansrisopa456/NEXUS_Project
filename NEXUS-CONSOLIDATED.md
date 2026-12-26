@@ -1763,8 +1763,8 @@ One thing depended on the machine and not on NEXUS: the tests of the C FFI call 
 How it was checked before CI: the compiler and its tests were built for `x86_64-unknown-linux-gnu` and run in a container of Ubuntu 24.04 with clang 18, on an Apple Silicon machine that emulates x86-64. That shows that the programs are right, not how fast they are.
 
 Limits:
-- no time has been measured on Linux x86-64 yet. The benchmark workflow is there for it, on shared machines whose times differ from run to run;
-- one version of clang was used on Linux, 18. The IR uses `ptr` for every address, which clang before 15 does not read;
+- the times on Linux x86-64 are from one run on a shared machine of CI; see stage 7. On that machine `graph` is outside the limit of the kill criterion, and the cause is not known yet;
+- two versions of clang were used on Linux: 18 in the container, and 21 on the machines of CI. The IR uses `ptr` for every address, which clang before 15 does not read;
 - the sanitizers and `NEXUS_LEAK_CHECK` were run on macOS; on Linux only the leak check was tried, on one program;
 - Linux on ARM and Windows are not tried.
 
@@ -1799,7 +1799,22 @@ The cause of the gap on `parse`, measured by timing the two halves of the progra
 - what was tried and taken back: telling clang that the length of a string or a list fits in an `i32`, so that it drops the check of an index in a loop that stays below the length. It made the loop another 8% faster, but it needs the runtime to stop a string or a list from growing past that length, and that test in the function that grows a string made `alloc` 3% slower; `sort` and `graph` did not change. It is worth another look with a guard that is not on that path;
 - what is left is the price of stopping on overflow. It can be lowered only by proving that a value cannot overflow, which needs an analysis of ranges that the compiler does not have, or by giving the language arithmetic that wraps, which is a decision about the language and not about the compiler.
 
-Still to do in this stage: the measurement on Linux x86-64, a benchmark of the HTTP server, a benchmark where values are added to and removed from an arena, and compile time on a larger program.
+Fourth measurement, the first on Linux x86-64: the benchmark workflow on a machine of CI (AMD EPYC 9V74, clang 21.1.8, rustc 1.100.1, Go 1.26.12), at commit `c1f44bb`, 10 runs. The results are in `benchmarks/results/linux-x86-64`.
+
+| Benchmark | NEXUS | Rust | Go | NEXUS against Rust |
+|---|---:|---:|---:|---:|
+| `parse` | 84 ms | 83 ms | 103 ms | 1.01x |
+| `sort` | 169 ms | 162 ms | 191 ms | 1.04x |
+| `hashmap` | 53 ms | 60 ms | 89 ms | 0.88x |
+| `alloc` | 172 ms | 265 ms | 210 ms | 0.65x |
+| `graph` | 169 ms | 119 ms | 170 ms | 1.41x |
+
+- **`graph` takes 1.41 times as long as Rust on this machine**, where it takes 0.92 times as long on Apple Silicon. The limit of the kill criterion is 1.10 to 1.15. This is the program that tests handles, so it is the number that matters most, and on this platform it fails. The cause has not been looked for. Two things differ from Rust and may weigh more here: a node is larger in an arena (40 MB against 25 MB at the peak), and every step checks the generation of a handle;
+- `parse`, the gap on Apple Silicon, is no gap here: 1.01. The checks for overflow that cost there cost nothing that shows on this processor;
+- `alloc` is much faster than Rust here, which says more about the allocator of the C library on each system than about either language;
+- it is one run on a shared machine. The minimum and the maximum of each program are within 5% of its median, except for `hashmap` and for Go, so the numbers are steadier than the kind of machine suggests, but they have not been repeated.
+
+Still to do in this stage: the cause of `graph` on Linux x86-64, a benchmark of the HTTP server, a benchmark where values are added to and removed from an arena, and compile time on a larger program.
 
 ---
 
