@@ -159,6 +159,9 @@ pub struct ImportRef {
 pub struct Module {
     /// Dotted name, as written in `import`; empty for the main file.
     pub name: String,
+    /// The name as messages show it: the path, for a module of another
+    /// package.
+    pub shown: String,
     /// The modules this one imports.
     pub imports: Vec<ImportRef>,
 }

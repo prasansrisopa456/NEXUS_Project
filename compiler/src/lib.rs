@@ -6,6 +6,7 @@
 
 pub mod ast;
 pub mod borrow;
+pub mod fetch;
 pub mod package;
 pub mod check;
 pub mod cshim;
@@ -108,10 +109,10 @@ fn load(file: &str, src: &str) -> Result<Sources, String> {
                     }
                     // The longest path of a package that the import
                     // starts with: this package or one that it requires.
-                    let own = (this.path.clone(), this.dir.clone());
-                    let known = std::iter::once(&own).chain(&this.requires);
-                    let best = known.filter(|(path, _)| package::rest_of(&import.path, path).is_some()).max_by_key(|(path, _)| path.len());
-                    let Some((found, found_dir)) = best else {
+                    let mut known = vec![(this.path.clone(), this.dir.clone(), None)];
+                    known.extend(this.requires.iter().map(|require| (require.path.clone(), require.dir.clone(), require.version.clone())));
+                    let best = known.iter().filter(|(path, ..)| package::rest_of(&import.path, path).is_some()).max_by_key(|(path, ..)| path.len());
+                    let Some((found, found_dir, version)) = best else {
                         let message = format!(
                             "no package for `{}`: `{}` does not require it; add `require <path> <directory>` there",
                             import.path,
@@ -125,7 +126,19 @@ fn load(file: &str, src: &str) -> Result<Sources, String> {
                         Some(owner) => owner,
                         None => {
                             if !found_dir.join(package::FILE).is_file() {
-                                let message = format!("`{}` is not a package: there is no `{}` in `{}`", found, package::FILE, found_dir.display());
+                                let message = match version {
+                                    Some(version) => format!("`{found}` {version} is not on this machine; run `nexus get` to fetch what `{}` requires", package::FILE),
+                                    None => format!("`{}` is not a package: there is no `{}` in `{}`", found, package::FILE, found_dir.display()),
+                                };
+                                return Err(fail(&sources, message));
+                            }
+                            // One program has one version of a package.
+                            if let Some(other) = packages.iter().find(|package| package.path == *found) {
+                                let message = format!(
+                                    "the program needs `{found}` twice: from `{}` and from `{}`; make the packages that require it agree on one version",
+                                    other.dir.display(),
+                                    found_dir.display()
+                                );
                                 return Err(fail(&sources, message));
                             }
                             let package = package::Package::read(&found_dir)?;
@@ -158,14 +171,14 @@ fn load(file: &str, src: &str) -> Result<Sources, String> {
                     }
                     // A module of another package has the path of its
                     // package before its name.
-                    let name = match owner {
-                        0 => inner,
-                        _ => format!("{}.{inner}", package::dotted(&packages[owner].path)),
+                    let (name, shown) = match owner {
+                        0 => (inner.clone(), inner),
+                        _ => (format!("{}.{inner}", package::dotted(&packages[owner].path)), import.path.clone()),
                     };
                     sources.text.push(diag::FILE_SEPARATOR);
                     sources.text.push_str(&text);
                     sources.files.push(path.display().to_string());
-                    sources.program.modules.push(ast::Module { name, imports: Vec::new() });
+                    sources.program.modules.push(ast::Module { name, shown, imports: Vec::new() });
                     paths.push(canonical(&path));
                     package_of.push(owner);
                     paths.len() - 1

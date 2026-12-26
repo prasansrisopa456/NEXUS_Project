@@ -1,0 +1,3 @@
+import "example.test/someone/never-fetched" as kit
+fn main() { }
+// error: `example.test/someone/never-fetched` v1.2.0 is not on this machine; run `nexus get`

@@ -201,6 +201,129 @@ fn commands_work_on_the_package_of_the_directory() {
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
+/// `nexus get` against repositories on this machine: `git` is told to
+/// read `https://example.test/` from a directory.
+#[test]
+fn get_fetches_versions_and_checks_their_sums() {
+    let scratch = std::env::temp_dir().join(format!("nexus-get-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let remote = scratch.join("remote");
+    let write = |file: PathBuf, text: &str| {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    let git = |dir: &Path, args: &[&str]| {
+        let base = ["-c", "user.name=test", "-c", "user.email=test@example.test", "-c", "init.defaultBranch=main"];
+        let output = Command::new("git").args(base).args(args).current_dir(dir).output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    };
+    let commit = |dir: &Path, tag: &str| {
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", tag]);
+        git(dir, &["tag", tag]);
+    };
+
+    // A package with two versions.
+    let textkit = remote.join("someone/textkit");
+    write(textkit.join("nexus.mod"), "module example.test/someone/textkit\n");
+    write(textkit.join("lib.nx"), "pub fn one() -> i32 { 1 }\n");
+    git(&textkit, &["init", "-q"]);
+    commit(&textkit, "v1.0.0");
+    write(textkit.join("lib.nx"), "pub fn one() -> i32 { 1 }\npub fn two() -> i32 { 2 }\n");
+    commit(&textkit, "v1.10.0");
+    git(&textkit, &["tag", "v1.9.0", "v1.0.0"]);
+    // A package that requires the first, and has code that is not checked.
+    let fmtkit = remote.join("someone/fmtkit");
+    write(fmtkit.join("nexus.mod"), "module example.test/someone/fmtkit\nrequire example.test/someone/textkit v1.0.0\n");
+    let lib = "import \"example.test/someone/textkit\"\nextern \"math.h\" fn sqrt(x: f64) -> f64\npub fn three() -> i32 { textkit.one() + unsafe { sqrt(4.0) } as i32 }\n";
+    write(fmtkit.join("lib.nx"), lib);
+    git(&fmtkit, &["init", "-q"]);
+    commit(&fmtkit, "v0.3.0");
+    // A package in a directory of a repository.
+    let mono = remote.join("someone/mono");
+    write(mono.join("words/nexus.mod"), "module example.test/someone/mono/words\n");
+    write(mono.join("words/lib.nx"), "pub fn four() -> i32 { 4 }\n");
+    git(&mono, &["init", "-q"]);
+    commit(&mono, "v2.0.0");
+
+    let app = scratch.join("app");
+    write(app.join("nexus.mod"), "module app\n");
+    let main = "import \"example.test/someone/textkit\"\nimport \"example.test/someone/fmtkit\"\nimport \"example.test/someone/mono/words\"\nfn main() {\n    print(textkit.one() + fmtkit.three() + words.four())\n}\n";
+    write(app.join("main.nx"), main);
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_nexus"))
+            .args(args)
+            .current_dir(&app)
+            .env("NEXUS_HOME", scratch.join("home"))
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", format!("url.file://{}/.insteadOf", remote.display()))
+            .env("GIT_CONFIG_VALUE_0", "https://example.test/")
+            .output()
+            .unwrap();
+        (format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)), output.status.code().unwrap_or(-1))
+    };
+    let module = || std::fs::read_to_string(app.join("nexus.mod")).unwrap();
+
+    // Without a version, the highest tag; numbers are compared as numbers.
+    let (output, code) = run(&["get", "example.test/someone/textkit"]);
+    assert!(code == 0 && output.contains("fetched example.test/someone/textkit v1.10.0: no `unsafe` code"), "{output}");
+    assert!(module().contains("require example.test/someone/textkit v1.10.0"));
+    // A package that needs another version of it is refused, and the file stays.
+    let (output, code) = run(&["get", "example.test/someone/fmtkit"]);
+    assert!(code == 1 && output.contains("is required as v1.10.0 and as v1.0.0"), "{output}");
+    assert!(!module().contains("fmtkit"));
+    // With the version it needs, both are there, and what is not checked is said.
+    let (output, code) = run(&["get", "example.test/someone/textkit@v1.0.0"]);
+    assert!(code == 0, "{output}");
+    let (output, code) = run(&["get", "example.test/someone/fmtkit@v0.3.0"]);
+    assert!(code == 0 && output.contains("fmtkit v0.3.0: 1 `unsafe` block (lib.nx); C code: math.h"), "{output}");
+    assert!(output.contains("have    example.test/someone/textkit v1.0.0"), "{output}");
+    let (output, code) = run(&["get", "example.test/someone/mono/words"]);
+    assert!(code == 0 && output.contains("fetched example.test/someone/mono/words v2.0.0"), "{output}");
+    let (output, code) = run(&["run"]);
+    assert!(code == 0 && output == "8\n", "{output}");
+    let (output, code) = run(&["list"]);
+    assert!(code == 0 && output.contains("example.test/someone/fmtkit (v0.3.0)") && output.contains("C code: math.h"), "{output}");
+    let sums = std::fs::read_to_string(app.join("nexus.sum")).unwrap();
+    assert!(sums.lines().filter(|line| line.contains(" sha256:")).count() == 4, "{sums}");
+
+    // A cache that was changed is noticed.
+    let cached = scratch.join("home/pkg/example.test/someone/textkit@v1.0.0/lib.nx");
+    std::fs::write(&cached, "pub fn one() -> i32 { 100 }\n").unwrap();
+    let (output, code) = run(&["get"]);
+    assert!(code == 1 && output.contains("is not what `nexus.sum` says: what is in the cache"), "{output}");
+    // An empty cache: the build says what to do, and `get` fills it again.
+    std::fs::remove_dir_all(scratch.join("home")).unwrap();
+    let (output, code) = run(&["run"]);
+    assert!(code == 1 && output.contains("is not on this machine; run `nexus get`"), "{output}");
+    let (output, code) = run(&["get"]);
+    assert!(code == 0, "{output}");
+    let (output, code) = run(&["run"]);
+    assert!(code == 0 && output == "8\n", "{output}");
+    // A tag that was moved is noticed.
+    git(&textkit, &["tag", "-f", "v1.0.0", "v1.10.0"]);
+    std::fs::remove_dir_all(scratch.join("home")).unwrap();
+    let (output, code) = run(&["get"]);
+    assert!(code == 1 && output.contains("is not what `nexus.sum` says: what was fetched"), "{output}");
+    git(&textkit, &["tag", "-f", "v1.0.0", "v1.9.0"]);
+    let (output, code) = run(&["get"]);
+    assert!(code == 0, "{output}");
+
+    for (target, message) in [
+        ("example.test/someone/textkit@nightly", "is not a version"),
+        ("../textkit", "is not the path of a package"),
+        ("example.test/someone/nothing", "cannot find a repository"),
+        ("example.test/someone/mono/words@v9.0.0", "cannot fetch"),
+        ("app", "is this package"),
+    ] {
+        let before = module();
+        let (output, code) = run(&["get", target]);
+        assert!(code == 1 && output.contains(message), "{target}: {output}");
+        assert!(module() == before, "{target} changed nexus.mod");
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
 /// A build keeps one object file for every source file. After a change
 /// to one file, only that file is compiled again.
 #[test]

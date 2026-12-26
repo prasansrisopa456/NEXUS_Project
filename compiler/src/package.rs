@@ -18,8 +18,10 @@
 //! the rest is a file of it, `words.nx` or `words/lib.nx`. The path of
 //! a package alone is its file `lib.nx`.
 //!
-//! Versions and fetching are not here yet: a required package is a
-//! directory on this machine.
+//! What follows the path after `require` is a directory, if it starts
+//! with `.` or `/`, or a version, `v1.2.0`. A package with a version is
+//! in the cache of this machine, where `nexus get` puts it; see
+//! `fetch.rs`.
 
 use std::path::{Path, PathBuf};
 
@@ -35,8 +37,19 @@ pub struct Package {
     pub path: String,
     /// The file after `main`, relative to `dir`.
     pub main: String,
-    /// The packages after `require`: their path, and their directory.
-    pub requires: Vec<(String, PathBuf)>,
+    /// The packages after `require`.
+    pub requires: Vec<Require>,
+}
+
+/// One `require` line.
+#[derive(Clone, Debug)]
+pub struct Require {
+    /// The path of the package.
+    pub path: String,
+    /// The version, or `None` for a directory that was written out.
+    pub version: Option<String>,
+    /// Where the package is: the directory, or its place in the cache.
+    pub dir: PathBuf,
 }
 
 impl Package {
@@ -70,14 +83,20 @@ impl Package {
                     if !valid(path) {
                         return Err(fail("the path of a module is made of letters, digits, `.`, `-`, `_`, and `/` between its parts"));
                     }
-                    if !(place.starts_with('.') || place.starts_with('/')) {
-                        let why = format!("`{place}` is not a directory: versions are not supported yet, so write where the package is, as in `require {path} ../name`");
-                        return Err(fail(&why));
-                    }
-                    if package.requires.iter().any(|(known, _)| known == path) {
+                    if package.requires.iter().any(|known| known.path == *path) {
                         return Err(fail(&format!("`{path}` is required twice")));
                     }
-                    package.requires.push((path.to_string(), dir.join(place)));
+                    let require = match place.starts_with('.') || place.starts_with('/') {
+                        true => Require { path: path.to_string(), version: None, dir: dir.join(place) },
+                        false => {
+                            if version_of(place).is_none() {
+                                let why = format!("`{place}` is not a version and not a directory: write `v1.2.0`, or where the package is, as in `../name`");
+                                return Err(fail(&why));
+                            }
+                            Require { path: path.to_string(), version: Some(place.to_string()), dir: cache_dir(path, place) }
+                        }
+                    };
+                    package.requires.push(require);
                 }
                 _ => return Err(fail("expected `module <path>`, `main <file>`, or `require <path> <directory>`")),
             }
@@ -102,8 +121,40 @@ impl Package {
     }
 }
 
+/// The three numbers of a version, `v1.2.0`.
+pub fn version_of(text: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = text.strip_prefix('v')?.split('.');
+    let mut number = || {
+        let part = parts.next()?;
+        match !part.is_empty() && part.len() <= 9 && part.bytes().all(|b| b.is_ascii_digit()) {
+            true => part.parse::<u64>().ok(),
+            false => None,
+        }
+    };
+    let version = (number()?, number()?, number()?);
+    match parts.next() {
+        None => Some(version),
+        Some(_) => None,
+    }
+}
+
+/// Where the packages that were fetched are kept: `$NEXUS_HOME/pkg`,
+/// and `~/.nexus/pkg` without that variable.
+pub fn cache_root() -> PathBuf {
+    let home = match std::env::var_os("NEXUS_HOME") {
+        Some(home) => PathBuf::from(home),
+        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".nexus"),
+    };
+    home.join("pkg")
+}
+
+/// The directory of one version of a package in the cache.
+pub fn cache_dir(path: &str, version: &str) -> PathBuf {
+    cache_root().join(format!("{path}@{version}"))
+}
+
 /// True for a path such as `github.com/go-sql-driver/mysql`.
-fn valid(path: &str) -> bool {
+pub fn valid(path: &str) -> bool {
     path.split('/').all(|part| {
         !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) && part.chars().any(|c| c != '.')
     })

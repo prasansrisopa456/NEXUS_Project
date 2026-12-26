@@ -14,6 +14,8 @@ Usage:
   nexus emit-ir [file.nx]               print the NEXUS IR
   nexus emit-llvm [file.nx]             print the generated LLVM IR
   nexus new <name>                      make a directory with a new package
+  nexus get [path[@v1.2.0]]             fetch a package, or all that `nexus.mod` requires
+  nexus list                            the packages of the program and their `unsafe` code
 
 Without a file, the program is the package of this directory: the
 nearest `nexus.mod` here or above, which names the main file.
@@ -69,6 +71,28 @@ fn main() {
     };
     if command == "new" {
         new_package(args.get(1));
+        return;
+    }
+    if command == "get" || command == "list" {
+        let package = match nexus::package::Package::find(Path::new(".")) {
+            Some(Ok(package)) => package,
+            Some(Err(message)) => {
+                eprint!("{message}");
+                exit(1);
+            }
+            None => {
+                eprintln!("error: `nexus {command}` works in a package: there is no `nexus.mod` in this directory or above it");
+                exit(1);
+            }
+        };
+        let done = match command.as_str() {
+            "get" => get_packages(&package, args.get(1)),
+            _ => list_packages(&package),
+        };
+        if let Err(message) = done {
+            eprint!("{message}");
+            exit(1);
+        }
         return;
     }
     if !matches!(command.as_str(), "build" | "run" | "test" | "check" | "emit-ir" | "emit-llvm") {
@@ -149,6 +173,44 @@ fn main() {
         }
         _ => run_tests(&output, &options),
     }
+}
+
+/// `nexus get [path[@version]]`: fetches what the package requires, and
+/// says of each package what in it the compiler does not check.
+fn get_packages(package: &nexus::package::Package, target: Option<&String>) -> Result<(), String> {
+    let fetched = nexus::fetch::get(package, target.map(|target| target.as_str()))?;
+    if fetched.is_empty() {
+        println!("`{}` requires no package with a version", package.path);
+    }
+    for one in &fetched {
+        let state = if one.new { "fetched" } else { "have   " };
+        println!("{state} {} {}: {}", one.path, one.version, one.unsafe_code.describe());
+    }
+    Ok(())
+}
+
+/// `nexus list`: the packages of the program, where each is, and what
+/// in it the compiler does not check.
+fn list_packages(root: &nexus::package::Package) -> Result<(), String> {
+    let mut seen: Vec<std::path::PathBuf> = Vec::new();
+    let mut todo = vec![(root.clone(), "this package".to_string())];
+    while let Some((package, version)) = todo.pop() {
+        let dir = std::fs::canonicalize(&package.dir).unwrap_or(package.dir.clone());
+        if seen.contains(&dir) {
+            continue;
+        }
+        seen.push(dir.clone());
+        println!("{} ({version})\n    {}\n    {}", package.path, dir.display(), nexus::fetch::unsafe_in(&dir).describe());
+        for require in &package.requires {
+            let version = require.version.clone().unwrap_or("a directory".to_string());
+            if !require.dir.join(nexus::package::FILE).is_file() {
+                println!("{} ({version})\n    not on this machine; run `nexus get`", require.path);
+                continue;
+            }
+            todo.push((nexus::package::Package::read(&require.dir)?, version));
+        }
+    }
+    Ok(())
 }
 
 /// `nexus new <name>`: a directory with a `nexus.mod` and a main file.

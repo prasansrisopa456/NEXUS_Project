@@ -1,0 +1,2 @@
+fn main() { }
+// error: `latest` is not a version and not a directory

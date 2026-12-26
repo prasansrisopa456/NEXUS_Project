@@ -344,7 +344,7 @@ fn resolve_names(prog: &mut Program) -> Result<Names> {
         exports: vec![HashMap::new(); count],
         hidden: vec![HashSet::new(); count],
         ambiguous: vec![HashMap::new(); count],
-        module_names: prog.modules.iter().map(|module| module.name.clone()).collect(),
+        module_names: prog.modules.iter().map(|module| module.shown.clone()).collect(),
     };
 
     for item in &mut prog.items {
@@ -439,7 +439,7 @@ fn resolve_names(prog: &mut Program) -> Result<Names> {
             }
             for short in &names.hidden[import.module] {
                 if !own.contains(short) {
-                    names.private[module].insert(short.clone(), prog.modules[import.module].name.clone());
+                    names.private[module].insert(short.clone(), prog.modules[import.module].shown.clone());
                 }
             }
         }

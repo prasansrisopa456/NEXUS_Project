@@ -207,7 +207,7 @@ Rules fixed by the v0.2 implementation so far:
 - `?` on a `Result` whose error type differs from the function's wraps the error in the one variant of the function's error enum that holds it;
 - `module.name` names a `pub` declaration of an imported module; the module is called by the last part of its path, or by the name after `as`; `pub import` passes a module's exports on;
 - `import a.b` at the top level of a file makes the `pub` functions, structs, and enums of the file `a/b.nx` usable by their names; the path is relative to the directory of the package, which is that of its `nexus.mod`, or of the main file for a program without one;
-- `import "github.com/someone/textkit/words"` names a file of a package by path: the longest `module` path at its start says which package, this one or one that its `nexus.mod` requires, and the rest is the file `words.nx` or `words/lib.nx` of it; the path of a package alone is its `lib.nx`;
+- `import "github.com/someone/textkit/words"` names a file of a package by path: the longest `module` path at its start says which package, this one or one that its `nexus.mod` requires with a version or a directory, and the rest is the file `words.nx` or `words/lib.nx` of it; the path of a package alone is its `lib.nx`;
 - a declaration without `pub` is private to its file; cyclic imports are allowed, because a module has no code that runs when it is loaded.
 
 ## 4. Mutability
@@ -902,11 +902,11 @@ nexus package add example/library
 
 ## 2. Package manager
 
-What exists, as the first two of five steps (see `20-v0.1-scope.md`, "Packages"): a package is a directory with a file `nexus.mod`, which says the path of the package, its main file, and the packages it requires, each with the directory it is in. `import "path"` names a file of a package by the path of the package, as in Go. `nexus build`, `run`, `test`, and `check` without a file work on the package of the current directory, and `nexus new <name>` makes one.
+What exists, as the first three of five steps (see `20-v0.1-scope.md`, "Packages"): a package is a directory with a file `nexus.mod`, which says the path of the package, its main file, and the packages it requires, each with a version or with the directory it is in. `import "path"` names a file of a package by the path of the package, as in Go. `nexus build`, `run`, `test`, and `check` without a file work on the package of the current directory, and `nexus new <name>` makes one. `nexus get <path>` fetches a package with `git` from the address that its path is, at a tag `v1.2.0`, into a cache on the machine, and `nexus.sum` keeps a SHA-256 of each version. `nexus get` and `nexus list` say which packages have `unsafe` blocks and C code.
 
-What does not exist: versions, fetching a package from where it is published, a lock file with checksums, a cache, and a place that shows the documentation of packages. A required package is a directory on the same machine.
+What does not exist: a rule for two versions of one package in a program, sums checked at every build, a proxy that keeps packages that were deleted where they were published, signatures, an audit of dependencies, and a place that shows the documentation of packages.
 
-Where it is meant to go is Go's design and not a central registry: the path of a package is the address of its repository, a version is a tag of it, `nexus.mod` lists the versions, and a second file keeps their checksums. That needs no server to start with.
+The design is Go's and not a central registry: the path of a package is the address of its repository, a version is a tag of it, `nexus.mod` lists the versions, and `nexus.sum` keeps their sums. It needs no server.
 
 Required properties:
 - semantic versioning;
@@ -1933,23 +1933,30 @@ The verdict for the first kill criterion: iterators as values are rejected by th
 
 - Tests: 2 new programs in `tests/run` and 14 in `tests/errors`. The suite has 245, 496, and 58 of them; the 245 and the examples run under the sanitizers without a report.
 
-### Packages: the first two steps
+### Packages: the first three steps
 
-Asked for by the owner, outside the four recommendations: libraries that are installed, as in Go. Five steps were proposed: a file that makes a directory a package; imports by the path of a package; fetching a version with one command; documentation from the source; a site and a proxy. The first two are done, and nothing of the other three.
+Asked for by the owner, outside the four recommendations: libraries that are installed, as in Go. Five steps were proposed: a file that makes a directory a package; imports by the path of a package; fetching a version with one command; documentation from the source; a site and a proxy. The first three are done, and nothing of the other two.
 
 Done:
-- **`nexus.mod`** makes a directory a package. `module github.com/someone/shop` is the path that others import it by, `main cmd/shop.nx` the file a build starts from (`main.nx` without the line), and `require github.com/someone/textkit ../textkit` a package that this one imports, with the directory it is in. The format is lines of words, as in `go.mod`;
+- **`nexus.mod`** makes a directory a package. `module github.com/someone/shop` is the path that others import it by, `main cmd/shop.nx` the file a build starts from (`main.nx` without the line), and `require github.com/someone/textkit v1.2.0` a package that this one imports, with its version, or with the directory it is in, `../textkit`. The format is lines of words, as in `go.mod`;
 - **`import "github.com/someone/textkit/words"`**: the longest `module` path at the start says which package, this one or one it requires, and the rest is a file of it, `words.nx` or `words/lib.nx`. The path of a package alone is its `lib.nx`. The module is called by the last part of the path, or by the name after `as`. A package cannot import a package that its own `nexus.mod` does not require, also if another package of the program does;
 - **`import a.b`** is, as before, the file `a/b.nx`, now of the package of the file that says it. For a program without a `nexus.mod` nothing changes;
-- **commands without a file**: `nexus build`, `run`, `test`, `check`, `emit-ir`, and `emit-llvm` work on the package of the current directory, the nearest `nexus.mod` in it or above it, and a build is named after the last part of the path. `nexus new shop` makes a directory with a `nexus.mod` and a `main.nx` that runs.
+- **commands without a file**: `nexus build`, `run`, `test`, `check`, `emit-ir`, and `emit-llvm` work on the package of the current directory, the nearest `nexus.mod` in it or above it, and a build is named after the last part of the path. `nexus new shop` makes a directory with a `nexus.mod` and a `main.nx` that runs;
+- **`nexus get github.com/someone/textkit`** fetches a package and writes the `require` line. There is no registry: the path is the address of the repository, fetched with `git` over https, and a version is a tag of the form `v1.2.0`. Without `@v1.2.0` it is the highest such tag. If nothing answers at the whole path, the path is tried without its last part, so a package can be a directory of a repository. What the fetched package requires is fetched too. `nexus get` alone fetches everything that `nexus.mod` names, which is what a new copy of a program needs;
+- **the cache**: a version that was fetched is kept without its history in `~/.nexus/pkg/<path>@<version>`, or under `$NEXUS_HOME`, and is not fetched again. A build reads from there and never from the network; if a version is missing it says to run `nexus get`;
+- **`nexus.sum`** has a SHA-256 for each version over the names and the bytes of its files. `nexus get` refuses a package whose sum is not the one in the file, from the network or from the cache, so a tag that was moved and a cache that was changed are both noticed, and it leaves `nexus.mod` as it was when it fails. The file belongs in the repository of the program;
+- **what the compiler cannot check is said**: `nexus get` and `nexus list` say for each package how many `unsafe` blocks it has and in which files, and which headers, libraries, and C files its `extern` lines name. The claim of the language is memory safety, and a package is where code that is outside it comes in unseen;
+- in messages a module of another package is called by the path that was written, `github.com/someone/textkit`.
 
 What it is not, to be plain about it:
 - **a package is not all the files of a directory**, as it is in Go. A module is still one file, with what it marks `pub`. The entry of a package or of a directory is `lib.nx`, which passes on what the other files export with `pub import`. This kept the compiler's idea of a module as it was; whether it should be Go's is for the owner;
-- **there are no versions and nothing is fetched.** `require path v1.2.0` is refused with a message. A required package is a directory on this machine;
-- a package cannot say what C libraries it needs beyond what `extern` already says in its files, and nothing shows the user which packages have `unsafe` code;
-- in messages a module of another package is called by a name with dots, `github.com.someone.textkit.lib`, which is how the compiler knows it and not what was written.
+- **one program has one version of a package.** If two packages require different versions of a third, `nexus get` and the build refuse, and say which. Go would take the higher one; that rule is not here;
+- **a build does not check the sums**, only `nexus get` does, so a cache that is changed after the last `nexus get` is used as it is;
+- **it was tried against repositories on this machine only**: `git` was told to read `https://example.test/` from a directory. No package was fetched from a real host, because none exists yet, and a repository that needs a password is treated as one that is not there;
+- a tag is the only kind of version: no branch, no commit, no `v1.2.0-rc1`, and no range of versions;
+- what C code a package needs is what its `extern` lines say, as for any program. Nothing installs a C library, and nothing asks before a package with `unsafe` code is added: it is shown, not gated.
 
-- Tests: 8 new directories in `tests/modules`, 1 program in `tests/errors`, and 1 test of the commands. The suite has 245, 497, and 66 programs, and 12 and 11 tests.
+- Tests: 9 directories in `tests/modules`, 1 program in `tests/errors`, 2 tests of the commands, one of which makes repositories and fetches from them, and 3 unit tests (SHA-256 against its published values, versions, and the repositories that a path is tried at). The suite has 245, 497, and 67 programs, and 15 and 12 tests.
 
 ---
 
