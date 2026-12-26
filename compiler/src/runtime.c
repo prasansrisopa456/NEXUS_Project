@@ -85,10 +85,11 @@ static void reserve(NxString *s, int64_t extra) {
     if (needed <= s->cap) {
         return;
     }
-    // The block has one byte more than the capacity, for the 0 byte
-    // that `string_ptr` writes after the text. It is always there, so
-    // that giving the string to C code never moves its bytes: a part
-    // of the string that is borrowed somewhere else stays where it is.
+    // The block has one byte more than the capacity, for a 0 byte
+    // after the text. Everything that changes the text writes it, so
+    // that giving the string to C code neither moves its bytes nor
+    // writes to them: a string that is only borrowed, by this thread
+    // or by several at once, is only read.
     // The size of the block doubles, so the capacity is one less than
     // a power of two.
     int64_t size = s->cap < 7 ? 8 : (s->cap + 1) * 2;
@@ -104,6 +105,7 @@ static void reserve(NxString *s, int64_t extra) {
     }
     s->data = data;
     s->cap = size - 1;
+    s->data[s->len] = 0;
 }
 
 static void append_bytes(NxString *s, const char *bytes, int64_t count) {
@@ -111,6 +113,7 @@ static void append_bytes(NxString *s, const char *bytes, int64_t count) {
         reserve(s, count);
         memcpy(s->data + s->len, bytes, (size_t)count);
         s->len += count;
+        s->data[s->len] = 0;
     }
 }
 
@@ -125,11 +128,10 @@ bool nxrt_ptr_is_null(const void *pointer) {
 }
 
 // The bytes of a string, followed by a 0 byte. The pointer is good
-// until the string is changed or destroyed. The 0 is written now, in
-// the byte that every string has after its capacity, so the string
-// itself is not changed: it is only borrowed here.
-const char *nxrt_string_ptr(const NxString *shared) {
-    NxString *s = (NxString *)shared;
+// until the string is changed or destroyed. Nothing is written here:
+// the 0 is already there, put by whatever changed the string last, so
+// threads that share a borrow of one string can all ask for this.
+const char *nxrt_string_ptr(const NxString *s) {
     if (s->data == NULL) {
         return "";
     }
@@ -137,10 +139,6 @@ const char *nxrt_string_ptr(const NxString *shared) {
     // followed by the rest of the string and not by a 0 byte, and
     // nothing may be written after it. A whole string that a function
     // returned a borrow of has the capacity -2, and its spare byte.
-    if (s->cap == -1) {
-        return s->data;
-    }
-    s->data[s->len] = 0;
     return s->data;
 }
 
@@ -199,6 +197,9 @@ void nxrt_string_added(NxString *s, int32_t count, int32_t line) {
         nxrt_panic("more bytes were added than the string has room for", line);
     }
     s->len += count;
+    if (s->data != NULL) {
+        s->data[s->len] = 0;
+    }
 }
 
 void nxrt_string_new(NxString *out) {

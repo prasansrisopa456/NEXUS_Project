@@ -1,0 +1,106 @@
+// PBKDF2 (RFC 8018) with HMAC-SHA-256: a key from a password, made
+// slow on purpose, so that someone who has the stored keys cannot try
+// passwords quickly. A server stores the salt, the count of rounds,
+// and the key, and never the password.
+
+import "std/crypto/hmac"
+import "std/crypto/sha256"
+
+// The state of SHA-256 after it took in the key as one block, every
+// byte combined with `pad`: where every HMAC under that key starts.
+fn start(hasher: &mut sha256.Hasher, key: &String, pad: i32) -> List<i32> {
+    for i in 0..16 {
+        let mut word = 0
+        for j in 0..4 {
+            let at = i * 4 + j
+            let byte = if at < string_len(key) { string_byte(key, at) } else { 0 }
+            word = word << 8 | (byte ^ pad)
+        }
+        hasher.words[i] = word
+    }
+    let mut state: List<i32> = list_new()
+    let fresh = sha256.new()
+    for word in &fresh.state {
+        list_push(&mut state, word)
+    }
+    sha256.take_words(&mut state, &mut hasher.words, &hasher.k)
+    state
+}
+
+// One HMAC of a message of exactly 32 bytes, given as the 8 words of
+// `message`, which get the result. A message of that length and its
+// padding are one block after the block of the key, so each half of
+// the HMAC is one step from a state that `start` made.
+fn round(hasher: &mut sha256.Hasher, inner: &List<i32>, outer: &List<i32>, state: &mut List<i32>, message: &mut List<i32>) {
+    for half in 0..2 {
+        for i in 0..8 {
+            hasher.words[i] = message[i]
+            state[i] = if half == 0 { inner[i] } else { outer[i] }
+        }
+        // One bit, zeros, and the length in bits: 64 bytes of the key
+        // and 32 of the message.
+        hasher.words[8] = 0x80000000
+        for i in 9..15 {
+            hasher.words[i] = 0
+        }
+        hasher.words[15] = 768
+        sha256.take_words(state, &mut hasher.words, &hasher.k)
+        for i in 0..8 {
+            message[i] = state[i]
+        }
+    }
+}
+
+/// `length` bytes from `password` and `salt`, with `rounds` rounds of
+/// HMAC-SHA-256 for every 32 bytes. The salt is 16 random bytes or
+/// more, another for every password. More rounds cost the one who
+/// guesses and the server the same; 600,000 is what OWASP names for
+/// this function in 2023.
+pub fn sha256(password: &String, salt: &String, rounds: i32, length: i32) -> String {
+    // HMAC replaces a key longer than a block by its sum.
+    let key = if string_len(password) > sha256.BLOCK { sha256.sum(password) } else { string_clone(password) }
+    let mut hasher = sha256.new()
+    let inner = start(&mut hasher, &key, 0x36)
+    let outer = start(&mut hasher, &key, 0x5c)
+    let mut state: List<i32> = list_new()
+    let mut message: List<i32> = list_new()
+    let mut all: List<i32> = list_new()
+    for i in 0..8 {
+        list_push(&mut state, 0)
+        list_push(&mut message, 0)
+        list_push(&mut all, 0)
+    }
+
+    let mut derived = string_new()
+    let mut block = 1
+    while string_len(&derived) < length {
+        // The first round is over the salt and the number of the
+        // block, the high byte first: a message of any length.
+        let mut first = string_clone(salt)
+        string_push(&mut first, (block >> 24) & 255)
+        string_push(&mut first, (block >> 16) & 255)
+        string_push(&mut first, (block >> 8) & 255)
+        string_push(&mut first, block & 255)
+        let sum = hmac.sum_sha256(password, &first)
+        for i in 0..8 {
+            let at = i * 4
+            message[i] = string_byte(&sum, at) << 24 | string_byte(&sum, at + 1) << 16 | string_byte(&sum, at + 2) << 8 | string_byte(&sum, at + 3)
+            all[i] = message[i]
+        }
+        for r in 1..rounds {
+            round(&mut hasher, &inner, &outer, &mut state, &mut message)
+            for i in 0..8 {
+                all[i] = all[i] ^ message[i]
+            }
+        }
+        for i in 0..8 {
+            for j in 0..4 {
+                if string_len(&derived) < length {
+                    string_push(&mut derived, (all[i] >>> (24 - j * 8)) & 255)
+                }
+            }
+        }
+        block += 1
+    }
+    derived
+}

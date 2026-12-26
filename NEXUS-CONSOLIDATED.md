@@ -903,11 +903,11 @@ Built so far, in `std/` of this repository; `std/README.md` is the guide, with a
 | `io` and `fs` | `std/io`, `std/fs`: files, directories |
 | `net` | `std/net`: TCP, UDP, name lookup, time limits |
 | `http` | `std/net/http` with a router and a client, and `std/net/http/middleware`. HTTP/1.1 only, no TLS |
-| `crypto` | `std/crypto/sha1`, `sha256`, `sha512`, `sha3`, `hmac`, `rand`, `mldsa` |
+| `crypto` | `std/crypto/sha1`, `sha256`, `sha512`, `sha3`, `hmac`, `pbkdf2`, `rand`, `mldsa` |
 | `encoding` | `std/encoding/hex`, `base64`, `json` |
 | `process` | `std/os`: arguments, environment, `.env` files, exit. No child processes |
 | `testing` | `nexus test` runs `fn test_...`; there is no module of assertions |
-| not in the list | `std/log` |
+| not in the list | `std/log`; `std/database/sql`, the interface of a SQL database, with SQLite as a driver in `packages/sqlite` |
 
 Not started: `string` beyond what the compiler has, `math`, `async`, `sync`, `actor`, `reflect`.
 
@@ -915,7 +915,7 @@ Not started: `string` beyond what the compiler has, `math`, `async`, `sync`, `ac
 
 Cryptography should use reviewed implementations or bindings to established libraries initially. Do not invent cryptographic algorithms. API design should make secure defaults easy and insecure choices explicit.
 
-Where the code stands against this: the hashes, HMAC, and ML-DSA in `std/crypto` are written in NEXUS and checked against published values and against OpenSSL. They are standard algorithms, not new ones, but they are not reviewed implementations, and the signing of ML-DSA has not been checked for timing that depends on the key. Random bytes come from the system.
+Where the code stands against this: the hashes, HMAC, PBKDF2, and ML-DSA in `std/crypto` are written in NEXUS and checked against published values and against OpenSSL. They are standard algorithms, not new ones, but they are not reviewed implementations, and the signing of ML-DSA has not been checked for timing that depends on the key. Random bytes come from the system.
 
 ---
 
@@ -1034,6 +1034,8 @@ fn sort(values: &mut List<f64>) {
 From the list above: calling conventions and struct layout are left to the C compiler, which compiles a small function for each call that needs it, and the optimizer then puts that function inline; callbacks are functions of plain values, named with `fn_ptr`; an opaque handle is a `Ptr`, which NEXUS code can hold and compare, and read only in `unsafe`. Ownership transfer, error mapping, and thread-safety contracts are not expressed: the safe function that wraps a call is where they are kept by hand.
 
 A function of the program that C code only carries, and does not call, goes through as an address: `fn_to_ptr(handler)` gives a `Ptr`, and `unsafe { ptr_to_fn(address) }` takes the function back where its type is written. The HTTP server gives the function that answers requests to its threads this way. A borrowed part of a string, `&text[a..b]`, has an address and a length for C code, from `string_ptr` and `string_len`, but no 0 byte after it, so `string_cstr` refuses it.
+
+A string given to C with `string_ptr` or `string_cstr` is only read: the 0 byte after its text is kept there by whatever changes the string, so threads that share a borrow of one string can each give it to C.
 
 Two limits found by the standard library: a struct with a `Drop` cannot cross to C by value, and a C file named by `extern` from two modules of one program is compiled twice and does not link, so one module has to own each C file.
 
@@ -1678,7 +1680,7 @@ Done:
 - `Ptr` is a value like an integer: it is copied, compared with `==`, stored in structs and lists, and printed. Safe code can make one and move it: `ptr_null()`, `ptr_is_null(p)`, `ptr_offset(p, bytes)`, `ptr_to(&value)` and `ptr_to_mut(&mut value)` for the address of a value, `list_ptr(&list)` for the first element of a list. Reading and writing through one is allowed only in `unsafe`: `ptr_get(p)` and `ptr_set(p, value)` for the types that C has too, at any address, aligned or not, and `ptr_read_i8`, `u8`, `i16`, `u16`, `u32`, `f32` and `ptr_write_i8`, `i16`, `u32`, `f32` for the C types that NEXUS has no type for. The built-in trait `CType` is the trait of the types that C has too; a generic function with `T: CType` can use these functions on a `T`.
 - A C function can only be called inside `unsafe { ... }`, a block that otherwise is like any other. The compiler cannot check what C code does, so the block marks the places a reader has to check by hand. A function that wraps the call is an ordinary function, and the code that calls it needs no `unsafe`.
 - Strings cross in these ways. `string_ptr(&text)` gives C the bytes without a copy, for a function that also takes the length. `string_cstr(&text)` is the same for a function that reads up to the first 0 byte, and stops the program if the string has a 0 byte in it, since C would then read only a part. `string_spare(&mut text, count)` makes room for `count` more bytes and gives their address, and after C has written there, `string_added(&mut text, count)` makes them part of the string. `string_from_ptr(p)` copies a C string into a new `String`, and `string_from_bytes(p, count)` copies `count` bytes, whatever they are.
-- A string costs nothing more than before. `string_ptr` writes the 0 byte when C asks for the bytes, and first makes room for it if the string is full; a second call does not move the bytes. An earlier form kept one more byte for every string, which moved a string of 16 bytes into the next size of block and made the `alloc` benchmark 40% slower (187 ms against 132 ms); the full run of the benchmarks found it. After the change the five programs take 60, 121, 59, 131, and 72 ms, against 57, 119, 58, 132, and 70 ms in the recorded measurement, and an executable is 55 KB instead of 37 KB because the runtime has grown. The recorded results are left as they were.
+- A string costs nothing more than before. `string_ptr` writes the 0 byte when C asks for the bytes, and first makes room for it if the string is full; a second call does not move the bytes. (Since the fourth part of the production plan, below, the 0 byte is written by whatever changes the string, and `string_ptr` writes nothing.) An earlier form kept one more byte for every string, which moved a string of 16 bytes into the next size of block and made the `alloc` benchmark 40% slower (187 ms against 132 ms); the full run of the benchmarks found it. After the change the five programs take 60, 121, 59, 131, and 72 ms, against 57, 119, 58, 132, and 70 ms in the recorded measurement, and an executable is 55 KB instead of 37 KB because the runtime has grown. The recorded results are left as they were.
 - Two modules can declare the same C function, if the declarations agree. A declaration follows the module rules: `pub extern fn` can be called as `module.name` by the modules that import it.
 - `examples/ffi.nx` reads an environment variable, computes a checksum with zlib's `crc32` through `zlib.h`, formats numbers with `snprintf`, sorts a list with `qsort` and a NEXUS function, and gets a struct back from a C file, each behind a safe function.
 - Tests: 14 compile-and-run tests, 1 example, 44 expected-error tests, 8 programs with modules, and a test that finds a library by `-L`, by its file, by `pkg-config`, and its header by `-I`. The totals are 206, 335, and 54 programs with modules, of which 31 must be rejected. `pkg-config` was also tried by hand with the real program and two installed packages, `liblz4` and `libzstd`: text was compressed and read back.
@@ -1691,7 +1693,7 @@ Limits:
 - an address of a function that C gives back is called through a C expression that says what kind of function it is; there is no type for it in NEXUS;
 - a C expression is text for the C compiler. A mistake in it is reported by clang, with the line of the declaration;
 - `pkg-config` must be installed for `"pkg:name"`. The compiler does not look for libraries by itself;
-- `string_ptr` writes the 0 byte, and may make room for it, through a shared borrow. That is harmless with one thread, and has to be looked at again before strings are shared between threads.
+- `string_ptr` writes the 0 byte, and may make room for it, through a shared borrow. That is harmless with one thread, and has to be looked at again before strings are shared between threads. (It was a race once a server shared one: found by the thread sanitizer and closed in the fourth part of the production plan, below.)
 
 ### Stage 5: the HTTP/1.1 server
 
@@ -2147,9 +2149,62 @@ What it showed:
 - **a mistake in a destructor can hang a test instead of failing it.** With the close of `Conn` taken out, the test of the server waited for ever;
 - not built of M2's list: gzip, a time limit on a handler, a response sent in parts as it is made, and recovery, above.
 
-Not checked: none of the new C code has run on Linux yet; CI does that at the next push. The service has not run under the sanitizers with many connections, only its modules' tests.
+Not checked when this was written: the new C code on Linux, and the service under the sanitizers with many connections. Both were done after: CI ran the suite on Linux x86-64 at commit `65e15eb`, and the fourth part, below, loads the service under the thread and the address sanitizer.
 
 - Tests: 101 in `std/` and 13 in `packages/jwt`, and 22 examples in the two guides. The suite has 262, 526, and 68 programs, and 20 and 15 tests; the test of the reader and writer of `examples/http` went with those files, and its cases are in `std/net/http_test.nx`. Every test of `std` and of `jwt` runs under the sanitizers and the leak check without a report.
+
+### The production plan, fourth part: M3, a database
+
+`std/database/sql` is the interface, `packages/sqlite` the first driver, and `examples/service` keeps its users and their notes in a SQLite file.
+
+**The interface.** A driver gives a type with the trait `Connection`: `execute(statement, &params)` for a statement that gives no rows and `query(statement, &params)` for one that does. `Params` holds the parameters in the order of the `?` marks; `Rows` holds every row, read before `query` returns; a value is `Null`, `Int`, `Real`, `Text`, or `Blob`, and each function that reads one gives an `Option`, so a null is never a zero. `begin`, `commit`, `rollback`, and `transaction(&mut db, &work)` are generic over the driver. An `Error` has a `kind` (`Constraint`, `Busy`, `Other`), the code of the driver, and its message.
+
+Two questions of the plan are answered by it:
+
+- **"A statement can only be built with parameters and not by joining text."** The text of a statement is a `str`, text written in the source, and the language has no way to make a `str` from a `String`. So `db.execute(built, ...)` with a `String` is an error of the compiler, `expected str, found String`, and nothing is checked at run time. The driver adds two rules: the text is exactly one statement, and the count of parameters is the count of marks. The price is that a statement cannot be put together at run time at all, which a search with optional filters wants; the guide shows the way around it, and a builder that only joins `str` parts is the next thing to consider.
+- **Whether a database interface needs dynamic dispatch** (open since M0). Not for this: a function over any database is generic, `fn f<C: sql.Connection>(db: &mut C)`, and the program names its driver where it opens the connection. A program that picks its driver from a setting at run time cannot be written; no program here needs to.
+
+**The driver.** `sqlite.c` is 225 lines over the SQLite of the system, and `lib.nx` 305 lines: `open`, `open_existing`, `open_to_read`, `memory`, `close`, `wait`, and the `Connection`. A `Database` and each statement inside a call are closed by `Drop`, so every path out of a function, a `?` included, leaves nothing open; SQLite itself confirms it, because it refuses to close a connection with a statement open, and a test closes one after each kind of failure.
+
+A server needs more than one connection and NEXUS has no value that threads change together, so the connections that wait are kept in C behind a lock, as the table of the rate limit is: `sqlite.pool(&path, most)`, `sqlite.take(&pool)`, and the connection goes back when its owner ends. A transaction left open is undone before the next user gets the connection. The pool is not what the plan expected ("SQLite needs no pool"): with a connection opened for each request the service read a row 40,000 times a second, because every new connection reads the schema again; with the pool, 127,000.
+
+**The service.** `store.nx` has every statement; `main.nx` knows users and notes. `POST /notes`, `GET /notes`, `GET /notes/:id`, `DELETE /notes/:id`, each for the user of the token, and `/login` now checks a password against a key stored in the database. For that, `std/crypto/pbkdf2` (PBKDF2 with HMAC-SHA-256, checked against Python's `hashlib`): the first form, on `hmac.sum_sha256`, took 288 ms for 100,000 rounds; the one that is there keeps the two states of the key and runs two steps of SHA-256 a round with no allocation, 57 ms. The 600,000 rounds that the service uses take 0.21 seconds, against 0.14 for OpenSSL.
+
+How it was checked:
+
+| What | Against |
+|---|---|
+| `sql` | a connection that writes down what it is asked: the order of `BEGIN`, the work, and `COMMIT` or `ROLLBACK`; the error that comes back |
+| `sqlite` | values of every kind in and out, the two ends of `i64`, a 0 byte in text, every byte value in a blob; text that would change a statement if joined in; the codes SQLite documents for each failure (2067, 1299, 14, 8, 5, 1); a transaction that a `CHECK` breaks half way; two connections on one file; the pool |
+| `pbkdf2` | seven values from Python, with lengths that cut a block and a password longer than a block of the hash |
+| the service | requests by `curl`, the file read back with the `sqlite3` program; then 16 clients reading and writing, built with `-fsanitize=thread` and with `-fsanitize=address,undefined`: no report |
+
+Fifteen checks of the driver were taken out one at a time; a test failed for thirteen. The two that no test can see guard paths that cannot be reached today: an empty blob whose address is null, and a connection that goes back to its pool after `close` refused it.
+
+Measured as before, medians of 5 rounds, 16 connections, Apple M4 Max. The service in Go uses `database/sql` with `github.com/mattn/go-sqlite3`, the driver most Go programs use, with its pool and with statements prepared once; both have the same tables and settings (WAL, `synchronous = NORMAL`):
+
+| Service | `GET /me`, token only | A row read | A row added | Memory after | Executable |
+|---|---:|---:|---:|---:|---:|
+| NEXUS | 132,000 requests/s | 126,700 requests/s | 26,200 requests/s | 7.7 MB | 339 KB |
+| Go | 88,800 requests/s | 64,200 requests/s | 24,900 requests/s | 28.7 MB | 13,035 KB |
+
+What limits each number: a read in NEXUS is almost the cost of the request without the database, so the program that asks is the limit; in Go each statement crosses from Go to C and back through `database/sql`. A write is limited by SQLite, which lets one connection write at a time, in both. The Go driver brings SQLite 3.55 and NEXUS uses the 3.54 of the system. The memory of the NEXUS service grew from 2.8 MB to 7.7 MB with the connections the pool keeps.
+
+What it found outside the database:
+
+- **A race in the runtime.** `string_cstr` wrote the 0 byte after the text each time a string was given to C, through a shared borrow. The path of the database is a `String` in the state of a handler, which every thread borrows, so two threads wrote the same byte at once: the thread sanitizer reported it on the first run. It was the one thing stage 4 of v0.3 had marked "to be looked at again before strings are shared between threads". Now everything that changes a string writes the byte, and giving a string to C writes nothing. The size of a string's block did not change. The six programs of the benchmarks moved by no more than runs differ: `alloc`, which makes 4,000,000 strings, from 0.89 to 0.94 times Rust, and `graph`, which has no strings, from 0.89 to 0.95 in the same run.
+- **A 204 answer had a body.** `http.status_only(204)` sent "No Content" and a `Content-Length`, which a client may read as the start of the next answer. `write_response` now leaves the body and the length out for 204, 304, and 1xx. M2's tests had not asked.
+- **A private function of an imported package hides a built-in.** The driver had a private `bind`; a program that imported the driver could not call the built-in `bind`, and was told that `bind` is private. The driver's function has another name now; the compiler still does this.
+- **`benchmarks/http.py` hides Python's `http`** from any script beside it, so `urllib` cannot be imported there. `service.py` uses `curl`.
+
+Not done, and why:
+
+- rows one at a time, and statements kept prepared between calls. The second would be the next thing to measure: every call prepares its statement again;
+- a driver for a database across a network. That is M5, after TLS;
+- `nexus get` of `sqlite` from a git host: like `jwt`, it is in this repository;
+- migrations of a schema. The service makes its tables with `IF NOT EXISTS`.
+
+- Tests: 110 in `std/`, 13 in `packages/jwt`, 16 in `packages/sqlite`, and 25 examples in the three guides. The suite has 263, 526, and 68 programs, and 20 and 15 tests. Every test of `std` and of the packages runs under the sanitizers and the leak check without a report. CI installs `libsqlite3-dev` on Linux for the driver.
 
 ---
 
@@ -2682,7 +2737,7 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0, M1, and M2 are built, M2 without four things named under it; nothing else is. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M3 are built, M2 without four things named under it; nothing else is. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -2695,10 +2750,11 @@ It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that 
 | A standard library, `std/`, that a program imports without a `require`: encodings, JSON, a hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random bytes, `io`, `fs`, `os`, `time`, `log` | Bytes as a type, a common error type, a struct filled from JSON by its field names |
 | `std/net` and `std/net/http`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client | TLS, HTTP/2, HTTP/3, gzip, recovery from a handler that fails |
 | `packages/jwt`: HS256, HS384, HS512, and ML-DSA-44, 65, 87 | RS256, ES256, EdDSA, JWKS. A review of the ML-DSA code by anyone outside the project |
-| `examples/service`: a REST service with JSON and JWT, measured against Go | A database interface or driver |
+| `std/database/sql`, a database interface, and `packages/sqlite`, a driver with a pool of connections | A driver for a database across a network; rows one at a time; migrations |
+| `examples/service`: a REST service with JSON, JWT, and its data in SQLite, measured against Go | A value that the threads of the service change together: a cache, a session |
 | A test runner (`nexus test`), and guides whose examples the suite runs | |
 
-This table was written with the plan and brought up to date after M2.
+This table was written with the plan and brought up to date after M3.
 
 ## 2. The target
 
@@ -2727,7 +2783,7 @@ Milestones 1 to 3 are safe to start now: they are small, they are the first real
 
 ### M0 — What the language needs for the rest
 
-**Done, with one change:** no new type for bytes; a `String` is the bytes. See "The production plan, first part" in `20-v0.1-scope.md`. Open: a common error type, and whether a database interface needs dynamic dispatch.
+**Done, with one change:** no new type for bytes; a `String` is the bytes. See "The production plan, first part" in `20-v0.1-scope.md`. Whether a database interface needs dynamic dispatch was answered in M3: it does not. Open: a common error type, and whether a database interface needs dynamic dispatch.
 
 To be checked or added before the first package, because every later one leans on them:
 
@@ -2759,7 +2815,7 @@ Done when: `nexus get` fetches `jwt` from a real git host, which has never been 
 
 ### M2 — Time, files, the network, and HTTP/1.1 as a package
 
-**Done**, but for four things: every row below is in `std/`, with `examples/service` as the service of section 2 without its database. It answers 134,400 requests a second with a JWT checked on each, 1.47 times the same service in Go (`benchmarks/results/service.md`). Not built: recovery from a failed handler (a `panic` ends the program), a limit on the time of a handler, gzip, and a response sent in parts. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
+**Done**, but for four things: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers 134,400 requests a second with a JWT checked on each, 1.47 times the same service in Go (`benchmarks/results/service.md`). Not built: recovery from a failed handler (a `panic` ends the program), a limit on the time of a handler, gzip, and a response sent in parts. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -2777,6 +2833,8 @@ Size: medium. About 4,000 lines.
 Done when: the service of section 2 answers requests with JSON and checks a JWT, with one thread per connection as today, and is measured again against Go as in `20-v0.1-scope.md`, stage 7.
 
 ### M3 — A database
+
+**Done.** `std/database/sql` and `packages/sqlite` are there, and `examples/service` stores its users and notes. A statement is a `str`, which a program cannot build, so the compiler keeps the rule of the "done when" below. The service, with the thread sanitizer and with the address sanitizer, takes reads and writes from 16 clients without a report. One thing is not as planned: SQLite did need a pool, kept in C behind a lock. `sqlite` is in this repository, like `jwt`. See "The production plan, fourth part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -2866,7 +2924,7 @@ In their own repositories, in the rough order that services ask for them:
 | `validate` for request bodies | `json` | write |
 | `compress/gzip`, `zstd` | — | wrap zlib, zstd |
 | `redis` | `net`, M4 for the pool | write |
-| `migrate` for database schemas | `database/sql` | write |
+| `migrate` for database schemas; a builder for statements with optional parts, from `str` pieces only | `database/sql` | write |
 | `websocket` | `http`, `sha1`, `base64` | write |
 | `html/template`, `text/template` | — | write |
 | metrics (Prometheus text), tracing (OpenTelemetry over HTTP) | `http` | write |

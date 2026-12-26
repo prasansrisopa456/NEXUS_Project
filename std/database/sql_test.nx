@@ -1,0 +1,176 @@
+// The functions of `sql` against a connection that only writes down
+// what it was asked. A real database is tested in `packages/sqlite`.
+
+import "std/database/sql"
+
+struct Written {
+    statements: List<String>,
+    counts: List<i32>,
+    // The statement that fails, or an empty text.
+    fails_on: String,
+}
+
+fn written(fails_on: str) -> Written {
+    Written { statements: list_new(), counts: list_new(), fails_on: string_from(fails_on) }
+}
+
+impl sql.Connection for Written {
+    fn execute(self: &mut Written, statement: str, with: &sql.Params) -> Result<sql.Done, sql.Error> {
+        let text = string_from(statement)
+        let fails = string_eq(&text, &self.fails_on)
+        list_push(&mut self.statements, text)
+        list_push(&mut self.counts, list_len(&with.values))
+        if fails {
+            return Result.Err(sql.Error { kind: sql.Kind.Constraint, code: 19, message: string_from("refused") })
+        }
+        Result.Ok(sql.Done { changed: 1, last_id: 7 })
+    }
+
+    fn query(self: &mut Written, statement: str, with: &sql.Params) -> Result<sql.Rows, sql.Error> {
+        list_push(&mut self.statements, string_from(statement))
+        list_push(&mut self.counts, list_len(&with.values))
+        let mut columns: List<String> = list_new()
+        list_push(&mut columns, string_from("id"))
+        list_push(&mut columns, string_from("name"))
+        list_push(&mut columns, string_from("score"))
+        list_push(&mut columns, string_from("note"))
+        let mut row: List<sql.Value> = list_new()
+        list_push(&mut row, sql.Value.Int(42))
+        list_push(&mut row, sql.Value.Text(string_from("ann")))
+        list_push(&mut row, sql.Value.Real(1.5))
+        list_push(&mut row, sql.Value.Null)
+        let mut rows: List<List<sql.Value>> = list_new()
+        list_push(&mut rows, row)
+        Result.Ok(sql.Rows { columns: columns, rows: rows })
+    }
+}
+
+fn seen(on: &Written) -> String {
+    let mut all = string_new()
+    for statement in &on.statements {
+        if string_len(&all) > 0 {
+            string_push_str(&mut all, "; ")
+        }
+        string_append(&mut all, statement)
+    }
+    all
+}
+
+fn rows_of(on: &mut Written) -> sql.Rows {
+    match on.query("SELECT id, name, score, note FROM people", &sql.params()) {
+        Result.Ok(rows) => rows,
+        Result.Err(error) => {
+            assert(false)
+            sql.Rows { columns: list_new(), rows: list_new() }
+        },
+    }
+}
+
+fn test_parameters_keep_their_order_and_kind() {
+    let mut with = sql.params()
+    sql.int(&mut with, 5)
+    sql.text(&mut with, &string_from("ann"))
+    sql.null(&mut with)
+    sql.real(&mut with, 0.25)
+    sql.blob(&mut with, &string_from("xy"))
+    assert(list_len(&with.values) == 5)
+    let mut kinds = string_new()
+    for value in &with.values {
+        match value {
+            sql.Value.Null => string_push_str(&mut kinds, "n"),
+            sql.Value.Int(number) => string_push_int(&mut kinds, number),
+            sql.Value.Real(number) => string_push_str(&mut kinds, "r"),
+            sql.Value.Text(text) => string_append(&mut kinds, text),
+            sql.Value.Blob(bytes) => string_append(&mut kinds, bytes),
+        }
+    }
+    assert(string_eq(&kinds, &string_from("5annnrxy")))
+}
+
+fn test_a_value_is_read_by_its_kind() {
+    let mut on = written("")
+    let rows = rows_of(&mut on)
+    assert(sql.count(&rows) == 1)
+    assert(sql.column(&rows, "score") == 2)
+    assert(sql.column(&rows, "absent") == -1)
+    match sql.int_at(&rows, 0, 0) {
+        Option.Some(id) => assert(id == 42),
+        Option.None => assert(false),
+    }
+    match sql.text_at(&rows, 0, 1) {
+        Option.Some(name) => assert(string_eq(name, &string_from("ann"))),
+        Option.None => assert(false),
+    }
+    match sql.real_at(&rows, 0, 2) {
+        Option.Some(score) => assert(score == 1.5),
+        Option.None => assert(false),
+    }
+    // A whole number can be read as a number; text cannot.
+    match sql.real_at(&rows, 0, 0) {
+        Option.Some(id) => assert(id == 42.0),
+        Option.None => assert(false),
+    }
+    match sql.int_at(&rows, 0, 1) {
+        Option.Some(id) => assert(false),
+        Option.None => {},
+    }
+}
+
+fn test_a_null_is_not_a_zero_or_an_empty_text() {
+    let mut on = written("")
+    let rows = rows_of(&mut on)
+    assert(sql.is_null(&rows, 0, 3))
+    assert(!sql.is_null(&rows, 0, 0))
+    match sql.int_at(&rows, 0, 3) {
+        Option.Some(number) => assert(false),
+        Option.None => {},
+    }
+    match sql.text_at(&rows, 0, 3) {
+        Option.Some(text) => assert(false),
+        Option.None => {},
+    }
+}
+
+struct Change { amount: i64 }
+
+fn add_two(change: &Change, on: &mut Written) -> Result<i64, sql.Error> {
+    let mut with = sql.params()
+    sql.int(&mut with, change.amount)
+    on.execute("UPDATE a SET n = n - ?", &with)?
+    on.execute("UPDATE b SET n = n + ?", &with)?
+    Result.Ok(change.amount)
+}
+
+fn test_a_transaction_that_works_is_committed() {
+    let mut on = written("")
+    let work = bind(Change { amount: 3 }, add_two)
+    match sql.transaction(&mut on, &work) {
+        Result.Ok(amount) => assert(amount == 3),
+        Result.Err(error) => assert(false),
+    }
+    assert(string_eq(&seen(&on), &string_from("BEGIN; UPDATE a SET n = n - ?; UPDATE b SET n = n + ?; COMMIT")))
+    assert(on.counts[1] == 1 && on.counts[0] == 0)
+}
+
+fn test_a_transaction_that_fails_is_undone_and_gives_its_own_error() {
+    let mut on = written("UPDATE b SET n = n + ?")
+    let work = bind(Change { amount: 3 }, add_two)
+    match sql.transaction(&mut on, &work) {
+        Result.Ok(amount) => assert(false),
+        Result.Err(error) => {
+            assert(error.code == 19)
+            assert(string_eq(&error.message, &string_from("refused")))
+        },
+    }
+    assert(string_eq(&seen(&on), &string_from("BEGIN; UPDATE a SET n = n - ?; UPDATE b SET n = n + ?; ROLLBACK")))
+}
+
+fn test_a_transaction_that_cannot_start_does_no_work() {
+    let mut on = written("BEGIN")
+    let work = bind(Change { amount: 3 }, add_two)
+    match sql.transaction(&mut on, &work) {
+        Result.Ok(amount) => assert(false),
+        Result.Err(error) => {},
+    }
+    assert(string_eq(&seen(&on), &string_from("BEGIN")))
+}

@@ -224,20 +224,27 @@ fn the_standard_library_is_imported_and_passes_its_tests() {
     std::fs::remove_dir_all(&scratch).unwrap();
 }
 
-/// The package `jwt` passes its tests, and every example in the guide
-/// of the standard library and in that of `jwt` prints what the guide
-/// shows under it.
+/// The packages `jwt` and `sqlite` pass their tests, and every example
+/// in the guide of the standard library and in those of the packages
+/// prints what the guide shows under it. `sqlite` needs the SQLite of
+/// the system, with its header.
 #[test]
 fn packages_pass_their_tests_and_the_guides_show_what_runs() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let (output, code) = nexus_in(&root.join("packages/jwt"), &["test", "lib_test.nx"]);
     assert!(code == 0 && output.contains(" passed, 0 failed"), "the tests of jwt: {output}");
+    let (output, code) = nexus_in(&root.join("packages/sqlite"), &["test", "lib_test.nx"]);
+    assert!(code == 0 && output.contains(" passed, 0 failed"), "the tests of sqlite: {output}");
 
     // The examples run two directories below the root, so that a
     // `require` can name the package by a path without the root in it.
     let scratch = root.join("target").join(format!("guides-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
-    let guides = [("std/README.md", ""), ("packages/jwt/README.md", "require github.com/prasansrisopa456/NEXUS_Project/packages/jwt ../../packages/jwt\n")];
+    let guides = [
+        ("std/README.md", ""),
+        ("packages/jwt/README.md", "require github.com/prasansrisopa456/NEXUS_Project/packages/jwt ../../packages/jwt\n"),
+        ("packages/sqlite/README.md", "require github.com/prasansrisopa456/NEXUS_Project/packages/sqlite ../../packages/sqlite\n"),
+    ];
     for (guide, requires) in guides {
         let text = std::fs::read_to_string(root.join(guide)).unwrap();
         let mut examples = 0;

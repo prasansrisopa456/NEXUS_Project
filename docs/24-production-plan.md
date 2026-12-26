@@ -1,6 +1,6 @@
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0, M1, and M2 are built, M2 without four things named under it; nothing else is. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M3 are built, M2 without four things named under it; nothing else is. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -13,10 +13,11 @@ It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that 
 | A standard library, `std/`, that a program imports without a `require`: encodings, JSON, a hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random bytes, `io`, `fs`, `os`, `time`, `log` | Bytes as a type, a common error type, a struct filled from JSON by its field names |
 | `std/net` and `std/net/http`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client | TLS, HTTP/2, HTTP/3, gzip, recovery from a handler that fails |
 | `packages/jwt`: HS256, HS384, HS512, and ML-DSA-44, 65, 87 | RS256, ES256, EdDSA, JWKS. A review of the ML-DSA code by anyone outside the project |
-| `examples/service`: a REST service with JSON and JWT, measured against Go | A database interface or driver |
+| `std/database/sql`, a database interface, and `packages/sqlite`, a driver with a pool of connections | A driver for a database across a network; rows one at a time; migrations |
+| `examples/service`: a REST service with JSON, JWT, and its data in SQLite, measured against Go | A value that the threads of the service change together: a cache, a session |
 | A test runner (`nexus test`), and guides whose examples the suite runs | |
 
-This table was written with the plan and brought up to date after M2.
+This table was written with the plan and brought up to date after M3.
 
 ## 2. The target
 
@@ -45,7 +46,7 @@ Milestones 1 to 3 are safe to start now: they are small, they are the first real
 
 ### M0 — What the language needs for the rest
 
-**Done, with one change:** no new type for bytes; a `String` is the bytes. See "The production plan, first part" in `20-v0.1-scope.md`. Open: a common error type, and whether a database interface needs dynamic dispatch.
+**Done, with one change:** no new type for bytes; a `String` is the bytes. See "The production plan, first part" in `20-v0.1-scope.md`. Whether a database interface needs dynamic dispatch was answered in M3: it does not. Open: a common error type, and whether a database interface needs dynamic dispatch.
 
 To be checked or added before the first package, because every later one leans on them:
 
@@ -77,7 +78,7 @@ Done when: `nexus get` fetches `jwt` from a real git host, which has never been 
 
 ### M2 — Time, files, the network, and HTTP/1.1 as a package
 
-**Done**, but for four things: every row below is in `std/`, with `examples/service` as the service of section 2 without its database. It answers 134,400 requests a second with a JWT checked on each, 1.47 times the same service in Go (`benchmarks/results/service.md`). Not built: recovery from a failed handler (a `panic` ends the program), a limit on the time of a handler, gzip, and a response sent in parts. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
+**Done**, but for four things: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers 134,400 requests a second with a JWT checked on each, 1.47 times the same service in Go (`benchmarks/results/service.md`). Not built: recovery from a failed handler (a `panic` ends the program), a limit on the time of a handler, gzip, and a response sent in parts. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -95,6 +96,8 @@ Size: medium. About 4,000 lines.
 Done when: the service of section 2 answers requests with JSON and checks a JWT, with one thread per connection as today, and is measured again against Go as in `20-v0.1-scope.md`, stage 7.
 
 ### M3 — A database
+
+**Done.** `std/database/sql` and `packages/sqlite` are there, and `examples/service` stores its users and notes. A statement is a `str`, which a program cannot build, so the compiler keeps the rule of the "done when" below. The service, with the thread sanitizer and with the address sanitizer, takes reads and writes from 16 clients without a report. One thing is not as planned: SQLite did need a pool, kept in C behind a lock. `sqlite` is in this repository, like `jwt`. See "The production plan, fourth part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -184,7 +187,7 @@ In their own repositories, in the rough order that services ask for them:
 | `validate` for request bodies | `json` | write |
 | `compress/gzip`, `zstd` | — | wrap zlib, zstd |
 | `redis` | `net`, M4 for the pool | write |
-| `migrate` for database schemas | `database/sql` | write |
+| `migrate` for database schemas; a builder for statements with optional parts, from `str` pieces only | `database/sql` | write |
 | `websocket` | `http`, `sha1`, `base64` | write |
 | `html/template`, `text/template` | — | write |
 | metrics (Prometheus text), tracing (OpenTelemetry over HTTP) | `http` | write |

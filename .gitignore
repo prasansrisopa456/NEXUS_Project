@@ -1,1 +1,4 @@
 /target
+
+# The database of `examples/service`, when it is run where it stands.
+/examples/service/service.db*

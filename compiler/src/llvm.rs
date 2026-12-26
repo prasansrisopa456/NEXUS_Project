@@ -482,6 +482,10 @@ in:
   store i8 %narrow, ptr %at
   %next = add i64 %len, 1
   store i64 %next, ptr %lenp, !tbaa !1000003
+  ; The 0 byte after the text, which every change of a string keeps
+  ; there; the block has one byte more than its capacity for it.
+  %after = getelementptr inbounds i8, ptr %data, i64 %next
+  store i8 0, ptr %after
   ret void
 slow:
   call void @nxrt_string_push(ptr %s, i32 %byte, i32 %line)

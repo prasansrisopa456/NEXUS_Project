@@ -53,6 +53,8 @@ From the list above: calling conventions and struct layout are left to the C com
 
 A function of the program that C code only carries, and does not call, goes through as an address: `fn_to_ptr(handler)` gives a `Ptr`, and `unsafe { ptr_to_fn(address) }` takes the function back where its type is written. The HTTP server gives the function that answers requests to its threads this way. A borrowed part of a string, `&text[a..b]`, has an address and a length for C code, from `string_ptr` and `string_len`, but no 0 byte after it, so `string_cstr` refuses it.
 
+A string given to C with `string_ptr` or `string_cstr` is only read: the 0 byte after its text is kept there by whatever changes the string, so threads that share a borrow of one string can each give it to C.
+
 Two limits found by the standard library: a struct with a `Drop` cannot cross to C by value, and a C file named by `extern` from two modules of one program is compiled twice and does not link, so one module has to own each C file.
 
 ## 3. Safety boundary

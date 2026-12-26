@@ -6,7 +6,9 @@
 // Each connection is a goroutine that asks for `/hello?name=NEXUS` and
 // reads the whole answer before it asks again. The environment can
 // name another request: `LOAD_TARGET` is its path, `LOAD_TOKEN` a token
-// sent as `Authorization: Bearer`, and `LOAD_EXPECT` the answer. With `keep` a connection
+// sent as `Authorization: Bearer`, and `LOAD_EXPECT` the answer. With
+// `LOAD_BODY` the request is a `POST` of that body, the answer must be
+// `201`, and its text, which differs each time, is not compared. With `keep` a connection
 // stays open for all its requests; with `new` every request has a
 // connection of its own. An answer that is not the expected text stops
 // the program. It prints the number of requests in a second.
@@ -26,6 +28,9 @@ import (
 
 var expected = "Hello, NEXUS!\n"
 
+// The status an answer must have, and whether its text is compared.
+var status, compared = "200", true
+
 func fail(message string) {
 	fmt.Fprintln(os.Stderr, "load:", message)
 	os.Exit(1)
@@ -36,12 +41,12 @@ func ask(conn net.Conn, reader *bufio.Reader, request []byte) {
 	if _, err := conn.Write(request); err != nil {
 		fail(err.Error())
 	}
-	status, err := reader.ReadString('\n')
+	line, err := reader.ReadString('\n')
 	if err != nil {
 		fail("no answer: " + err.Error())
 	}
-	if !strings.HasPrefix(status, "HTTP/1.1 200") {
-		fail("the answer was " + strings.TrimSpace(status))
+	if !strings.HasPrefix(line, "HTTP/1.1 "+status) {
+		fail("the answer was " + strings.TrimSpace(line))
 	}
 	length := -1
 	for {
@@ -58,14 +63,14 @@ func ask(conn net.Conn, reader *bufio.Reader, request []byte) {
 			length, _ = strconv.Atoi(strings.TrimSpace(value))
 		}
 	}
-	if length != len(expected) {
+	if length < 0 || compared && length != len(expected) {
 		fail("the answer had the length " + strconv.Itoa(length))
 	}
 	body := make([]byte, length)
 	if _, err := io.ReadFull(reader, body); err != nil {
 		fail(err.Error())
 	}
-	if string(body) != expected {
+	if compared && string(body) != expected {
 		fail("the answer had the text " + string(body))
 	}
 }
@@ -94,6 +99,11 @@ func main() {
 		token = "Authorization: Bearer " + value + "\r\n"
 	}
 	request := []byte("GET " + target + " HTTP/1.1\r\nHost: " + address + "\r\n" + token + "Connection: " + how + "\r\n\r\n")
+	if body := os.Getenv("LOAD_BODY"); body != "" {
+		status, compared = "201", false
+		request = []byte("POST " + target + " HTTP/1.1\r\nHost: " + address + "\r\n" + token + "Content-Length: " +
+			strconv.Itoa(len(body)) + "\r\nConnection: " + how + "\r\n\r\n" + body)
+	}
 	each := requests / connections
 	var wait sync.WaitGroup
 	start := time.Now()

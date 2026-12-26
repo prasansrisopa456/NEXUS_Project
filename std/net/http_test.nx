@@ -236,6 +236,13 @@ fn test_a_response_as_bytes() {
     assert(has(&bare, "\r\nContent-Length: 13\r\n") && has(&bare, "\r\nConnection: close\r\n\r\n"))
     assert(http.head_end(&bare, 0) == string_len(&bare))
     assert(is(&string_from(http.reason(200)), "OK") && is(&string_from(http.reason(299)), "Unknown"))
+    // 204 and 304 have no body and say no length, whatever the
+    // handler put there.
+    for status in 0..2 {
+        let none = http.write_response(&http.status_only(if status == 0 { 204 } else { 304 }), true, true)
+        assert(http.head_end(&none, 0) == string_len(&none))
+        assert(!has(&none, "Content-Length") && has(&none, "\r\nConnection: keep-alive\r\n\r\n"))
+    }
 }
 
 // Whether `text` holds `part`.

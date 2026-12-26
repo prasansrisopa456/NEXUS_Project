@@ -37,6 +37,7 @@ Every example on this page is run by the test suite, with the output shown under
 | [`std/crypto/sha1`](#stdcryptosha256-sha512-sha1) | SHA-1, for old protocols only |
 | [`std/crypto/sha3`](#stdcryptosha3) | SHA-3 and SHAKE |
 | [`std/crypto/hmac`](#stdcryptohmac) | sums with a key, and comparing them |
+| [`std/crypto/pbkdf2`](#stdcryptopbkdf2) | a key from a password, for storing passwords |
 | [`std/crypto/mldsa`](#stdcryptomldsa) | ML-DSA, the post-quantum signature |
 | [`std/crypto/rand`](#stdcryptorand) | random bytes for keys |
 | [`std/io`](#stdio) | `Reader` and `Writer` |
@@ -44,6 +45,7 @@ Every example on this page is run by the test suite, with the output shown under
 | [`std/os`](#stdos) | arguments, the environment, `.env` files, exit |
 | [`std/time`](#stdtime) | clocks, lengths of time, dates as text |
 | [`std/log`](#stdlog) | log lines as text or JSON |
+| [`std/database/sql`](#stddatabasesql) | statements, parameters, rows, and transactions, for any SQL database |
 | [`std/net`](#stdnet) | TCP, UDP, and the addresses of a name |
 | [`std/net/http`](#stdnethttp) | an HTTP/1.1 server, a router, and a client |
 | [`std/net/http/middleware`](#stdnethttpmiddleware) | request id, access log, CORS, security headers, tokens, rate limit |
@@ -272,6 +274,36 @@ fn main() {
 true
 false
 ```
+
+## `std/crypto/pbkdf2`
+
+`sha256(password, salt, rounds, length)` makes a key from a password with PBKDF2 and HMAC-SHA-256 (RFC 8018). It is slow on purpose: a server stores the salt, the count of rounds, and the key, never the password, and someone who reads the stored keys has to do the same work for every guess. 600,000 rounds, what OWASP names for this function, take about 0.2 seconds on an Apple M4 Max.
+
+```nexus
+import "std/crypto/pbkdf2"
+import "std/crypto/hmac"
+import "std/encoding/hex"
+
+fn main() {
+    // When the password is set: a salt from `rand.bytes(16)`, kept
+    // beside the key. Fixed here so that the example prints the same.
+    let salt = string_from("0123456789abcdef")
+    let stored = pbkdf2.sha256(&string_from("correct horse"), &salt, 1000, 32)
+    print(&hex.encode(&stored))
+
+    // When someone logs in: the same again, and a comparison that
+    // takes the same time for a right and a wrong key.
+    let tried = pbkdf2.sha256(&string_from("correct horsf"), &salt, 1000, 32)
+    print(hmac.equal(&stored, &tried))
+}
+```
+
+```text
+70183c0f60ee9e0441f64efab334e17f97a17f2073f7dd5acba3d3f12af09383
+false
+```
+
+The salt is 16 random bytes or more, another for each password, so that two users with one password have different keys. `examples/service/store.nx` stores passwords this way.
 
 ## `std/crypto/mldsa`
 
@@ -600,6 +632,33 @@ fn main() {
 false
 ```
 
+## `std/database/sql`
+
+What a program needs from a SQL database, whichever one it is. A driver gives a type with the trait `Connection`; `packages/sqlite` is the one there is, and its guide has the examples that run.
+
+    let mut with = sql.params()
+    sql.text(&mut with, &name)
+    sql.int(&mut with, 18)
+    let rows = db.query("SELECT id, name FROM people WHERE name = ? AND age >= ?", &with)?
+    for row in 0..sql.count(&rows) {
+        match sql.int_at(&rows, row, 0) { ... }
+    }
+
+| | |
+|---|---|
+| `params()`, then `int`, `real`, `text`, `blob`, `null` | the parameters of a statement, in the order of its `?` marks |
+| `db.execute(statement, &with)` | runs a statement that gives no rows; `Done` has `changed` and `last_id` |
+| `db.query(statement, &with)` | runs a statement and reads all its rows into a `Rows` |
+| `count(&rows)`, `column(&rows, "name")` | how many rows, and the position of a column by its name, or -1 |
+| `int_at`, `real_at`, `text_at`, `is_null`, `value` | the value at a row and a column; the first three give `Option.None` for a null |
+| `begin`, `commit`, `rollback` | a transaction by hand |
+| `transaction(&mut db, &work)` | runs `work` in a transaction, undone if it returns an error |
+| `Error { kind, code, message }` | `kind` is `Constraint`, `Busy`, or `Other`; `code` is the driver's |
+
+**The text of a statement is a `str`**, text written in the source. The compiler refuses a `String`, so a statement cannot be built from what a user sent; that goes in a parameter. This is the rule the plan asked for, and the type system keeps it without a check at run time.
+
+There is no driver chosen at run time: traits have static dispatch, so a function that works on any database is generic, `fn save<C: sql.Connection>(db: &mut C, ...)`, and the program names its driver where it opens the connection.
+
 ## `std/net`
 
 `listen(host, port)` gives a `Listener` and `accept(listener, wait)` its next connection; `connect(host, port, wait)` gives a connection to a name or an address. A `Conn` is a `Reader` and a `Writer`. Waits are in nanoseconds, and below zero means without end. Each is closed when its owner ends.
@@ -821,4 +880,4 @@ Three things a reader may look for are not here. An answer for a handler that fa
 
 ## What is not here
 
-The plan in `docs/24-production-plan.md` has the order of what comes next: a database interface, concurrency that the compiler checks, TLS, HTTP/2. Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no password hashing, no value that the threads of a server can change together, and no way to start another program.
+The plan in `docs/24-production-plan.md` has the order of what comes next: concurrency that the compiler checks, TLS, databases across a network, HTTP/2. Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no value that the threads of a server can change together, and no way to start another program.

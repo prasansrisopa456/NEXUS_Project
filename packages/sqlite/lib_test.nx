@@ -1,0 +1,511 @@
+// A real database: values go in and come back as they were, what a
+// user sent stays a value, and each failure has its own kind. The
+// codes are the ones SQLite documents.
+
+import "github.com/prasansrisopa456/NEXUS_Project/packages/sqlite"
+import "std/database/sql"
+import "std/fs"
+
+const PEOPLE: str = "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, score REAL, note TEXT, picture BLOB)"
+
+fn opened(result: Result<sqlite.Database, sql.Error>) -> sqlite.Database {
+    match result {
+        Result.Ok(db) => db,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            sqlite.Database { handle: ptr_null(), pool: 0, most: 0 }
+        },
+    }
+}
+
+fn does(db: &mut sqlite.Database, statement: str, with: &sql.Params) -> sql.Done {
+    match db.execute(statement, with) {
+        Result.Ok(done) => done,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            sql.Done { changed: -1, last_id: -1 }
+        },
+    }
+}
+
+fn asks(db: &mut sqlite.Database, statement: str, with: &sql.Params) -> sql.Rows {
+    match db.query(statement, with) {
+        Result.Ok(rows) => rows,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            sql.Rows { columns: list_new(), rows: list_new() }
+        },
+    }
+}
+
+// The code of a failure, or 0.
+fn code_of(result: Result<sql.Done, sql.Error>) -> i32 {
+    match result {
+        Result.Ok(_) => 0,
+        Result.Err(error) => error.code,
+    }
+}
+
+fn people() -> sqlite.Database {
+    let mut db = opened(sqlite.memory())
+    does(&mut db, PEOPLE, &sql.params())
+    db
+}
+
+fn add(db: &mut sqlite.Database, name: str) -> Result<sql.Done, sql.Error> {
+    let mut with = sql.params()
+    sql.text(&mut with, &string_from(name))
+    db.execute("INSERT INTO people (name) VALUES (?)", &with)
+}
+
+fn how_many(db: &mut sqlite.Database) -> i64 {
+    let rows = asks(db, "SELECT count(*) FROM people", &sql.params())
+    match sql.int_at(&rows, 0, 0) {
+        Option.Some(count) => count,
+        Option.None => -1,
+    }
+}
+
+fn is_text(rows: &sql.Rows, row: i32, column: i32, expected: &String) -> bool {
+    match sql.text_at(rows, row, column) {
+        Option.Some(text) => string_eq(text, expected),
+        Option.None => false,
+    }
+}
+
+fn test_values_come_back_as_they_went_in() {
+    let mut db = opened(sqlite.memory())
+    does(&mut db, "CREATE TABLE t (a, b, c, d, e, f, g)", &sql.params())
+    // Text with a zero byte and with letters of more than one byte;
+    // bytes of every value.
+    let mut text = string_from("ก ข")
+    string_push(&mut text, 0)
+    string_push_str(&mut text, "é")
+    let mut bytes = string_new()
+    for i in 0..256 {
+        string_push(&mut bytes, i)
+    }
+    let mut with = sql.params()
+    sql.int(&mut with, 9223372036854775807)
+    sql.int(&mut with, -9223372036854775807 - 1)
+    sql.real(&mut with, -0.1)
+    sql.text(&mut with, &text)
+    sql.blob(&mut with, &bytes)
+    sql.null(&mut with)
+    sql.int(&mut with, 0)
+    let done = does(&mut db, "INSERT INTO t VALUES (?, ?, ?, ?, ?, ?, ?)", &with)
+    assert(done.changed == 1 && done.last_id == 1)
+
+    let rows = asks(&mut db, "SELECT a, b, c, d, e, f, g FROM t", &sql.params())
+    assert(sql.count(&rows) == 1)
+    match sql.int_at(&rows, 0, 0) {
+        Option.Some(number) => assert(number == 9223372036854775807),
+        Option.None => assert(false),
+    }
+    match sql.int_at(&rows, 0, 1) {
+        Option.Some(number) => assert(number == -9223372036854775807 - 1),
+        Option.None => assert(false),
+    }
+    match sql.real_at(&rows, 0, 2) {
+        Option.Some(number) => assert(number == -0.1),
+        Option.None => assert(false),
+    }
+    assert(is_text(&rows, 0, 3, &text))
+    assert(is_text(&rows, 0, 4, &bytes))
+    assert(sql.is_null(&rows, 0, 5))
+    assert(!sql.is_null(&rows, 0, 6))
+    // Text comes back as text and bytes as bytes.
+    match sql.value(&rows, 0, 3) {
+        sql.Value.Text(_) => {},
+        _ => assert(false),
+    }
+    match sql.value(&rows, 0, 4) {
+        sql.Value.Blob(_) => {},
+        _ => assert(false),
+    }
+    // The kinds are kept apart: text is not bytes.
+    let kinds = asks(&mut db, "SELECT typeof(a), typeof(c), typeof(d), typeof(e), typeof(f) FROM t", &sql.params())
+    assert(is_text(&kinds, 0, 0, &string_from("integer")))
+    assert(is_text(&kinds, 0, 1, &string_from("real")))
+    assert(is_text(&kinds, 0, 2, &string_from("text")))
+    assert(is_text(&kinds, 0, 3, &string_from("blob")))
+    assert(is_text(&kinds, 0, 4, &string_from("null")))
+}
+
+fn test_an_empty_text_an_empty_blob_and_a_null_are_three_things() {
+    let mut db = opened(sqlite.memory())
+    does(&mut db, "CREATE TABLE t (a, b, c)", &sql.params())
+    let mut with = sql.params()
+    sql.text(&mut with, &string_new())
+    sql.blob(&mut with, &string_new())
+    sql.null(&mut with)
+    does(&mut db, "INSERT INTO t VALUES (?, ?, ?)", &with)
+    let rows = asks(&mut db, "SELECT typeof(a), typeof(b), typeof(c), a, b, c FROM t", &sql.params())
+    assert(is_text(&rows, 0, 0, &string_from("text")))
+    assert(is_text(&rows, 0, 1, &string_from("blob")))
+    assert(is_text(&rows, 0, 2, &string_from("null")))
+    assert(is_text(&rows, 0, 3, &string_new()))
+    assert(is_text(&rows, 0, 4, &string_new()))
+    assert(sql.is_null(&rows, 0, 5))
+}
+
+fn test_columns_have_their_names_and_rows_their_order() {
+    let mut db = people()
+    for i in 0..1000 {
+        let mut with = sql.params()
+        let mut name = string_from("person ")
+        string_push_int(&mut name, i as i64)
+        sql.text(&mut with, &name)
+        sql.real(&mut with, i as f64 / 4.0)
+        does(&mut db, "INSERT INTO people (name, score) VALUES (?, ?)", &with)
+    }
+    let rows = asks(&mut db, "SELECT id, name AS who, score * 2 AS twice FROM people ORDER BY id DESC", &sql.params())
+    assert(sql.count(&rows) == 1000)
+    assert(sql.column(&rows, "id") == 0 && sql.column(&rows, "who") == 1 && sql.column(&rows, "twice") == 2)
+    assert(sql.column(&rows, "name") == -1)
+    assert(is_text(&rows, 0, 1, &string_from("person 999")))
+    assert(is_text(&rows, 999, 1, &string_from("person 0")))
+    match sql.real_at(&rows, 1, 2) {
+        Option.Some(twice) => assert(twice == 499.0),
+        Option.None => assert(false),
+    }
+    // A statement that finds nothing gives its columns and no rows.
+    let none = asks(&mut db, "SELECT id, name FROM people WHERE id < 0", &sql.params())
+    assert(sql.count(&none) == 0 && list_len(&none.columns) == 2)
+}
+
+fn test_what_a_user_sent_stays_a_value() {
+    let mut db = people()
+    assert(code_of(add(&mut db, "ann")) == 0)
+    // As text joined into a statement, each of these would change it.
+    assert(code_of(add(&mut db, "x'); DROP TABLE people; --")) == 0)
+    assert(code_of(add(&mut db, "' OR '1'='1")) == 0)
+    assert(how_many(&mut db) == 3)
+    let mut with = sql.params()
+    sql.text(&mut with, &string_from("' OR '1'='1"))
+    let rows = asks(&mut db, "SELECT name FROM people WHERE name = ?", &with)
+    assert(sql.count(&rows) == 1)
+    assert(is_text(&rows, 0, 0, &string_from("' OR '1'='1")))
+}
+
+fn test_a_text_with_two_statements_runs_neither() {
+    let mut db = people()
+    assert(code_of(add(&mut db, "ann")) == 0)
+    assert(code_of(db.execute("DELETE FROM people; DROP TABLE people", &sql.params())) == sqlite.MISUSE)
+    assert(code_of(db.execute("DELETE FROM people; -- a comment\n DELETE FROM people", &sql.params())) == sqlite.MISUSE)
+    assert(how_many(&mut db) == 1)
+    // Nothing to run is refused too, and a `;` at the end is not a
+    // second statement.
+    assert(code_of(db.execute("", &sql.params())) == sqlite.MISUSE)
+    assert(code_of(db.execute("  -- only a comment", &sql.params())) == sqlite.MISUSE)
+    assert(code_of(db.execute("DELETE FROM people WHERE id < 0; \n", &sql.params())) == 0)
+}
+
+fn test_the_count_of_parameters_must_be_the_count_of_marks() {
+    let mut db = people()
+    let mut one = sql.params()
+    sql.text(&mut one, &string_from("ann"))
+    // Too few would put a null where the mark is; too many would be
+    // dropped without a word.
+    assert(code_of(db.execute("INSERT INTO people (name, note) VALUES (?, ?)", &one)) == sqlite.MISUSE)
+    assert(code_of(db.execute("INSERT INTO people (name) VALUES ('bob')", &one)) == sqlite.MISUSE)
+    assert(code_of(db.execute("INSERT INTO people (name, note) VALUES (?, ?)", &sql.params())) == sqlite.MISUSE)
+    assert(how_many(&mut db) == 0)
+    assert(code_of(db.execute("INSERT INTO people (name) VALUES (?)", &one)) == 0)
+}
+
+fn kind_number(result: Result<sql.Done, sql.Error>) -> i32 {
+    match result {
+        Result.Ok(_) => 0,
+        Result.Err(error) => match error.kind {
+            sql.Kind.Constraint => 1,
+            sql.Kind.Busy => 2,
+            sql.Kind.Other => 3,
+        },
+    }
+}
+
+fn test_a_rule_of_the_table_that_refuses_is_a_constraint() {
+    let mut db = people()
+    assert(code_of(add(&mut db, "ann")) == 0)
+    // SQLITE_CONSTRAINT_UNIQUE and SQLITE_CONSTRAINT_NOTNULL.
+    assert(code_of(add(&mut db, "ann")) == 2067)
+    assert(kind_number(add(&mut db, "ann")) == 1)
+    let mut with = sql.params()
+    sql.null(&mut with)
+    assert(code_of(db.execute("INSERT INTO people (name) VALUES (?)", &with)) == 1299)
+    assert(kind_number(db.execute("INSERT INTO people (name) VALUES (?)", &with)) == 1)
+    assert(how_many(&mut db) == 1)
+}
+
+fn test_a_statement_that_is_wrong_says_why() {
+    let mut db = people()
+    match db.query("SELEC name FROM people", &sql.params()) {
+        Result.Ok(rows) => assert(false),
+        Result.Err(error) => {
+            assert(error.code == 1)
+            assert(string_eq(&error.message, &string_from("near \"SELEC\": syntax error")))
+        },
+    }
+    assert(kind_number(db.execute("INSERT INTO absent VALUES (1)", &sql.params())) == 3)
+    // The connection still works after a failure.
+    assert(how_many(&mut db) == 0)
+}
+
+fn test_execute_counts_what_it_changed_and_passes_over_rows() {
+    let mut db = people()
+    assert(code_of(add(&mut db, "ann")) == 0)
+    assert(code_of(add(&mut db, "bob")) == 0)
+    let third = match add(&mut db, "cat") {
+        Result.Ok(done) => done.last_id,
+        Result.Err(error) => -1,
+    }
+    assert(third == 3)
+    let mut with = sql.params()
+    sql.text(&mut with, &string_from("seen"))
+    sql.int(&mut with, 2)
+    let done = does(&mut db, "UPDATE people SET note = ? WHERE id >= ?", &with)
+    assert(done.changed == 2)
+    // A statement that gives rows can be run for what it does.
+    does(&mut db, "SELECT name FROM people", &sql.params())
+    does(&mut db, "PRAGMA user_version = 4", &sql.params())
+    let rows = asks(&mut db, "PRAGMA user_version", &sql.params())
+    match sql.int_at(&rows, 0, 0) {
+        Option.Some(version) => assert(version == 4),
+        Option.None => assert(false),
+    }
+}
+
+fn test_no_statement_is_left_open_after_a_failure() {
+    let mut db = people()
+    assert(code_of(add(&mut db, "ann")) == 0)
+    // One of each way a statement ends early: refused when it runs,
+    // refused for its parameters, wrong, and read to its end.
+    assert(code_of(add(&mut db, "ann")) == 2067)
+    assert(code_of(db.execute("INSERT INTO people (name) VALUES (?)", &sql.params())) == sqlite.MISUSE)
+    assert(code_of(db.execute("SELEC 1", &sql.params())) == 1)
+    assert(how_many(&mut db) == 1)
+    // SQLite refuses to close a connection with a statement open.
+    match sqlite.close(db) {
+        Result.Ok(_) => {},
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+        },
+    }
+}
+
+struct Move { from: i64, to: i64, amount: i64 }
+
+fn pay(payment: &Move, db: &mut sqlite.Database) -> Result<i64, sql.Error> {
+    let mut take = sql.params()
+    sql.int(&mut take, payment.amount)
+    sql.int(&mut take, payment.from)
+    db.execute("UPDATE accounts SET balance = balance - ? WHERE id = ?", &take)?
+    let mut give = sql.params()
+    sql.int(&mut give, payment.amount)
+    sql.int(&mut give, payment.to)
+    db.execute("UPDATE accounts SET balance = balance + ? WHERE id = ?", &give)?
+    Result.Ok(payment.amount)
+}
+
+fn balances(db: &mut sqlite.Database) -> String {
+    let rows = asks(db, "SELECT balance FROM accounts ORDER BY id", &sql.params())
+    let mut all = string_new()
+    for i in 0..sql.count(&rows) {
+        match sql.int_at(&rows, i, 0) {
+            Option.Some(balance) => string_push_int(&mut all, balance),
+            Option.None => string_push_str(&mut all, "?"),
+        }
+        string_push_str(&mut all, " ")
+    }
+    all
+}
+
+fn test_a_transaction_is_whole_or_not_at_all() {
+    let mut db = opened(sqlite.memory())
+    does(&mut db, "CREATE TABLE accounts (id INTEGER PRIMARY KEY, balance INTEGER NOT NULL CHECK (balance >= 0))", &sql.params())
+    does(&mut db, "INSERT INTO accounts (balance) VALUES (100), (0)", &sql.params())
+
+    let works = bind(Move { from: 1, to: 2, amount: 30 }, pay)
+    match sql.transaction(&mut db, &works) {
+        Result.Ok(amount) => assert(amount == 30),
+        Result.Err(error) => assert(false),
+    }
+    assert(string_eq(&balances(&mut db), &string_from("70 30 ")))
+
+    // The second account has 30: the first update of this one works
+    // and the second breaks the rule, so the first is undone.
+    let fails = bind(Move { from: 1, to: 2, amount: -50 }, pay)
+    match sql.transaction(&mut db, &fails) {
+        Result.Ok(amount) => assert(false),
+        Result.Err(error) => match error.kind {
+            sql.Kind.Constraint => {},
+            _ => assert(false),
+        },
+    }
+    assert(string_eq(&balances(&mut db), &string_from("70 30 ")))
+    // And the connection is outside a transaction again.
+    assert(code_of(sql.begin(&mut db)) == 0)
+    assert(code_of(sql.rollback(&mut db)) == 0)
+}
+
+fn test_a_file_keeps_what_a_closed_connection_wrote() {
+    let path = string_from("nexus_sqlite_test_keep.tmp")
+    fs.remove(&path)
+    // A file that is not there: SQLITE_CANTOPEN.
+    match sqlite.open_existing(&path) {
+        Result.Ok(db) => assert(false),
+        Result.Err(error) => assert(error.code == 14),
+    }
+    assert(!fs.exists(&path))
+    {
+        let mut db = opened(sqlite.open(&path))
+        does(&mut db, PEOPLE, &sql.params())
+        assert(code_of(add(&mut db, "ann")) == 0)
+    }
+    {
+        let mut db = opened(sqlite.open_existing(&path))
+        assert(how_many(&mut db) == 1)
+    }
+    {
+        // SQLITE_READONLY for a write on a connection that only reads.
+        let mut db = opened(sqlite.open_to_read(&path))
+        assert(how_many(&mut db) == 1)
+        assert(code_of(add(&mut db, "bob")) == 8)
+    }
+    fs.remove(&path)
+}
+
+fn test_a_writer_that_cannot_wait_is_told_busy() {
+    let path = string_from("nexus_sqlite_test_busy.tmp")
+    fs.remove(&path)
+    {
+        let mut first = opened(sqlite.open(&path))
+        does(&mut first, PEOPLE, &sql.params())
+        let mut second = opened(sqlite.open_existing(&path))
+        sqlite.wait(&mut second, 0)
+
+        does(&mut first, "BEGIN IMMEDIATE", &sql.params())
+        assert(code_of(add(&mut first, "ann")) == 0)
+        // SQLITE_BUSY, and nothing of the first is seen before it ends.
+        assert(code_of(add(&mut second, "bob")) == 5)
+        assert(kind_number(add(&mut second, "bob")) == 2)
+        assert(how_many(&mut second) == 0)
+        does(&mut first, "COMMIT", &sql.params())
+        assert(code_of(add(&mut second, "bob")) == 0)
+        assert(how_many(&mut first) == 2)
+    }
+    fs.remove(&path)
+}
+
+// Whether the connection has the temporary table `mark`, which only
+// the connection that made it can see.
+fn has_mark(db: &mut sqlite.Database) -> bool {
+    code_of(db.execute("SELECT 1 FROM temp.mark", &sql.params())) == 0
+}
+
+fn file_with_people(path: &String) {
+    fs.remove(path)
+    let mut db = opened(sqlite.open(path))
+    does(&mut db, PEOPLE, &sql.params())
+}
+
+fn test_a_pool_gives_a_connection_to_its_next_user() {
+    let path = string_from("nexus_sqlite_test_pool.tmp")
+    file_with_people(&path)
+    let pool = sqlite.pool(&path, 2)
+    {
+        let mut first = opened(sqlite.take(&pool))
+        does(&mut first, "CREATE TEMP TABLE mark (a)", &sql.params())
+        // Two at once are two connections.
+        let mut second = opened(sqlite.take(&pool))
+        assert(!has_mark(&mut second))
+        assert(code_of(add(&mut second, "ann")) == 0)
+    }
+    // The one that ended last is on top, so the next two are both.
+    let other = sqlite.same(&pool)
+    {
+        let mut one = opened(sqlite.take(&other))
+        let mut two = opened(sqlite.take(&other))
+        assert(has_mark(&mut one) != has_mark(&mut two))
+        assert(how_many(&mut one) == 1 && how_many(&mut two) == 1)
+        // A third is new, and the pool keeps two, so one of the three
+        // is closed when they end.
+        let mut three = opened(sqlite.take(&pool))
+        assert(!has_mark(&mut three))
+    }
+    assert(sqlite.drain(&pool) == 2)
+    assert(sqlite.drain(&pool) == 0)
+    {
+        let mut fresh = opened(sqlite.take(&pool))
+        assert(!has_mark(&mut fresh))
+        assert(how_many(&mut fresh) == 1)
+    }
+    assert(sqlite.drain(&pool) == 1)
+    fs.remove(&path)
+}
+
+fn test_a_transaction_left_open_is_undone_before_the_next_user() {
+    let path = string_from("nexus_sqlite_test_left.tmp")
+    file_with_people(&path)
+    let pool = sqlite.pool(&path, 1)
+    {
+        let mut db = opened(sqlite.take(&pool))
+        does(&mut db, "CREATE TEMP TABLE mark (a)", &sql.params())
+        assert(code_of(sql.begin(&mut db)) == 0)
+        assert(code_of(add(&mut db, "ann")) == 0)
+        sqlite.wait(&mut db, 0)
+        // Ends without `commit`, as after a `?` that returned early.
+    }
+    {
+        let mut db = opened(sqlite.take(&pool))
+        // The same connection, outside a transaction, without the row.
+        assert(has_mark(&mut db))
+        assert(how_many(&mut db) == 0)
+        assert(code_of(sql.begin(&mut db)) == 0)
+        assert(code_of(add(&mut db, "bob")) == 0)
+        assert(code_of(sql.commit(&mut db)) == 0)
+    }
+    assert(sqlite.drain(&pool) == 1)
+    fs.remove(&path)
+}
+
+fn test_pools_are_apart_and_a_pool_of_none_keeps_none() {
+    let here = string_from("nexus_sqlite_test_here.tmp")
+    let there = string_from("nexus_sqlite_test_there.tmp")
+    file_with_people(&here)
+    file_with_people(&there)
+    let first = sqlite.pool(&here, 4)
+    let second = sqlite.pool(&there, 4)
+    let none = sqlite.pool(&here, 0)
+    {
+        let mut db = opened(sqlite.take(&first))
+        assert(code_of(add(&mut db, "ann")) == 0)
+    }
+    {
+        // Not the connection that the first pool keeps.
+        let mut db = opened(sqlite.take(&second))
+        assert(how_many(&mut db) == 0)
+        let mut unkept = opened(sqlite.take(&none))
+        assert(how_many(&mut unkept) == 1)
+    }
+    assert(sqlite.drain(&none) == 0)
+    assert(sqlite.drain(&first) == 1 && sqlite.drain(&second) == 1)
+    // A connection that is closed by hand does not go back.
+    match sqlite.close(opened(sqlite.take(&first))) {
+        Result.Ok(_) => {},
+        Result.Err(error) => assert(false),
+    }
+    assert(sqlite.drain(&first) == 0)
+    // A pool on a file that is not there gives the reason at `take`.
+    fs.remove(&there)
+    match sqlite.take(&second) {
+        Result.Ok(db) => assert(false),
+        Result.Err(error) => assert(error.code == 14),
+    }
+    fs.remove(&here)
+}

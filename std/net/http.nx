@@ -198,6 +198,7 @@ fn push_header(out: &mut String, name: &String, value: &String) {
 
 /// The bytes of a response. `keep` says whether the connection stays
 /// open, and `with_body` is false for the answer to a `HEAD` request.
+/// An answer with status 204 or 304 is written without its body.
 pub fn write_response(response: &Response, keep: bool, with_body: bool) -> String {
     let mut out = string_from("HTTP/1.1 ")
     string_push_int(&mut out, response.status as i64)
@@ -210,14 +211,21 @@ pub fn write_response(response: &Response, keep: bool, with_body: bool) -> Strin
             push_header(&mut out, &header.name, &header.value)
         }
     }
-    string_push_str(&mut out, "Content-Length: ")
-    string_push_int(&mut out, string_len(&response.body) as i64)
-    string_push_str(&mut out, "\r\nDate: ")
+    // An answer of these kinds has no body and says no length
+    // (RFC 9110, 8.6 and 15.3.5): a client would wait for bytes that
+    // must not come, or read them as the start of the next answer.
+    let bodiless = response.status == 204 || response.status == 304 || response.status < 200
+    if !bodiless {
+        string_push_str(&mut out, "Content-Length: ")
+        string_push_int(&mut out, string_len(&response.body) as i64)
+        string_push_str(&mut out, "\r\n")
+    }
+    string_push_str(&mut out, "Date: ")
     string_append(&mut out, &time.http_date(time.unix()))
     string_push_str(&mut out, "\r\nServer: nexus\r\nConnection: ")
     string_push_str(&mut out, if keep { "keep-alive" } else { "close" })
     string_push_str(&mut out, "\r\n\r\n")
-    if with_body {
+    if with_body && !bodiless {
         string_append(&mut out, &response.body)
     }
     out

@@ -8,13 +8,17 @@
 //     curl -s localhost:8080/health
 //     curl -s localhost:8080/login -d '{"user":"ann","password":"pw"}'
 //     curl -s localhost:8080/me -H "Authorization: Bearer <token>"
-//     curl -s localhost:8080/sum -H "Authorization: Bearer <token>" -d '{"a":40,"b":2}'
+//     curl -s localhost:8080/notes -H "Authorization: Bearer <token>" -d '{"text":"milk"}'
+//     curl -s localhost:8080/notes -H "Authorization: Bearer <token>"
 //
-// It keeps nothing between requests: a NEXUS program has no value yet
-// that its threads can change together, and the database is the next
-// milestone of `docs/24-production-plan.md`.
+// What it keeps, users and their notes, is in a SQLite file, and
+// `store.nx` has every statement. In memory it keeps nothing between
+// requests: a NEXUS program has no value yet that its threads can
+// change together.
 
 import "github.com/prasansrisopa456/NEXUS_Project/packages/jwt"
+import store
+import "std/database/sql"
 import "std/net/http"
 import "std/net/http/middleware"
 import "std/net"
@@ -45,11 +49,19 @@ fn algorithm(keys: &Keys) -> jwt.Algorithm {
 
 /// What `/login` needs.
 struct Login {
-    user: String,
-    password: String,
+    store: store.Store,
     keys: Keys,
     logger: log.Logger,
 }
+
+/// What the routes of notes need.
+struct Notes {
+    store: store.Store,
+    logger: log.Logger,
+}
+
+// A note is at most this many bytes.
+const NOTE_BYTES: i32 = 4000
 
 fn problem(status: i32, message: str) -> http.Response {
     let mut body = json.object()
@@ -57,10 +69,106 @@ fn problem(status: i32, message: str) -> http.Response {
     http.json_response(status, &body)
 }
 
-// Whether two texts are the same, in a time that does not tell where
-// they differ or how long the right one is.
-fn same(a: &String, b: &String) -> bool {
-    hmac.equal(&sha256.sum(a), &sha256.sum(b))
+// The answer when the database failed: the reason goes to the log,
+// not to the client.
+fn failed(logger: &log.Logger, error: &sql.Error) -> http.Response {
+    let mut fields = log.fields()
+    log.int(&mut fields, "code", error.code as i64)
+    log.text(&mut fields, "reason", &error.message)
+    log.error_with(logger, "the database failed", &fields)
+    match error.kind {
+        sql.Kind.Busy => problem(503, "busy, try again"),
+        _ => problem(500, "the service failed"),
+    }
+}
+
+fn note_json(note: &store.Note) -> json.Value {
+    let mut body = json.object()
+    json.set(&mut body, "id", json.Value.Number(note.id as f64))
+    json.set(&mut body, "text", json.Value.Text(string_clone(&note.text)))
+    json.set(&mut body, "created", json.Value.Text(time.rfc3339(note.created)))
+    body
+}
+
+// Who asks: `middleware.bearer` put it there, so it is never absent
+// on a route behind it.
+fn subject(request: &http.Request) -> String {
+    match http.value(request, "subject") {
+        Option.Some(subject) => string_clone(subject),
+        Option.None => string_new(),
+    }
+}
+
+// The number in the path, or nothing if it is not one.
+fn id_of(request: &http.Request) -> Option<i64> {
+    match http.param(request, "id") {
+        Option.Some(id) => string_to_int(id),
+        Option.None => Option.None,
+    }
+}
+
+fn add_note(state: &Notes, request: &mut http.Request) -> http.Response {
+    let sent = match json.parse(&request.body) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return problem(400, "the body is not JSON"),
+    }
+    let text = match json.text_at(&sent, "text") {
+        Option.Some(text) => text,
+        Option.None => return problem(422, "the body needs `text`"),
+    }
+    if string_len(&text) == 0 || string_len(&text) > NOTE_BYTES {
+        return problem(422, "`text` must be 1 to 4000 bytes")
+    }
+    match store.add_note(&state.store, &subject(request), &text) {
+        Result.Ok(note) => {
+            let mut response = http.json_response(201, &note_json(&note))
+            let mut location = string_from("/notes/")
+            string_push_int(&mut location, note.id)
+            http.set_header(&mut response, "Location", &location)
+            response
+        },
+        Result.Err(error) => failed(&state.logger, &error),
+    }
+}
+
+fn list_notes(state: &Notes, request: &mut http.Request) -> http.Response {
+    match store.notes(&state.store, &subject(request)) {
+        Result.Ok(notes) => {
+            let mut all: List<json.Value> = list_new()
+            for note in &notes {
+                list_push(&mut all, note_json(note))
+            }
+            let mut body = json.object()
+            json.set(&mut body, "notes", json.Value.Array(all))
+            http.json_response(200, &body)
+        },
+        Result.Err(error) => failed(&state.logger, &error),
+    }
+}
+
+fn one_note(state: &Notes, request: &mut http.Request) -> http.Response {
+    let id = match id_of(request) {
+        Option.Some(id) => id,
+        Option.None => return problem(404, "no such note"),
+    }
+    match store.note(&state.store, &subject(request), id) {
+        Result.Ok(found) => match found {
+            Option.Some(note) => http.json_response(200, &note_json(&note)),
+            Option.None => problem(404, "no such note"),
+        },
+        Result.Err(error) => failed(&state.logger, &error),
+    }
+}
+
+fn remove_note(state: &Notes, request: &mut http.Request) -> http.Response {
+    let id = match id_of(request) {
+        Option.Some(id) => id,
+        Option.None => return problem(404, "no such note"),
+    }
+    match store.remove_note(&state.store, &subject(request), id) {
+        Result.Ok(removed) => if removed { http.status_only(204) } else { problem(404, "no such note") },
+        Result.Err(error) => failed(&state.logger, &error),
+    }
 }
 
 fn health(request: &mut http.Request) -> http.Response {
@@ -83,10 +191,11 @@ fn login(state: &Login, request: &mut http.Request) -> http.Response {
         Option.Some(password) => password,
         Option.None => return problem(400, "the body needs `user` and `password`"),
     }
-    // Both are compared whatever the first gives.
-    let right_user = same(&user, &state.user)
-    let right_password = same(&password, &state.password)
-    if !right_user || !right_password {
+    let right = match store.password_is(&state.store, &user, &password) {
+        Result.Ok(right) => right,
+        Result.Err(error) => return failed(&state.logger, &error),
+    }
+    if !right {
         let mut fields = log.fields()
         log.text(&mut fields, "remote", &request.remote)
         log.warn_with(&state.logger, "login refused", &fields)
@@ -166,6 +275,20 @@ fn same_keys(keys: &Keys) -> Keys {
     Keys { post_quantum: keys.post_quantum, sign_key: string_clone(&keys.sign_key), verify_key: string_clone(&keys.verify_key) }
 }
 
+fn prepared(path: &String, rounds: i32, user: &String, password: &String) -> Result<store.Store, sql.Error> {
+    let data = store.open(path, rounds)?
+    // Stored again only if it changed: every start would otherwise
+    // give the file a new salt and key for the same password.
+    if !store.password_is(&data, user, password)? {
+        store.set_password(&data, user, password)?
+    }
+    Result.Ok(data)
+}
+
+fn notes_state(data: &store.Store, as_text: bool) -> Notes {
+    Notes { store: store.copy(data), logger: if as_text { log.new() } else { log.json() } }
+}
+
 fn main() -> i32 {
     // Settings: the environment first, then `.env` for what is not set.
     let file = string_from(".env")
@@ -194,6 +317,27 @@ fn main() -> i32 {
         log.error(&logger, "set SERVICE_USER and SERVICE_PASSWORD")
         return 2
     }
+    // The database: made if it is not there, and the one user of the
+    // settings stored with the password of the settings.
+    let rounds = match string_to_int(&os.env_or("PASSWORD_ROUNDS", "600000")) {
+        Option.Some(rounds) => rounds as i32,
+        Option.None => 600000,
+    }
+    if rounds < 1000 {
+        log.error(&logger, "PASSWORD_ROUNDS must be 1000 or more")
+        return 2
+    }
+    let path = os.env_or("DATABASE", "service.db")
+    let data = match prepared(&path, rounds, &user, &password) {
+        Result.Ok(data) => data,
+        Result.Err(error) => {
+            let mut fields = log.fields()
+            log.text(&mut fields, "path", &path)
+            log.text(&mut fields, "reason", &error.message)
+            log.error_with(&logger, "cannot open the database", &fields)
+            return 1
+        }
+    }
     let port = match string_to_int(&os.env_or("PORT", "8080")) {
         Option.Some(port) => port as i32,
         Option.None => 8080,
@@ -203,9 +347,13 @@ fn main() -> i32 {
     http.route(&mut router, "GET", "/health", bound(health))
     // Ten tries a minute for each address: a password is not to be
     // found by trying.
-    let login_state = Login { user: user, password: password, keys: same_keys(&keys), logger: if as_text { log.new() } else { log.json() } }
+    let login_state = Login { store: store.copy(&data), keys: same_keys(&keys), logger: if as_text { log.new() } else { log.json() } }
     http.route(&mut router, "POST", "/login", middleware.rate_limit(bind(login_state, login), 10, time.MINUTE))
-    // These two need a token.
+    // Everything below needs a token.
+    http.route(&mut router, "POST", "/notes", middleware.bearer(bind(notes_state(&data, as_text), add_note), bind(same_keys(&keys), subject_of)))
+    http.route(&mut router, "GET", "/notes", middleware.bearer(bind(notes_state(&data, as_text), list_notes), bind(same_keys(&keys), subject_of)))
+    http.route(&mut router, "GET", "/notes/:id", middleware.bearer(bind(notes_state(&data, as_text), one_note), bind(same_keys(&keys), subject_of)))
+    http.route(&mut router, "DELETE", "/notes/:id", middleware.bearer(bind(notes_state(&data, as_text), remove_note), bind(same_keys(&keys), subject_of)))
     http.route(&mut router, "GET", "/me", middleware.bearer(bound(me), bind(same_keys(&keys), subject_of)))
     http.route(&mut router, "POST", "/sum", middleware.bearer(bound(sum), bind(same_keys(&keys), subject_of)))
 
@@ -226,6 +374,7 @@ fn main() -> i32 {
             let mut fields = log.fields()
             log.int(&mut fields, "port", net.port(&listener) as i64)
             log.text(&mut fields, "tokens", &string_from(if keys.post_quantum { "ML-DSA-65" } else { "HS256" }))
+            log.text(&mut fields, "database", &path)
             log.info_with(&logger, "listening", &fields)
             // A request of this service is small.
             let mut limits = http.limits()

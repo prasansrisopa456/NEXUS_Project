@@ -1,5 +1,5 @@
 | Server | Connections kept open (requests/s) | Against Rust | A new connection each (requests/s) | Against Rust | Memory after (MB) | Executable (KB) |
 |---|---:|---:|---:|---:|---:|---:|
-| nexus | 146,591 | 0.95x | 33,979 | 1.11x | 2.1 | 187 |
-| rust | 154,335 | 1.00x | 30,694 | 1.00x | 2.2 | 532 |
-| go | 115,593 | 0.75x | 31,106 | 1.01x | 20.9 | 8074 |
+| nexus | 144,994 | 0.96x | 32,676 | 0.99x | 2.2 | 187 |
+| rust | 150,836 | 1.00x | 33,041 | 1.00x | 2.2 | 532 |
+| go | 116,191 | 0.77x | 32,584 | 0.99x | 21.0 | 8074 |

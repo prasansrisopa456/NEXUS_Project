@@ -1,0 +1,54 @@
+// The 0 byte that C code reads a string up to is written by whatever
+// changes the string, and not when the string is given to C: a string
+// that is only borrowed may be shared by threads, so giving it to C
+// must not write to it. Here the room after the text is filled with
+// other bytes first, so a change that left the 0 out would show.
+extern "string.h" fn strlen(text: Ptr) -> i64
+extern "string.h" fn memset(to: Ptr, byte: i32, count: i64) -> Ptr
+
+// Fills the room of `text` after its bytes with `x`.
+fn dirty(text: &mut String) {
+    unsafe { memset(string_spare(text, 64), 'x', 64) }
+}
+
+fn ends_right(text: &String) -> bool {
+    unsafe { strlen(string_cstr(text)) } == string_len(text) as i64
+}
+
+fn main() {
+    let mut text = string_new()
+    dirty(&mut text)
+    // One byte at a time, which the compiler does without a call.
+    for i in 0..10 {
+        string_push(&mut text, 'a' + i)
+        assert(ends_right(&text))
+    }
+    dirty(&mut text)
+    string_push_str(&mut text, "bc")
+    print(ends_right(&text))
+    dirty(&mut text)
+    string_append(&mut text, &string_from("de"))
+    print(ends_right(&text))
+    dirty(&mut text)
+    string_push_int(&mut text, 12345)
+    print(ends_right(&text))
+    dirty(&mut text)
+    string_push_float(&mut text, 1.5)
+    print(ends_right(&text))
+    // Bytes that C code wrote into the room.
+    dirty(&mut text)
+    unsafe { string_added(&mut text, 3) }
+    print(ends_right(&text))
+    // Room that was made and not used.
+    let mut empty = string_new()
+    unsafe { string_spare(&mut empty, 16) }
+    print(ends_right(&empty))
+    print(&text)
+}
+// expect: true
+// expect: true
+// expect: true
+// expect: true
+// expect: true
+// expect: true
+// expect: abcdefghijbcde123451.5xxx

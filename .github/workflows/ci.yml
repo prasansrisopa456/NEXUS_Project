@@ -19,9 +19,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      # The tests of the C FFI call zlib; macOS has its header already.
+      # The tests of the C FFI call zlib, and `packages/sqlite` calls
+      # SQLite; macOS has both headers already.
       - name: Install what the tests need
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang zlib1g-dev libsqlite3-dev
       - name: Build and test
         run: cargo test

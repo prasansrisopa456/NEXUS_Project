@@ -1,0 +1,200 @@
+// What a program needs from a SQL database, whichever database it is:
+// a statement with its parameters goes in, rows or a count come out.
+// A driver, such as `packages/sqlite`, gives a type with the trait
+// `Connection`; the functions here work on any of them.
+//
+// The text of a statement is a `str`, which is text written in the
+// source. A `String`, which is text that the program built, is refused
+// by the compiler, so what a user sent cannot become a part of a
+// statement. It goes in as a parameter, where the database never reads
+// it as SQL.
+
+/// One value of a row, or one parameter of a statement.
+pub enum Value {
+    Null,
+    Int(i64),
+    Real(f64),
+    Text(String),
+    /// Bytes that are not text.
+    Blob(String),
+}
+
+/// The kinds of failure a program handles differently.
+pub enum Kind {
+    /// A rule of the table refused the change: a value that must be
+    /// unique is there already, a value that must be there is missing,
+    /// a row that another refers to.
+    Constraint,
+    /// Another connection holds the database; the same statement may
+    /// work later.
+    Busy,
+    /// Everything else: a statement that is wrong, a file that cannot
+    /// be opened, a disk that is full.
+    Other,
+}
+
+/// Why a statement failed. `code` is the number of the driver.
+pub struct Error {
+    kind: Kind,
+    code: i32,
+    message: String,
+}
+
+/// The parameters of a statement, in the order of its `?` marks.
+pub struct Params {
+    values: List<Value>,
+}
+
+/// No parameters yet.
+pub fn params() -> Params {
+    Params { values: list_new() }
+}
+
+/// Adds a whole number as the next parameter.
+pub fn int(to: &mut Params, value: i64) {
+    list_push(&mut to.values, Value.Int(value))
+}
+
+/// Adds a number with a fraction as the next parameter.
+pub fn real(to: &mut Params, value: f64) {
+    list_push(&mut to.values, Value.Real(value))
+}
+
+/// Adds text as the next parameter.
+pub fn text(to: &mut Params, value: &String) {
+    list_push(&mut to.values, Value.Text(string_clone(value)))
+}
+
+/// Adds bytes that are not text as the next parameter.
+pub fn blob(to: &mut Params, value: &String) {
+    list_push(&mut to.values, Value.Blob(string_clone(value)))
+}
+
+/// Adds a null as the next parameter.
+pub fn null(to: &mut Params) {
+    list_push(&mut to.values, Value.Null)
+}
+
+/// What a statement that changes data did.
+pub struct Done {
+    /// How many rows it added, changed, or removed.
+    changed: i64,
+    /// The key the database gave the last row added on this
+    /// connection, where the driver knows it.
+    last_id: i64,
+}
+
+/// The rows a statement gave, all of them, read before `query` returns.
+pub struct Rows {
+    columns: List<String>,
+    rows: List<List<Value>>,
+}
+
+/// A connection to a database. A driver implements this.
+pub trait Connection {
+    /// Runs a statement that gives no rows.
+    fn execute(self: &mut Self, statement: str, with: &Params) -> Result<Done, Error>
+    /// Runs a statement and reads every row it gives.
+    fn query(self: &mut Self, statement: str, with: &Params) -> Result<Rows, Error>
+}
+
+/// How many rows there are.
+pub fn count(rows: &Rows) -> i32 {
+    list_len(&rows.rows)
+}
+
+/// The position of the column with this name, or -1.
+pub fn column(rows: &Rows, name: str) -> i32 {
+    let wanted = string_from(name)
+    for i in 0..list_len(&rows.columns) {
+        if string_eq(&rows.columns[i], &wanted) {
+            return i
+        }
+    }
+    -1
+}
+
+/// The value at a row and a column. A position that is not there stops
+/// the program, as an index of a list does.
+pub fn value(rows: &Rows, row: i32, column: i32) -> &Value {
+    &rows.rows[row][column]
+}
+
+/// Whether the value there is null.
+pub fn is_null(rows: &Rows, row: i32, column: i32) -> bool {
+    let cell = &rows.rows[row][column]
+    match cell {
+        Value.Null => true,
+        _ => false,
+    }
+}
+
+/// The whole number there, or nothing if the value is null or of
+/// another kind.
+pub fn int_at(rows: &Rows, row: i32, column: i32) -> Option<i64> {
+    let cell = &rows.rows[row][column]
+    match cell {
+        Value.Int(number) => Option.Some(number),
+        _ => Option.None,
+    }
+}
+
+/// The number there, or nothing if the value is null or of another
+/// kind. A whole number is given as it is.
+pub fn real_at(rows: &Rows, row: i32, column: i32) -> Option<f64> {
+    let cell = &rows.rows[row][column]
+    match cell {
+        Value.Real(number) => Option.Some(number),
+        Value.Int(number) => Option.Some(number as f64),
+        _ => Option.None,
+    }
+}
+
+/// The text or the bytes there, or nothing if the value is null or a
+/// number.
+pub fn text_at(rows: &Rows, row: i32, column: i32) -> Option<&String> {
+    let cell = &rows.rows[row][column]
+    match cell {
+        Value.Text(text) => return Option.Some(text),
+        Value.Blob(bytes) => return Option.Some(bytes),
+        _ => return Option.None,
+    }
+}
+
+/// Starts a transaction: what follows on this connection happens whole
+/// at `commit`, or not at all.
+pub fn begin<C: Connection>(on: &mut C) -> Result<Done, Error> {
+    on.execute("BEGIN", &params())
+}
+
+/// Ends a transaction and keeps what it did.
+pub fn commit<C: Connection>(on: &mut C) -> Result<Done, Error> {
+    on.execute("COMMIT", &params())
+}
+
+/// Ends a transaction and undoes what it did.
+pub fn rollback<C: Connection>(on: &mut C) -> Result<Done, Error> {
+    on.execute("ROLLBACK", &params())
+}
+
+/// Runs `work` in a transaction: kept if it returns `Ok`, undone if it
+/// returns `Err`, and that error is the result. `work` is made with
+/// `bind(state, function)`, so it can carry what it needs.
+pub fn transaction<C: Connection>(on: &mut C, work: &Bound<fn(&mut C) -> Result<i64, Error>>) -> Result<i64, Error> {
+    begin(on)?
+    match work(on) {
+        Result.Ok(result) => {
+            commit(on)?
+            Result.Ok(result)
+        },
+        Result.Err(error) => {
+            // The first error is the one to report; if undoing fails
+            // too, the connection is of no use and the next statement
+            // will say so.
+            match rollback(on) {
+                _ => {},
+            }
+            Result.Err(error)
+        },
+    }
+}

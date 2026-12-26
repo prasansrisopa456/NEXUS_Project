@@ -1,0 +1,173 @@
+// What the service keeps, and every statement it sends to its
+// database. The rest of the program knows users and notes, not SQL.
+//
+// A function here takes a connection from the pool, uses it, and lets
+// it go back. The threads of the server share nothing in NEXUS, so each
+// request has its own connection while it runs; SQLite lets them read
+// at once and makes writers wait their turn.
+
+import "github.com/prasansrisopa456/NEXUS_Project/packages/sqlite"
+import "std/database/sql"
+import "std/crypto/pbkdf2"
+import "std/crypto/rand"
+import "std/crypto/hmac"
+import "std/time"
+
+/// Where the database is, and how hard a password is made to guess.
+pub struct Store {
+    pool: sqlite.Pool,
+    // Rounds of PBKDF2 for a password that is set from now on. One
+    // that is stored keeps the count it was made with.
+    rounds: i32,
+}
+
+pub struct Note {
+    id: i64,
+    text: String,
+    // Seconds since 1970.
+    created: i64,
+}
+
+/// The most notes one answer lists.
+pub const MOST_LISTED: i64 = 100
+
+pub fn copy(store: &Store) -> Store {
+    Store { pool: sqlite.same(&store.pool), rounds: store.rounds }
+}
+
+// Connections the pool keeps open while nobody uses them. The server
+// has a thread for every client, so more than this can be in use.
+const KEPT_OPEN: i32 = 32
+
+/// Makes the file at `path` and its tables if they are not there, and
+/// gives the store on it. Run once, before the server takes requests.
+pub fn open(path: &String, rounds: i32) -> Result<Store, sql.Error> {
+    let mut db = sqlite.open(path)?
+    // Readers do not wait for a writer in this mode. The file keeps
+    // the setting.
+    db.execute("PRAGMA journal_mode = WAL", &sql.params())?
+    db.execute("CREATE TABLE IF NOT EXISTS users (name TEXT PRIMARY KEY, salt BLOB NOT NULL, key BLOB NOT NULL, rounds INTEGER NOT NULL) WITHOUT ROWID", &sql.params())?
+    db.execute("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL REFERENCES users (name), text TEXT NOT NULL, created INTEGER NOT NULL)", &sql.params())?
+    db.execute("CREATE INDEX IF NOT EXISTS notes_of_owner ON notes (owner, id)", &sql.params())?
+    Result.Ok(Store { pool: sqlite.pool(path, KEPT_OPEN), rounds: rounds })
+}
+
+fn connect(store: &Store) -> Result<sqlite.Database, sql.Error> {
+    let mut db = sqlite.take(&store.pool)?
+    // A note cannot name a user that is not there. SQLite checks this
+    // only where a connection asks for it.
+    db.execute("PRAGMA foreign_keys = ON", &sql.params())?
+    // What was written is safe from a crash of the program; the last
+    // moments can be lost if the machine loses power. SQLite names
+    // this setting for a file in the WAL mode.
+    db.execute("PRAGMA synchronous = NORMAL", &sql.params())?
+    Result.Ok(db)
+}
+
+/// Whether `password` is the one stored for `user`. A user that is not
+/// there costs the same work as one that is, so the time of the answer
+/// does not tell which names exist.
+pub fn password_is(store: &Store, user: &String, password: &String) -> Result<bool, sql.Error> {
+    let mut db = connect(store)?
+    let mut with = sql.params()
+    sql.text(&mut with, user)
+    let rows = db.query("SELECT salt, key, rounds FROM users WHERE name = ?", &with)?
+    if sql.count(&rows) == 0 {
+        pbkdf2.sha256(password, &string_from("no such user, 16"), store.rounds, 32)
+        return Result.Ok(false)
+    }
+    let rounds = match sql.int_at(&rows, 0, 2) {
+        Option.Some(rounds) => rounds as i32,
+        Option.None => store.rounds,
+    }
+    let salt = match sql.text_at(&rows, 0, 0) {
+        Option.Some(salt) => string_clone(salt),
+        Option.None => string_new(),
+    }
+    let made = pbkdf2.sha256(password, &salt, rounds, 32)
+    match sql.text_at(&rows, 0, 1) {
+        Option.Some(key) => Result.Ok(hmac.equal(&made, key)),
+        Option.None => Result.Ok(false),
+    }
+}
+
+/// Stores `password` for `user`, who is added if not there. The
+/// password itself is not kept: a salt, and a key made from both.
+pub fn set_password(store: &Store, user: &String, password: &String) -> Result<i32, sql.Error> {
+    let salt = rand.bytes(16)
+    let key = pbkdf2.sha256(password, &salt, store.rounds, 32)
+    let mut with = sql.params()
+    sql.text(&mut with, user)
+    sql.blob(&mut with, &salt)
+    sql.blob(&mut with, &key)
+    sql.int(&mut with, store.rounds as i64)
+    let mut db = connect(store)?
+    db.execute("INSERT INTO users (name, salt, key, rounds) VALUES (?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET salt = excluded.salt, key = excluded.key, rounds = excluded.rounds", &with)?
+    Result.Ok(0)
+}
+
+fn note_at(rows: &sql.Rows, row: i32) -> Note {
+    let id = match sql.int_at(rows, row, 0) {
+        Option.Some(id) => id,
+        Option.None => 0,
+    }
+    let text = match sql.text_at(rows, row, 1) {
+        Option.Some(text) => string_clone(text),
+        Option.None => string_new(),
+    }
+    let created = match sql.int_at(rows, row, 2) {
+        Option.Some(created) => created,
+        Option.None => 0,
+    }
+    Note { id: id, text: text, created: created }
+}
+
+/// Adds a note of `owner` and gives it back with its number.
+pub fn add_note(store: &Store, owner: &String, text: &String) -> Result<Note, sql.Error> {
+    let created = time.unix()
+    let mut with = sql.params()
+    sql.text(&mut with, owner)
+    sql.text(&mut with, text)
+    sql.int(&mut with, created)
+    let mut db = connect(store)?
+    let done = db.execute("INSERT INTO notes (owner, text, created) VALUES (?, ?, ?)", &with)?
+    Result.Ok(Note { id: done.last_id, text: string_clone(text), created: created })
+}
+
+/// The notes of `owner`, the newest first, at most `MOST_LISTED`.
+pub fn notes(store: &Store, owner: &String) -> Result<List<Note>, sql.Error> {
+    let mut with = sql.params()
+    sql.text(&mut with, owner)
+    sql.int(&mut with, MOST_LISTED)
+    let mut db = connect(store)?
+    let rows = db.query("SELECT id, text, created FROM notes WHERE owner = ? ORDER BY id DESC LIMIT ?", &with)?
+    let mut all: List<Note> = list_new()
+    for row in 0..sql.count(&rows) {
+        list_push(&mut all, note_at(&rows, row))
+    }
+    Result.Ok(all)
+}
+
+/// The note with this number, if `owner` has one. The note of another
+/// user is not found, the same as one that is not there.
+pub fn note(store: &Store, owner: &String, id: i64) -> Result<Option<Note>, sql.Error> {
+    let mut with = sql.params()
+    sql.int(&mut with, id)
+    sql.text(&mut with, owner)
+    let mut db = connect(store)?
+    let rows = db.query("SELECT id, text, created FROM notes WHERE id = ? AND owner = ?", &with)?
+    if sql.count(&rows) == 0 {
+        return Result.Ok(Option.None)
+    }
+    Result.Ok(Option.Some(note_at(&rows, 0)))
+}
+
+/// Removes the note with this number, and says whether `owner` had it.
+pub fn remove_note(store: &Store, owner: &String, id: i64) -> Result<bool, sql.Error> {
+    let mut with = sql.params()
+    sql.int(&mut with, id)
+    sql.text(&mut with, owner)
+    let mut db = connect(store)?
+    let done = db.execute("DELETE FROM notes WHERE id = ? AND owner = ?", &with)?
+    Result.Ok(done.changed == 1)
+}

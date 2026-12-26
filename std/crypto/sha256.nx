@@ -123,6 +123,15 @@ fn block(state: &mut List<i32>, words: &mut List<i32>, k: &List<i32>, bytes: &St
         let from = at + i * 4
         words[i] = string_byte(bytes, from) << 24 | string_byte(bytes, from + 1) << 16 | string_byte(bytes, from + 2) << 8 | string_byte(bytes, from + 3)
     }
+    take_words(state, words, k)
+}
+
+/// Takes in one block that is already 16 words, the first 16 of
+/// `words`, into the 8 words of `state`. `k` and `words` are those of a
+/// `Hasher`. This is the step that `write` repeats; it is public for
+/// code that runs it many thousands of times on blocks of one known
+/// shape, as `pbkdf2` does, and nothing else should need it.
+pub fn take_words(state: &mut List<i32>, words: &mut List<i32>, k: &List<i32>) {
     for i in 16..64 {
         let x = words[i - 15]
         let y = words[i - 2]
