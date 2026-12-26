@@ -234,7 +234,7 @@ Required constructs:
 - `break` / `continue`;
 - `match` with exhaustive pattern checking;
 - `return`;
-- `defer` or an equivalent deterministic cleanup construct, subject to semantic review.
+- deterministic cleanup. Built: the trait `Drop`, whose one method `fn drop(self: &mut Self)` the compiler calls once when the owner of a struct ends. There is no `defer`. The rules are in `04-memory-safety.md`, section 5.
 
 ## 7. Error handling
 
@@ -444,6 +444,25 @@ This model is validated by the v0.2 and v0.3 milestones in `20-v0.1-scope.md`. I
 ## 5. Destruction and cleanup
 
 Specify deterministic destruction for owned resources. Cleanup must run correctly on normal return and error propagation. Cancellation behavior must be defined; destructors should not block indefinitely or perform arbitrary asynchronous work.
+
+Built so far, in the bootstrap compiler:
+
+```nexus
+struct File { descriptor: i64 }
+
+impl Drop for File {
+    fn drop(self: &mut File) {
+        close_descriptor(self.descriptor)
+    }
+}
+```
+
+- `drop` runs once, when the owner ends: the end of a block, a `return`, a `?`, an assignment over the value, the release of a list, an arena, an enum, or a struct that holds it. Values of a block are released in the reverse of the order they were made; fields after the `drop` of the struct that holds them.
+- A struct with `Drop` is one value to the ownership check. No field can be moved out; `exchange` on a field is allowed. `drop` cannot be called.
+- Such a value cannot be cloned, be a `const`, be written through a `Shared`, or cross to C by value.
+- Only a struct, or an instance of a generic struct, can have one. There is no `impl<T> Drop`.
+- A value without a name, made inside an expression, lives to the end of its block.
+- A `panic` ends the program and runs no destructor. Cancellation is not defined: there are no tasks yet.
 
 ## 6. Garbage collection decision
 
@@ -875,9 +894,28 @@ Keep the core library stable, portable, and well-tested. Fast-moving or vendor-s
 - `gpu`: optional GPU abstraction (post-1.0);
 - `game`: optional game runtime modules (post-1.0).
 
+Built so far, in `std/` of this repository; `std/README.md` is the guide, with an example for each:
+
+| Proposed | Built as |
+|---|---|
+| `collections` | `std/collections/map`; lists and arenas are in the compiler |
+| `time` | `std/time`: two clocks, `sleep`, durations, dates, RFC 3339 and HTTP dates. No timer |
+| `io` and `fs` | `std/io`, `std/fs`: files, directories |
+| `net` | `std/net`: TCP, UDP, name lookup, time limits |
+| `http` | `std/net/http` with a router and a client, and `std/net/http/middleware`. HTTP/1.1 only, no TLS |
+| `crypto` | `std/crypto/sha1`, `sha256`, `sha512`, `sha3`, `hmac`, `rand`, `mldsa` |
+| `encoding` | `std/encoding/hex`, `base64`, `json` |
+| `process` | `std/os`: arguments, environment, `.env` files, exit. No child processes |
+| `testing` | `nexus test` runs `fn test_...`; there is no module of assertions |
+| not in the list | `std/log` |
+
+Not started: `string` beyond what the compiler has, `math`, `async`, `sync`, `actor`, `reflect`.
+
 ## 3. Security-sensitive modules
 
 Cryptography should use reviewed implementations or bindings to established libraries initially. Do not invent cryptographic algorithms. API design should make secure defaults easy and insecure choices explicit.
+
+Where the code stands against this: the hashes, HMAC, and ML-DSA in `std/crypto` are written in NEXUS and checked against published values and against OpenSSL. They are standard algorithms, not new ones, but they are not reviewed implementations, and the signing of ML-DSA has not been checked for timing that depends on the key. Random bytes come from the system.
 
 ---
 
@@ -996,6 +1034,8 @@ fn sort(values: &mut List<f64>) {
 From the list above: calling conventions and struct layout are left to the C compiler, which compiles a small function for each call that needs it, and the optimizer then puts that function inline; callbacks are functions of plain values, named with `fn_ptr`; an opaque handle is a `Ptr`, which NEXUS code can hold and compare, and read only in `unsafe`. Ownership transfer, error mapping, and thread-safety contracts are not expressed: the safe function that wraps a call is where they are kept by hand.
 
 A function of the program that C code only carries, and does not call, goes through as an address: `fn_to_ptr(handler)` gives a `Ptr`, and `unsafe { ptr_to_fn(address) }` takes the function back where its type is written. The HTTP server gives the function that answers requests to its threads this way. A borrowed part of a string, `&text[a..b]`, has an address and a length for C code, from `string_ptr` and `string_len`, but no 0 byte after it, so `string_cstr` refuses it.
+
+Two limits found by the standard library: a struct with a `Drop` cannot cross to C by value, and a C file named by `extern` from two modules of one program is compiled twice and does not link, so one module has to own each C file.
 
 ## 3. Safety boundary
 
@@ -1360,7 +1400,7 @@ The proposed 1.0 scope boundary (question 28) is the core language, compiler, ru
 7. Is the safe core affine/borrow-checked, region-based, or hybrid?
 8. Which objects can use managed memory?
 9. How do async tasks hold references across suspension?
-10. What are destructor and cancellation guarantees?
+10. What are destructor and cancellation guarantees? (Destructors: answered for the bootstrap compiler in `04-memory-safety.md`, section 5. Cancellation and what a panic releases: open.)
 
 ## Concurrency
 11. Are tasks scheduled on a work-stealing pool by default?
@@ -1657,6 +1697,8 @@ Limits:
 
 This is the first exit criterion of v0.3: a small HTTP/1.1 server, written in safe NEXUS except for the FFI layer. It is in `examples/http`, and `nexus run examples/http/server.nx` starts it.
 
+Since then the library part has moved: `http.nx`, `net.nx`, `net.c`, and `http_test.nx` of `examples/http` are gone, and what they did is in `std/net`, `std/net/http`, and their tests. Only `server.nx` is left there. The lines below describe the stage as it was built.
+
 Done:
 - `http.nx` (546 lines) is HTTP. It reads the request line and the headers with limits on their size, decodes `%XX` in the path and the query, reads a body with `Content-Length`, answers `Expect: 100-continue`, answers `HEAD` without a body, keeps a connection open for the next request, and reads requests that were sent before the answer to the one before. A request that is not HTTP as the server reads it gets the status that says how, 400, 408, 413, 414, 431, 501, or 505, and the connection is closed. Two `Content-Length` headers that differ, a line that ends without `\r\n`, a header with a space before the colon, and a `%00` in the path are refused.
 - `net.nx` (107 lines) and `net.c` (141 lines) are the FFI layer: a listening socket, reading and writing a connection, the time, and a thread for every connection. The `unsafe` blocks of the server are in `net.nx`, except one in `http.nx`: the thread of a connection takes back the function that answers requests, which went through the C code as an address. A silent connection is closed after 5 seconds.
@@ -1861,7 +1903,7 @@ The rest of the stage: a run from `master` on Linux, values that come and go in 
 
 - **The five programs on Linux x86-64 from `master`** (commit `e857d6b`, AMD EPYC 7763, clang 21, 10 runs): against Rust, `parse` 0.98, `sort` 1.05, `hashmap` 0.82, `alloc` 0.63, `graph` 1.12. The results are in `benchmarks/results/linux-x86-64`, in place of those of the first run. The same workflow now runs on macOS too, where it had failed for want of Go;
 - **`churn`, a sixth program**: 200,000 values stay in an arena while 5,000,000 times one is removed, another is read through its handle, and a new one is added in the slot that became free. The Rust program keeps its values in a vector of slots with a list of the free ones and uses an index, without a generation; the Go program uses pointers and its garbage collector. On the Apple M4 Max NEXUS took 50 ms against 22 ms for Rust, 2.25 times as long. The cause was that `arena_remove`, and `arena_add` when there is a free slot, were calls into the runtime; only adding at the end was inline. Both are inline now, with the same checks, and the program takes 29 ms, **1.31 times Rust**, and 0.47 times Go. What is left is the check for overflow and not the handle: the Rust program built with `-C overflow-checks=on` takes 28.2 ms and the NEXUS program 28.2 ms, medians of 25 runs each. So a generation in every slot, checked at every use and raised at every removal, costs nothing that can be measured here against an index that is checked against the length and the state of its slot;
-- **the HTTP server** of `examples/http` against a server in Rust written the same way (the standard library, a thread for every connection, the same headers) and one in Go with `net/http`. `benchmarks/http/load` asks for `/hello?name=NEXUS` from 16 connections on the same machine and checks every answer. Medians of 5 rounds on the Apple M4 Max:
+- **the HTTP server** of `examples/http` (since moved to `std/net/http`, and measured again in "The production plan, third part" below) against a server in Rust written the same way (the standard library, a thread for every connection, the same headers) and one in Go with `net/http`. `benchmarks/http/load` asks for `/hello?name=NEXUS` from 16 connections on the same machine and checks every answer. Medians of 5 rounds on the Apple M4 Max:
 
 | Server | Connections kept open | A new connection each | Memory after | Executable |
 |---|---:|---:|---:|---:|
@@ -1992,7 +2034,7 @@ What it showed:
 
 - **the language was enough.** SHA-256 is 150 lines with no `unsafe`, and the traits, generic functions over a trait, and `?` on `Result` worked across packages the first time they were tried there.
 - **speed.** 200 MB through `sha256.write` took 0.52 s, 383 MB a second, the median of 7 runs on an Apple M4 Max with the release compiler. That is plain code against plain code; Go and OpenSSL use the SHA instructions of the processor and are several times faster, which was not measured here. The inner loop reads its words from a `List<i32>` with a check of every index.
-- **a file is not closed by itself.** A struct cannot say what happens when its owner ends, so `fs.close` is called by hand, and a forgotten call leaks the file until the program ends. Connections and locks will need the same. This is the first gap of the language that the library found.
+- **a file is not closed by itself.** A struct cannot say what happens when its owner ends, so `fs.close` is called by hand, and a forgotten call leaks the file until the program ends. Connections and locks will need the same. This is the first gap of the language that the library found. (Closed since: `Drop`, in the third part below.)
 - **no value that every hasher has.** A program has no global values, so each `Hasher` builds its table of 64 constants when it is made. HMAC of a short message makes two.
 - **`hmac.equal` has no early return**, and nothing in the language promises that the compiler keeps it that way.
 - **a constant and a variable differ in one case.** `1 << 31` in a constant is refused as a value that does not fit, where the same in a function gives the lowest `i32`.
@@ -2007,7 +2049,7 @@ Not done from M0 and M1: a common error type beyond `io.Error`; `sha1` and `sha5
 - **`std/crypto/sha1`, `std/crypto/sha512`** (with SHA-384), in the shape of `sha256`. The tables of SHA-512 are checked against their definition, the roots of the first primes, by the script that wrote them. `hmac` now has `sum_sha1`, `sum_sha384`, `sum_sha512`: one function that takes the hash as a function value does the work for all four.
 - **`std/crypto/rand`**: `bytes` and `below`, over `getentropy` of the system. A system that gives no random bytes stops the program.
 - **`std/collections/map` and `std/encoding/json`**: the code of `examples/json`, with the names a module of a library has (`json.parse`, `map.insert`), and with `at`, `int_at`, `object`, `set`, `text` for objects. `examples/json` stays as it is: the suite and a benchmark read it, and it is what v0.2 showed. The two copies will drift; the one in `std` is the one that is kept up.
-- **`std/time`**: `unix()`, the one thing `jwt` needs from a clock.
+- **`std/time`**: `unix()`, the one thing `jwt` needs from a clock. The rest of `time` came with M2.
 - **`packages/jwt`**: `sign` and `verify` for HS256, HS384, HS512. It is a package of its own with its own `nexus.mod`, in this repository until it has one. The one who verifies names the algorithm, so a token that says `none` or names another is refused; the signature is compared before anything of the claims is read; `exp`, `nbf`, `iss`, `aud`, and a leeway are checked; a `crit` header is refused.
 - **A guide**: `std/README.md` and `packages/jwt/README.md` say what each module is for, with an example and its output. A test of the suite runs every example and compares what it prints, so the guides cannot fall behind the code without the suite failing.
 
@@ -2029,11 +2071,85 @@ What it showed:
 - **a function that returns a borrow that may be absent cannot pass on one that it got from a call**: `json.at` could not be `map.get(...)`, and looks the entry up itself.
 - **a list written out needs its type said** when the numbers are in base 16: `let mut k: List<i64> = list_new()`.
 - **`jwt.verify` takes the time from the caller.** It is right for tests, and one more thing to get wrong in a server; a `verify_now` waits for a decision on whether a package may read the clock by itself.
-- still true from the first part: a `Hasher` builds its table when it is made, so an HMAC builds two; nothing closes a file.
+- still true from the first part: a `Hasher` builds its table when it is made, so an HMAC builds two; nothing closes a file (closed in the third part, below).
 
 Not done: tokens signed with a public key, which wait for TLS in M5; a struct filled from JSON by its field names; a common error type across modules.
 
 - Tests: 45 in `std/` and 8 in `packages/jwt`, and 13 examples in the two guides, run by two tests of the suite. The suite has 250, 512, and 67 programs, and 20 and 16 tests. Every test of `std` and of `jwt` runs under the sanitizers without a report.
+
+### The production plan, third part: a destructor, ML-DSA, and M2
+
+Three things, in the order the owner asked for them: a file that closes by itself, tokens signed with ML-DSA, and the second milestone of `24-production-plan.md`.
+
+**A destructor.** `Drop` is a trait the compiler knows, with one method, `fn drop(self: &mut Self)`. A struct with an `impl Drop` has that method called once, when its owner ends: at the end of a block, at an early `return`, at `?`, when a list, an arena, or an enum that holds it is released, and when a value is assigned over. `fs.File`, `net.Listener`, `net.Conn`, and `net.Udp` close this way; `fs.close` is still there for the one who wants to see the error.
+
+The rules, each with a program in `tests/errors`:
+
+- only a struct can have one, and the signature is fixed;
+- a struct with `Drop` is one value to the ownership check: no field can be moved out of it, by `let`, by `match`, or by a call. `exchange` on a field is allowed, because something is left in its place;
+- `drop` cannot be called by a program, so it cannot run twice;
+- such a value cannot be cloned, alone or inside a list, an arena, a struct, or an enum, and cannot be a `const`: there would be two values to close one resource;
+- it cannot be written through a `Shared`, and cannot cross to C by value.
+
+What a program has to know:
+
+- a value made inside an expression and not given a name lives to the end of its block. `net.listen(...)` written as an argument keeps the port until the block ends;
+- a `panic` ends the program without running destructors. The system closes the descriptors; a file half written stays half written;
+- an instance of a generic struct can have a `Drop` (`impl Drop for Box<File>`); there is no `impl<T> Drop`.
+
+A review by a second agent found four faults before this was called done, all fixed, each with a test: a field of a moved value assigned again released it twice; a `const` and a `clone` made a second owner; a C function could take the struct by value; and, older than `Drop`, `list_remove` on a list of lists used the size of the wrong type.
+
+**ML-DSA** (FIPS 204), in `std/crypto/mldsa`, on a new `std/crypto/sha3` (SHA3-256, SHA3-512, SHAKE128, SHAKE256). The three levels, 44, 65, and 87; a key pair from a seed of 32 bytes; signing with and without fresh random bytes; a context. `packages/jwt` signs and verifies with it under the names `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`, and refuses a key of the wrong length before it looks at the token.
+
+It was checked against OpenSSL 4.1.1: the public and the private key from a seed, and the signature without random bytes, are the same bytes for the three levels; signatures made by OpenSSL verify; OpenSSL verifies signatures made here with random bytes. The tests keep these as fixed values, because the Linux of CI has no ML-DSA. Three checks of `verify` and the signature check of `jwt` were each taken out in turn, and each time a test failed.
+
+Two limits, said in the code and in the guides: **signing has not been reviewed for timing that depends on the key**, and nobody outside this project has reviewed the code. `24-production-plan.md` says to wrap a reviewed library for signatures; this one is written because it had to work before TLS exists, and it should be replaced or reviewed before a key that matters is used with it.
+
+**M2.** In `std/`:
+
+| Module | What it has |
+|---|---|
+| `time` | the clock of the wall and one that never goes back, `sleep`, durations, a date from a count of seconds and back, RFC 3339 and HTTP dates written and read |
+| `os` | arguments, the environment, `exit`, writing to the two outputs, and `load_env` for a file of `NAME=value` lines, which does not replace what the environment already has |
+| `fs` | besides files: directories made, removed, listed; `rename`, `exists`, `is_file`, `is_dir`, `size` |
+| `log` | four levels, fields with a type, lines as text or as JSON |
+| `net` | TCP listener and connection, UDP, name lookup, a time limit on every read, write, accept, and connect; `serve` starts a thread for a connection, up to a limit |
+| `net/http` | the server of `examples/http` moved: keep-alive, chunked bodies both ways, limits on the head and the body, time limits; a router with `:name` and `*rest`, 404, 405 with `Allow`, `HEAD` through `GET`; a client with `get`, `post_json`, `fetch` |
+| `net/http/middleware` | request id, access log, security headers, CORS, a limit on the body, a bearer token checked by a function the caller gives, a rate limit for each client |
+
+`examples/http/server.nx` is now 131 lines on these modules, with no C of its own, and `examples/service` is the service the plan names without its database: `POST /login` gives a JWT, signed with HMAC or with ML-DSA-65 by what the environment has; `GET /me` and `POST /sum` need it; the log is JSON lines; the settings come from `.env`.
+
+A chain of middleware reads as calls inside calls, `mw.access_log(mw.request_id(handler), logger)`. Each is `bind(state, function)`. It works without closures; the state of each has to be a struct with a name, which is more to write than in Go.
+
+Measured as in stage 7, medians of 5 rounds, 16 connections, Apple M4 Max:
+
+| Server | Connections kept open | A new connection each | Memory after | Executable |
+|---|---:|---:|---:|---:|
+| NEXUS, `hello` | 146,600 requests/s | 34,000 requests/s | 2.1 MB | 187 KB |
+| Rust, `hello` | 154,300 requests/s | 30,700 requests/s | 2.2 MB | 532 KB |
+| Go, `hello` | 115,600 requests/s | 31,100 requests/s | 20.9 MB | 8,074 KB |
+| NEXUS, `/me` with a JWT | 134,400 requests/s | 32,000 requests/s | 2.8 MB | 296 KB |
+| Go, `/me` with a JWT | 91,600 requests/s | 29,900 requests/s | 23.3 MB | 9,108 KB |
+
+The server on `std` is as fast as the one written by hand for stage 7 (0.95 times Rust now, 0.96 then), and twice the size. The service checks an HS256 token on every request and is at 1.47 times the one in Go with `net/http` and a JWT checked by hand on its standard library. The first measurement was 0.61: every allocation and release added to one counter shared by all threads, kept for the leak check. The counter is now kept only when `NEXUS_LEAK_CHECK` is set.
+
+What the compiler needed:
+
+- `value.method(args)` now prefers a method of a trait of the value's type to a free function of that name; `conn.write(bytes)` had found `json.write` from an import;
+- the size of an element for a list of lists, above;
+- the counter of live blocks, above.
+
+What it showed:
+
+- **there is no state that threads share and change, in NEXUS.** The state of a `Bound` handler is read only. The table of the rate limit is in C behind a lock, and the count of open connections is atomic in C. This is M4, and it is the largest thing missing for a real service: a cache, a pool of database connections, and a counter all need it;
+- **a handler that fails ends the server.** A `panic` ends the program, so there is no middleware for recovery. It needs a decision about what a panic is;
+- **a C file named by `extern` from two modules of one program is compiled twice** and does not link. `net_test.nx` reaches a helper through `net` because of it;
+- **a mistake in a destructor can hang a test instead of failing it.** With the close of `Conn` taken out, the test of the server waited for ever;
+- not built of M2's list: gzip, a time limit on a handler, a response sent in parts as it is made, and recovery, above.
+
+Not checked: none of the new C code has run on Linux yet; CI does that at the next push. The service has not run under the sanitizers with many connections, only its modules' tests.
+
+- Tests: 101 in `std/` and 13 in `packages/jwt`, and 22 examples in the two guides. The suite has 262, 526, and 68 programs, and 20 and 15 tests; the test of the reader and writer of `examples/http` went with those files, and its cases are in `std/net/http_test.nx`. Every test of `std` and of `jwt` runs under the sanitizers and the leak check without a report.
 
 ---
 
@@ -2284,6 +2400,7 @@ It prints `Ann is 31`, `4`, and `not a number`.
 | `v, err := f()` and `if err != nil { return err }` | `f()` returns `Result<T, E>`, and `f()?` returns the error to the caller |
 | `return x` at the end | the last expression of a function, without `return`, is its value |
 | methods | functions that take the value first: `describe(&ann)` |
+| `defer f.Close()` | nothing to write: a file or a connection closes when its owner ends. Your own struct gets the same with `impl Drop for S` |
 | an index out of range panics | the same. Integer overflow also stops the program |
 
 There is no `go`, no channel, and no package manager yet. That is not what is being tested here.
@@ -2565,7 +2682,7 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 and M1 are built; nothing else is. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0, M1, and M2 are built, M2 without four things named under it; nothing else is. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -2573,12 +2690,15 @@ It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that 
 
 | There is | There is not |
 |---|---|
-| A compiler for macOS Apple Silicon and Linux x86-64, with ownership, borrows, arenas, generics, traits with static dispatch, `Option`/`Result`, `for`, C FFI | Concurrency in the language. The HTTP example starts a thread for every connection in C, through FFI, and nothing checks what the threads share |
-| Packages: `nexus.mod`, `nexus get`, `nexus.sum`, `nexus doc`, `nexus serve` | A standard library. Lists, strings, and arenas are built into the compiler; everything else is an example |
-| `examples/json`: a JSON parser and writer and a hash map, about 1,200 lines with tests | A package anyone can `require`. No example has a `nexus.mod` or a version |
-| `examples/http`: an HTTP/1.1 server, about 1,000 lines with its C layer | TLS, an HTTP client, HTTP/2, HTTP/3 |
-| A test runner (`nexus test`) | Cryptography of any kind, in NEXUS. The SHA-256 of `nexus get` is in the compiler, in Rust |
-| | A database interface or driver, time, files, logging, bytes as a type |
+| A compiler for macOS Apple Silicon and Linux x86-64, with ownership, borrows, arenas, generics, traits with static dispatch, `Option`/`Result`, `for`, C FFI, operators on bits, and a destructor (`Drop`) | Concurrency in the language. `std/net` starts a thread for every connection in C, through FFI, and nothing checks what the threads share. No value that threads change together |
+| Packages: `nexus.mod`, `nexus get`, `nexus.sum`, `nexus doc`, `nexus serve` | A package fetched from a real git host. `jwt` is in this repository, without a tag |
+| A standard library, `std/`, that a program imports without a `require`: encodings, JSON, a hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random bytes, `io`, `fs`, `os`, `time`, `log` | Bytes as a type, a common error type, a struct filled from JSON by its field names |
+| `std/net` and `std/net/http`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client | TLS, HTTP/2, HTTP/3, gzip, recovery from a handler that fails |
+| `packages/jwt`: HS256, HS384, HS512, and ML-DSA-44, 65, 87 | RS256, ES256, EdDSA, JWKS. A review of the ML-DSA code by anyone outside the project |
+| `examples/service`: a REST service with JSON and JWT, measured against Go | A database interface or driver |
+| A test runner (`nexus test`), and guides whose examples the suite runs | |
+
+This table was written with the plan and brought up to date after M2.
 
 ## 2. The target
 
@@ -2601,7 +2721,7 @@ Milestones 1 to 3 are safe to start now: they are small, they are the first real
 
 1. **Where the packages live.** Go keeps `net/http` and `crypto` in the standard library and `mysql` and `jwt` outside it. Proposed here: one package `std`, shipped with the compiler and versioned with it, for milestones 1 to 6; separate repositories with their own versions for drivers and everything in section 7. The compiler cannot find a package that is not in `nexus.mod` today, so `import "std/..."` is a change to `lib.rs`, and it is the first task.
 2. **Write or wrap.** Proposed rule: write in NEXUS what has published test values and no secret-dependent timing that matters (encodings, hashes, HMAC, protocols); wrap a reviewed C library for everything else in cryptography (TLS, RSA, ECDSA, password hashing). `11-standard-library.md` already says not to invent cryptography.
-3. **What a package may do.** Every wrapped C library is `unsafe` and `extern`, which `nexus get` already reports. Proposed: a package in `std` keeps `unsafe` in one file per C library, as `examples/http/net.nx` does.
+3. **What a package may do.** Every wrapped C library is `unsafe` and `extern`, which `nexus get` already reports. Proposed: a package in `std` keeps `unsafe` in one file per C library, as `examples/http/net.nx` did and `std/net.nx` does.
 
 ## 5. Milestones
 
@@ -2621,7 +2741,7 @@ Done when: a file reads bytes from a file through `Reader`, hashes them, and pri
 
 ### M1 — Encodings and hashes, and the first package outside `std`
 
-**Done:** `hex`, `base64`, `json`, `sha1`, `sha256`, `sha512`, `hmac`, `rand` are in `std/`, and `jwt` is in `packages/jwt` until it has a repository of its own. Not done of the "done when" below: `nexus get` has still not fetched a package from a real git host. See "The production plan, second part" in `20-v0.1-scope.md`, and the guides `std/README.md` and `packages/jwt/README.md`.
+**Done:** `hex`, `base64`, `json`, `sha1`, `sha256`, `sha512`, `hmac`, `rand` are in `std/`, and `jwt` is in `packages/jwt` until it has a repository of its own. Not done of the "done when" below: `nexus get` has still not fetched a package from a real git host. See "The production plan, second part" in `20-v0.1-scope.md`, and the guides `std/README.md` and `packages/jwt/README.md`. Added with M2: `std/crypto/sha3` and `std/crypto/mldsa` (ML-DSA, FIPS 204), and `jwt` signs with `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`. That is a signature written here and not a reviewed library wrapped, against decision 2 of section 4; it is checked against OpenSSL and not reviewed for timing, and the third part of `20-v0.1-scope.md` says so.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -2639,10 +2759,12 @@ Done when: `nexus get` fetches `jwt` from a real git host, which has never been 
 
 ### M2 — Time, files, the network, and HTTP/1.1 as a package
 
+**Done**, but for four things: every row below is in `std/`, with `examples/service` as the service of section 2 without its database. It answers 134,400 requests a second with a JWT checked on each, 1.47 times the same service in Go (`benchmarks/results/service.md`). Not built: recovery from a failed handler (a `panic` ends the program), a limit on the time of a handler, gzip, and a response sent in parts. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
+
 | Package | Contents | Write or wrap |
 |---|---|---|
 | `std/time` | wall clock, monotonic clock, durations, RFC 3339 and HTTP dates | wrap the clock, write the rest |
-| `std/os`, `std/fs` | arguments, environment, exit, files, directories | wrap libc |
+| `std/os`, `std/fs` | arguments, environment, exit, files, directories; settings from a `.env` file (`os.load_env`, what godotenv does for Go) | wrap libc |
 | `std/log` | levels, structured fields, JSON lines | write |
 | `std/net` | TCP listener and connection, UDP, name lookup, deadlines on read and write | wrap sockets |
 | `std/net/http` | `examples/http` moved: server with keep-alive, chunked bodies, limits on header and body size, timeouts; a router; a client | write |
@@ -2740,7 +2862,7 @@ In their own repositories, in the rough order that services ask for them:
 |---|---|---|
 | `uuid` (v4, v7) | `crypto/rand` | write |
 | `bcrypt`, `argon2` | — | wrap |
-| config: environment, flags, TOML, YAML | `os` | write |
+| config: flags, TOML, YAML. The environment and a `.env` file are in `std/os` since M2 | `os` | write |
 | `validate` for request bodies | `json` | write |
 | `compress/gzip`, `zstd` | — | wrap zlib, zstd |
 | `redis` | `net`, M4 for the pool | write |

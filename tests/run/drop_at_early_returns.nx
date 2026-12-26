@@ -1,0 +1,39 @@
+struct Guard {
+    name: String,
+    n: i32,
+}
+impl Drop for Guard {
+    fn drop(self: &mut Guard) {
+        print(&self.name)
+    }
+}
+fn mk(s: str) -> Guard {
+    Guard { name: string_from(s), n: 0 }
+}
+
+fn rec(g: Guard, depth: i32) -> Guard {
+    if depth == 0 { return g }
+    let local = Guard { name: to_string(&depth), n: depth }
+    rec(g, depth - 1)
+}
+fn rec2(depth: i32) -> Option<Guard> {
+    let local = Guard { name: to_string(&depth), n: depth }
+    if depth == 0 { return Option.Some(local) }
+    let inner = rec2(depth - 1)?
+    Option.Some(inner)
+}
+fn main() {
+    let g = rec(mk("carried"), 3)
+    print("back")
+    let r = rec2(2)
+    print("end of main")
+}
+// expect: 1
+// expect: 2
+// expect: 3
+// expect: back
+// expect: 1
+// expect: 2
+// expect: end of main
+// expect: 0
+// expect: carried

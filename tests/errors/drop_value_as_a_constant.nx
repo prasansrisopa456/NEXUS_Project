@@ -1,0 +1,16 @@
+struct Fd {
+    n: i32,
+}
+
+impl Drop for Fd {
+    fn drop(self: &mut Fd) {
+        print(self.n)
+    }
+}
+
+const STDIN: Fd = Fd { n: 0 }
+
+fn main() {
+    let a = STDIN
+}
+// error: a constant can be an `i32`, `i64`, `f64`, `bool`, `str` or a struct of these, not `Fd`

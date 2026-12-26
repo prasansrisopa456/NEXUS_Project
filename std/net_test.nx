@@ -1,0 +1,357 @@
+// Connections over the loopback of this machine: a server in a thread
+// of the test and a client in the test itself.
+
+import "std/net"
+import "std/io"
+import "std/time"
+
+extern "net_test.c" "pthread" fn nxtest_start(entry: Ptr, number: i32, context: Ptr)
+extern "net_test.c" "pthread" fn nxtest_join()
+extern "fs_test.c" fn nxfs_test_limit(most: i32) -> i32
+
+fn local() -> String {
+    string_from("127.0.0.1")
+}
+
+fn listener() -> net.Listener {
+    match net.listen(&local(), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn connected(port: i32) -> net.Conn {
+    match net.connect(&local(), port, 5 * time.SECOND) {
+        Result.Ok(conn) => conn,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+// What one connection of the echo server does: sends back what it
+// reads, in capitals, until the client ends.
+fn echo(number: i32, context: Ptr) {
+    let mut conn = net.conn_of(number)
+    loop {
+        let mut bytes = string_new()
+        match conn.read(&mut bytes, 4096) {
+            Result.Ok(count) => {
+                if count == 0 {
+                    return
+                }
+            }
+            Result.Err(_) => return,
+        }
+        let mut answer = string_new()
+        for i in 0..string_len(&bytes) {
+            let byte = string_byte(&bytes, i)
+            string_push(&mut answer, if byte >= 'a' && byte <= 'z' { byte - 32 } else { byte })
+        }
+        match conn.write(&answer) {
+            Result.Ok(_) => {},
+            Result.Err(_) => return,
+        }
+    }
+}
+
+// The thread of the test: serves the socket with the number `number`
+// until `net.stop`. The test gives its listener up to this thread.
+fn serve_echo(number: i32, context: Ptr) {
+    net.serve(net.listener_of(number), fn_ptr(echo), ptr_null(), 2)
+}
+
+// Starts the echo server on a port of its own, which is returned.
+fn start_echo() -> i32 {
+    let mut listener = listener()
+    let port = net.port(&listener)
+    unsafe { nxtest_start(fn_ptr(serve_echo), listener.fd, ptr_null()) }
+    // The thread owns the socket now.
+    listener.fd = -1
+    port
+}
+
+fn test_a_server_and_a_client() {
+    let port = start_echo()
+    assert(port > 0)
+
+    let mut first = connected(port)
+    let mut second = connected(port)
+    assert(is(&net.peer(&first).host, "127.0.0.1") && net.peer(&first).port == port)
+    match first.write(&string_from("hello")) {
+        Result.Ok(count) => assert(count == 5),
+        Result.Err(_) => assert(false),
+    }
+    match second.write(&string_from("second")) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    let mut answer = string_new()
+    match first.read(&mut answer, 100) {
+        Result.Ok(count) => assert(count == 5 && is(&answer, "HELLO")),
+        Result.Err(_) => assert(false),
+    }
+    answer = string_new()
+    match second.read(&mut answer, 100) {
+        Result.Ok(_) => assert(is(&answer, "SECOND")),
+        Result.Err(_) => assert(false),
+    }
+
+    // A read with nothing to read ends when its time is over, and the
+    // connection can still be used after.
+    net.read_within(&mut first, 50 * time.MILLISECOND)
+    let before = time.steady()
+    match first.read(&mut answer, 100) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(net.timed_out(&error)),
+    }
+    let took = time.steady() - before
+    assert(took >= 40 * time.MILLISECOND && took < 2 * time.SECOND)
+    net.read_within(&mut first, 0)
+    match first.write(&string_from("again")) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    answer = string_new()
+    match first.read(&mut answer, 100) {
+        Result.Ok(_) => assert(is(&answer, "AGAIN")),
+        Result.Err(_) => assert(false),
+    }
+
+    // With two connections open, a third is closed at once: its read
+    // gives the end, or the error of a connection that was reset.
+    assert(net.open_connections() == 2)
+    let mut third = connected(port)
+    net.read_within(&mut third, 5 * time.SECOND)
+    answer = string_new()
+    match third.read(&mut answer, 100) {
+        Result.Ok(count) => assert(count == 0),
+        Result.Err(error) => assert(!net.timed_out(&error)),
+    }
+
+    // The server reads the end when a client is done writing.
+    match net.end_writing(&mut second) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    answer = string_new()
+    match second.read(&mut answer, 100) {
+        Result.Ok(count) => assert(count == 0),
+        Result.Err(_) => assert(false),
+    }
+
+    net.stop()
+    // `serve` waits for the connections that are open: the first ends
+    // with its owner, here.
+    drop_now(first)
+    unsafe { nxtest_join() }
+    assert(net.open_connections() == 0)
+}
+
+fn drop_now(conn: net.Conn) {
+}
+
+fn test_much_data_arrives_whole() {
+    let port = start_echo()
+    let mut conn = connected(port)
+    // More than the buffers of a socket hold: 3 MB, written in parts
+    // and read back as they come.
+    let mut part = string_new()
+    for i in 0..65536 {
+        string_push(&mut part, 'a' + i % 26)
+    }
+    let mut total = 0
+    let mut right = true
+    net.read_within(&mut conn, 30 * time.SECOND)
+    net.write_within(&mut conn, 30 * time.SECOND)
+    for round in 0..48 {
+        match conn.write(&part) {
+            Result.Ok(count) => assert(count == 65536),
+            Result.Err(_) => assert(false),
+        }
+        let mut back = string_new()
+        while string_len(&back) < 65536 {
+            match conn.read(&mut back, 65536 - string_len(&back)) {
+                Result.Ok(count) => assert(count > 0),
+                Result.Err(_) => assert(false),
+            }
+        }
+        for i in 0..65536 {
+            if string_byte(&back, i) != 'A' + i % 26 {
+                right = false
+            }
+        }
+        total += string_len(&back)
+    }
+    assert(right && total == 48 * 65536)
+    net.stop()
+    drop_now(conn)
+    unsafe { nxtest_join() }
+}
+
+// A port nothing listens on: that of a listener which has ended. (A
+// value that is made inside an expression lives to the end of its
+// block, so the listener is ended by the end of this function.)
+fn free_port() -> i32 {
+    let listener = listener()
+    net.port(&listener)
+}
+
+fn test_what_cannot_be_reached() {
+    let free = free_port()
+    match net.connect(&local(), free, 2 * time.SECOND) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(error.code != 0 && string_len(&error.message) > 0 && !net.timed_out(&error)),
+    }
+    // A port that is taken.
+    let taken = listener()
+    match net.listen(&local(), net.port(&taken)) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(error.code != 0),
+    }
+    // Ports and hosts that are none.
+    match net.connect(&local(), 0, time.SECOND) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    match net.connect(&string_new(), 80, time.SECOND) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    match net.listen(&local(), 70000) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    match net.listen(&string_from("not an address"), 0) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(string_len(&error.message) > 0),
+    }
+    // Nothing connects within the time given.
+    let quiet = listener()
+    let before = time.steady()
+    match net.accept(&quiet, 50 * time.MILLISECOND) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(net.timed_out(&error)),
+    }
+    assert(time.steady() - before >= 40 * time.MILLISECOND)
+}
+
+fn test_accept_without_threads() {
+    let listener = listener()
+    let mut client = connected(net.port(&listener))
+    match client.write(&string_from("ping")) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    match net.accept(&listener, 5 * time.SECOND) {
+        Result.Err(_) => assert(false),
+        Result.Ok(conn) => {
+            let mut conn = conn
+            let mut bytes = string_new()
+            match conn.read(&mut bytes, 100) {
+                Result.Ok(_) => assert(is(&bytes, "ping")),
+                Result.Err(_) => assert(false),
+            }
+            assert(is(&net.peer(&conn).host, "127.0.0.1"))
+        }
+    }
+    // The server's side has ended, so the client reads the end.
+    let mut bytes = string_new()
+    net.read_within(&mut client, 5 * time.SECOND)
+    match client.read(&mut bytes, 100) {
+        Result.Ok(count) => assert(count == 0),
+        Result.Err(_) => assert(false),
+    }
+}
+
+fn test_connections_are_closed_when_their_owners_end() {
+    let listener = listener()
+    let port = net.port(&listener)
+    // Far more than this process may have open at once from here on.
+    assert(unsafe { nxfs_test_limit(64) } == 0)
+    for i in 0..200 {
+        let client = connected(port)
+        match net.accept(&listener, 5 * time.SECOND) {
+            Result.Ok(_) => {},
+            Result.Err(_) => assert(false),
+        }
+    }
+}
+
+fn test_names() {
+    match net.lookup(&string_from("localhost")) {
+        Result.Err(_) => assert(false),
+        Result.Ok(found) => {
+            assert(list_len(&found) >= 1)
+            let mut local = false
+            for address in &found {
+                if is(address, "127.0.0.1") || is(address, "::1") {
+                    local = true
+                }
+            }
+            assert(local)
+        }
+    }
+    match net.lookup(&string_from("192.0.2.7")) {
+        Result.Ok(found) => assert(list_len(&found) == 1 && is(&found[0], "192.0.2.7")),
+        Result.Err(_) => assert(false),
+    }
+    // `.invalid` is a name that is promised never to exist.
+    match net.lookup(&string_from("no-such-host.invalid")) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(error.code != 0 && string_len(&error.message) > 0),
+    }
+}
+
+fn test_packets() {
+    let none = string_new()
+    match net.udp(&local(), 0) {
+        Result.Err(_) => assert(false),
+        Result.Ok(server) => match net.udp(&local(), 0) {
+            Result.Err(_) => assert(false),
+            Result.Ok(client) => {
+                let port = net.udp_port(&server)
+                assert(port > 0 && net.udp_port(&client) > 0 && port != net.udp_port(&client))
+                match net.send_to(&client, &string_from("a packet"), &local(), port) {
+                    Result.Ok(count) => assert(count == 8),
+                    Result.Err(_) => assert(false),
+                }
+                let mut bytes = string_new()
+                match net.receive(&server, &mut bytes, 1500, 5 * time.SECOND) {
+                    Result.Err(_) => assert(false),
+                    Result.Ok(from) => {
+                        assert(is(&bytes, "a packet"))
+                        assert(is(&from.host, "127.0.0.1") && from.port == net.udp_port(&client))
+                        // The answer goes to where the packet came from.
+                        match net.send_to(&server, &string_from("an answer"), &from.host, from.port) {
+                            Result.Ok(_) => {},
+                            Result.Err(_) => assert(false),
+                        }
+                    }
+                }
+                bytes = string_new()
+                match net.receive(&client, &mut bytes, 4, 5 * time.SECOND) {
+                    // A packet longer than the room is cut.
+                    Result.Ok(_) => assert(is(&bytes, "an a")),
+                    Result.Err(_) => assert(false),
+                }
+                match net.receive(&client, &mut bytes, 100, 30 * time.MILLISECOND) {
+                    Result.Ok(_) => assert(false),
+                    Result.Err(error) => assert(net.timed_out(&error)),
+                }
+                match net.send_to(&client, &none, &local(), 0) {
+                    Result.Ok(_) => assert(false),
+                    Result.Err(_) => {},
+                }
+            }
+        },
+    }
+}

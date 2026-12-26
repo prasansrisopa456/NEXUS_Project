@@ -1,0 +1,244 @@
+// A small REST service on the standard library: JSON in and out,
+// tokens signed as JWT, settings from the environment or a `.env`
+// file, a log line for every request.
+//
+//     cd examples/service
+//     JWT_KEY=$(openssl rand -base64 32) SERVICE_USER=ann SERVICE_PASSWORD=pw nexus run
+//
+//     curl -s localhost:8080/health
+//     curl -s localhost:8080/login -d '{"user":"ann","password":"pw"}'
+//     curl -s localhost:8080/me -H "Authorization: Bearer <token>"
+//     curl -s localhost:8080/sum -H "Authorization: Bearer <token>" -d '{"a":40,"b":2}'
+//
+// It keeps nothing between requests: a NEXUS program has no value yet
+// that its threads can change together, and the database is the next
+// milestone of `docs/24-production-plan.md`.
+
+import "github.com/prasansrisopa456/NEXUS_Project/packages/jwt"
+import "std/net/http"
+import "std/net/http/middleware"
+import "std/net"
+import "std/os"
+import "std/fs"
+import "std/log"
+import "std/time"
+import "std/encoding/json"
+import "std/encoding/hex"
+import "std/crypto/hmac"
+import "std/crypto/sha256"
+import "std/crypto/mldsa"
+
+// Seconds a token is good for.
+const TOKEN_SECONDS: i64 = 3600
+
+/// What signing and checking a token needs. With HMAC the two keys are
+/// the same; with ML-DSA `verify_key` is the public key of the seed.
+struct Keys {
+    post_quantum: bool,
+    sign_key: String,
+    verify_key: String,
+}
+
+fn algorithm(keys: &Keys) -> jwt.Algorithm {
+    if keys.post_quantum { jwt.Algorithm.MLDSA65 } else { jwt.Algorithm.HS256 }
+}
+
+/// What `/login` needs.
+struct Login {
+    user: String,
+    password: String,
+    keys: Keys,
+    logger: log.Logger,
+}
+
+fn problem(status: i32, message: str) -> http.Response {
+    let mut body = json.object()
+    json.set(&mut body, "error", json.text(message))
+    http.json_response(status, &body)
+}
+
+// Whether two texts are the same, in a time that does not tell where
+// they differ or how long the right one is.
+fn same(a: &String, b: &String) -> bool {
+    hmac.equal(&sha256.sum(a), &sha256.sum(b))
+}
+
+fn health(request: &mut http.Request) -> http.Response {
+    let mut body = json.object()
+    json.set(&mut body, "status", json.text("ok"))
+    json.set(&mut body, "time", json.Value.Text(time.rfc3339(time.unix())))
+    http.json_response(200, &body)
+}
+
+fn login(state: &Login, request: &mut http.Request) -> http.Response {
+    let sent = match json.parse(&request.body) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return problem(400, "the body is not JSON"),
+    }
+    let user = match json.text_at(&sent, "user") {
+        Option.Some(user) => user,
+        Option.None => return problem(400, "the body needs `user` and `password`"),
+    }
+    let password = match json.text_at(&sent, "password") {
+        Option.Some(password) => password,
+        Option.None => return problem(400, "the body needs `user` and `password`"),
+    }
+    // Both are compared whatever the first gives.
+    let right_user = same(&user, &state.user)
+    let right_password = same(&password, &state.password)
+    if !right_user || !right_password {
+        let mut fields = log.fields()
+        log.text(&mut fields, "remote", &request.remote)
+        log.warn_with(&state.logger, "login refused", &fields)
+        return problem(401, "the user or the password is wrong")
+    }
+    let now = time.unix()
+    let mut claims = json.object()
+    json.set(&mut claims, "sub", json.Value.Text(user))
+    json.set(&mut claims, "iat", json.Value.Number(now as f64))
+    json.set(&mut claims, "exp", json.Value.Number((now + TOKEN_SECONDS) as f64))
+    let mut body = json.object()
+    json.set(&mut body, "token", json.Value.Text(jwt.sign(&claims, &state.keys.sign_key, algorithm(&state.keys))))
+    json.set(&mut body, "expires_in", json.Value.Number(TOKEN_SECONDS as f64))
+    http.json_response(200, &body)
+}
+
+// Who a token stands for, if it is one of ours and still good. This is
+// the function `middleware.bearer` asks.
+fn subject_of(keys: &Keys, token: &String) -> Option<String> {
+    match jwt.verify(token, &keys.verify_key, &jwt.rules(algorithm(keys), time.unix())) {
+        Result.Ok(claims) => json.text_at(&claims, "sub"),
+        Result.Err(_) => Option.None,
+    }
+}
+
+fn me(request: &mut http.Request) -> http.Response {
+    let mut body = json.object()
+    match http.value(request, "subject") {
+        Option.Some(subject) => json.set(&mut body, "user", json.Value.Text(string_clone(subject))),
+        Option.None => return problem(401, "no token"),
+    }
+    http.json_response(200, &body)
+}
+
+fn sum(request: &mut http.Request) -> http.Response {
+    let sent = match json.parse(&request.body) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return problem(400, "the body is not JSON"),
+    }
+    let a = match json.number_at(&sent, "a") {
+        Option.Some(a) => a,
+        Option.None => return problem(422, "the body needs the numbers `a` and `b`"),
+    }
+    let b = match json.number_at(&sent, "b") {
+        Option.Some(b) => b,
+        Option.None => return problem(422, "the body needs the numbers `a` and `b`"),
+    }
+    let mut body = json.object()
+    json.set(&mut body, "sum", json.Value.Number(a + b))
+    http.json_response(200, &body)
+}
+
+// The keys from the settings, or what is wrong with them.
+fn keys() -> Result<Keys, str> {
+    match os.env("JWT_SEED") {
+        Option.Some(text) => {
+            let seed = match hex.decode(&text) {
+                Option.Some(seed) => seed,
+                Option.None => return Result.Err("JWT_SEED is not digits of base 16"),
+            }
+            if string_len(&seed) != mldsa.SEED_SIZE {
+                return Result.Err("JWT_SEED must be 32 bytes: 64 digits of base 16")
+            }
+            let public = mldsa.public_key(mldsa.Level.L65, &seed)
+            return Result.Ok(Keys { post_quantum: true, sign_key: seed, verify_key: public })
+        }
+        Option.None => {},
+    }
+    let key = os.env_or("JWT_KEY", "")
+    if string_len(&key) < 32 {
+        return Result.Err("set JWT_KEY to at least 32 bytes (`openssl rand -base64 32`), or JWT_SEED for ML-DSA")
+    }
+    Result.Ok(Keys { post_quantum: false, sign_key: string_clone(&key), verify_key: key })
+}
+
+fn same_keys(keys: &Keys) -> Keys {
+    Keys { post_quantum: keys.post_quantum, sign_key: string_clone(&keys.sign_key), verify_key: string_clone(&keys.verify_key) }
+}
+
+fn main() -> i32 {
+    // Settings: the environment first, then `.env` for what is not set.
+    let file = string_from(".env")
+    if fs.is_file(&file) {
+        match os.load_env(&file) {
+            Result.Ok(_) => {},
+            Result.Err(error) => {
+                os.write_err(&error.message)
+                os.write_err(&string_from("\n"))
+                return 2
+            }
+        }
+    }
+    let as_text = string_eq(&os.env_or("LOG", "json"), &string_from("text"))
+    let logger = if as_text { log.new() } else { log.json() }
+    let keys = match keys() {
+        Result.Ok(keys) => keys,
+        Result.Err(reason) => {
+            log.error(&logger, reason)
+            return 2
+        }
+    }
+    let user = os.env_or("SERVICE_USER", "")
+    let password = os.env_or("SERVICE_PASSWORD", "")
+    if string_len(&user) == 0 || string_len(&password) == 0 {
+        log.error(&logger, "set SERVICE_USER and SERVICE_PASSWORD")
+        return 2
+    }
+    let port = match string_to_int(&os.env_or("PORT", "8080")) {
+        Option.Some(port) => port as i32,
+        Option.None => 8080,
+    }
+
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/health", bound(health))
+    // Ten tries a minute for each address: a password is not to be
+    // found by trying.
+    let login_state = Login { user: user, password: password, keys: same_keys(&keys), logger: if as_text { log.new() } else { log.json() } }
+    http.route(&mut router, "POST", "/login", middleware.rate_limit(bind(login_state, login), 10, time.MINUTE))
+    // These two need a token.
+    http.route(&mut router, "GET", "/me", middleware.bearer(bound(me), bind(same_keys(&keys), subject_of)))
+    http.route(&mut router, "POST", "/sum", middleware.bearer(bound(sum), bind(same_keys(&keys), subject_of)))
+
+    let mut handler = middleware.secure_headers(http.handler(router))
+    match os.env("CORS_ORIGIN") {
+        Option.Some(origin) => {
+            let mut rules = middleware.cors_for("")
+            rules.origins = list_new()
+            list_push(&mut rules.origins, origin)
+            handler = middleware.cors(handler, rules)
+        }
+        Option.None => {},
+    }
+    handler = middleware.request_id(middleware.access_log(handler, if as_text { log.new() } else { log.json() }))
+
+    match net.listen(&string_from("127.0.0.1"), port) {
+        Result.Ok(listener) => {
+            let mut fields = log.fields()
+            log.int(&mut fields, "port", net.port(&listener) as i64)
+            log.text(&mut fields, "tokens", &string_from(if keys.post_quantum { "ML-DSA-65" } else { "HS256" }))
+            log.info_with(&logger, "listening", &fields)
+            // A request of this service is small.
+            let mut limits = http.limits()
+            limits.body = 64 * 1024
+            http.run(listener, handler, limits)
+            0
+        }
+        Result.Err(error) => {
+            let mut fields = log.fields()
+            log.int(&mut fields, "port", port as i64)
+            log.text(&mut fields, "reason", &error.message)
+            log.error_with(&logger, "cannot listen", &fields)
+            1
+        }
+    }
+}

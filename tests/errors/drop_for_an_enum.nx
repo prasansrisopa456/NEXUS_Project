@@ -1,0 +1,13 @@
+enum Kind {
+    A,
+    B,
+}
+
+impl Drop for Kind {
+    fn drop(self: &mut Kind) {
+    }
+}
+
+fn main() {
+}
+// error: `Drop` is for a struct, and `Kind` is not one; put the value in a struct that has the `impl`

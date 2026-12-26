@@ -1,0 +1,15 @@
+struct Guard {
+    name: String,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Guard) {
+        print(&self.name)
+    }
+}
+
+fn main() {
+    let g = Guard { name: string_from("a") }
+    let other = clone(&g)
+}
+// error: a `Guard` cannot be cloned: `Guard` has a `Drop`, and a copy would be given to it as well; share the value with `shared_new`, or make another

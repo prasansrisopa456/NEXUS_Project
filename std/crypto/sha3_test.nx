@@ -1,0 +1,137 @@
+// The sums FIPS 202 gives for "abc" and for nothing, lengths around
+// the rate of every function, with the values of Python's `hashlib`,
+// and output asked for in parts.
+
+import "std/crypto/sha3"
+import "std/encoding/hex"
+
+fn repeated(byte: i32, count: i32) -> String {
+    let mut text = string_new()
+    for _ in 0..count {
+        string_push(&mut text, byte)
+    }
+    text
+}
+
+fn is(sum: &String, expected: str) -> bool {
+    string_eq(&hex.encode(sum), &string_from(expected))
+}
+
+fn test_published_sums() {
+    assert(is(&sha3.sum_256(&string_from("abc")), "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"))
+    assert(is(&sha3.sum_256(&string_new()), "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"))
+    assert(is(&sha3.sum_512(&string_from("abc")), "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0"))
+    assert(is(&sha3.sum_shake128(&string_new(), 32), "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26"))
+    assert(is(&sha3.sum_shake256(&string_new(), 32), "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f"))
+}
+
+fn test_sum_256_at_the_edges_of_the_rate() {
+    assert(is(&sha3.sum_256(&repeated('a', 0)), "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"))
+    assert(is(&sha3.sum_256(&repeated('a', 1)), "80084bf2fba02475726feb2cab2d8215eab14bc6bdd8bfb2c8151257032ecd8b"))
+    assert(is(&sha3.sum_256(&repeated('a', 71)), "788b75537b2b9a3da45a8d56ff647324c2b2354f641651b4d33996682286acbc"))
+    assert(is(&sha3.sum_256(&repeated('a', 72)), "faf7e2ca748a48eff17f1f0c6b495ab3f2c3dd34c8d335aee79ceff5fe780a01"))
+    assert(is(&sha3.sum_256(&repeated('a', 73)), "e4edc865e73e33816ff46244fe99131664c1d411d8a23683dc768340cbca8401"))
+    assert(is(&sha3.sum_256(&repeated('a', 103)), "d0a5326d22f707b54e9b67d9b1636e97fa3edd805ac5b569d92d1e6d959231e7"))
+    assert(is(&sha3.sum_256(&repeated('a', 104)), "e053a5941e2a6cbe8c9ee60a169033d1f71e04e61f5e64b02bcceb9fb8029422"))
+    assert(is(&sha3.sum_256(&repeated('a', 105)), "c7fd69014fa8d80a08c210b02ab25eead26aa8fa63775d092ca1458e22f657dd"))
+    assert(is(&sha3.sum_256(&repeated('a', 135)), "8094bb53c44cfb1e67b7c30447f9a1c33696d2463ecc1d9c92538913392843c9"))
+    assert(is(&sha3.sum_256(&repeated('a', 136)), "3fc5559f14db8e453a0a3091edbd2bc25e11528d81c66fa570a4efdcc2695ee1"))
+    assert(is(&sha3.sum_256(&repeated('a', 137)), "f8d6846cedd2ccfadf15c5879ef95af724d799eed7391fb1c91f95344e738614"))
+    assert(is(&sha3.sum_256(&repeated('a', 167)), "421a819d6eb16a424962dbfae34bf368c70a669a0ca8565d1161ad7a84c730b6"))
+    assert(is(&sha3.sum_256(&repeated('a', 168)), "c52d6aca1cfca7d65381a876ec63388df4213032e871f4345d997f57e65456dc"))
+    assert(is(&sha3.sum_256(&repeated('a', 169)), "38ee1061154e052e00f993d7333ecce6e4b6aeda50164881a24ece4a348afab6"))
+    assert(is(&sha3.sum_256(&repeated('a', 300)), "8a5720b2ca0cae7b89ad399c5daab22c29f5c72bcf30ab81e807d9bda95b4580"))
+}
+
+fn test_sum_384_at_the_edges_of_the_rate() {
+    assert(is(&sha3.sum_384(&repeated('a', 0)), "0c63a75b845e4f7d01107d852e4c2485c51a50aaaa94fc61995e71bbee983a2ac3713831264adb47fb6bd1e058d5f004"))
+    assert(is(&sha3.sum_384(&repeated('a', 1)), "1815f774f320491b48569efec794d249eeb59aae46d22bf77dafe25c5edc28d7ea44f93ee1234aa88f61c91912a4ccd9"))
+    assert(is(&sha3.sum_384(&repeated('a', 71)), "e18bdd25c83206e3f3ca9fdd49b7fac9d7dcc4feafc44481a336ec06c5ecd8408f70a8da97d36f69027b0b03c149c2a7"))
+    assert(is(&sha3.sum_384(&repeated('a', 72)), "36ed8cf277398426c25d4c8cdbf29dd22db8c1298ce34882a7bcc633d65b8db249c2bd6c64e5a4f2edc5a5fc5adc8140"))
+    assert(is(&sha3.sum_384(&repeated('a', 73)), "0a7034c53d190cc1846f79c08be49385e3495724016f4554b34bc4f4d55e86b275ed8469975a18b5dcefa981e973e8ff"))
+    assert(is(&sha3.sum_384(&repeated('a', 103)), "af61fb4fd1c6afe80857fcba888318a0a1426635b4509f09707e3787630bdb621655ffa54f5884088ccc000f81436414"))
+    assert(is(&sha3.sum_384(&repeated('a', 104)), "3a4f3b6284e571238884e95655e8c8a60e068e4059a9734abc08823a900d161592860243f00619ae699a29092ed91a16"))
+    assert(is(&sha3.sum_384(&repeated('a', 105)), "cb73ab2f8f5fbb13f0e115a7062ba1644aa16534aa80d076ef27f8550deb900d89bdfa169b45073223acadb6001204d3"))
+    assert(is(&sha3.sum_384(&repeated('a', 135)), "a2d51907c0611e25c058f0675042e8f53cc473dc347c5ea8a813d886b3aa8f8dcab61a236237d94de404cd66606243f9"))
+    assert(is(&sha3.sum_384(&repeated('a', 136)), "cbbcb466417a2f6d466479bb6dc659434d9589de3a53acc9b427580482e305948888c8fa6d069c5e6a899aa34a9af15a"))
+    assert(is(&sha3.sum_384(&repeated('a', 137)), "8a9e401af96cfcdc6ee9e848a2ba4d94be808a753e7673df1252c9706fdef18943dbc7487cdecca0efcfef152891ab03"))
+    assert(is(&sha3.sum_384(&repeated('a', 167)), "17e14182639e77e6825182895bdc1ea9d745bbe2dad68eb41e6141cc0377b0851dbc77898be6c28bae9cb79d67db9bac"))
+    assert(is(&sha3.sum_384(&repeated('a', 168)), "8fb1adb926137828713e62c4fd0e04618eb2d56d70d8f0e2cc9c3049ef00117a8bdcd47cf9135a6b1d2665b4650d862f"))
+    assert(is(&sha3.sum_384(&repeated('a', 169)), "41747b6fbf6a0373dcfaf336f6507f2b837a9d1b8bf59865b71f6157f5c455f394734e3b972329461e26f7f6e256b762"))
+    assert(is(&sha3.sum_384(&repeated('a', 300)), "710407a09900e031ccc8fd2dfa11b67a5f2e22bd877dc3506f545577bfa92b27e71dbc9403345c1708ba180572e3eaed"))
+}
+
+fn test_sum_512_at_the_edges_of_the_rate() {
+    assert(is(&sha3.sum_512(&repeated('a', 0)), "a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26"))
+    assert(is(&sha3.sum_512(&repeated('a', 1)), "697f2d856172cb8309d6b8b97dac4de344b549d4dee61edfb4962d8698b7fa803f4f93ff24393586e28b5b957ac3d1d369420ce53332712f997bd336d09ab02a"))
+    assert(is(&sha3.sum_512(&repeated('a', 71)), "070faf98d2a8fddf8ed886408744dc06456096c2e045f26f3c7b010530e6bbb3db535a54d636856f4e0e1e982461cb9a7e8e57ff8895cff1619af9f0e486e28c"))
+    assert(is(&sha3.sum_512(&repeated('a', 72)), "a8ae722a78e10cbbc413886c02eb5b369a03f6560084aff566bd597bb7ad8c1ccd86e81296852359bf2faddb5153c0a7445722987875e74287adac21adebe952"))
+    assert(is(&sha3.sum_512(&repeated('a', 73)), "23e6a8815f8201dbbf6a5463be8dcadb1acea9df5f8998954e59ac9565cf6d29b17aa27a5e8b0fc06343db6122d6e544d27583ddc78504d08203217e7e65b6bd"))
+    assert(is(&sha3.sum_512(&repeated('a', 103)), "c8ca7c015c59997668bfe0fae10778358b2400087a0e80174f3b491429cd27f06d5b1fb8fdd4af1300a13625435599bfa6b09c10b2926be48d10dce8c156f307"))
+    assert(is(&sha3.sum_512(&repeated('a', 104)), "309f68449ca958f1907d7730b4dfc03db189823daa9ff811fd3d7d26dc455d62efe7f856334b57b53de59f5155eed90a0a55c6e7734aa80988db89a2102f6bc7"))
+    assert(is(&sha3.sum_512(&repeated('a', 105)), "43701d96facfe4a1e5abed89f2259890660966627171066413006d702d5a7c52afaae86cd2b48db34088a7bdb1356857f2891fafe4c816bf97da16cef27c4cff"))
+    assert(is(&sha3.sum_512(&repeated('a', 135)), "4be1e70276f9122f470a54c27240c7d0709dab7469958b48a950d69da6dd07ca135826d9d23e975cb9283e7d236ef98a80451dca8e311f52096308b2c8d70cc7"))
+    assert(is(&sha3.sum_512(&repeated('a', 136)), "e50392c91ed95768c8dcf52a12e5db1ecd0347fb995f7ff4ea06994649bbd1a0de7ae36a62aadc00a704d730b52bda191b72951e2afc9b6fb6824787b2086257"))
+    assert(is(&sha3.sum_512(&repeated('a', 137)), "c1a51bff785ff8443c873d0f9b9534222f99b476b357091b00f52bcbf214be6c9febe2ab320f6f24c9d770d4ed2708611b4d6f3c03bcd7aec27a1d1d6b5f8768"))
+    assert(is(&sha3.sum_512(&repeated('a', 167)), "901471cac45c8801e8ccf63e269ced774937e05e23c193dc24b63627d837c9ce35598f1277d25a2782c33e3a8e4b530e2f5711c887fad29cefc5b6132bb58696"))
+    assert(is(&sha3.sum_512(&repeated('a', 168)), "a670c29284c90471f56b22f912e004858dfccb1dd5e15b6e8c6b729173301cdcf93fe59391a19a2a178b9d8e4196d4bb83f8f8b193b1d73c5ddd0b0b072a242e"))
+    assert(is(&sha3.sum_512(&repeated('a', 169)), "ab2ea07bee1091edf66395826690c18cf0fa6ca75597a38562122ae8f7d383d93028f0f3a56146b00d8bc2a94170f528e204abd4f70c282c105fa033ac66c777"))
+    assert(is(&sha3.sum_512(&repeated('a', 300)), "7350d99d1a20435c283070f3613302edb7027fced163086b048bd3ded530c5cb7a8ced83d1c6fda78f8832c61fb02698d14252c6b4ecf6989b81b04ca99a6302"))
+}
+
+fn test_shake128_at_the_edges_of_the_rate() {
+    assert(is(&sha3.sum_shake128(&repeated('a', 0), 40), "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef263cb1eea988004b93"))
+    assert(is(&sha3.sum_shake128(&repeated('a', 1), 40), "85c8de88d28866bf0868090b3961162bf82392f690d9e4730910f4af7c6ab3ee4354b49ca729eb35"))
+    assert(is(&sha3.sum_shake128(&repeated('a', 71), 40), "7a00c5a05e3bd94a9d8c5fead6ed8f9144819c99776decec71a3e0ec888cb278bb317717819a9151"))
+    assert(is(&sha3.sum_shake128(&repeated('a', 72), 40), "7bfe6348bd840ae789325524a6865557bf4b3d30f1f895f8d5210e79ed82e2c59130e38b78e3db0b"))
+    assert(is(&sha3.sum_shake128(&repeated('a', 73), 40), "08576b72dbb2ba7089cdfe1e780d261888d607b1126503e516299328a3d23620977e792c175490b3"))
+    assert(is(&sha3.sum_shake128(&repeated('a', 103), 40), "5d4267a0052a20b8dc45541469b79bea8d4504823aacf7f291edd575281e72a527be0b761b1f8e1c"))
+    assert(is(&sha3.sum_shake128(&repeated('a', 104), 40), "eb233cf32f4de2e09043144596e678fc5c8acd40a6f0a61f43148b4832c148f0d46b5d2aa3f7116a"))
+    assert(is(&sha3.sum_shake128(&repeated('a', 105), 40), "ac55ff82827e19802e9a57374e54e46162a64efca461c13446bc1f4e378d54fbf5573ddcea2a477c"))
+    assert(is(&sha3.sum_shake128(&repeated('a', 135), 40), "a5e2b2278d1b75866c7877a0ffa24737e91def84e20944b23f1854012e29148abc1d9e5a0e3d317d"))
+    assert(is(&sha3.sum_shake128(&repeated('a', 136), 40), "0d0158d446783a9b18a6908c08bb5de6f9aab1be71b56b11a4b1c9cbb4d0f42272b99d7a9a4ef9ff"))
+    assert(is(&sha3.sum_shake128(&repeated('a', 137), 40), "4f2d1aa440b032179a015caa08f16a3b88fdb00cadf9caf3486f542f1d9e76a6f5e803d78a91f42a"))
+    assert(is(&sha3.sum_shake128(&repeated('a', 167), 40), "4f5c6c53ae8190a8ff8a55b2125d28703052d10278570960c2066a905d916c345cd44d8a367360c0"))
+    assert(is(&sha3.sum_shake128(&repeated('a', 168), 40), "c22e11586c22b713bde373fce93314d76829de2c21d940a28eb659b8dec953a2e1a42704cb8008a1"))
+    assert(is(&sha3.sum_shake128(&repeated('a', 169), 40), "09fc23f3acfd944380db0c7f5b1bde62d3a43c6e4c61ca9cb3dfee54904b36a801f016a2af7f9765"))
+    assert(is(&sha3.sum_shake128(&repeated('a', 300), 40), "d5fb6e239091e17b8638f2167bc6eea2e7aead9037d705a067bcbc755f66b9d4a64907dc4666bb02"))
+}
+
+fn test_shake256_at_the_edges_of_the_rate() {
+    assert(is(&sha3.sum_shake256(&repeated('a', 0), 40), "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762fd75dc4ddd8c0f200"))
+    assert(is(&sha3.sum_shake256(&repeated('a', 1), 40), "867e2cb04f5a04dcbd592501a5e8fe9ceaafca50255626ca736c138042530ba436b7b1ec0e06a279"))
+    assert(is(&sha3.sum_shake256(&repeated('a', 71), 40), "2a75385c2845c96c8015c0c0be20da5c5b46709f87787438361bfb03874d7aca05e4f5703f98ba3f"))
+    assert(is(&sha3.sum_shake256(&repeated('a', 72), 40), "59b187c01a1704d2942526f0ab59866dbf0d81736d37960732c911c9e99cf001315b076e491ad6da"))
+    assert(is(&sha3.sum_shake256(&repeated('a', 73), 40), "d8f35a4d324657412388acd7802af015bb0a93f44f51f3f190f760d1c02f19fb5af17649f8c4b002"))
+    assert(is(&sha3.sum_shake256(&repeated('a', 103), 40), "00a01e32e3e6f0b6a87676539e2e30f1f8d0a5a81e5e7574994bfb9fb32adb3f04dfd904a273cd74"))
+    assert(is(&sha3.sum_shake256(&repeated('a', 104), 40), "22562826b7caae63cf4e0b7f330d74c8bf2a44972e2941ac2eb33870e2128e325de4b3823109c9a4"))
+    assert(is(&sha3.sum_shake256(&repeated('a', 105), 40), "07cad5f4f7d6fd37c6fc2e08cc54fcc7ad26325dd0efcb79de3d4110b650ea33083d6ad42297d2b5"))
+    assert(is(&sha3.sum_shake256(&repeated('a', 135), 40), "55b991ece1e567b6e7c2c714444dd201cd51f4f3832d08e1d26bebc63e07a3d7ddeed4a5aa6df7a1"))
+    assert(is(&sha3.sum_shake256(&repeated('a', 136), 40), "8fcc5a08f0a1f6827c9cf64ee8d16e0443106359ca6c8efd230759256f44996a703c7fa566b8308f"))
+    assert(is(&sha3.sum_shake256(&repeated('a', 137), 40), "a44e1a438dad6273d540be65ee26386c59588efb09139dc086385d2db0c257821b522ae4b16246bc"))
+    assert(is(&sha3.sum_shake256(&repeated('a', 167), 40), "8526df0997fe3ed14212114d4aadaec80bf53089aded73544b4972da4059cdc35fdf4f1acd1dd4d2"))
+    assert(is(&sha3.sum_shake256(&repeated('a', 168), 40), "59c2280a81850afb30402f81a1df0eff8eefd3f7af8b038c2705065677e34531f7ea8aadc85a1fc3"))
+    assert(is(&sha3.sum_shake256(&repeated('a', 169), 40), "3d7eeca2b98232fd99f8f8912beb602f8b34536792faea1f6053909bd222a31f814a071004e3c46d"))
+    assert(is(&sha3.sum_shake256(&repeated('a', 300), 40), "542e4338ca18e43776834307a2b6158f70c14f22400081b2dc345cc54a6298cd125383fc7cc5e059"))
+}
+
+// 500 bytes of output, asked for at once and in parts of every size
+// from 1 to 200, are the same bytes; so is input given in parts.
+fn test_output_and_input_in_parts() {
+    let whole = sha3.sum_shake256(&string_from("abc"), 500)
+    assert(is(&whole, "483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739d5a15bef186a5386c75744c0527e1faa9f8726e462a12a4feb06bd8801e751e41385141204f329979fd3047a13c5657724ada64d2470157b3cdc288620944d78dbcddbd912993f0913f164fb2ce95131a2d09a3e6d51cbfc622720d7a75c6334e8a2d7ec71a7cc29cf0ea610eeff1a588290a53000faa79932becec0bd3cd0b33a7e5d397fed1ada9442b99903f4dcfd8559ed3950faf40fe6f3b5d710ed3b677513771af6bfe11934817e8762d9896ba579d88d84ba7aa3cdc7055f6796f195bd9ae788f2f5bb96100d6bbaff7fbc6eea24d4449a2477d172a5507dcc931412fc346b1bb39b878330e026b12ddf384af3334560ea1d363966caa7d8ddcbec7da52b42215c11d5f8ee57f341e399343ce63a752fc5edec99124a0eb314403e5f358b8b83d05be2d2970099284b00dcc33d7c753d1f752ab743325bc53d91aa671e50f9c3f93abf6e9662f90145c61954f2abbd26edad1553ea3a626f359e8f79ade16384e151755c47e822fc74c5d7100fd31f667564c6debc7d20d99e109f22abcbb8c86c0c1146333903422252a5d34a896770b6cb99a1f33935bf87a8e47b0549dc2539de9e6a9d1e596111b660cb6b3e0040b4d4916f886dd0b6f1a702849440b99d6088e20203aebafa8e9dffa94ed35ef1"))
+    for size in 1..201 {
+        let mut sponge = sha3.shake256()
+        sha3.absorb(&mut sponge, &string_from("a"))
+        sha3.absorb(&mut sponge, &string_from("bc"))
+        let mut out = string_new()
+        while string_len(&out) < 500 {
+            let mut count = size
+            if count > 500 - string_len(&out) {
+                count = 500 - string_len(&out)
+            }
+            sha3.squeeze_into(&mut sponge, &mut out, count)
+        }
+        assert(string_eq(&out, &whole))
+    }
+}

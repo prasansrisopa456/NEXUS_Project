@@ -1,0 +1,279 @@
+// Each middleware around a handler that tells what reached it.
+
+import "std/net/http"
+import "std/net/http/middleware"
+import "std/log"
+import "std/time"
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+// Answers with the method, and what the middleware before it stored.
+fn inner(request: &mut http.Request) -> http.Response {
+    let mut body = string_clone(&request.method)
+    match http.value(request, "request-id") {
+        Option.Some(id) => {
+            string_push_str(&mut body, " id=")
+            string_append(&mut body, id)
+        }
+        Option.None => {},
+    }
+    match http.value(request, "subject") {
+        Option.Some(subject) => {
+            string_push_str(&mut body, " subject=")
+            string_append(&mut body, subject)
+        }
+        Option.None => {},
+    }
+    http.respond(200, "text/plain", body)
+}
+
+fn header_of(response: &http.Response, name: str) -> String {
+    match http.response_header(response, name) {
+        Option.Some(value) => string_clone(value),
+        Option.None => string_from("(none)"),
+    }
+}
+
+fn get() -> http.Request {
+    http.request("GET", "/things?token=secret", string_new())
+}
+
+fn test_request_id() {
+    let handler = middleware.request_id(bound(inner))
+    // None given: 16 digits of base 16, the same for the handler and
+    // in the answer, and another for the next request.
+    let mut request = get()
+    let first = handler(&mut request)
+    let id = header_of(&first, "X-Request-Id")
+    assert(string_len(&id) == 16)
+    let mut expected = string_from("GET id=")
+    string_append(&mut expected, &id)
+    assert(string_eq(&first.body, &expected))
+    let mut again = get()
+    assert(!string_eq(&header_of(&handler(&mut again), "X-Request-Id"), &id))
+
+    // One that is given is kept, unless it could write into a log.
+    let mut given = get()
+    http.set_request_header(&mut given, "X-Request-Id", &string_from("abc-123_x.y"))
+    let kept = handler(&mut given)
+    assert(is(&header_of(&kept, "X-Request-Id"), "abc-123_x.y") && is(&kept.body, "GET id=abc-123_x.y"))
+    let mut bad = get()
+    http.set_request_header(&mut bad, "X-Request-Id", &string_from("a b\nc"))
+    assert(string_len(&header_of(&handler(&mut bad), "X-Request-Id")) == 16)
+    let mut long = get()
+    let mut many = string_new()
+    for _ in 0..65 {
+        string_push(&mut many, 'a')
+    }
+    http.set_request_header(&mut long, "X-Request-Id", &many)
+    assert(string_len(&header_of(&handler(&mut long), "X-Request-Id")) == 16)
+}
+
+fn test_secure_headers() {
+    let handler = middleware.secure_headers(bound(inner))
+    let mut request = get()
+    let response = handler(&mut request)
+    assert(is(&header_of(&response, "X-Content-Type-Options"), "nosniff"))
+    assert(is(&header_of(&response, "X-Frame-Options"), "DENY"))
+    assert(is(&header_of(&response, "Referrer-Policy"), "no-referrer"))
+    assert(is(&header_of(&response, "Cache-Control"), "no-store"))
+    assert(is(&header_of(&response, "Content-Security-Policy"), "default-src 'none'; frame-ancestors 'none'"))
+    assert(is(&response.body, "GET"))
+    // What the handler set stays.
+    let own = middleware.secure_headers(bound(cached))
+    let mut other = get()
+    let kept = own(&mut other)
+    assert(is(&header_of(&kept, "Cache-Control"), "max-age=60") && is(&header_of(&kept, "X-Frame-Options"), "DENY"))
+    let mut count = 0
+    for header in &kept.headers {
+        if is(&header.name, "Cache-Control") {
+            count += 1
+        }
+    }
+    assert(count == 1)
+}
+
+fn cached(request: &mut http.Request) -> http.Response {
+    let mut response = http.text(200, "page")
+    http.add_header(&mut response, "Cache-Control", "max-age=60")
+    response
+}
+
+fn from(origin: str, method: str, asks: bool) -> http.Request {
+    let mut request = http.request(method, "/things", string_new())
+    http.set_request_header(&mut request, "Origin", &string_from(origin))
+    if asks {
+        http.set_request_header(&mut request, "Access-Control-Request-Method", &string_from("PUT"))
+    }
+    request
+}
+
+fn test_cors() {
+    let handler = middleware.cors(bound(inner), middleware.cors_for("https://app.example.com"))
+    // No `Origin`: as if the middleware were not there.
+    let mut plain = get()
+    let untouched = handler(&mut plain)
+    assert(is(&header_of(&untouched, "Access-Control-Allow-Origin"), "(none)") && is(&header_of(&untouched, "Vary"), "(none)"))
+
+    // The site that is allowed.
+    let mut allowed = from("https://app.example.com", "GET", false)
+    let response = handler(&mut allowed)
+    assert(response.status == 200 && is(&response.body, "GET"))
+    assert(is(&header_of(&response, "Access-Control-Allow-Origin"), "https://app.example.com"))
+    assert(is(&header_of(&response, "Vary"), "Origin"))
+    assert(is(&header_of(&response, "Access-Control-Allow-Credentials"), "(none)"))
+    assert(is(&header_of(&response, "Access-Control-Allow-Methods"), "(none)"))
+
+    // Its question is answered without the handler.
+    let mut question = from("https://app.example.com", "OPTIONS", true)
+    let answer = handler(&mut question)
+    assert(answer.status == 204 && string_len(&answer.body) == 0)
+    assert(is(&header_of(&answer, "Access-Control-Allow-Origin"), "https://app.example.com"))
+    assert(is(&header_of(&answer, "Access-Control-Allow-Methods"), "GET, POST, PUT, PATCH, DELETE"))
+    assert(is(&header_of(&answer, "Access-Control-Allow-Headers"), "Content-Type, Authorization"))
+    assert(is(&header_of(&answer, "Access-Control-Max-Age"), "600"))
+    // `OPTIONS` that is not that question goes to the handler.
+    let mut options = from("https://app.example.com", "OPTIONS", false)
+    assert(is(&handler(&mut options).body, "OPTIONS"))
+
+    // Another site, and one that only starts the same: no header.
+    let mut other = from("https://evil.example", "GET", false)
+    let kept_out = handler(&mut other)
+    assert(kept_out.status == 200 && is(&header_of(&kept_out, "Access-Control-Allow-Origin"), "(none)"))
+    assert(is(&header_of(&kept_out, "Vary"), "Origin"))
+    let mut near = from("https://app.example.com.evil.example", "GET", false)
+    assert(is(&header_of(&handler(&mut near), "Access-Control-Allow-Origin"), "(none)"))
+    let mut asks = from("https://evil.example", "OPTIONS", true)
+    let refused = handler(&mut asks)
+    assert(is(&header_of(&refused, "Access-Control-Allow-Origin"), "(none)") && is(&header_of(&refused, "Access-Control-Allow-Methods"), "(none)"))
+
+    // Every site, and every site with cookies, which is refused.
+    let every = middleware.cors(bound(inner), middleware.cors_for("*"))
+    let mut any = from("https://anyone.example", "GET", false)
+    assert(is(&header_of(&every(&mut any), "Access-Control-Allow-Origin"), "*"))
+    let mut rules = middleware.cors_for("*")
+    rules.credentials = true
+    let unsafe_rules = middleware.cors(bound(inner), rules)
+    let mut with_cookies = from("https://anyone.example", "GET", false)
+    assert(is(&header_of(&unsafe_rules(&mut with_cookies), "Access-Control-Allow-Origin"), "(none)"))
+    // One site with cookies.
+    let mut one = middleware.cors_for("https://app.example.com")
+    one.credentials = true
+    let with = middleware.cors(bound(inner), one)
+    let mut page = from("https://app.example.com", "GET", false)
+    assert(is(&header_of(&with(&mut page), "Access-Control-Allow-Credentials"), "true"))
+}
+
+fn test_body_limit() {
+    let handler = middleware.body_limit(bound(inner), 5)
+    let mut fits = http.request("POST", "/", string_from("12345"))
+    assert(handler(&mut fits).status == 200)
+    let mut long = http.request("POST", "/", string_from("123456"))
+    assert(handler(&mut long).status == 413)
+}
+
+// Takes the token `good-<name>` of the key it is bound to.
+fn check(key: &String, token: &String) -> Option<String> {
+    let size = string_len(key)
+    if string_len(token) > size + 1 && string_eq(&string_slice(token, 0, size), key) && string_byte(token, size) == '-' {
+        return Option.Some(string_slice(token, size + 1, string_len(token)))
+    }
+    Option.None
+}
+
+fn with_token(value: str) -> http.Request {
+    let mut request = get()
+    http.set_request_header(&mut request, "Authorization", &string_from(value))
+    request
+}
+
+fn test_bearer() {
+    let handler = middleware.bearer(bound(inner), bind(string_from("good"), check))
+    let mut right = with_token("Bearer good-ann")
+    let passed = handler(&mut right)
+    assert(passed.status == 200 && is(&passed.body, "GET subject=ann"))
+    let mut small = with_token("bearer good-ann")
+    assert(handler(&mut small).status == 200)
+
+    // No header, another scheme, no token, a wrong token: 401 each,
+    // with the same body and the header that says what is wanted.
+    let mut none = get()
+    let refused = handler(&mut none)
+    assert(refused.status == 401 && is(&header_of(&refused, "WWW-Authenticate"), "Bearer") && is(&refused.body, "Unauthorized\n"))
+    let mut basic = with_token("Basic Z29vZC1hbm4=")
+    assert(handler(&mut basic).status == 401)
+    let mut empty = with_token("Bearer ")
+    assert(handler(&mut empty).status == 401)
+    let mut bare = with_token("Bearer")
+    assert(handler(&mut bare).status == 401)
+    let mut wrong = with_token("Bearer bad-ann")
+    let other = handler(&mut wrong)
+    assert(other.status == 401 && string_eq(&other.body, &refused.body))
+    let mut joined = with_token("Bearergood-ann")
+    assert(handler(&mut joined).status == 401)
+}
+
+fn from_address(address: str) -> http.Request {
+    let mut request = get()
+    request.remote = string_from(address)
+    request
+}
+
+fn test_rate_limit() {
+    middleware.forget_counts()
+    let handler = middleware.rate_limit(bound(inner), 3, 400 * time.MILLISECOND)
+    for _ in 0..3 {
+        let mut request = from_address("192.0.2.1")
+        assert(handler(&mut request).status == 200)
+    }
+    let mut fourth = from_address("192.0.2.1")
+    let refused = handler(&mut fourth)
+    assert(refused.status == 429 && is(&header_of(&refused, "Retry-After"), "1"))
+    // Another client has a count of its own.
+    let mut other = from_address("192.0.2.2")
+    assert(handler(&mut other).status == 200)
+    // After the window the client may ask again.
+    time.sleep(450 * time.MILLISECOND)
+    let mut later = from_address("192.0.2.1")
+    assert(handler(&mut later).status == 200)
+
+    // Many clients at once: each still gets its own three, or fewer
+    // where the table is full, and never more.
+    middleware.forget_counts()
+    let long = middleware.rate_limit(bound(inner), 3, time.HOUR)
+    let mut passed = 0
+    for client in 0..3000 {
+        let mut address = string_from("198.51.100.")
+        string_push_int(&mut address, client as i64)
+        for _ in 0..5 {
+            let mut request = get()
+            request.remote = string_clone(&address)
+            if long(&mut request).status == 200 {
+                passed += 1
+            }
+        }
+    }
+    assert(passed <= 9000 && passed > 8000)
+    middleware.forget_counts()
+}
+
+fn failing(request: &mut http.Request) -> http.Response {
+    http.status_only(500)
+}
+
+fn test_a_chain_and_the_log() {
+    // The log goes to standard error; a level above every line keeps
+    // the test quiet, and the handlers run all the same.
+    let mut logger = log.json()
+    logger.least = log.Level.Error
+    let handler = middleware.request_id(middleware.access_log(middleware.secure_headers(middleware.body_limit(bound(inner), 100)), logger))
+    let mut request = get()
+    let response = handler(&mut request)
+    assert(response.status == 200 && string_len(&header_of(&response, "X-Request-Id")) == 16)
+    assert(is(&header_of(&response, "X-Frame-Options"), "DENY"))
+    let mut expected = string_from("GET id=")
+    string_append(&mut expected, &header_of(&response, "X-Request-Id"))
+    assert(string_eq(&response.body, &expected))
+}

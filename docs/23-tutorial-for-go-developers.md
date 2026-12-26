@@ -80,6 +80,7 @@ It prints `Ann is 31`, `4`, and `not a number`.
 | `v, err := f()` and `if err != nil { return err }` | `f()` returns `Result<T, E>`, and `f()?` returns the error to the caller |
 | `return x` at the end | the last expression of a function, without `return`, is its value |
 | methods | functions that take the value first: `describe(&ann)` |
+| `defer f.Close()` | nothing to write: a file or a connection closes when its owner ends. Your own struct gets the same with `impl Drop for S` |
 | an index out of range panics | the same. Integer overflow also stops the program |
 
 There is no `go`, no channel, and no package manager yet. That is not what is being tested here.

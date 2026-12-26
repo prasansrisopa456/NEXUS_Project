@@ -1,0 +1,114 @@
+struct Guard {
+    name: String,
+    id: i32,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Guard) {
+        let mut line = string_from("end ")
+        string_append(&mut line, &self.name)
+        print(&line)
+    }
+}
+
+struct Plain {
+    id: i32,
+}
+
+impl Drop for Plain {
+    fn drop(self: &mut Plain) {
+        print(self.id)
+    }
+}
+
+enum Maybe {
+    Has(Guard),
+    Not,
+}
+
+struct Pair {
+    first: Guard,
+    second: Guard,
+}
+
+fn guard(name: str) -> Guard {
+    Guard { name: string_from(name), id: 0 }
+}
+
+fn take(g: Guard) {
+    print("taken")
+}
+
+fn pass(g: Guard) -> Guard {
+    g
+}
+
+fn early(stop: bool) -> i32 {
+    let g = guard("early")
+    if stop {
+        return 1
+    }
+    print("not stopped")
+    2
+}
+
+fn main() {
+    let a = guard("a")
+    {
+        let b = guard("b")
+        print("inner")
+    }
+    take(guard("moved"))
+    let c = pass(guard("passed"))
+    let mut d = guard("d1")
+    d = guard("d2")
+    print("assigned")
+    let mut list = list_new()
+    list_push(&mut list, guard("l0"))
+    list_push(&mut list, guard("l1"))
+    let popped = list_pop(&mut list)
+    print("popped")
+    let m = Maybe.Has(guard("in enum"))
+    let n = Maybe.Not
+    let p = Pair { first: guard("p1"), second: guard("p2") }
+    let o = Option.Some(guard("in option"))
+    let s = shared_new(guard("shared"))
+    let s2 = clone(&s)
+    let mut arena = arena_new()
+    let h = arena_add(&mut arena, guard("in arena"))
+    let plain = Plain { id: 7 }
+    let copy_is_a_move = plain
+    print(early(true))
+    print(early(false))
+    for i in 0..2 {
+        let each = guard("loop")
+    }
+    print("end of main")
+}
+// expect: inner
+// expect: end b
+// expect: taken
+// expect: end moved
+// expect: end d1
+// expect: assigned
+// expect: popped
+// expect: end early
+// expect: 1
+// expect: not stopped
+// expect: end early
+// expect: 2
+// expect: end loop
+// expect: end loop
+// expect: end of main
+// expect: 7
+// expect: end in arena
+// expect: end shared
+// expect: end in option
+// expect: end p1
+// expect: end p2
+// expect: end in enum
+// expect: end l1
+// expect: end l0
+// expect: end d2
+// expect: end passed
+// expect: end a

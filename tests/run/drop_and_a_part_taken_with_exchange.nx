@@ -1,0 +1,35 @@
+struct Guard {
+    name: String,
+    extra: Option<String>,
+    inner: Inner,
+}
+
+struct Inner {
+    text: String,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Guard) {
+        print(&self.name)
+    }
+}
+
+fn guard() -> Guard {
+    Guard { name: string_from("a"), extra: Option.Some(string_from("x")), inner: Inner { text: string_from("t") } }
+}
+
+enum Maybe {
+    Has(Guard),
+    Not,
+}
+
+fn name_of(g: Guard) -> String {
+    let mut g = g
+    exchange(&mut g.name, string_from("left behind"))
+}
+
+fn main() {
+    print(&name_of(guard()))
+}
+// expect: left behind
+// expect: a

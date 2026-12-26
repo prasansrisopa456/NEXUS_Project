@@ -1,11 +1,284 @@
-// The clock. Only what `jwt` needs so far; durations, timers, and
-// dates as text come with the network modules.
+// The clock, lengths of time, and dates as text: RFC 3339, which JSON
+// and logs use, and the date of HTTP. Times are in UTC; there are no
+// time zones here beyond the offset an RFC 3339 text carries.
+//
+// A point in time is seconds since the start of 1970 as an `i64`, as
+// `unix()` gives it. A length of time is nanoseconds as an `i64`:
+// `5 * time.SECOND`.
 
-extern "time.h" fn time(into: Ptr) -> i64
+extern "time.c" fn nxtime_wall() -> i64
+extern "time.c" fn nxtime_steady() -> i64
+extern "time.c" fn nxtime_sleep(nanos: i64)
+
+/// Lengths of time, in nanoseconds.
+pub const MICROSECOND: i64 = 1000
+pub const MILLISECOND: i64 = 1000000
+pub const SECOND: i64 = 1000000000
+pub const MINUTE: i64 = 60000000000
+pub const HOUR: i64 = 3600000000000
 
 /// The time now, in whole seconds since the start of 1970 (UTC), as
 /// the clock of the machine has it. It can go back when the clock is
 /// set.
 pub fn unix() -> i64 {
-    unsafe { time(ptr_null()) }
+    unsafe { nxtime_wall() } / SECOND
+}
+
+/// The same in nanoseconds.
+pub fn unix_nanos() -> i64 {
+    unsafe { nxtime_wall() }
+}
+
+/// Nanoseconds by a clock that only goes forward, for measuring how
+/// long something took: the difference of two readings. One reading
+/// alone means nothing.
+pub fn steady() -> i64 {
+    unsafe { nxtime_steady() }
+}
+
+/// Waits for `length` nanoseconds.
+pub fn sleep(length: i64) {
+    unsafe { nxtime_sleep(length) }
+}
+
+/// A point in time as the calendar has it, in UTC.
+pub struct Date {
+    year: i32,
+    /// 1 to 12.
+    month: i32,
+    /// 1 to 31.
+    day: i32,
+    hour: i32,
+    minute: i32,
+    second: i32,
+    /// 0 for Sunday to 6 for Saturday.
+    weekday: i32,
+}
+
+// `a / b` rounded down, for `b` above zero.
+fn floor_div(a: i64, b: i64) -> i64 {
+    if a >= 0 {
+        return a / b
+    }
+    0 - (b - 1 - a) / b
+}
+
+// The days from the start of 1970 to a day of the calendar.
+fn days_to(year: i32, month: i32, day: i32) -> i64 {
+    // The year starts in March, so that the day a leap year adds is
+    // its last.
+    let y = (if month <= 2 { year - 1 } else { year }) as i64
+    let era = floor_div(y, 400)
+    let year_of_era = y - era * 400
+    let month_from_march = (if month > 2 { month - 3 } else { month + 9 }) as i64
+    let day_of_year = (153 * month_from_march + 2) / 5 + day as i64 - 1
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year
+    era * 146097 + day_of_era - 719468
+}
+
+/// The date of a point in time.
+pub fn date(unix: i64) -> Date {
+    let days = floor_div(unix, 86400)
+    let left = (unix - days * 86400) as i32
+    let shifted = days + 719468
+    let era = floor_div(shifted, 146097)
+    let day_of_era = shifted - era * 146097
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100)
+    let month_from_march = (5 * day_of_year + 2) / 153
+    let day = (day_of_year - (153 * month_from_march + 2) / 5 + 1) as i32
+    let month = (if month_from_march < 10 { month_from_march + 3 } else { month_from_march - 9 }) as i32
+    let year = (year_of_era + era * 400) as i32 + if month <= 2 { 1 } else { 0 }
+    // The first day of 1970 was a Thursday.
+    let weekday = (days + 4 - floor_div(days + 4, 7) * 7) as i32
+    Date { year: year, month: month, day: day, hour: left / 3600, minute: left % 3600 / 60, second: left % 60, weekday: weekday }
+}
+
+fn days_in(year: i32, month: i32) -> i32 {
+    if month == 2 {
+        if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) {
+            return 29
+        }
+        return 28
+    }
+    if month == 4 || month == 6 || month == 9 || month == 11 {
+        return 30
+    }
+    31
+}
+
+/// The point in time of a date, or nothing for a date the calendar
+/// does not have, such as the 30th of February or hour 24. `weekday`
+/// is not looked at.
+pub fn of_date(date: &Date) -> Option<i64> {
+    if date.month < 1 || date.month > 12 || date.day < 1 || date.day > days_in(date.year, date.month) {
+        return Option.None
+    }
+    if date.hour < 0 || date.hour > 23 || date.minute < 0 || date.minute > 59 || date.second < 0 || date.second > 59 {
+        return Option.None
+    }
+    Option.Some(days_to(date.year, date.month, date.day) * 86400 + (date.hour * 3600 + date.minute * 60 + date.second) as i64)
+}
+
+// `number` with at least `width` digits.
+fn push_padded(out: &mut String, number: i32, width: i32) {
+    let mut digits = string_new()
+    string_push_int(&mut digits, number as i64)
+    for _ in string_len(&digits)..width {
+        string_push(out, '0')
+    }
+    string_append(out, &digits)
+}
+
+/// A point in time as RFC 3339 writes it: `2026-12-26T09:30:00Z`.
+pub fn rfc3339(unix: i64) -> String {
+    let date = date(unix)
+    let mut out = string_new()
+    push_padded(&mut out, date.year, 4)
+    string_push(&mut out, '-')
+    push_padded(&mut out, date.month, 2)
+    string_push(&mut out, '-')
+    push_padded(&mut out, date.day, 2)
+    string_push(&mut out, 'T')
+    push_padded(&mut out, date.hour, 2)
+    string_push(&mut out, ':')
+    push_padded(&mut out, date.minute, 2)
+    string_push(&mut out, ':')
+    push_padded(&mut out, date.second, 2)
+    string_push(&mut out, 'Z')
+    out
+}
+
+// The number in the `count` digits of `text` from `at` on, or -1 if
+// they are not all digits or not all there.
+fn digits(text: &String, at: i32, count: i32) -> i32 {
+    if at + count > string_len(text) {
+        return -1
+    }
+    let mut number = 0
+    for i in at..at + count {
+        let digit = string_byte(text, i) - '0'
+        if digit < 0 || digit > 9 {
+            return -1
+        }
+        number = number * 10 + digit
+    }
+    number
+}
+
+fn byte_is(text: &String, at: i32, byte: i32) -> bool {
+    at < string_len(text) && string_byte(text, at) == byte
+}
+
+/// The point in time of an RFC 3339 text, such as
+/// `2026-12-26T16:30:00+07:00` or `2026-12-26T09:30:00.25Z`. Parts of
+/// a second are dropped. Nothing for a text that is not one, a date
+/// the calendar does not have, or a year before 1 or after 9999.
+pub fn parse_rfc3339(text: &String) -> Option<i64> {
+    let length = string_len(text)
+    let mut date = Date { year: digits(text, 0, 4), month: digits(text, 5, 2), day: digits(text, 8, 2), hour: digits(text, 11, 2), minute: digits(text, 14, 2), second: digits(text, 17, 2), weekday: 0 }
+    if date.year < 1 || date.month < 0 || date.day < 0 || date.hour < 0 || date.minute < 0 || date.second < 0 {
+        return Option.None
+    }
+    let separator = byte_is(text, 10, 'T') || byte_is(text, 10, 't') || byte_is(text, 10, ' ')
+    if !byte_is(text, 4, '-') || !byte_is(text, 7, '-') || !separator || !byte_is(text, 13, ':') || !byte_is(text, 16, ':') {
+        return Option.None
+    }
+    // A leap second is read as the second before it.
+    if date.second == 60 {
+        date.second = 59
+    }
+    let mut at = 19
+    if byte_is(text, at, '.') {
+        at += 1
+        let first = at
+        while at < length && string_byte(text, at) >= '0' && string_byte(text, at) <= '9' {
+            at += 1
+        }
+        if at == first {
+            return Option.None
+        }
+    }
+    let mut offset: i64 = 0
+    if byte_is(text, at, 'Z') || byte_is(text, at, 'z') {
+        at += 1
+    } else if byte_is(text, at, '+') || byte_is(text, at, '-') {
+        let hours = digits(text, at + 1, 2)
+        let minutes = digits(text, at + 4, 2)
+        if hours < 0 || hours > 23 || minutes < 0 || minutes > 59 || !byte_is(text, at + 3, ':') {
+            return Option.None
+        }
+        offset = (hours * 3600 + minutes * 60) as i64
+        if string_byte(text, at) == '-' {
+            offset = 0 - offset
+        }
+        at += 6
+    } else {
+        return Option.None
+    }
+    if at != length {
+        return Option.None
+    }
+    match of_date(&date) {
+        Option.Some(unix) => Option.Some(unix - offset),
+        Option.None => Option.None,
+    }
+}
+
+const DAYS: str = "SunMonTueWedThuFriSat"
+const MONTHS: str = "JanFebMarAprMayJunJulAugSepOctNovDec"
+
+/// A point in time as HTTP writes it in `Date`, `Expires`, and
+/// `Last-Modified`: `Sat, 26 Dec 2026 09:30:00 GMT`.
+pub fn http_date(unix: i64) -> String {
+    let date = date(unix)
+    let mut out = string_new()
+    for i in 0..3 {
+        string_push(&mut out, str_byte(DAYS, date.weekday * 3 + i))
+    }
+    string_push_str(&mut out, ", ")
+    push_padded(&mut out, date.day, 2)
+    string_push(&mut out, ' ')
+    for i in 0..3 {
+        string_push(&mut out, str_byte(MONTHS, (date.month - 1) * 3 + i))
+    }
+    string_push(&mut out, ' ')
+    push_padded(&mut out, date.year, 4)
+    string_push(&mut out, ' ')
+    push_padded(&mut out, date.hour, 2)
+    string_push(&mut out, ':')
+    push_padded(&mut out, date.minute, 2)
+    string_push(&mut out, ':')
+    push_padded(&mut out, date.second, 2)
+    string_push_str(&mut out, " GMT")
+    out
+}
+
+/// The point in time of a date as `http_date` writes it. The two older
+/// ways HTTP once allowed are not read. The name of the day is not
+/// compared with the date.
+pub fn parse_http_date(text: &String) -> Option<i64> {
+    if string_len(text) != 29 || !byte_is(text, 3, ',') || !byte_is(text, 4, ' ') || !byte_is(text, 7, ' ') || !byte_is(text, 11, ' ') {
+        return Option.None
+    }
+    if !byte_is(text, 16, ' ') || !byte_is(text, 19, ':') || !byte_is(text, 22, ':') || !string_eq(&string_slice(text, 25, 29), &string_from(" GMT")) {
+        return Option.None
+    }
+    let mut month = 0
+    for m in 0..12 {
+        let mut same = true
+        for i in 0..3 {
+            if string_byte(text, 8 + i) != str_byte(MONTHS, m * 3 + i) {
+                same = false
+            }
+        }
+        if same {
+            month = m + 1
+        }
+    }
+    let date = Date { year: digits(text, 12, 4), month: month, day: digits(text, 5, 2), hour: digits(text, 17, 2), minute: digits(text, 20, 2), second: digits(text, 23, 2), weekday: 0 }
+    if date.year < 0 || date.day < 0 || date.hour < 0 || date.minute < 0 || date.second < 0 {
+        return Option.None
+    }
+    of_date(&date)
 }

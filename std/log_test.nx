@@ -1,0 +1,91 @@
+// Lines as text and as JSON, values that need quotes, and levels.
+
+import "std/log"
+import "std/encoding/json"
+
+fn is(line: &String, expected: str) -> bool {
+    string_eq(line, &string_from(expected))
+}
+
+fn some_fields() -> log.Fields {
+    let mut fields = log.fields()
+    log.text(&mut fields, "path", &string_from("/users"))
+    log.int(&mut fields, "status", 200)
+    log.number(&mut fields, "seconds", 0.25)
+    log.flag(&mut fields, "cached", false)
+    fields
+}
+
+fn test_a_line_of_text() {
+    let logger = log.new()
+    assert(is(&log.format(&logger, 1798277400, log.Level.Info, "listening", &log.fields()), "2026-12-26T09:30:00Z INFO listening\n"))
+    assert(is(&log.format(&logger, 1798277400, log.Level.Warn, "request", &some_fields()), "2026-12-26T09:30:00Z WARN request path=/users status=200 seconds=0.25 cached=false\n"))
+    assert(is(&log.format(&logger, 0, log.Level.Debug, "a", &log.fields()), "1970-01-01T00:00:00Z DEBUG a\n"))
+    assert(is(&log.format(&logger, 0, log.Level.Error, "a", &log.fields()), "1970-01-01T00:00:00Z ERROR a\n"))
+}
+
+fn test_a_line_of_json() {
+    let logger = log.json()
+    assert(is(&log.format(&logger, 1798277400, log.Level.Info, "listening", &log.fields()), "{\"time\":\"2026-12-26T09:30:00Z\",\"level\":\"info\",\"msg\":\"listening\"}\n"))
+    let line = log.format(&logger, 1798277400, log.Level.Error, "request", &some_fields())
+    assert(is(&line, "{\"time\":\"2026-12-26T09:30:00Z\",\"level\":\"error\",\"msg\":\"request\",\"path\":\"/users\",\"status\":200,\"seconds\":0.25,\"cached\":false}\n"))
+    // A whole number larger than a float holds exactly.
+    let mut fields = log.fields()
+    log.int(&mut fields, "id", 9007199254740993)
+    log.int(&mut fields, "low", -9223372036854775807)
+    assert(is(&log.format(&logger, 0, log.Level.Info, "n", &fields), "{\"time\":\"1970-01-01T00:00:00Z\",\"level\":\"info\",\"msg\":\"n\",\"id\":9007199254740993,\"low\":-9223372036854775807}\n"))
+}
+
+// What a client sends cannot start a line of its own or close a
+// value early.
+fn test_values_from_outside_stay_in_their_place() {
+    let mut fields = log.fields()
+    log.text(&mut fields, "agent", &string_from("a \"b\"\n2026-01-01T00:00:00Z ERROR forged"))
+    log.text(&mut fields, "empty", &string_new())
+    log.text(&mut fields, "pair", &string_from("a=b"))
+    log.text(&mut fields, "back", &string_from("a\\b"))
+    let text = log.format(&log.new(), 0, log.Level.Info, "two\nlines\r", &fields)
+    assert(is(&text, "1970-01-01T00:00:00Z INFO two lines  agent=\"a \\\"b\\\"\\n2026-01-01T00:00:00Z ERROR forged\" empty=\"\" pair=\"a=b\" back=\"a\\\\b\"\n"))
+
+    let line = log.format(&log.json(), 0, log.Level.Info, "two\nlines \"quoted\"", &fields)
+    // One line, which is JSON with the values as they were given.
+    let mut ends = 0
+    for i in 0..string_len(&line) {
+        if string_byte(&line, i) == '\n' {
+            ends += 1
+        }
+    }
+    assert(ends == 1)
+    match json.parse(&line) {
+        Result.Err(_) => assert(false),
+        Result.Ok(value) => {
+            match json.text_at(&value, "agent") {
+                Option.Some(agent) => assert(is(&agent, "a \"b\"\n2026-01-01T00:00:00Z ERROR forged")),
+                Option.None => assert(false),
+            }
+            match json.text_at(&value, "msg") {
+                Option.Some(message) => assert(is(&message, "two\nlines \"quoted\"")),
+                Option.None => assert(false),
+            }
+            match json.text_at(&value, "empty") {
+                Option.Some(empty) => assert(string_len(&empty) == 0),
+                Option.None => assert(false),
+            }
+        }
+    }
+}
+
+fn test_levels() {
+    let mut logger = log.new()
+    assert(!log.writes(&logger, log.Level.Debug))
+    assert(log.writes(&logger, log.Level.Info) && log.writes(&logger, log.Level.Warn) && log.writes(&logger, log.Level.Error))
+    logger.least = log.Level.Error
+    assert(!log.writes(&logger, log.Level.Warn) && log.writes(&logger, log.Level.Error))
+    logger.least = log.Level.Debug
+    assert(log.writes(&logger, log.Level.Debug))
+    // Lines that are not written, and one that is, to standard error.
+    logger.least = log.Level.Error
+    log.debug(&logger, "not written")
+    log.info(&logger, "not written")
+    log.warn_with(&logger, "not written", &some_fields())
+}

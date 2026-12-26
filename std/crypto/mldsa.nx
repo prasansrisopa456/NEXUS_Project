@@ -1,0 +1,673 @@
+// ML-DSA (FIPS 204), the signature of the post-quantum standards,
+// written in NEXUS: keys from a seed, signing, and verifying, for the
+// three parameter sets ML-DSA-44, ML-DSA-65, and ML-DSA-87.
+//
+// `verify` works on public values only. `sign` and `public_key` work
+// on the secret seed, and this code has not been reviewed for what its
+// timing tells about a secret: nothing in the language promises that
+// the compiler keeps a comparison free of branches. Sign where the
+// one who could measure the time is trusted, or not at all, until a
+// reviewed library is wrapped in its place.
+//
+// The names follow the standard: a polynomial is 256 numbers below
+// q = 8380417, kept as a `List<i32>`.
+
+import "std/crypto/sha3"
+
+const Q: i32 = 8380417
+
+// The low bits that are cut from a public key.
+const D: i32 = 13
+
+/// The parameter set: ML-DSA-44, ML-DSA-65, or ML-DSA-87.
+pub enum Level {
+    L44,
+    L65,
+    L87,
+}
+
+struct Params {
+    // Rows and columns of the matrix.
+    k: i32,
+    l: i32,
+    // The range of the numbers of a secret key: -eta to eta.
+    eta: i32,
+    // How many numbers of the challenge are not zero.
+    tau: i32,
+    beta: i32,
+    gamma1: i32,
+    gamma2: i32,
+    // The most hints a signature may hold.
+    omega: i32,
+    // The bytes of the challenge in a signature.
+    tilde: i32,
+}
+
+fn params(level: &Level) -> Params {
+    match level {
+        Level.L44 => Params { k: 4, l: 4, eta: 2, tau: 39, beta: 78, gamma1: 1 << 17, gamma2: (Q - 1) / 88, omega: 80, tilde: 32 },
+        Level.L65 => Params { k: 6, l: 5, eta: 4, tau: 49, beta: 196, gamma1: 1 << 19, gamma2: (Q - 1) / 32, omega: 55, tilde: 48 },
+        Level.L87 => Params { k: 8, l: 7, eta: 2, tau: 60, beta: 120, gamma1: 1 << 19, gamma2: (Q - 1) / 32, omega: 75, tilde: 64 },
+    }
+}
+
+// The bits one number of `z` takes in a signature.
+fn z_bits(p: &Params) -> i32 {
+    if p.gamma1 == 1 << 17 {
+        return 18
+    }
+    20
+}
+
+// The bits one number of `w1` takes.
+fn w1_bits(p: &Params) -> i32 {
+    if p.gamma2 == (Q - 1) / 88 {
+        return 6
+    }
+    4
+}
+
+fn key_size(p: &Params) -> i32 {
+    32 + 320 * p.k
+}
+
+fn sig_size(p: &Params) -> i32 {
+    p.tilde + p.l * 32 * z_bits(p) + p.omega + p.k
+}
+
+/// The number of bytes of a public key.
+pub fn public_key_size(level: Level) -> i32 {
+    key_size(&params(&level))
+}
+
+/// The number of bytes of a signature.
+pub fn signature_size(level: Level) -> i32 {
+    sig_size(&params(&level))
+}
+
+/// The number of bytes of a seed, which is the private key.
+pub const SEED_SIZE: i32 = 32
+
+// ---- numbers below q ----
+
+fn add(a: i32, b: i32) -> i32 {
+    let sum = a + b
+    if sum >= Q {
+        return sum - Q
+    }
+    sum
+}
+
+fn sub(a: i32, b: i32) -> i32 {
+    if a >= b {
+        return a - b
+    }
+    a + Q - b
+}
+
+fn mul(a: i32, b: i32) -> i32 {
+    (a as i64 * b as i64 % Q as i64) as i32
+}
+
+// A number from -q to q as one from 0 to q - 1.
+fn lift(a: i32) -> i32 {
+    if a < 0 {
+        return a + Q
+    }
+    a
+}
+
+// A number below q as one from -(q-1)/2 to (q-1)/2.
+fn centered(a: i32) -> i32 {
+    if a > (Q - 1) / 2 {
+        return a - Q
+    }
+    a
+}
+
+fn magnitude(a: i32) -> i32 {
+    let c = centered(a)
+    if c < 0 {
+        return 0 - c
+    }
+    c
+}
+
+fn power(base: i32, exponent: i32) -> i32 {
+    let mut result = 1
+    let mut square = base
+    let mut left = exponent
+    while left > 0 {
+        if left & 1 == 1 {
+            result = mul(result, square)
+        }
+        square = mul(square, square)
+        left = left >> 1
+    }
+    result
+}
+
+// ---- polynomials ----
+
+fn zeros() -> List<i32> {
+    let mut poly = list_new()
+    for _ in 0..256 {
+        list_push(&mut poly, 0)
+    }
+    poly
+}
+
+// The powers of the root 1753 that the transform uses, in the order
+// of the index with its 8 bits reversed.
+fn roots() -> List<i32> {
+    let mut roots = list_new()
+    for i in 0..256 {
+        let mut reversed = 0
+        for bit in 0..8 {
+            if i >> bit & 1 == 1 {
+                reversed |= 1 << (7 - bit)
+            }
+        }
+        list_push(&mut roots, power(1753, reversed))
+    }
+    roots
+}
+
+// The number-theoretic transform, in place.
+fn ntt(w: &mut List<i32>, roots: &List<i32>) {
+    let mut m = 0
+    let mut len = 128
+    while len >= 1 {
+        let mut start = 0
+        while start < 256 {
+            m += 1
+            let root = roots[m]
+            for j in start..start + len {
+                let t = mul(root, w[j + len])
+                w[j + len] = sub(w[j], t)
+                w[j] = add(w[j], t)
+            }
+            start += 2 * len
+        }
+        len = len / 2
+    }
+}
+
+// And back.
+fn ntt_back(w: &mut List<i32>, roots: &List<i32>) {
+    let mut m = 256
+    let mut len = 1
+    while len < 256 {
+        let mut start = 0
+        while start < 256 {
+            m -= 1
+            let root = Q - roots[m]
+            for j in start..start + len {
+                let t = w[j]
+                w[j] = add(t, w[j + len])
+                w[j + len] = mul(root, sub(t, w[j + len]))
+            }
+            start += 2 * len
+        }
+        len = len * 2
+    }
+    for j in 0..256 {
+        w[j] = mul(8347681, w[j])
+    }
+}
+
+// Adds the product of `a` and `b`, both transformed, to `into`.
+fn add_product(into: &mut List<i32>, a: &List<i32>, b: &List<i32>) {
+    for j in 0..256 {
+        into[j] = add(into[j], mul(a[j], b[j]))
+    }
+}
+
+fn product(a: &List<i32>, b: &List<i32>) -> List<i32> {
+    let mut out = zeros()
+    add_product(&mut out, a, b)
+    out
+}
+
+// ---- bits ----
+
+// Number `index` of the numbers of `width` bits that are packed from
+// byte `start` of `bytes` on, low bits first.
+fn bits_at(bytes: &String, start: i32, index: i32, width: i32) -> i32 {
+    let bit = index * width
+    let first = start + bit / 8
+    let mut value: i64 = 0
+    for j in 0..4 {
+        if first + j < string_len(bytes) {
+            value |= (string_byte(bytes, first + j) as i64) << (j as i64 * 8)
+        }
+    }
+    (value >>> (bit % 8) as i64 & (((1 as i64) << width as i64) - 1)) as i32
+}
+
+// Numbers packed into bytes, low bits first.
+struct Packer {
+    out: String,
+    held: i64,
+    count: i32,
+}
+
+fn pack(packer: &mut Packer, value: i32, width: i32) {
+    packer.held |= (value as i64) << packer.count as i64
+    packer.count += width
+    while packer.count >= 8 {
+        string_push(&mut packer.out, (packer.held & 255) as i32)
+        packer.held = packer.held >>> 8
+        packer.count -= 8
+    }
+}
+
+// SHAKE256 of the parts, one after the other: `count` bytes.
+fn hash3(a: &String, b: &String, c: &String, count: i32) -> String {
+    let mut sponge = sha3.shake256()
+    sha3.absorb(&mut sponge, a)
+    sha3.absorb(&mut sponge, b)
+    sha3.absorb(&mut sponge, c)
+    sha3.squeeze(&mut sponge, count)
+}
+
+fn two_bytes(number: i32) -> String {
+    let mut bytes = string_new()
+    string_push(&mut bytes, number & 255)
+    string_push(&mut bytes, number >> 8 & 255)
+    bytes
+}
+
+// ---- what a key and a signature are made from ----
+
+// The matrix of the key, transformed, row after row: k rows of l.
+fn expand_matrix(rho: &String, p: &Params) -> List<List<i32>> {
+    let mut matrix = list_new()
+    for row in 0..p.k {
+        for column in 0..p.l {
+            let mut sponge = sha3.shake128()
+            sha3.absorb(&mut sponge, rho)
+            let mut place = string_new()
+            string_push(&mut place, column)
+            string_push(&mut place, row)
+            sha3.absorb(&mut sponge, &place)
+            // Numbers of 23 bits, of which those below q are kept.
+            let mut poly: List<i32> = list_new()
+            while list_len(&poly) < 256 {
+                let bytes = sha3.squeeze(&mut sponge, 168)
+                for i in 0..56 {
+                    let number = (string_byte(&bytes, i * 3 + 2) & 127) << 16 | string_byte(&bytes, i * 3 + 1) << 8 | string_byte(&bytes, i * 3)
+                    if number < Q && list_len(&poly) < 256 {
+                        list_push(&mut poly, number)
+                    }
+                }
+            }
+            list_push(&mut matrix, poly)
+        }
+    }
+    matrix
+}
+
+// The challenge: `tau` numbers that are 1 or -1, the rest 0.
+fn challenge(tilde: &String, p: &Params) -> List<i32> {
+    let mut sponge = sha3.shake256()
+    sha3.absorb(&mut sponge, tilde)
+    let signs = sha3.squeeze(&mut sponge, 8)
+    let mut c = zeros()
+    for i in 256 - p.tau..256 {
+        let mut j = string_byte(&sha3.squeeze(&mut sponge, 1), 0)
+        while j > i {
+            j = string_byte(&sha3.squeeze(&mut sponge, 1), 0)
+        }
+        let bit = i + p.tau - 256
+        c[i] = c[j]
+        if string_byte(&signs, bit / 8) >> (bit % 8) & 1 == 1 {
+            c[j] = Q - 1
+        } else {
+            c[j] = 1
+        }
+    }
+    c
+}
+
+// The high part of a number, and the low part, which is from -gamma2
+// to gamma2.
+fn low_bits(r: i32, gamma2: i32) -> i32 {
+    let mut low = r % (2 * gamma2)
+    if low > gamma2 {
+        low -= 2 * gamma2
+    }
+    if r - low == Q - 1 {
+        low -= 1
+    }
+    low
+}
+
+fn high_bits(r: i32, gamma2: i32) -> i32 {
+    let mut low = r % (2 * gamma2)
+    if low > gamma2 {
+        low -= 2 * gamma2
+    }
+    if r - low == Q - 1 {
+        return 0
+    }
+    (r - low) / (2 * gamma2)
+}
+
+fn use_hint(hint: i32, r: i32, gamma2: i32) -> i32 {
+    let high = high_bits(r, gamma2)
+    if hint == 0 {
+        return high
+    }
+    let count = (Q - 1) / (2 * gamma2)
+    if low_bits(r, gamma2) > 0 {
+        return (high + 1) % count
+    }
+    (high + count - 1) % count
+}
+
+// The message as it is signed: the sum of the key, a zero, the length
+// of the context, the context, and the message.
+fn message_sum(key_sum: &String, message: &String, context: &String) -> String {
+    let mut sponge = sha3.shake256()
+    sha3.absorb(&mut sponge, key_sum)
+    let mut head = string_new()
+    string_push(&mut head, 0)
+    string_push(&mut head, string_len(context))
+    sha3.absorb(&mut sponge, &head)
+    sha3.absorb(&mut sponge, context)
+    sha3.absorb(&mut sponge, message)
+    sha3.squeeze(&mut sponge, 64)
+}
+
+/// Whether `signature` is that of `message` under `public_key`, with
+/// the context the signer gave, which is empty unless a protocol says
+/// otherwise. Anything of the wrong length is not a signature.
+pub fn verify(level: Level, public_key: &String, message: &String, context: &String, signature: &String) -> bool {
+    let p = params(&level)
+    if string_len(public_key) != key_size(&p) || string_len(signature) != sig_size(&p) || string_len(context) > 255 {
+        return false
+    }
+    let roots = roots()
+    let width = z_bits(&p)
+
+    // The response `z`, whose numbers must be small.
+    let mut z: List<List<i32>> = list_new()
+    for column in 0..p.l {
+        let mut poly: List<i32> = list_new()
+        for j in 0..256 {
+            let number = lift(p.gamma1 - bits_at(signature, p.tilde + column * 32 * width, j, width))
+            if magnitude(number) >= p.gamma1 - p.beta {
+                return false
+            }
+            list_push(&mut poly, number)
+        }
+        ntt(&mut poly, &roots)
+        list_push(&mut z, poly)
+    }
+
+    // The hints: for each row the places, which must rise, then how
+    // many places the rows up to it have. One signature has one way to
+    // be written.
+    let hints_at = p.tilde + p.l * 32 * width
+    let mut hints: List<i32> = list_new()
+    for _ in 0..p.k * 256 {
+        list_push(&mut hints, 0)
+    }
+    let mut index = 0
+    for row in 0..p.k {
+        let end = string_byte(signature, hints_at + p.omega + row)
+        if end < index || end > p.omega {
+            return false
+        }
+        let first = index
+        while index < end {
+            let place = string_byte(signature, hints_at + index)
+            if index > first && string_byte(signature, hints_at + index - 1) >= place {
+                return false
+            }
+            hints[row * 256 + place] = 1
+            index += 1
+        }
+    }
+    for i in index..p.omega {
+        if string_byte(signature, hints_at + i) != 0 {
+            return false
+        }
+    }
+
+    let tilde = string_slice(signature, 0, p.tilde)
+    let mut c = challenge(&tilde, &p)
+    ntt(&mut c, &roots)
+    let matrix = expand_matrix(&string_slice(public_key, 0, 32), &p)
+
+    // For each row: the matrix times `z`, less the challenge times the
+    // high part of the key, with the hints put in.
+    let mut packer = Packer { out: string_new(), held: 0, count: 0 }
+    let bits = w1_bits(&p)
+    for row in 0..p.k {
+        let mut t1: List<i32> = list_new()
+        for j in 0..256 {
+            list_push(&mut t1, bits_at(public_key, 32 + row * 320, j, 10) << D)
+        }
+        ntt(&mut t1, &roots)
+        let mut w = zeros()
+        for column in 0..p.l {
+            add_product(&mut w, &matrix[row * p.l + column], &z[column])
+        }
+        let ct1 = product(&c, &t1)
+        for j in 0..256 {
+            w[j] = sub(w[j], ct1[j])
+        }
+        ntt_back(&mut w, &roots)
+        for j in 0..256 {
+            pack(&mut packer, use_hint(hints[row * 256 + j], w[j], p.gamma2), bits)
+        }
+    }
+
+    let key_sum = sha3.sum_shake256(public_key, 64)
+    let mu = message_sum(&key_sum, message, context)
+    let expected = hash3(&mu, &packer.out, &string_new(), p.tilde)
+    string_eq(&expected, &tilde)
+}
+
+// ---- keys and signing ----
+
+// What signing needs, made from the seed.
+struct Secret {
+    rho: String,
+    key: String,
+    public: String,
+    // Transformed: l, k, and k polynomials.
+    s1: List<List<i32>>,
+    s2: List<List<i32>>,
+    t0: List<List<i32>>,
+}
+
+// A polynomial of numbers from -eta to eta, from a seed and a number.
+fn small(seed: &String, number: i32, eta: i32) -> List<i32> {
+    let mut sponge = sha3.shake256()
+    sha3.absorb(&mut sponge, seed)
+    sha3.absorb(&mut sponge, &two_bytes(number))
+    let mut poly: List<i32> = list_new()
+    while list_len(&poly) < 256 {
+        let bytes = sha3.squeeze(&mut sponge, 136)
+        for i in 0..272 {
+            let half = string_byte(&bytes, i / 2) >> (i % 2 * 4) & 15
+            if list_len(&poly) < 256 {
+                if eta == 2 && half < 15 {
+                    list_push(&mut poly, lift(2 - half % 5))
+                }
+                if eta == 4 && half < 9 {
+                    list_push(&mut poly, lift(4 - half))
+                }
+            }
+        }
+    }
+    poly
+}
+
+fn secret(seed: &String, p: &Params) -> Secret {
+    let roots = roots()
+    let mut sizes = string_new()
+    string_push(&mut sizes, p.k)
+    string_push(&mut sizes, p.l)
+    let seeds = hash3(seed, &sizes, &string_new(), 128)
+    let rho = string_slice(&seeds, 0, 32)
+    let small_seed = string_slice(&seeds, 32, 96)
+    let matrix = expand_matrix(&rho, p)
+
+    let mut s1: List<List<i32>> = list_new()
+    for column in 0..p.l {
+        let mut poly = small(&small_seed, column, p.eta)
+        ntt(&mut poly, &roots)
+        list_push(&mut s1, poly)
+    }
+    let mut s2: List<List<i32>> = list_new()
+    let mut t0: List<List<i32>> = list_new()
+    let mut packer = Packer { out: string_clone(&rho), held: 0, count: 0 }
+    for row in 0..p.k {
+        let mut t = zeros()
+        for column in 0..p.l {
+            add_product(&mut t, &matrix[row * p.l + column], &s1[column])
+        }
+        ntt_back(&mut t, &roots)
+        let mut error = small(&small_seed, p.l + row, p.eta)
+        let mut low = zeros()
+        for j in 0..256 {
+            // The key is the high part of each number; the low 13 bits
+            // stay with the signer.
+            let whole = add(t[j], error[j])
+            let mut rest = whole & ((1 << D) - 1)
+            if rest > 1 << (D - 1) {
+                rest -= 1 << D
+            }
+            pack(&mut packer, (whole - rest) >> D, 10)
+            low[j] = lift(rest)
+        }
+        ntt(&mut error, &roots)
+        ntt(&mut low, &roots)
+        list_push(&mut s2, error)
+        list_push(&mut t0, low)
+    }
+    Secret { rho: rho, key: string_slice(&seeds, 96, 128), public: packer.out, s1: s1, s2: s2, t0: t0 }
+}
+
+/// The public key of a seed of 32 bytes, which is the private key:
+/// keep the seed, from `rand.bytes(32)`, and give this away. The
+/// program stops if the seed is not 32 bytes.
+pub fn public_key(level: Level, seed: &String) -> String {
+    assert(string_len(seed) == SEED_SIZE)
+    secret(seed, &params(&level)).public
+}
+
+/// The signature of `message` with the key of `seed`. `context` is
+/// empty unless a protocol says otherwise, and at most 255 bytes.
+/// `random` is 32 bytes from `rand.bytes`, which make two signatures
+/// of one message differ; 32 zero bytes give the one signature that a
+/// test can compare. The program stops for a seed or `random` that is
+/// not 32 bytes, or a context that is too long.
+pub fn sign(level: Level, seed: &String, message: &String, context: &String, random: &String) -> String {
+    assert(string_len(seed) == SEED_SIZE && string_len(random) == 32 && string_len(context) <= 255)
+    let p = params(&level)
+    let roots = roots()
+    let secret = secret(seed, &p)
+    let matrix = expand_matrix(&secret.rho, &p)
+    let key_sum = sha3.sum_shake256(&secret.public, 64)
+    let mu = message_sum(&key_sum, message, context)
+    let mask_seed = hash3(&secret.key, random, &mu, 64)
+    let width = z_bits(&p)
+    let bits = w1_bits(&p)
+
+    // A mask is drawn, and the signature that comes of it is thrown
+    // away if it would tell something about the key: about four times
+    // in five for ML-DSA-65.
+    let mut counter = 0
+    loop {
+        let mut y: List<List<i32>> = list_new()
+        let mut y_hat: List<List<i32>> = list_new()
+        for column in 0..p.l {
+            let mut sponge = sha3.shake256()
+            sha3.absorb(&mut sponge, &mask_seed)
+            sha3.absorb(&mut sponge, &two_bytes(counter + column))
+            let bytes = sha3.squeeze(&mut sponge, 32 * width)
+            let mut poly: List<i32> = list_new()
+            for j in 0..256 {
+                list_push(&mut poly, lift(p.gamma1 - bits_at(&bytes, 0, j, width)))
+            }
+            let mut transformed = clone(&poly)
+            ntt(&mut transformed, &roots)
+            list_push(&mut y, poly)
+            list_push(&mut y_hat, transformed)
+        }
+        counter += p.l
+
+        let mut w: List<List<i32>> = list_new()
+        let mut packer = Packer { out: string_new(), held: 0, count: 0 }
+        for row in 0..p.k {
+            let mut poly = zeros()
+            for column in 0..p.l {
+                add_product(&mut poly, &matrix[row * p.l + column], &y_hat[column])
+            }
+            ntt_back(&mut poly, &roots)
+            for j in 0..256 {
+                pack(&mut packer, high_bits(poly[j], p.gamma2), bits)
+            }
+            list_push(&mut w, poly)
+        }
+        let tilde = hash3(&mu, &packer.out, &string_new(), p.tilde)
+        let mut c = challenge(&tilde, &p)
+        ntt(&mut c, &roots)
+
+        let mut good = true
+        let mut signature = Packer { out: string_clone(&tilde), held: 0, count: 0 }
+        for column in 0..p.l {
+            let mut cs1 = product(&c, &secret.s1[column])
+            ntt_back(&mut cs1, &roots)
+            for j in 0..256 {
+                let z = add(y[column][j], cs1[j])
+                if magnitude(z) >= p.gamma1 - p.beta {
+                    good = false
+                }
+                pack(&mut signature, p.gamma1 - centered(z), width)
+            }
+        }
+
+        let mut places = string_new()
+        let mut ends = string_new()
+        for row in 0..p.k {
+            let mut cs2 = product(&c, &secret.s2[row])
+            ntt_back(&mut cs2, &roots)
+            let mut ct0 = product(&c, &secret.t0[row])
+            ntt_back(&mut ct0, &roots)
+            for j in 0..256 {
+                let r = sub(w[row][j], cs2[j])
+                let low = low_bits(r, p.gamma2)
+                if low >= p.gamma2 - p.beta || 0 - low >= p.gamma2 - p.beta {
+                    good = false
+                }
+                if magnitude(ct0[j]) >= p.gamma2 {
+                    good = false
+                }
+                if high_bits(r, p.gamma2) != high_bits(add(r, ct0[j]), p.gamma2) {
+                    string_push(&mut places, j)
+                }
+            }
+            if string_len(&places) > p.omega {
+                good = false
+            } else {
+                string_push(&mut ends, string_len(&places))
+            }
+        }
+
+        if good {
+            while string_len(&places) < p.omega {
+                string_push(&mut places, 0)
+            }
+            let mut out = signature.out
+            string_append(&mut out, &places)
+            string_append(&mut out, &ends)
+            return out
+        }
+    }
+}

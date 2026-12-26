@@ -21,7 +21,8 @@ Three things hold for every module:
 
 - **Bytes are a `String`.** A `String` holds any bytes, as a string does in Go; text is UTF-8 by convention. `string_byte` reads one byte and `string_push` adds one.
 - **What can fail returns an `Option` or a `Result`**, and `?` passes the failure on. Nothing here stops the program for bad input from outside. A function stops the program only for a mistake of the caller, and its comment says so.
-- **`unsafe` is only where a module meets C**: `fs`, `time`, and `crypto/rand`. Everything else is NEXUS that the compiler checks.
+- **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `crypto/rand`, and the one counter of `net/http/middleware`. Everything else, HTTP included, is NEXUS that the compiler checks.
+- **What holds something of the system gives it back by itself.** A file, a connection, and a listener are closed when their owner ends, on every way out of a function. This is the `Drop` trait of the language, which a program can use for its own types (see `docs/20-v0.1-scope.md`).
 
 Every example on this page is run by the test suite, with the output shown under it. `nexus doc std/<file>.nx` prints every public name of a module with its comment.
 
@@ -34,11 +35,18 @@ Every example on this page is run by the test suite, with the output shown under
 | [`std/crypto/sha256`](#stdcryptosha256-sha512-sha1) | SHA-256 |
 | [`std/crypto/sha512`](#stdcryptosha256-sha512-sha1) | SHA-512 and SHA-384 |
 | [`std/crypto/sha1`](#stdcryptosha256-sha512-sha1) | SHA-1, for old protocols only |
+| [`std/crypto/sha3`](#stdcryptosha3) | SHA-3 and SHAKE |
 | [`std/crypto/hmac`](#stdcryptohmac) | sums with a key, and comparing them |
+| [`std/crypto/mldsa`](#stdcryptomldsa) | ML-DSA, the post-quantum signature |
 | [`std/crypto/rand`](#stdcryptorand) | random bytes for keys |
 | [`std/io`](#stdio) | `Reader` and `Writer` |
-| [`std/fs`](#stdfs) | files |
-| [`std/time`](#stdtime) | the clock |
+| [`std/fs`](#stdfs) | files and directories |
+| [`std/os`](#stdos) | arguments, the environment, `.env` files, exit |
+| [`std/time`](#stdtime) | clocks, lengths of time, dates as text |
+| [`std/log`](#stdlog) | log lines as text or JSON |
+| [`std/net`](#stdnet) | TCP, UDP, and the addresses of a name |
+| [`std/net/http`](#stdnethttp) | an HTTP/1.1 server, a router, and a client |
+| [`std/net/http/middleware`](#stdnethttpmiddleware) | request id, access log, CORS, security headers, tokens, rate limit |
 
 ## `std/encoding/hex`
 
@@ -213,6 +221,34 @@ ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 
 SHA-1 is broken for telling two documents apart and is here for protocols that name it. None of the three is a way to store a password: that needs a slow function made for it (bcrypt, argon2), which is not here yet.
 
+## `std/crypto/sha3`
+
+SHA-3 of FIPS 202. `sum_256(bytes)`, `sum_384`, and `sum_512` give sums of 32, 48, and 64 bytes. SHAKE gives as many bytes as are asked for: `sum_shake128(bytes, count)` and `sum_shake256(bytes, count)`. For input or output in parts, `shake128()` or `shake256()` starts a sponge, `absorb(sponge, bytes)` takes in a part, and `squeeze(sponge, count)` gives the next bytes; after the first `squeeze` nothing more can be taken in, and the program stops if that is tried.
+
+```nexus
+import "std/crypto/sha3"
+import "std/encoding/hex"
+
+fn main() {
+    print(&hex.encode(&sha3.sum_256(&string_from("abc"))))
+    let mut sponge = sha3.shake256()
+    sha3.absorb(&mut sponge, &string_from("a"))
+    sha3.absorb(&mut sponge, &string_from("bc"))
+    let first = sha3.squeeze(&mut sponge, 8)
+    let next = sha3.squeeze(&mut sponge, 8)
+    print(&hex.encode(&first))
+    print(&hex.encode(&next))
+    print(&hex.encode(&sha3.sum_shake256(&string_from("abc"), 16)))
+}
+```
+
+```text
+3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532
+483366601360a877
+1c6863080cc4114d
+483366601360a8771c6863080cc4114d
+```
+
 ## `std/crypto/hmac`
 
 `sum_sha256(key, message)`, `sum_sha384`, `sum_sha512`, and `sum_sha1` give a sum that only someone with the key can make. `equal(a, b)` compares two sums in a time that does not depend on where they differ: use it, not `string_eq`, when one of them came from a client.
@@ -236,6 +272,41 @@ fn main() {
 true
 false
 ```
+
+## `std/crypto/mldsa`
+
+ML-DSA of FIPS 204: a signature that a quantum computer is not known to break, in three sizes, `Level.L44`, `Level.L65`, and `Level.L87`. The private key is a seed of 32 bytes from `rand.bytes(32)`. `public_key(level, seed)` gives the key to give away, `sign(level, seed, message, context, random)` a signature, and `verify(level, public_key, message, context, signature)` whether it is one. `context` is empty unless a protocol says otherwise. `random` is 32 bytes from `rand.bytes`; 32 zero bytes give the one signature that a test can compare.
+
+| | Public key | Signature |
+|---|---|---|
+| `Level.L44` | 1312 bytes | 2420 bytes |
+| `Level.L65` | 1952 bytes | 3309 bytes |
+| `Level.L87` | 2592 bytes | 4627 bytes |
+
+```nexus
+import "std/crypto/mldsa"
+import "std/crypto/rand"
+
+fn main() {
+    let seed = rand.bytes(32)
+    let key = mldsa.public_key(mldsa.Level.L65, &seed)
+    let message = string_from("pay 100 to Ann")
+    let signature = mldsa.sign(mldsa.Level.L65, &seed, &message, &string_new(), &rand.bytes(32))
+    print(string_len(&key))
+    print(string_len(&signature))
+    print(mldsa.verify(mldsa.Level.L65, &key, &message, &string_new(), &signature))
+    print(mldsa.verify(mldsa.Level.L65, &key, &string_from("pay 900 to Ann"), &string_new(), &signature))
+}
+```
+
+```text
+1952
+3309
+true
+false
+```
+
+The keys and signatures are those OpenSSL makes from the same seed, byte for byte, and each verifies what the other signs. **Signing has not been reviewed for what its timing tells about the seed**: nothing in the language promises that the compiler keeps a comparison free of branches. `verify` works on public values only and has no such limit. Sign where the one who could measure the time is trusted.
 
 ## `std/crypto/rand`
 
@@ -303,7 +374,7 @@ written
 
 `read_file(path)` and `write_file(path, bytes)` do the whole of a file. For a file in parts: `open(path)` to read, `create(path)` to write a new or emptied file, `append(path)` to add to the end; the `File` is a `Reader` and a `Writer`; `close(file)` ends it. `remove(path)` removes a file.
 
-A file is not closed by itself: the language cannot yet run code when a value's owner ends. Call `close`, also on the way out of an error.
+A file is closed when its owner ends, also on the way out of an error. `close(file)` closes it sooner and says whether that worked, which matters after writing: an error there can mean that what was written did not reach the disk.
 
 ```nexus
 import "std/fs"
@@ -350,23 +421,404 @@ fn main() {
 No such file or directory
 ```
 
+### Directories
+
+`make_dir(path)` and `remove_dir(path)` make and remove a directory, which must be empty to be removed. `read_dir(path)` gives the names in it, in no order to count on. `exists`, `is_file`, and `is_dir` ask what is at a path, `size(path)` gives the bytes of a file, and `rename(from, to)` gives a file another name, in place of what has that name.
+
+```nexus
+import "std/fs"
+
+fn main() {
+    let dir = string_from("std_readme_example.dir")
+    let draft = string_from("std_readme_example.dir/draft")
+    let report = string_from("std_readme_example.dir/report")
+    match fs.make_dir(&dir) {
+        Result.Ok(_) => print(fs.is_dir(&dir)),
+        Result.Err(error) => print(&error.message),
+    }
+    // Written under another name and renamed: a reader sees the old
+    // file or the new one, never a part.
+    match fs.write_file(&draft, &string_from("the report")) {
+        Result.Ok(_) => {},
+        Result.Err(error) => print(&error.message),
+    }
+    match fs.rename(&draft, &report) {
+        Result.Ok(_) => {},
+        Result.Err(error) => print(&error.message),
+    }
+    match fs.read_dir(&dir) {
+        Result.Ok(names) => {
+            for name in &names {
+                print(name)
+            }
+        }
+        Result.Err(error) => print(&error.message),
+    }
+    match fs.size(&report) {
+        Result.Ok(size) => print(size),
+        Result.Err(error) => print(&error.message),
+    }
+    // A directory must be empty to be removed.
+    match fs.remove_dir(&dir) {
+        Result.Ok(_) => print("removed"),
+        Result.Err(_) => print("not empty"),
+    }
+    match fs.remove(&report) {
+        Result.Ok(_) => {},
+        Result.Err(error) => print(&error.message),
+    }
+    match fs.remove_dir(&dir) {
+        Result.Ok(_) => print(fs.exists(&dir)),
+        Result.Err(error) => print(&error.message),
+    }
+}
+```
+
+```text
+true
+report
+10
+not empty
+false
+```
+
+## `std/os`
+
+`args()` gives the arguments of the program, its own name first. `env(name)` gives a variable of the environment if it is set, and `env_or(name, otherwise)` its value or another when it is not set or empty. `exit(code)` ends the program. `write_out(bytes)` and `write_err(bytes)` write to the two outputs without the end of line that `print` adds.
+
+Settings in a file: `load_env(path)` reads a `.env` file and sets its variables, except those that are set already, so what the one who starts the program sets wins over the file. `parse_env(text)` only reads the text. A line is `NAME=value`, with `export` before it or a `# comment` after it if wanted; a value in double quotes may have `\n` and may go over lines, and one in single quotes is taken as it is. Nothing is put in for `$NAME`. Load the file before the server starts its threads.
+
+```nexus
+import "std/os"
+
+fn main() {
+    print(&os.env_or("NEXUS_GUIDE_PORT", "8080"))
+    let file = string_from("# settings\nNEXUS_GUIDE_PORT=9000\nexport NEXUS_GUIDE_NAME=\"two words\"  # a comment\n")
+    match os.parse_env(&file) {
+        Result.Err(line) => print(line),
+        Result.Ok(variables) => {
+            for variable in &variables {
+                let mut line = string_clone(&variable.name)
+                string_push_str(&mut line, " is ")
+                string_append(&mut line, &variable.value)
+                print(&line)
+            }
+        }
+    }
+    match os.parse_env(&string_from("A=1\nnot a setting\n")) {
+        Result.Err(line) => print(line),
+        Result.Ok(_) => print("read"),
+    }
+    print(list_len(&os.args()) >= 1)
+}
+```
+
+```text
+8080
+NEXUS_GUIDE_PORT is 9000
+NEXUS_GUIDE_NAME is two words
+2
+true
+```
+
 ## `std/time`
 
-`unix()` gives the time now in whole seconds since the start of 1970. That is all so far: durations, timers, and dates as text come with the network modules.
+A point in time is seconds since the start of 1970 as an `i64`, which `unix()` gives for now. A length of time is nanoseconds as an `i64`, written with `time.SECOND`, `MILLISECOND`, `MICROSECOND`, `MINUTE`, and `HOUR`. `steady()` reads a clock that only goes forward, for measuring; `sleep(length)` waits.
+
+Dates are in UTC. `rfc3339(unix)` and `parse_rfc3339(text)` are the form JSON and logs use, and the text may carry an offset; `http_date(unix)` and `parse_http_date(text)` are the form of the `Date` and `Expires` headers. `date(unix)` gives the parts of a date, and `of_date(date)` the point in time, or nothing for a date the calendar does not have. There are no time zones by name.
 
 ```nexus
 import "std/time"
 
 fn main() {
+    // 1798277400 seconds after the start of 1970.
+    print(&time.rfc3339(1798277400))
+    print(&time.http_date(1798277400))
+    match time.parse_rfc3339(&string_from("2026-12-26T16:30:00+07:00")) {
+        Option.Some(unix) => print(unix),
+        Option.None => print("not a date"),
+    }
+    match time.parse_rfc3339(&string_from("2026-02-30T00:00:00Z")) {
+        Option.Some(unix) => print(unix),
+        Option.None => print("not a date"),
+    }
+    let date = time.date(1798277400)
+    print(date.year)
+    print(date.weekday)
+
+    // How long something took.
+    let before = time.steady()
+    time.sleep(10 * time.MILLISECOND)
+    print(time.steady() - before >= 10 * time.MILLISECOND)
     // After the day this page was written.
     print(time.unix() > 1798000000)
 }
 ```
 
 ```text
+2026-12-26T09:30:00Z
+Sat, 26 Dec 2026 09:30:00 GMT
+1798277400
+not a date
+2026
+6
+true
 true
 ```
 
+## `std/log`
+
+`log.new()` gives a logger that writes lines a person reads, `log.json()` one that writes JSON lines for a program that collects them. `info(logger, message)` writes a line, and so do `debug`, `warn`, and `error`. For a line with fields, `fields()` starts a set, `text`, `int`, `number`, and `flag` add to it, and `info_with(logger, message, fields)` writes it. A logger writes the lines of its level `least` and above: `Info` at first.
+
+Lines go to standard error, each in one write, so the lines of two threads do not mix. A value that holds a space, a quote, or an end of line is written in quotes with those escaped: what a client sends cannot start a line of its own.
+
+```nexus
+import "std/log"
+import "std/os"
+
+fn main() {
+    let mut fields = log.fields()
+    log.text(&mut fields, "path", &string_from("/users"))
+    log.int(&mut fields, "status", 200)
+    log.text(&mut fields, "agent", &string_from("curl 8.0"))
+    // `format` gives the line that `info_with` would write to standard
+    // error, for a time that is given: 1798277400.
+    os.write_out(&log.format(&log.new(), 1798277400, log.Level.Info, "request", &fields))
+    os.write_out(&log.format(&log.json(), 1798277400, log.Level.Warn, "request", &fields))
+
+    let mut logger = log.new()
+    logger.least = log.Level.Warn
+    print(log.writes(&logger, log.Level.Info))
+    // Not written: below the level of the logger.
+    log.info(&logger, "listening")
+}
+```
+
+```text
+2026-12-26T09:30:00Z INFO request path=/users status=200 agent="curl 8.0"
+{"time":"2026-12-26T09:30:00Z","level":"warn","msg":"request","path":"/users","status":200,"agent":"curl 8.0"}
+false
+```
+
+## `std/net`
+
+`listen(host, port)` gives a `Listener` and `accept(listener, wait)` its next connection; `connect(host, port, wait)` gives a connection to a name or an address. A `Conn` is a `Reader` and a `Writer`. Waits are in nanoseconds, and below zero means without end. Each is closed when its owner ends.
+
+Reading and writing wait without end unless a time is set: `read_within(conn, length)` gives all reads from now on that long together, after which a read fails with an error for which `timed_out(error)` is true. A server sets these, or a client that says nothing holds a thread for ever.
+
+`lookup(name)` gives the addresses of a name. `udp(host, port)`, `send_to`, and `receive` are for packets. `serve(listener, entry, context, most)` is what a server is built on: a thread for every connection, with a limit on how many are open. It takes addresses of functions, and the compiler does not check what the threads share; `std/net/http` uses it so that a program does not have to.
+
+```nexus
+import "std/net"
+import "std/io"
+import "std/time"
+
+// One side of a connection sends, the other reads.
+fn talk(listener: &net.Listener) -> Result<String, io.Error> {
+    let local = string_from("127.0.0.1")
+    let mut client = net.connect(&local, net.port(listener), 5 * time.SECOND)?
+    client.write(&string_from("ping"))?
+    let mut server = net.accept(listener, 5 * time.SECOND)?
+    let mut bytes = string_new()
+    server.read(&mut bytes, 100)?
+
+    // Nothing more comes: with a time set, the read gives up.
+    net.read_within(&mut server, 50 * time.MILLISECOND)
+    match server.read(&mut bytes, 100) {
+        Result.Ok(_) => print("read"),
+        Result.Err(error) => print(net.timed_out(&error)),
+    }
+    print(&net.peer(&server).host)
+    // Both connections are closed here, where their owners end.
+    Result.Ok(bytes)
+}
+
+fn main() {
+    // Port 0: the system picks one that is free.
+    match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Err(error) => print(&error.message),
+        Result.Ok(listener) => match talk(&listener) {
+            Result.Ok(bytes) => print(&bytes),
+            Result.Err(error) => print(&error.message),
+        },
+    }
+    match net.lookup(&string_from("192.0.2.7")) {
+        Result.Ok(found) => print(&found[0]),
+        Result.Err(error) => print(&error.message),
+    }
+    match net.connect(&string_from("no-such-host.invalid"), 80, time.SECOND) {
+        Result.Ok(_) => print("connected"),
+        Result.Err(_) => print("no such host"),
+    }
+}
+```
+
+```text
+true
+127.0.0.1
+ping
+192.0.2.7
+no such host
+```
+
+## `std/net/http`
+
+A handler is a function from a request to a response, `fn(&mut http.Request) -> http.Response`, given to the server as `bound(function)`, or as `bind(state, function)` when it has state of its own, which every thread reads and none can change. `text`, `respond`, `json_response`, and `status_only` make responses; `header`, `query_value`, and `param` read a request.
+
+A router holds handlers by method and path. In a pattern, `:name` takes one part of the path and a last `*name` takes all that is left; the first route that fits is taken; a path that fits no route gets 404, and one that fits only with another method gets 405.
+
+```nexus
+import "std/net/http"
+import "std/encoding/json"
+
+// A handler takes a request and gives the answer.
+fn user(request: &mut http.Request) -> http.Response {
+    let mut body = json.object()
+    match http.param(request, "id") {
+        Option.Some(id) => json.set(&mut body, "id", json.Value.Text(string_clone(id))),
+        Option.None => {},
+    }
+    match http.query_value(request, "fields") {
+        Option.Some(fields) => json.set(&mut body, "fields", json.Value.Text(fields)),
+        Option.None => {},
+    }
+    http.json_response(200, &body)
+}
+
+fn create(request: &mut http.Request) -> http.Response {
+    match json.parse(&request.body) {
+        Result.Ok(_) => http.respond(201, "application/json", string_clone(&request.body)),
+        Result.Err(_) => http.text(400, "the body is not JSON"),
+    }
+}
+
+fn main() {
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/users/:id", bound(user))
+    http.route(&mut router, "POST", "/users", bound(create))
+    let handler = http.handler(router)
+
+    // A handler can be asked without a connection, which is how its
+    // tests are written.
+    let mut request = http.request("GET", "/users/42?fields=name", string_new())
+    let response = handler(&mut request)
+    print(response.status)
+    print(&response.body)
+
+    let mut wrong = http.request("POST", "/users", string_from("not json"))
+    print(handler(&mut wrong).status)
+    let mut nowhere = http.request("GET", "/orders", string_new())
+    print(handler(&mut nowhere).status)
+    let mut other = http.request("DELETE", "/users/42", string_new())
+    let refused = handler(&mut other)
+    print(refused.status)
+    match http.response_header(&refused, "Allow") {
+        Option.Some(allowed) => print(allowed),
+        Option.None => {},
+    }
+}
+```
+
+```text
+200
+{"id":"42","fields":"name"}
+400
+404
+405
+GET, HEAD
+```
+
+To serve, give the handler to `run` with a listener and the limits of the server:
+
+    match net.listen(&string_from("127.0.0.1"), 8080) {
+        Result.Ok(listener) => http.run(listener, handler, http.limits()),
+        Result.Err(error) => print(&error.message),
+    }
+
+`run` returns when a handler has called `net.stop()` and the open connections have ended. `limits()` gives 8 KiB for the headers of a request, 1 MiB for its body, 10 seconds for the headers to come, 30 for the body, 60 for a connection with no request on it, 30 to write an answer, and 1024 connections at once; each is a field that can be set. A request that breaks one gets 431, 413, or 408, and the connection is closed. `examples/http/server.nx` is a whole server, and `examples/service` one with tokens.
+
+The server reads bodies with a length or in chunks, answers `Expect: 100-continue`, keeps connections open, and takes requests that were sent before the answer to the one before. A request with both a length and chunks, with two lengths that differ, or with a line end that is not `\r\n` is refused: these are how one reader is made to see another request than the next. What a handler puts into a header cannot start a second header.
+
+The client: `get(client, url)`, `post_json(client, url, value)`, and `fetch(client, method, url, headers, body)` send one request over a connection of its own and give the response, whatever its status. `client()` waits 30 seconds for each step and takes answers of up to 16 MiB. Only `http://`: there is no TLS yet.
+
+**What it does not do.** TLS and HTTP/2 (put a proxy in front; `deploy/Caddyfile` shows one). An answer that is sent while it is made. And an answer for a handler that fails: a NEXUS program that stops, stops whole, so one `assert` that fails or one index out of range in a handler ends the server. A handler returns a 500 itself for what it can foresee; a supervisor starts the server again for the rest.
+
+## `std/net/http/middleware`
+
+A middleware takes a handler and gives a handler that does something before or after it, so they nest: the first one named is the first to see a request and the last to see its answer.
+
+| Middleware | What it does |
+|---|---|
+| `request_id(next)` | gives the request an id, its own `X-Request-Id` if that is plain, and puts it on the answer |
+| `access_log(next, logger)` | a log line for every request: method, path, status, bytes, time taken, client, id |
+| `secure_headers(next)` | headers that tell a browser not to guess types, frame the page, or cache the answer |
+| `cors(next, rules)` | tells browsers which pages of other sites may read the answers |
+| `body_limit(next, most)` | 413 for a body longer than a route takes |
+| `bearer(next, check)` | 401 unless `Authorization: Bearer <token>` has a token that `check` takes |
+| `rate_limit(next, most, window)` | 429 for a client address that asks more than `most` times in `window` |
+
+```nexus
+import "std/net/http"
+import "std/net/http/middleware"
+
+fn secret(request: &mut http.Request) -> http.Response {
+    let mut body = string_from("hello, ")
+    match http.value(request, "subject") {
+        Option.Some(subject) => string_append(&mut body, subject),
+        Option.None => {},
+    }
+    http.respond(200, "text/plain", body)
+}
+
+// Who a token stands for. A real one verifies a JWT: see
+// `examples/service`.
+fn check(known: &String, token: &String) -> Option<String> {
+    if string_eq(known, token) {
+        return Option.Some(string_from("ann"))
+    }
+    Option.None
+}
+
+fn main() {
+    let guarded = middleware.bearer(bound(secret), bind(string_from("token-of-ann"), check))
+    let handler = middleware.request_id(middleware.secure_headers(guarded))
+
+    let mut request = http.request("GET", "/secret", string_new())
+    let refused = handler(&mut request)
+    print(refused.status)
+
+    let mut with_token = http.request("GET", "/secret", string_new())
+    http.set_request_header(&mut with_token, "Authorization", &string_from("Bearer token-of-ann"))
+    http.set_request_header(&mut with_token, "X-Request-Id", &string_from("req-7"))
+    let response = handler(&mut with_token)
+    print(response.status)
+    print(&response.body)
+    for header in &response.headers {
+        let mut line = string_clone(&header.name)
+        string_push_str(&mut line, ": ")
+        string_append(&mut line, &header.value)
+        print(&line)
+    }
+}
+```
+
+```text
+401
+200
+hello, ann
+Content-Type: text/plain
+X-Content-Type-Options: nosniff
+X-Frame-Options: DENY
+Referrer-Policy: no-referrer
+Content-Security-Policy: default-src 'none'; frame-ancestors 'none'
+Cache-Control: no-store
+X-Request-Id: req-7
+```
+
+`bearer` knows nothing of how a token is made: `check` is a function from the token to who it stands for. For a JWT it calls `jwt.verify` (see `packages/jwt` and `examples/service`).
+
+Three things a reader may look for are not here. An answer for a handler that fails, for the reason given above. A limit on the time a handler takes: nothing can stop a handler from outside, and the limits of the server are on reading and writing. And gzip, which waits for `compress/gzip`. The counts of `rate_limit` are kept in C behind a lock, in one table of 8192 addresses for the whole program, since NEXUS has nothing yet that threads can change together.
+
 ## What is not here
 
-The plan in `docs/24-production-plan.md` has the order of what comes next: the network, HTTP as a module, a database interface, concurrency, TLS. Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no dates, no directories, no environment or arguments, no sorting, and no password hashing.
+The plan in `docs/24-production-plan.md` has the order of what comes next: a database interface, concurrency that the compiler checks, TLS, HTTP/2. Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no password hashing, no value that the threads of a server can change together, and no way to start another program.

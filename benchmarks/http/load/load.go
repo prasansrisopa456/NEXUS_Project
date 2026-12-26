@@ -4,7 +4,9 @@
 //	load <port> <connections> <requests> <keep|new>
 //
 // Each connection is a goroutine that asks for `/hello?name=NEXUS` and
-// reads the whole answer before it asks again. With `keep` a connection
+// reads the whole answer before it asks again. The environment can
+// name another request: `LOAD_TARGET` is its path, `LOAD_TOKEN` a token
+// sent as `Authorization: Bearer`, and `LOAD_EXPECT` the answer. With `keep` a connection
 // stays open for all its requests; with `new` every request has a
 // connection of its own. An answer that is not the expected text stops
 // the program. It prints the number of requests in a second.
@@ -22,7 +24,7 @@ import (
 	"time"
 )
 
-const expected = "Hello, NEXUS!\n"
+var expected = "Hello, NEXUS!\n"
 
 func fail(message string) {
 	fmt.Fprintln(os.Stderr, "load:", message)
@@ -80,7 +82,18 @@ func main() {
 	if !keep {
 		how = "close"
 	}
-	request := []byte("GET /hello?name=NEXUS HTTP/1.1\r\nHost: " + address + "\r\nConnection: " + how + "\r\n\r\n")
+	target := "/hello?name=NEXUS"
+	if value := os.Getenv("LOAD_TARGET"); value != "" {
+		target = value
+	}
+	if value := os.Getenv("LOAD_EXPECT"); value != "" {
+		expected = value
+	}
+	token := ""
+	if value := os.Getenv("LOAD_TOKEN"); value != "" {
+		token = "Authorization: Bearer " + value + "\r\n"
+	}
+	request := []byte("GET " + target + " HTTP/1.1\r\nHost: " + address + "\r\n" + token + "Connection: " + how + "\r\n\r\n")
 	each := requests / connections
 	var wait sync.WaitGroup
 	start := time.Now()

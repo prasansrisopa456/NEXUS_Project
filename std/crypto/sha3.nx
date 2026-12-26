@@ -1,0 +1,211 @@
+// SHA-3 and SHAKE (FIPS 202), written in NEXUS.
+//
+// One permutation of 1600 bits is under all of them. They differ in
+// how many bytes go in between two runs of it (the rate) and in the
+// byte that ends the input. SHAKE128 and SHAKE256 give as many bytes
+// as are asked for; ML-DSA and ML-KEM are built on them.
+
+/// A sponge: bytes go in with `absorb`, and come out with `squeeze`
+/// once the first of them has been asked for.
+pub struct Sponge {
+    // 25 words of 64 bits; the first byte of the state is the low
+    // byte of the first word.
+    state: List<i64>,
+    // Bytes of input or output between two permutations.
+    rate: i32,
+    // The byte after the input: 0x06 for SHA-3, 0x1f for SHAKE.
+    suffix: i32,
+    // Where in the rate the next byte goes in or comes out.
+    at: i32,
+    squeezing: bool,
+    // The tables of the permutation and the room it works in, made
+    // once for the sponge.
+    constants: List<i64>,
+    turns: List<i64>,
+    columns: List<i64>,
+    moved: List<i64>,
+}
+
+fn sponge(rate: i32, suffix: i32) -> Sponge {
+    let mut state: List<i64> = list_new()
+    for _ in 0..25 {
+        list_push(&mut state, 0)
+    }
+    let mut columns: List<i64> = list_new()
+    let mut moved: List<i64> = list_new()
+    for _ in 0..5 {
+        list_push(&mut columns, 0)
+    }
+    for _ in 0..25 {
+        list_push(&mut moved, 0)
+    }
+    Sponge { state: state, rate: rate, suffix: suffix, at: 0, squeezing: false, constants: round_constants(), turns: turns(), columns: columns, moved: moved }
+}
+
+/// SHAKE128, to absorb into and squeeze from.
+pub fn shake128() -> Sponge {
+    sponge(168, 0x1f)
+}
+
+/// SHAKE256, to absorb into and squeeze from.
+pub fn shake256() -> Sponge {
+    sponge(136, 0x1f)
+}
+
+fn rotate(word: i64, by: i64) -> i64 {
+    if by == 0 {
+        return word
+    }
+    word << by | word >>> (64 - by)
+}
+
+// The round constants: bit 2^j - 1 of constant `round` is the next bit
+// of a shift register of 8 bits.
+fn round_constants() -> List<i64> {
+    let mut constants: List<i64> = list_new()
+    let mut register = 1
+    for _ in 0..24 {
+        let mut constant: i64 = 0
+        for j in 0..7 {
+            if register & 1 == 1 {
+                constant |= (1 as i64) << (((1 as i64) << j as i64) - 1)
+            }
+            register = register << 1
+            if register & 0x100 != 0 {
+                register = register ^ 0x171
+            }
+        }
+        list_push(&mut constants, constant)
+    }
+    constants
+}
+
+// By how much each of the 25 words is turned, in the order of the
+// state.
+fn turns() -> List<i64> {
+    let mut by: List<i64> = list_new()
+    for _ in 0..25 {
+        list_push(&mut by, 0)
+    }
+    let mut x = 1
+    let mut y = 0
+    for t in 0..24 {
+        by[x + 5 * y] = ((t + 1) * (t + 2) / 2 % 64) as i64
+        let next = (2 * x + 3 * y) % 5
+        x = y
+        y = next
+    }
+    by
+}
+
+// Keccak-f[1600]: 24 rounds over the 25 words.
+fn permute(a: &mut List<i64>, constants: &List<i64>, by: &List<i64>, c: &mut List<i64>, b: &mut List<i64>) {
+    for round in 0..24 {
+        // Theta: every word takes in the parity of two columns.
+        for x in 0..5 {
+            c[x] = a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20]
+        }
+        for x in 0..5 {
+            let d = c[(x + 4) % 5] ^ rotate(c[(x + 1) % 5], 1)
+            for y in 0..5 {
+                a[x + 5 * y] = a[x + 5 * y] ^ d
+            }
+        }
+        // Rho and pi: every word is turned and moved.
+        for x in 0..5 {
+            for y in 0..5 {
+                b[y + 5 * ((2 * x + 3 * y) % 5)] = rotate(a[x + 5 * y], by[x + 5 * y])
+            }
+        }
+        // Chi: every word takes in the two after it in its row.
+        for y in 0..5 {
+            for x in 0..5 {
+                a[x + 5 * y] = b[x + 5 * y] ^ (b[(x + 1) % 5 + 5 * y] ^ -1) & b[(x + 2) % 5 + 5 * y]
+            }
+        }
+        // Iota.
+        a[0] = a[0] ^ constants[round]
+    }
+}
+
+// Combines `byte` into byte `at` of the state.
+fn mix(state: &mut List<i64>, at: i32, byte: i32) {
+    let word = at / 8
+    state[word] = state[word] ^ (byte as i64) << ((at % 8) as i64 * 8)
+}
+
+/// Takes in `bytes`. The program stops if `squeeze` was called before.
+pub fn absorb(sponge: &mut Sponge, bytes: &String) {
+    assert(!sponge.squeezing)
+    for i in 0..string_len(bytes) {
+        mix(&mut sponge.state, sponge.at, string_byte(bytes, i))
+        sponge.at += 1
+        if sponge.at == sponge.rate {
+            permute(&mut sponge.state, &sponge.constants, &sponge.turns, &mut sponge.columns, &mut sponge.moved)
+            sponge.at = 0
+        }
+    }
+}
+
+/// Adds the next `count` bytes of output to `into`. The first call
+/// ends the input.
+pub fn squeeze_into(sponge: &mut Sponge, into: &mut String, count: i32) {
+    if !sponge.squeezing {
+        mix(&mut sponge.state, sponge.at, sponge.suffix)
+        mix(&mut sponge.state, sponge.rate - 1, 0x80)
+        permute(&mut sponge.state, &sponge.constants, &sponge.turns, &mut sponge.columns, &mut sponge.moved)
+        sponge.at = 0
+        sponge.squeezing = true
+    }
+    for _ in 0..count {
+        if sponge.at == sponge.rate {
+            permute(&mut sponge.state, &sponge.constants, &sponge.turns, &mut sponge.columns, &mut sponge.moved)
+            sponge.at = 0
+        }
+        let word = sponge.state[sponge.at / 8]
+        string_push(into, (word >>> ((sponge.at % 8) as i64 * 8) & 255) as i32)
+        sponge.at += 1
+    }
+}
+
+/// The next `count` bytes of output.
+pub fn squeeze(sponge: &mut Sponge, count: i32) -> String {
+    let mut out = string_new()
+    squeeze_into(sponge, &mut out, count)
+    out
+}
+
+fn fixed(rate: i32, size: i32, bytes: &String) -> String {
+    let mut sponge = sponge(rate, 0x06)
+    absorb(&mut sponge, bytes)
+    squeeze(&mut sponge, size)
+}
+
+/// The SHA3-256 sum of `bytes`: 32 bytes.
+pub fn sum_256(bytes: &String) -> String {
+    fixed(136, 32, bytes)
+}
+
+/// The SHA3-384 sum of `bytes`: 48 bytes.
+pub fn sum_384(bytes: &String) -> String {
+    fixed(104, 48, bytes)
+}
+
+/// The SHA3-512 sum of `bytes`: 64 bytes.
+pub fn sum_512(bytes: &String) -> String {
+    fixed(72, 64, bytes)
+}
+
+/// `count` bytes of SHAKE128 of `bytes`.
+pub fn sum_shake128(bytes: &String, count: i32) -> String {
+    let mut sponge = shake128()
+    absorb(&mut sponge, bytes)
+    squeeze(&mut sponge, count)
+}
+
+/// `count` bytes of SHAKE256 of `bytes`.
+pub fn sum_shake256(bytes: &String, count: i32) -> String {
+    let mut sponge = shake256()
+    absorb(&mut sponge, bytes)
+    squeeze(&mut sponge, count)
+}

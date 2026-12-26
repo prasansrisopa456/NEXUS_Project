@@ -1,0 +1,38 @@
+struct Res {
+    items: List<i32>,
+    n: i32,
+}
+
+impl Drop for Res {
+    fn drop(self: &mut Res) {
+        print(list_len(&self.items) + self.n)
+    }
+}
+
+struct Outer {
+    r: Res,
+    name: String,
+}
+
+fn take(r: Res) {
+}
+
+fn main() {
+    let mut o = Outer { r: Res { items: list_new(), n: 0 }, name: string_from("a name that is long enough for the heap") }
+    o.r.items = list_new()
+    list_push(&mut o.r.items, 1)
+    o.r.n = 10
+    let mut r = Res { items: list_new(), n: 100 }
+    r.items = list_new()
+    r.n += 1
+    take(o.r)
+    o.r = Res { items: list_new(), n: 1000 }
+    o.r.n += 1
+    let name = o.name
+    o.name = name
+    print("end")
+}
+// expect: 11
+// expect: end
+// expect: 101
+// expect: 1001

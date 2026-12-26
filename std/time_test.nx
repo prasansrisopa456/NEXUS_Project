@@ -1,0 +1,158 @@
+// Dates checked against Python's `datetime` from the year 1 to the
+// year 9999, texts that are not dates, and the clocks.
+
+import "std/time"
+
+fn check(unix: i64, rfc: str, http: str) {
+    assert(string_eq(&time.rfc3339(unix), &string_from(rfc)))
+    assert(string_eq(&time.http_date(unix), &string_from(http)))
+    match time.parse_rfc3339(&string_from(rfc)) {
+        Option.Some(back) => assert(back == unix),
+        Option.None => assert(false),
+    }
+    match time.parse_http_date(&string_from(http)) {
+        Option.Some(back) => assert(back == unix),
+        Option.None => assert(false),
+    }
+}
+
+fn test_dates_are_those_of_python() {
+    check(0, "1970-01-01T00:00:00Z", "Thu, 01 Jan 1970 00:00:00 GMT")
+    check(-1, "1969-12-31T23:59:59Z", "Wed, 31 Dec 1969 23:59:59 GMT")
+    check(1, "1970-01-01T00:00:01Z", "Thu, 01 Jan 1970 00:00:01 GMT")
+    check(86399, "1970-01-01T23:59:59Z", "Thu, 01 Jan 1970 23:59:59 GMT")
+    check(86400, "1970-01-02T00:00:00Z", "Fri, 02 Jan 1970 00:00:00 GMT")
+    check(951782400, "2000-02-29T00:00:00Z", "Tue, 29 Feb 2000 00:00:00 GMT")
+    check(951868799, "2000-02-29T23:59:59Z", "Tue, 29 Feb 2000 23:59:59 GMT")
+    check(951868800, "2000-03-01T00:00:00Z", "Wed, 01 Mar 2000 00:00:00 GMT")
+    check(4102444800, "2100-01-01T00:00:00Z", "Fri, 01 Jan 2100 00:00:00 GMT")
+    check(-62135596800, "0001-01-01T00:00:00Z", "Mon, 01 Jan 0001 00:00:00 GMT")
+    check(253402300799, "9999-12-31T23:59:59Z", "Fri, 31 Dec 9999 23:59:59 GMT")
+    check(1798277400, "2026-12-26T09:30:00Z", "Sat, 26 Dec 2026 09:30:00 GMT")
+    check(-86400, "1969-12-31T00:00:00Z", "Wed, 31 Dec 1969 00:00:00 GMT")
+    check(-2208988800, "1900-01-01T00:00:00Z", "Mon, 01 Jan 1900 00:00:00 GMT")
+    check(1709164800, "2024-02-29T00:00:00Z", "Thu, 29 Feb 2024 00:00:00 GMT")
+    check(1709251199, "2024-02-29T23:59:59Z", "Thu, 29 Feb 2024 23:59:59 GMT")
+    check(247679138549, "9818-08-22T16:42:29Z", "Sat, 22 Aug 9818 16:42:29 GMT")
+    check(-24495471420, "1193-10-08T14:23:00Z", "Fri, 08 Oct 1193 14:23:00 GMT")
+    check(3384425788, "2077-03-31T14:16:28Z", "Wed, 31 Mar 2077 14:16:28 GMT")
+    check(197492990371, "8228-04-21T11:59:31Z", "Mon, 21 Apr 8228 11:59:31 GMT")
+    check(146821403931, "6622-08-02T19:18:51Z", "Fri, 02 Aug 6622 19:18:51 GMT")
+    check(52921093910, "3647-01-01T15:51:50Z", "Tue, 01 Jan 3647 15:51:50 GMT")
+    check(204555499404, "8452-02-08T12:03:24Z", "Thu, 08 Feb 8452 12:03:24 GMT")
+    check(151907384498, "6783-10-03T07:41:38Z", "Mon, 03 Oct 6783 07:41:38 GMT")
+    check(85806214701, "4689-02-02T11:38:21Z", "Sat, 02 Feb 4689 11:38:21 GMT")
+    check(-2241115230, "1898-12-25T03:59:30Z", "Sun, 25 Dec 1898 03:59:30 GMT")
+    check(113534696505, "5567-10-09T23:41:45Z", "Mon, 09 Oct 5567 23:41:45 GMT")
+    check(-53414279204, "0277-05-15T04:13:16Z", "Tue, 15 May 0277 04:13:16 GMT")
+    check(-55515280610, "0210-10-17T00:43:10Z", "Wed, 17 Oct 0210 00:43:10 GMT")
+    check(225751941255, "9123-10-18T16:34:15Z", "Thu, 18 Oct 9123 16:34:15 GMT")
+    check(240641611284, "9595-08-18T20:01:24Z", "Fri, 18 Aug 9595 20:01:24 GMT")
+    check(127844054329, "6021-03-20T13:18:49Z", "Sat, 20 Mar 6021 13:18:49 GMT")
+    check(165589967477, "7217-05-03T13:11:17Z", "Wed, 03 May 7217 13:11:17 GMT")
+    check(-7837355949, "1721-08-23T20:40:51Z", "Sat, 23 Aug 1721 20:40:51 GMT")
+    check(100471635389, "5153-10-27T03:36:29Z", "Tue, 27 Oct 5153 03:36:29 GMT")
+    check(215796855543, "8808-04-30T18:59:03Z", "Wed, 30 Apr 8808 18:59:03 GMT")
+    check(214555245913, "8768-12-26T07:25:13Z", "Thu, 26 Dec 8768 07:25:13 GMT")
+    check(43822558794, "3358-09-06T12:59:54Z", "Wed, 06 Sep 3358 12:59:54 GMT")
+    check(93786183709, "4941-12-19T05:41:49Z", "Tue, 19 Dec 4941 05:41:49 GMT")
+    check(212237561284, "8695-07-17T06:08:04Z", "Wed, 17 Jul 8695 06:08:04 GMT")
+    check(154782945477, "6874-11-16T06:37:57Z", "Fri, 16 Nov 6874 06:37:57 GMT")
+    check(200005695575, "8307-12-06T17:39:35Z", "Fri, 06 Dec 8307 17:39:35 GMT")
+    check(160332560472, "7050-09-26T22:21:12Z", "Thu, 26 Sep 7050 22:21:12 GMT")
+    check(136175959960, "6285-03-30T15:32:40Z", "Mon, 30 Mar 6285 15:32:40 GMT")
+    check(-13281619313, "1549-02-14T13:18:07Z", "Mon, 14 Feb 1549 13:18:07 GMT")
+    check(-4117346795, "1839-07-12T12:33:25Z", "Fri, 12 Jul 1839 12:33:25 GMT")
+    check(27107134691, "2828-12-27T23:38:11Z", "Wed, 27 Dec 2828 23:38:11 GMT")
+    check(141416883897, "6451-04-28T11:44:57Z", "Fri, 28 Apr 6451 11:44:57 GMT")
+    check(195689464454, "8171-02-25T08:34:14Z", "Mon, 25 Feb 8171 08:34:14 GMT")
+    check(105554904236, "5314-11-26T06:43:56Z", "Mon, 26 Nov 5314 06:43:56 GMT")
+    check(28790360654, "2882-04-30T18:24:14Z", "Thu, 30 Apr 2882 18:24:14 GMT")
+    check(64575552980, "4016-04-26T05:36:20Z", "Tue, 26 Apr 4016 05:36:20 GMT")
+    check(-53622642437, "0270-10-07T13:32:43Z", "Fri, 07 Oct 0270 13:32:43 GMT")
+    check(48547957309, "3508-06-04T15:41:49Z", "Thu, 04 Jun 3508 15:41:49 GMT")
+    check(242207030372, "9645-03-27T02:39:32Z", "Mon, 27 Mar 9645 02:39:32 GMT")
+    check(157904924167, "6973-10-22T06:56:07Z", "Fri, 22 Oct 6973 06:56:07 GMT")
+}
+
+fn rfc(text: str) -> i64 {
+    match time.parse_rfc3339(&string_from(text)) {
+        Option.Some(unix) => unix,
+        Option.None => -1,
+    }
+}
+
+fn http(text: str) -> bool {
+    match time.parse_http_date(&string_from(text)) {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+}
+
+fn test_rfc_3339_with_offsets_and_parts_of_a_second() {
+    assert(rfc("2026-12-26T16:30:00+07:00") == 1798277400)
+    assert(rfc("2026-12-26T09:30:00Z") == 1798277400)
+    assert(rfc("2026-12-26T04:00:00-05:30") == 1798277400)
+    assert(rfc("2026-12-26T09:30:00.25Z") == 1798277400)
+    assert(rfc("2026-12-26T09:30:00.123456789+00:00") == 1798277400)
+    assert(rfc("2026-12-26t09:30:00z") == 1798277400)
+    assert(rfc("2026-12-26 09:30:00Z") == 1798277400)
+    // A leap second is the second before it.
+    assert(rfc("2016-12-31T23:59:60Z") == 1483228799)
+}
+
+fn test_what_is_not_a_date_is_refused() {
+    assert(rfc("") == -1)
+    assert(rfc("2026-12-26") == -1)
+    assert(rfc("2026-12-26T09:30:00") == -1)
+    assert(rfc("2026-12-26T09:30:00Zx") == -1)
+    assert(rfc("2026-12-26T09:30:00.Z") == -1)
+    assert(rfc("2026-02-30T09:30:00Z") == -1)
+    assert(rfc("2025-02-29T09:30:00Z") == -1)
+    assert(rfc("2024-02-29T00:00:00Z") == 1709164800)
+    assert(rfc("1900-02-29T00:00:00Z") == -1)
+    assert(rfc("2000-02-29T00:00:00Z") == 951782400)
+    assert(rfc("2026-13-01T09:30:00Z") == -1)
+    assert(rfc("2026-00-01T09:30:00Z") == -1)
+    assert(rfc("2026-12-00T09:30:00Z") == -1)
+    assert(rfc("2026-12-26T24:00:00Z") == -1)
+    assert(rfc("2026-12-26T09:60:00Z") == -1)
+    assert(rfc("2026-12-26T09:30:61Z") == -1)
+    assert(rfc("2026-12-26T09:30:00+24:00") == -1)
+    assert(rfc("2026-12-26T09:30:00+0700") == -1)
+    assert(rfc("2026/12/26T09:30:00Z") == -1)
+    assert(rfc("0000-01-01T00:00:00Z") == -1)
+    assert(rfc("-026-12-26T09:30:00Z") == -1)
+
+    assert(!http("Sat, 26 Dec 2026 09:30:00 UTC"))
+    assert(!http("Sat, 26 Dex 2026 09:30:00 GMT"))
+    assert(!http("Sat, 31 Feb 2026 09:30:00 GMT"))
+    assert(!http("Saturday, 26-Dec-26 09:30:00 GMT"))
+    assert(!http("Sat Dec 26 09:30:00 2026"))
+    assert(!http(""))
+    assert(!http("Sat, 26 Dec 2026 24:30:00 GMT"))
+    assert(http("Sat, 26 Dec 2026 09:30:00 GMT"))
+}
+
+fn test_the_parts_of_a_date() {
+    let date = time.date(1798277400)
+    assert(date.year == 2026 && date.month == 12 && date.day == 26)
+    assert(date.hour == 9 && date.minute == 30 && date.second == 0)
+    // A Saturday.
+    assert(date.weekday == 6)
+    assert(time.date(0).weekday == 4)
+    assert(time.date(-1).weekday == 3 && time.date(-1).second == 59 && time.date(-1).year == 1969)
+}
+
+fn test_the_clocks() {
+    // After this was written, and before the year 2100.
+    let now = time.unix()
+    assert(now > 1798000000 && now < 4102444800)
+    assert(time.unix_nanos() / time.SECOND >= now)
+    let before = time.steady()
+    time.sleep(20 * time.MILLISECOND)
+    let took = time.steady() - before
+    assert(took >= 20 * time.MILLISECOND && took < 5 * time.SECOND)
+    assert(time.MINUTE == 60 * time.SECOND && time.HOUR == 60 * time.MINUTE)
+    assert(time.SECOND == 1000 * time.MILLISECOND && time.MILLISECOND == 1000 * time.MICROSECOND)
+}

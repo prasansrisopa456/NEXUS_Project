@@ -26,6 +26,23 @@ typedef struct {
 // Number of heap blocks currently owned by the program.
 static _Atomic int64_t live_blocks = 0;
 
+// The blocks are counted only when the count is asked for: a number
+// that every thread writes on every allocation is a place where all
+// the threads of a server wait for each other.
+static bool counting = false;
+
+__attribute__((constructor)) static void start_counting(void) {
+    counting = getenv("NEXUS_LEAK_CHECK") != NULL;
+}
+
+static inline void block_made(void) {
+    if (counting) live_blocks++;
+}
+
+static inline void block_gone(void) {
+    if (counting) live_blocks--;
+}
+
 // Names of the program's source files, written by the compiler. A line
 // number in imported module `n` is passed as `n * 1000000 + line`.
 extern const char *const nxrt_files[];
@@ -44,7 +61,7 @@ _Noreturn void nxrt_panic(const char *message, int32_t line) {
 // Called when `main` returns. With NEXUS_LEAK_CHECK set, a program that
 // has not released all of its memory exits with code 102.
 int32_t nxrt_finish(int32_t code) {
-    if (live_blocks != 0 && getenv("NEXUS_LEAK_CHECK") != NULL) {
+    if (counting && live_blocks != 0) {
         fflush(NULL);
         dprintf(2, "leak check failed: %lld heap block(s) not released\n", (long long)live_blocks);
         return 102;
@@ -83,7 +100,7 @@ static void reserve(NxString *s, int64_t extra) {
         nxrt_panic("out of memory", 0);
     }
     if (s->data == NULL) {
-        live_blocks++;
+        block_made();
     }
     s->data = data;
     s->cap = size - 1;
@@ -225,7 +242,7 @@ void nxrt_string_clone(NxString *out, const NxString *s) {
 void nxrt_string_drop(NxString *s) {
     if (s->data != NULL) {
         free(s->data);
-        live_blocks--;
+        block_gone();
     }
 }
 
@@ -651,7 +668,7 @@ void nxrt_clone(const NxType *t, void *out, const void *in) {
         if (copy->data == NULL) {
             nxrt_panic("out of memory", 0);
         }
-        live_blocks++;
+        block_made();
         for (int32_t i = 0; i < arena->len; i++) {
             const NxSlot *from = slot_at(arena, i, size);
             NxSlot *to = slot_at(copy, i, size);
@@ -843,7 +860,7 @@ void nxrt_list_push(NxList *list, const void *value, int64_t size) {
             nxrt_panic("out of memory", 0);
         }
         if (list->data == NULL) {
-            live_blocks++;
+            block_made();
         }
         list->data = data;
         list->cap = cap;
@@ -896,7 +913,7 @@ void nxrt_list_swap(NxList *list, int32_t a, int32_t b, int64_t size, int32_t li
 void nxrt_list_free(NxList *list) {
     if (list->data != NULL) {
         free(list->data);
-        live_blocks--;
+        block_gone();
     }
 }
 
@@ -958,7 +975,7 @@ int64_t nxrt_arena_add(NxArena *arena, const void *value, int64_t size) {
                 nxrt_panic("out of memory", 0);
             }
             if (arena->data == NULL) {
-                live_blocks++;
+                block_made();
             }
             arena->data = data;
             arena->cap = cap;
@@ -1023,7 +1040,7 @@ void nxrt_arena_free(NxArena *arena, int64_t size, void (*drop)(void *)) {
         }
     }
     arena_release(arena->data);
-    live_blocks--;
+    block_gone();
 }
 
 // ---- functions with state ----
@@ -1045,7 +1062,7 @@ void *nxrt_bound_new(const void *state, int64_t size, void *code, void (*drop)(v
     if (block == NULL) {
         nxrt_panic("out of memory", 0);
     }
-    live_blocks++;
+    block_made();
     block->count = 1;
     block->code = code;
     block->drop = drop;
@@ -1073,7 +1090,7 @@ void nxrt_bound_drop(NxBound **slot) {
         block->drop(block + 1);
     }
     free(block);
-    live_blocks--;
+    block_gone();
 }
 
 // ---- shared values ----
@@ -1084,7 +1101,7 @@ void *nxrt_shared_new(const void *value, int64_t size) {
     if (block == NULL) {
         nxrt_panic("out of memory", 0);
     }
-    live_blocks++;
+    block_made();
     block->count = 1;
     memcpy(block + 1, value, (size_t)size);
     return block;
@@ -1121,7 +1138,7 @@ void nxrt_shared_release(NxShared *block, void (*drop)(void *)) {
             drop(block + 1);
         }
         free(block);
-        live_blocks--;
+        block_gone();
         if (count == 0) {
             break;
         }
@@ -1146,7 +1163,7 @@ void nxrt_shared_unique(NxShared **slot, const NxType *value, void (*drop)(void 
     if (block == NULL) {
         nxrt_panic("out of memory", 0);
     }
-    live_blocks++;
+    block_made();
     block->count = 1;
     nxrt_clone(value, block + 1, old + 1);
     *slot = block;

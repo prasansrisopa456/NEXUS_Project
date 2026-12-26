@@ -66,6 +66,9 @@ pub fn generate_units(module: &Module, types: &Types, entry: Entry, files: &[Str
                     _ => None,
                 }));
             }
+            // The code that ends a value is in every file, and calls
+            // the `drop` of a struct wherever that was written.
+            called.extend(module.functions.iter().map(|f| f.name.as_str()).filter(|name| name.starts_with("Drop.drop<")));
             let entry = if unit == 0 { entry.take() } else { None };
             match &entry {
                 Some(Entry::Program) => called.push("main"),
@@ -971,8 +974,14 @@ fn drop_glue(types: &Types) -> String {
         if !types.needs_drop(&Ty::Struct(name.clone())) {
             continue;
         }
+        let destructor = types.has_destructor(name).then(|| sym(&Types::destructor_fn(name)));
         let name = sym(name);
         writeln!(out, "define internal void @nxdrop.S.{name}(ptr %p) {{").unwrap();
+        // What the program wrote for the end of the value runs first,
+        // while every field is still there.
+        if let Some(destructor) = destructor {
+            writeln!(out, "  call void @nx.{destructor}(ptr %p)").unwrap();
+        }
         for (i, (_, ty)) in info.fields.iter().enumerate() {
             if types.needs_drop(ty) {
                 writeln!(out, "  %f{i} = getelementptr inbounds %S.{name}, ptr %p, i32 0, i32 {i}").unwrap();
@@ -1369,8 +1378,11 @@ impl<'a> Gen<'a> {
     fn call(&mut self, f: &Function, name: &str, args: &[Operand], line: usize, out: Option<&str>) -> Option<String> {
         let sig = &self.types.fns[name];
         if let Some(base) = list_fn(name) {
-            let element = match (&sig.ret, sig.params.first()) {
-                (Ty::List(element), _) | (_, Some(Ty::List(element))) => size_of(element),
+            // The list is the first parameter. Only `list_new` has none,
+            // and what it returns is the list: a function that takes a
+            // list of lists returns a list too, which is an element.
+            let element = match (sig.params.first(), &sig.ret) {
+                (Some(Ty::List(element)), _) | (None, Ty::List(element)) => size_of(element),
                 _ => unreachable!("every list function takes or returns a list"),
             };
             let list = match args.first() {

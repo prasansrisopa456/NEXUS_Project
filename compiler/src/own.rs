@@ -124,6 +124,12 @@ fn add_slots(types: &Types, ty: &Ty, place: Place, name: String, slots: &mut Vec
         slots.push(Slot { place, name, whole: false });
         return;
     };
+    // A struct with a `Drop` is one value: `drop` is given all of it,
+    // so no field can be moved out on its own.
+    if types.has_destructor(struct_name) {
+        slots.push(Slot { place, name, whole: false });
+        return;
+    }
     for (index, (field, field_ty)) in types.structs[struct_name].fields.iter().enumerate() {
         let mut part = place.clone();
         part.path.push(Proj::Field(index));
@@ -170,6 +176,17 @@ impl<'a> Analysis<'a> {
     fn parts(&self, place: &Place) -> impl Iterator<Item = usize> + '_ {
         let place = place.clone();
         self.ranges[place.local].clone().filter(move |&slot| !self.slots[slot].whole && within(&self.slots[slot].place, &place))
+    }
+
+    /// True if the place is a field of a value that is moved as one, a
+    /// struct with a `Drop`: such a field is there as long as the value
+    /// is, and cannot be filled on its own after the value was moved.
+    fn inside_one_value(&self, place: &Place) -> bool {
+        fields_only(place)
+            && self.ranges[place.local].clone().any(|slot| {
+                let slot = &self.slots[slot];
+                !slot.whole && slot.place.path.len() < place.path.len() && overlap(&slot.place, place)
+            })
     }
 
     fn run(&self) -> Plan {
@@ -267,6 +284,11 @@ impl<'a> Analysis<'a> {
                         self.require(place, span, state, &mut plan);
                         continue;
                     }
+                    if self.inside_one_value(place) {
+                        // The old value of a field that is assigned to.
+                        self.require(place, span, state, &mut plan);
+                        continue;
+                    }
                     let parts: Vec<usize> = self.parts(place).collect();
                     let held: Vec<usize> = parts.iter().copied().filter(|&slot| matches!(state[slot], State::Init)).collect();
                     if let (true, Some(plan)) = (held.len() < parts.len(), plan.as_deref_mut()) {
@@ -300,6 +322,8 @@ impl<'a> Analysis<'a> {
         }
         if place.path.is_empty() {
             self.set(place, State::Init, state);
+        } else if self.inside_one_value(place) {
+            self.require(place, span, state, plan);
         } else if fields_only(place) {
             // A field can be filled again after it was moved out, but not
             // when the whole value is gone.

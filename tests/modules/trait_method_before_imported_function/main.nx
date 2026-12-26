@@ -1,0 +1,37 @@
+// `value.write(x)` is the method of a trait that the type of the value
+// has, also when a module that was imported has a function `write`:
+// adding an import does not change what a method call means. The
+// function is still called by its name.
+
+import text
+
+trait Sink {
+    fn write(self: &mut Self, bytes: &String) -> i32
+}
+
+struct Buffer {
+    held: String,
+}
+
+impl Sink for Buffer {
+    fn write(self: &mut Buffer, bytes: &String) -> i32 {
+        string_append(&mut self.held, bytes)
+        string_len(&self.held)
+    }
+}
+
+fn main() {
+    let mut buffer = Buffer { held: string_new() }
+    print(buffer.write(&string_from("abc")))
+    print(buffer.write(&string_from("de")))
+    print(&buffer.held)
+    print(&text.write(7))
+    // A value whose type has no such trait still reaches the function.
+    let number = 9
+    print(&number.write())
+}
+// expect: 3
+// expect: 5
+// expect: abcde
+// expect: text.write of 7
+// expect: text.write of 9

@@ -445,6 +445,27 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The struct with a `Drop` that the place is a part of, if there
+    /// is one: its `drop` is given the whole value when its owner ends,
+    /// so no part of it can be moved out before.
+    fn inside_destructor(&self, place: &Place) -> Option<String> {
+        let mut ty = self.locals[place.local].ty.clone();
+        for proj in &place.path {
+            ty = match (proj, &ty) {
+                (Proj::Field(index), Ty::Struct(name)) => {
+                    if self.types.has_destructor(name) {
+                        return Some(name.clone());
+                    }
+                    self.types.structs[name].fields[*index].1.clone()
+                }
+                (Proj::Payload { variant, index }, Ty::Enum(name)) => self.types.enums[name].variants[*variant].1[*index].clone(),
+                (Proj::Index(_), Ty::List(element) | Ty::Arena(element)) | (Proj::Deref, Ty::Shared(element)) => (**element).clone(),
+                _ => return None,
+            };
+        }
+        None
+    }
+
     /// Reads a place written by the user. A value that owns memory is
     /// moved out, which is only allowed if the function owns it.
     fn value_of(&mut self, place: Place, ty: &Ty, span: Span) -> Option<Operand> {
@@ -463,6 +484,11 @@ impl<'a> Builder<'a> {
         if root.by_ref {
             let what = if root.name.is_empty() { "this value".to_string() } else { format!("`{}`", root.name) };
             let message = format!("cannot move out of {what} because it is borrowed; pass it on with `&`, or copy the data you need");
+            self.error(span, message);
+            return None;
+        }
+        if let Some(name) = self.inside_destructor(&place) {
+            let message = format!("cannot move a part out of a `{name}`: it has a `Drop`, which is given the whole value when its owner ends; pass the part with `&`, `clone` it, or take it with `exchange` and leave another value");
             self.error(span, message);
             return None;
         }
@@ -1283,7 +1309,7 @@ impl<'a> Builder<'a> {
         if is_place && types.needs_drop(scrutinee_ty) {
             let place = self.place(scrutinee)?;
             let in_list = place.path.iter().any(|proj| matches!(proj, Proj::Index(_) | Proj::Deref));
-            if in_list || self.locals[place.local].by_ref || self.through_borrow(scrutinee).is_some() {
+            if in_list || self.locals[place.local].by_ref || self.through_borrow(scrutinee).is_some() || self.inside_destructor(&place).is_some() {
                 // The arms refer into the value, which a `&mut` borrow
                 // that a call returned may be the only way to.
                 if !self.check_lock(&place, "borrow", scrutinee.span) {

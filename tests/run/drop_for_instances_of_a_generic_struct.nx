@@ -1,0 +1,49 @@
+struct Guard {
+    name: String,
+    n: i32,
+}
+impl Drop for Guard {
+    fn drop(self: &mut Guard) {
+        print(&self.name)
+    }
+}
+fn mk(s: str) -> Guard {
+    Guard { name: string_from(s), n: 0 }
+}
+
+struct W<T> { v: T, tag: i32 }
+impl Drop for W<String> {
+    fn drop(self: &mut W<String>) { print("drop W<String>"); print(&self.v) }
+}
+impl Drop for W<List<fn(&i32) -> bool>> {
+    fn drop(self: &mut W<List<fn(&i32) -> bool>>) { print("drop W<List<fn>>") }
+}
+impl Drop for W<f64> {
+    fn drop(self: &mut W<f64>) { print("drop W<f64> never made") }
+}
+impl Drop for W<W<Guard>> {
+    fn drop(self: &mut W<W<Guard>>) { print("drop W<W<Guard>>") }
+}
+fn pos(x: &i32) -> bool { x > 0 }
+fn keep<T>(w: W<T>) -> W<T> { w }
+fn tag<T>(w: &W<T>) -> i32 { w.tag }
+fn main() {
+    let a = W { v: string_from("a"), tag: 1 }
+    let b = W { v: 5, tag: 2 }
+    let mut fs: List<fn(&i32) -> bool> = list_new()
+    list_push(&mut fs, pos)
+    let c = keep(W { v: fs, tag: 3 })
+    let d = W { v: W { v: mk("innermost"), tag: 4 }, tag: 5 }
+    print(tag(&a) + tag(&b) + tag(&c) + tag(&d))
+    let e: Option<W<String>> = Option.Some(keep(W { v: string_from("in option"), tag: 6 }))
+    print("end of main")
+}
+// expect: 11
+// expect: end of main
+// expect: drop W<String>
+// expect: in option
+// expect: drop W<W<Guard>>
+// expect: innermost
+// expect: drop W<List<fn>>
+// expect: drop W<String>
+// expect: a

@@ -1,0 +1,352 @@
+// Middleware for `std/net/http`: a function that takes a handler and
+// gives a handler that does something before or after it.
+//
+//     let handler = middleware.request_id(
+//         middleware.access_log(
+//             middleware.secure_headers(http.handler(router)),
+//             log.json()))
+//     http.run(listener, handler, http.limits())
+//
+// The first one named is the first to see a request and the last to
+// see its answer. Put `request_id` first, so that the log has the id.
+//
+// Not here, and why: an answer for a handler that fails (a NEXUS
+// program that stops, stops whole), a limit on the time a handler
+// takes (nothing can stop a handler from outside; the limits of the
+// server are on reading and writing), and gzip (no `compress/gzip`
+// yet).
+
+import "std/net/http"
+import "std/log"
+import "std/time"
+import "std/crypto/rand"
+import "std/crypto/sha256"
+import "std/encoding/hex"
+
+extern "middleware.c" "pthread" fn nxhttp_count(key: i64, now: i64, window: i64, most: i32) -> i64
+extern "middleware.c" "pthread" fn nxhttp_forget()
+
+// ---- the id of a request ----
+
+// An id from outside is kept if it is short and of letters, digits,
+// `-`, `_`, and `.`: it goes into logs and headers.
+fn is_id(text: &String) -> bool {
+    if string_len(text) == 0 || string_len(text) > 64 {
+        return false
+    }
+    for i in 0..string_len(text) {
+        let byte = string_byte(text, i)
+        let letter = byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9'
+        if !letter && byte != '-' && byte != '_' && byte != '.' {
+            return false
+        }
+    }
+    true
+}
+
+fn with_id(next: &Bound<fn(&mut http.Request) -> http.Response>, request: &mut http.Request) -> http.Response {
+    let given = match http.header(request, "X-Request-Id") {
+        Option.Some(id) => if is_id(id) { string_clone(id) } else { string_new() },
+        Option.None => string_new(),
+    }
+    let id = if string_len(&given) > 0 { given } else { hex.encode(&rand.bytes(8)) }
+    http.set_value(request, "request-id", string_clone(&id))
+    let mut response = next(request)
+    http.set_header(&mut response, "X-Request-Id", &id)
+    response
+}
+
+/// Gives every request an id: the one its `X-Request-Id` header has,
+/// if that is at most 64 letters, digits, `-`, `_`, and `.`, else 16
+/// random digits of base 16. The handlers after it find the id with
+/// `http.value(request, "request-id")`, and the answer has it in
+/// `X-Request-Id`.
+pub fn request_id(next: Bound<fn(&mut http.Request) -> http.Response>) -> Bound<fn(&mut http.Request) -> http.Response> {
+    bind(next, with_id)
+}
+
+// ---- a line in the log for every request ----
+
+struct Logged {
+    next: Bound<fn(&mut http.Request) -> http.Response>,
+    logger: log.Logger,
+}
+
+fn logged(state: &Logged, request: &mut http.Request) -> http.Response {
+    let before = time.steady()
+    let response = state.next(request)
+    let mut fields = log.fields()
+    log.text(&mut fields, "method", &request.method)
+    log.text(&mut fields, "path", &request.path)
+    log.int(&mut fields, "status", response.status as i64)
+    log.int(&mut fields, "bytes", string_len(&response.body) as i64)
+    log.int(&mut fields, "micros", (time.steady() - before) / time.MICROSECOND)
+    log.text(&mut fields, "remote", &request.remote)
+    match http.value(request, "request-id") {
+        Option.Some(id) => log.text(&mut fields, "id", id),
+        Option.None => {},
+    }
+    // What the server could not do is an error; what the client asked
+    // wrongly is not.
+    log.write(&state.logger, if response.status >= 500 { log.Level.Error } else { log.Level.Info }, "request", &fields)
+    response
+}
+
+/// Writes a line for every request when its answer is made: method,
+/// path, status, the bytes of the body, the time taken in millionths
+/// of a second, the address of the client, and the id of the request
+/// if `request_id` is before it. The query is not written: it is where
+/// tokens and names end up.
+pub fn access_log(next: Bound<fn(&mut http.Request) -> http.Response>, logger: log.Logger) -> Bound<fn(&mut http.Request) -> http.Response> {
+    bind(Logged { next: next, logger: logger }, logged)
+}
+
+// ---- headers that tell a browser to be careful ----
+
+fn secured(next: &Bound<fn(&mut http.Request) -> http.Response>, request: &mut http.Request) -> http.Response {
+    let mut response = next(request)
+    // What a handler set itself stays.
+    add_missing(&mut response, "X-Content-Type-Options", "nosniff")
+    add_missing(&mut response, "X-Frame-Options", "DENY")
+    add_missing(&mut response, "Referrer-Policy", "no-referrer")
+    add_missing(&mut response, "Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+    add_missing(&mut response, "Cache-Control", "no-store")
+    response
+}
+
+fn add_missing(response: &mut http.Response, name: str, value: str) {
+    match http.response_header(response, name) {
+        Option.Some(_) => return,
+        Option.None => {},
+    }
+    http.add_header(response, name, value)
+}
+
+/// Adds headers to every answer that has none of that name: the type
+/// of the body is not to be guessed, the page is not to be shown in a
+/// frame, no address is passed on to other sites, nothing is loaded
+/// from the page, and nothing is kept by caches. These fit a service
+/// that answers with data; one that serves pages for a browser sets
+/// `Content-Security-Policy` and `Cache-Control` itself.
+/// `Strict-Transport-Security` is not set: it belongs to whoever ends
+/// TLS, the proxy in front.
+pub fn secure_headers(next: Bound<fn(&mut http.Request) -> http.Response>) -> Bound<fn(&mut http.Request) -> http.Response> {
+    bind(next, secured)
+}
+
+// ---- pages of other sites that may ask (CORS) ----
+
+/// Which pages of other sites a browser lets read the answers.
+pub struct Cors {
+    /// The sites, as a browser names them: `https://app.example.com`.
+    /// One entry `*` allows every site, which is right only for data
+    /// that anyone may read.
+    origins: List<String>,
+    /// The methods a page may use, for the answer to the question a
+    /// browser asks first: `GET, POST, PUT, DELETE`.
+    methods: String,
+    /// The headers a page may send: `Content-Type, Authorization`.
+    headers: String,
+    /// Seconds a browser may remember the answer to its question.
+    max_age: i32,
+    /// Whether a page may send cookies and the like. Not with `*`.
+    credentials: bool,
+}
+
+/// Rules that allow one site to use `GET`, `POST`, `PUT`, `PATCH`, and
+/// `DELETE` with the headers `Content-Type` and `Authorization`, for
+/// ten minutes a question, without cookies.
+pub fn cors_for(origin: str) -> Cors {
+    let mut origins = list_new()
+    list_push(&mut origins, string_from(origin))
+    Cors { origins: origins, methods: string_from("GET, POST, PUT, PATCH, DELETE"), headers: string_from("Content-Type, Authorization"), max_age: 600, credentials: false }
+}
+
+struct Crossed {
+    next: Bound<fn(&mut http.Request) -> http.Response>,
+    rules: Cors,
+}
+
+fn crossed(state: &Crossed, request: &mut http.Request) -> http.Response {
+    let origin = match http.header(request, "Origin") {
+        Option.Some(origin) => string_clone(origin),
+        // Not a page of another site.
+        Option.None => return state.next(request),
+    }
+    let mut every = false
+    let mut allowed = false
+    for known in &state.rules.origins {
+        if string_eq(known, &string_from("*")) {
+            every = true
+        }
+        if string_eq(known, &origin) {
+            allowed = true
+        }
+    }
+    // The question a browser asks before a request that is not simple.
+    let question = string_eq(&request.method, &string_from("OPTIONS")) && match http.header(request, "Access-Control-Request-Method") {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+    let mut response = if question { http.respond(204, "text/plain", string_new()) } else { state.next(request) }
+    // The answer differs by who asks, which a cache must know.
+    http.add_header(&mut response, "Vary", "Origin")
+    if !allowed && !(every && !state.rules.credentials) {
+        // No header: the browser keeps the answer from the page.
+        return response
+    }
+    if allowed {
+        http.set_header(&mut response, "Access-Control-Allow-Origin", &origin)
+        if state.rules.credentials {
+            http.add_header(&mut response, "Access-Control-Allow-Credentials", "true")
+        }
+    } else {
+        http.add_header(&mut response, "Access-Control-Allow-Origin", "*")
+    }
+    if question {
+        http.set_header(&mut response, "Access-Control-Allow-Methods", &state.rules.methods)
+        http.set_header(&mut response, "Access-Control-Allow-Headers", &state.rules.headers)
+        let mut age = string_new()
+        string_push_int(&mut age, state.rules.max_age as i64)
+        http.set_header(&mut response, "Access-Control-Max-Age", &age)
+    }
+    response
+}
+
+/// Tells browsers which pages of other sites may read the answers. A
+/// request with no `Origin` header passes as it is. The question a
+/// browser asks first (`OPTIONS` with `Access-Control-Request-Method`)
+/// is answered here with 204 and does not reach the handler. A site
+/// that is not allowed gets its answer without the headers, so its
+/// page cannot read it: this is a rule for browsers, not a check of
+/// who may call the service.
+pub fn cors(next: Bound<fn(&mut http.Request) -> http.Response>, rules: Cors) -> Bound<fn(&mut http.Request) -> http.Response> {
+    bind(Crossed { next: next, rules: rules }, crossed)
+}
+
+// ---- a limit on the body ----
+
+struct Sized {
+    next: Bound<fn(&mut http.Request) -> http.Response>,
+    most: i32,
+}
+
+fn sized(state: &Sized, request: &mut http.Request) -> http.Response {
+    if string_len(&request.body) > state.most {
+        return http.status_only(413)
+    }
+    state.next(request)
+}
+
+/// Answers 413 to a request whose body is longer than `most` bytes,
+/// for routes that take less than the server does as a whole. The
+/// body has been read by then: the limit that keeps a body out of
+/// memory is `Limits.body` of the server.
+pub fn body_limit(next: Bound<fn(&mut http.Request) -> http.Response>, most: i32) -> Bound<fn(&mut http.Request) -> http.Response> {
+    bind(Sized { next: next, most: most }, sized)
+}
+
+// ---- who sends the request ----
+
+struct Guarded {
+    next: Bound<fn(&mut http.Request) -> http.Response>,
+    check: Bound<fn(&String) -> Option<String>>,
+}
+
+fn guarded(state: &Guarded, request: &mut http.Request) -> http.Response {
+    let token = match http.header(request, "Authorization") {
+        Option.Some(value) => {
+            // `Bearer`, one space, the token.
+            if string_len(value) > 7 && string_eq(&lowered(&value[..7]), &string_from("bearer ")) {
+                string_slice(value, 7, string_len(value))
+            } else {
+                string_new()
+            }
+        }
+        Option.None => string_new(),
+    }
+    let subject = if string_len(&token) > 0 { state.check(&token) } else { Option.None }
+    match subject {
+        Option.Some(subject) => {
+            http.set_value(request, "subject", subject)
+            state.next(request)
+        }
+        Option.None => {
+            // The same answer whatever was wrong: the reason is for
+            // the log of the function that checked.
+            let mut refused = http.status_only(401)
+            http.add_header(&mut refused, "WWW-Authenticate", "Bearer")
+            refused
+        }
+    }
+}
+
+fn lowered(text: &String) -> String {
+    let mut out = string_new()
+    for i in 0..string_len(text) {
+        let byte = string_byte(text, i)
+        string_push(&mut out, if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte })
+    }
+    out
+}
+
+/// Lets a request pass only with `Authorization: Bearer <token>` and a
+/// token that `check` takes. `check` gets the token and gives who it
+/// stands for, or nothing; the handlers after it find that with
+/// `http.value(request, "subject")`. Everything else gets 401.
+///
+/// For a JWT, `check` is a function that calls `jwt.verify` and gives
+/// the `sub` claim, bound to the key (see the guide of the package).
+pub fn bearer(next: Bound<fn(&mut http.Request) -> http.Response>, check: Bound<fn(&String) -> Option<String>>) -> Bound<fn(&mut http.Request) -> http.Response> {
+    bind(Guarded { next: next, check: check }, guarded)
+}
+
+// ---- how often a client may ask ----
+
+struct Limited {
+    next: Bound<fn(&mut http.Request) -> http.Response>,
+    most: i32,
+    window: i64,
+}
+
+// A number for an address, which the table of counts is kept by.
+fn key_of(address: &String) -> i64 {
+    let sum = sha256.sum(address)
+    let mut key: i64 = 0
+    for i in 0..8 {
+        key = key << 8 | string_byte(&sum, i) as i64
+    }
+    key
+}
+
+fn limited(state: &Limited, request: &mut http.Request) -> http.Response {
+    let left = unsafe { nxhttp_count(key_of(&request.remote), time.steady(), state.window, state.most) }
+    if left == 0 {
+        return state.next(request)
+    }
+    let mut refused = http.status_only(429)
+    let mut seconds = string_new()
+    string_push_int(&mut seconds, (left + time.SECOND - 1) / time.SECOND)
+    http.set_header(&mut refused, "Retry-After", &seconds)
+    refused
+}
+
+/// Lets each client address make `most` requests in every `window`
+/// nanoseconds, and answers 429 with `Retry-After` to the rest. The
+/// address is `request.remote`: behind a proxy every client has the
+/// address of the proxy, so there the limit belongs in the proxy.
+///
+/// The counts are one table for the whole program, kept in C behind a
+/// lock, since NEXUS has nothing yet that threads can change together.
+/// Two limits in one program count together. The table holds 8192
+/// addresses at a time; with more, some share a count, which can
+/// refuse a client early and never lets one through.
+pub fn rate_limit(next: Bound<fn(&mut http.Request) -> http.Response>, most: i32, window: i64) -> Bound<fn(&mut http.Request) -> http.Response> {
+    assert(most > 0 && window > 0)
+    bind(Limited { next: next, most: most, window: window }, limited)
+}
+
+/// Forgets all counts of `rate_limit`: for tests.
+pub fn forget_counts() {
+    unsafe { nxhttp_forget() }
+}

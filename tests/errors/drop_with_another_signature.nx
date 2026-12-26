@@ -1,0 +1,12 @@
+struct Fd {
+    n: i32,
+}
+
+impl Drop for Fd {
+    fn drop(self: Fd) {
+    }
+}
+
+fn main() {
+}
+// error: method `drop` does not match trait `Drop`, which declares it as `fn drop(&mut Fd)`

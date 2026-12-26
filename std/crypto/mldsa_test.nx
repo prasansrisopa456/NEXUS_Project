@@ -1,0 +1,191 @@
+// Keys and signatures from the seed 00 01 .. 1f, compared with those
+// OpenSSL 4.1 makes from the same seed (by their SHA-256, since a key
+// is 1312 bytes or more), and what must not pass as a signature.
+
+import "std/crypto/mldsa"
+import "std/crypto/sha256"
+import "std/encoding/hex"
+
+fn seed() -> String {
+    let mut seed = string_new()
+    for i in 0..32 {
+        string_push(&mut seed, i)
+    }
+    seed
+}
+
+fn zeros() -> String {
+    let mut zero = string_new()
+    for _ in 0..32 {
+        string_push(&mut zero, 0)
+    }
+    zero
+}
+
+fn sum_is(bytes: &String, expected: str) -> bool {
+    string_eq(&hex.encode(&sha256.sum(bytes)), &string_from(expected))
+}
+
+// `bytes` with the byte at `at` replaced.
+fn changed(bytes: &String, at: i32, byte: i32) -> String {
+    let mut out = string_slice(bytes, 0, at)
+    string_push(&mut out, byte)
+    string_append(&mut out, &string_slice(bytes, at + 1, string_len(bytes)))
+    out
+}
+
+fn flipped(bytes: &String, at: i32) -> String {
+    changed(bytes, at, string_byte(bytes, at) ^ 1)
+}
+
+fn test_44_is_what_openssl_makes() {
+    let message = string_from("abc")
+    let key = mldsa.public_key(mldsa.Level.L44, &seed())
+    assert(string_len(&key) == 1312 && mldsa.public_key_size(mldsa.Level.L44) == 1312)
+    assert(sum_is(&key, "9f107644c1084526af3bc8098680b05499a2325a644e388fb4f970e058d19d46"))
+    let signature = mldsa.sign(mldsa.Level.L44, &seed(), &message, &string_new(), &zeros())
+    assert(string_len(&signature) == 2420 && mldsa.signature_size(mldsa.Level.L44) == 2420)
+    assert(sum_is(&signature, "9c2afc5db0e15c199977be79eaee52ca0b538a1b6f8039dcac032a06120cfa87"))
+    assert(mldsa.verify(mldsa.Level.L44, &key, &message, &string_new(), &signature))
+}
+
+fn test_65_is_what_openssl_makes() {
+    let message = string_from("abc")
+    let key = mldsa.public_key(mldsa.Level.L65, &seed())
+    assert(string_len(&key) == 1952 && mldsa.public_key_size(mldsa.Level.L65) == 1952)
+    assert(sum_is(&key, "d666806e11cee19a7c989f7445f90dd419cf4d2d51db8c0fdb4c0f0a542238c9"))
+    let signature = mldsa.sign(mldsa.Level.L65, &seed(), &message, &string_new(), &zeros())
+    assert(string_len(&signature) == 3309 && mldsa.signature_size(mldsa.Level.L65) == 3309)
+    assert(sum_is(&signature, "4b01e98dfaa062b0ef64c949f50d2ee923d82f721379727d160ce6fccaa8a6e6"))
+    assert(mldsa.verify(mldsa.Level.L65, &key, &message, &string_new(), &signature))
+}
+
+fn test_87_is_what_openssl_makes() {
+    let message = string_from("abc")
+    let key = mldsa.public_key(mldsa.Level.L87, &seed())
+    assert(string_len(&key) == 2592 && mldsa.public_key_size(mldsa.Level.L87) == 2592)
+    assert(sum_is(&key, "91dc389cfaa01470b7f66eee45a4ae9026d154817c754dfe22298b3fa241ffcd"))
+    let signature = mldsa.sign(mldsa.Level.L87, &seed(), &message, &string_new(), &zeros())
+    assert(string_len(&signature) == 4627 && mldsa.signature_size(mldsa.Level.L87) == 4627)
+    assert(sum_is(&signature, "91e6609815657b405b6868f9d7ef71ee7882e62a3f5609657156007cdd9a2137"))
+    assert(mldsa.verify(mldsa.Level.L87, &key, &message, &string_new(), &signature))
+}
+
+fn test_a_change_anywhere_is_refused() {
+    let message = string_from("abc")
+    let none = string_new()
+    let key = mldsa.public_key(mldsa.Level.L44, &seed())
+    let signature = mldsa.sign(mldsa.Level.L44, &seed(), &message, &none, &zeros())
+    // The challenge, the response, the hints, and the counts of hints.
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &message, &none, &flipped(&signature, 0)))
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &message, &none, &flipped(&signature, 31)))
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &message, &none, &flipped(&signature, 32)))
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &message, &none, &flipped(&signature, 1200)))
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &message, &none, &flipped(&signature, 2335)))
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &message, &none, &flipped(&signature, 2336)))
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &message, &none, &flipped(&signature, 2416)))
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &message, &none, &flipped(&signature, 2419)))
+    // The key: its seed and its numbers.
+    assert(!mldsa.verify(mldsa.Level.L44, &flipped(&key, 0), &message, &none, &signature))
+    assert(!mldsa.verify(mldsa.Level.L44, &flipped(&key, 700), &message, &none, &signature))
+    assert(!mldsa.verify(mldsa.Level.L44, &flipped(&key, 1311), &message, &none, &signature))
+    // The message.
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &string_from("abd"), &none, &signature))
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &string_new(), &none, &signature))
+}
+
+fn test_wrong_lengths_and_levels_are_refused() {
+    let message = string_from("abc")
+    let none = string_new()
+    let key = mldsa.public_key(mldsa.Level.L44, &seed())
+    let signature = mldsa.sign(mldsa.Level.L44, &seed(), &message, &none, &zeros())
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &message, &none, &string_slice(&signature, 0, 2419)))
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &message, &none, &string_new()))
+    assert(!mldsa.verify(mldsa.Level.L44, &string_slice(&key, 0, 1311), &message, &none, &signature))
+    assert(!mldsa.verify(mldsa.Level.L44, &string_new(), &message, &none, &signature))
+    assert(!mldsa.verify(mldsa.Level.L65, &key, &message, &none, &signature))
+    let mut longer = string_clone(&signature)
+    string_push(&mut longer, 0)
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &message, &none, &longer))
+    // A key of another level with a signature of its length.
+    let other = mldsa.public_key(mldsa.Level.L65, &seed())
+    assert(!mldsa.verify(mldsa.Level.L65, &other, &message, &none, &signature))
+}
+
+fn test_the_context_is_signed() {
+    let message = string_from("abc")
+    let context = string_from("jwt")
+    let key = mldsa.public_key(mldsa.Level.L44, &seed())
+    let signature = mldsa.sign(mldsa.Level.L44, &seed(), &message, &context, &zeros())
+    assert(mldsa.verify(mldsa.Level.L44, &key, &message, &context, &signature))
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &message, &string_new(), &signature))
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &message, &string_from("jws"), &signature))
+    // A context of more than 255 bytes is not one.
+    let mut long = string_new()
+    for _ in 0..256 {
+        string_push(&mut long, 'a')
+    }
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &message, &long, &signature))
+}
+
+fn test_other_random_bytes_give_another_signature_that_passes() {
+    let message = string_from("abc")
+    let none = string_new()
+    let key = mldsa.public_key(mldsa.Level.L44, &seed())
+    let first = mldsa.sign(mldsa.Level.L44, &seed(), &message, &none, &zeros())
+    let second = mldsa.sign(mldsa.Level.L44, &seed(), &message, &none, &seed())
+    assert(!string_eq(&first, &second))
+    assert(mldsa.verify(mldsa.Level.L44, &key, &message, &none, &second))
+}
+
+// One signature has one way to be written: the same hints in another
+// order, or a byte after the last hint, give the same numbers and are
+// still not a signature.
+fn test_hints_written_another_way_are_refused() {
+    let message = string_from("abc")
+    let none = string_new()
+    let key = mldsa.public_key(mldsa.Level.L44, &seed())
+    let signature = mldsa.sign(mldsa.Level.L44, &seed(), &message, &none, &zeros())
+    let hints_at = 32 + 4 * 32 * 18
+    let omega = 80
+
+    // The first row that has two hints, with the two the other way.
+    let mut from = 0
+    let mut swapped = false
+    for row in 0..4 {
+        let end = string_byte(&signature, hints_at + omega + row)
+        if !swapped && end - from >= 2 {
+            let a = string_byte(&signature, hints_at + from)
+            let b = string_byte(&signature, hints_at + from + 1)
+            assert(a < b)
+            let other = changed(&changed(&signature, hints_at + from, b), hints_at + from + 1, a)
+            assert(!mldsa.verify(mldsa.Level.L44, &key, &message, &none, &other))
+            swapped = true
+        }
+        from = end
+    }
+    assert(swapped)
+
+    // `from` is now the count of all hints; the places after are zero.
+    assert(from < omega)
+    assert(string_byte(&signature, hints_at + omega - 1) == 0)
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &message, &none, &changed(&signature, hints_at + omega - 1, 7)))
+
+    // A count that goes down, and one past the most there may be.
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &message, &none, &changed(&signature, hints_at + omega + 3, omega + 1)))
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &message, &none, &changed(&signature, hints_at + omega + 3, 255)))
+}
+
+// A signature of "mf" made by a signer that does not throw away a
+// response that is too large: everything else about it is right, so
+// only the check of the size of the response refuses it. Such a
+// response tells something about the key, and none may pass.
+fn test_a_response_that_is_too_large_is_refused() {
+    let key = mldsa.public_key(mldsa.Level.L44, &seed())
+    let signature = match hex.decode(&string_from("40b1372ee5830c02a3eeb199dfca87c0512bebecec6a6c2e47ed37b9abc6bb0c1adaceca11be87a4ab051bd6712b1e3869e6d165c19f49f34ad54b41c4d5c9411184dee9798e29f8b9f254a7eba19591598642affee76097404ff65e267d6c099fd2487e5f9209ddfca0d52d2858a2d981b30c5d6d9d4b0af592f9710b0c95de7b0d9115e383cd71f31d26b1602733ead17ad2e16cde2d2e5e2ff45deda298775201052ab6a0f5820e1e92c7d358609209d9d14b3d2395bf13221dc67bb74dab2e213582944116557a4fbe90552eee4dc8d6ec761d28fac0eb139de8c78a4293092d4e22a5bed58103f19e3cc13444ddad973f2299d36888cd3230fe42954b5ec8342f2c01772daa5ccbe3658aaf8611965c05e852cccfa8287c739a8de5c0c25f5dff67f74b3908b245b70a49ac01d48ca18c8397f805b450a979b962fcaf1f377d6c0663accc248f7f8d09e575dcfd57f7f6a1ca843101ea762858f0ae4f687770ec48b6cca750a6dbca006fdb840326068c6d1dc7ab8b99a35866eaafe6adfd095822c5e5ded0b056ab6163112843eb25e19fe3c5537e6126a1d291b61826e812c17efe9f90d66b375c4cbefd77ea73a60241988c2e9e9410c23d6ff7b3e279c7b69c0b3123a7447a90e702364878939c3b704b3d7a7b2bd0511e981d06e9e9456b7fa72a0bfa4de04289b4909927e8de2db4cb813c3c25dd2364e3ef12f68b5e47c036123fad0f21ce3d290b32933c1bdcefc7f99fb3ba2e841ea9aa70e2c6d761e613659f6a46f96c0b4c481b7c8cc52d25f6aedf7de3939345e18c1fe065949d917183168c83a4cb3ef952269fa6e1dda69671119c3335f75d875987f7e1dd6363658694a34749c848cc4da952ae14eed10413296ea1650be4041bef888b68782025c2ff6918f76c5f4753b2450fb57711f6e304451c34cbdaa28d67d2169dfb42d4c173f6caf505e8c52e95456480013d447003c7ea4994c3bbe7da9bf534f42708f93521a80dd19d4c5d6ae06eb310be0e0b7929f7c916b8ecc94e29fc2f4e537f248d582f68c78dd0e328d1bb8e54f5acd14bacf0ff448e7b139f9e6f0d1cfedce85bb2a4e178730495da5f499e15a7af831b65b7f82f8880393e906c92e5294e235e2ffeb367b0e04e5c8ccdfc2d23fafb44f5efcd69fc9b46892bc979d6c522747f7df94dcae185cf807b4b2ff9518d609f2de28ef06fc306563fcc20f45ea88c3f750e9b0cc7b99d6c83b313bd3ebb2beda44c6618826e0baa3824b122bb5dad53dd9f10b3c99f7645e6980b38fecd3b2de50214fbfbb7e9ba75c33c041c41953e081e9edd83fef6a9469e4e1fb1e921582bf2ab397be6cd4abdbfca5ffa6d2008a796e9cd9fd5440e706426a46e58130ee29be9dbbdf774b8fba17e544aa58bfd3dec4cbd71176557cd0aa2003944adf4ab0f3aab8d7f82fe8304424847c49422de94d9f4e559a3965082926ff4057f9c5075f46c6644b4bc40efdd0a0d791b2f7c7067309aeb87225882de69bb242b4eb23dc5b9cbc98d2e3f020b441e85e37626f6e9dd72166fc4e1abfa996b73d7eccd4bc1c10c2211378056113f907555228ded78fa08babafc7de49cfb4308d3b447a73a67f2d433170c94f149f00fc3cc7bdb1baeaa0f312d4eb87baf5eaa040374889dd553fbe94b08694bc1cd5a42d4e4f1ae63723601dd0eaa3f4c44e04c8ad150443b0701159a0e2127b8efe2bb465386de5b78a10ac7fc9890e7f5bdfd6f3c7f67f36a18dfba7235dac83a5d2d149c549c9a8534234e6b6e6ad8b5f5234061a412409c6eb474d2b4f562a37e1e92d6b1424d63a0b1f52196da08992eb663b2b1e58996cd56c89c5e0d1ed653c392b2a9250cf89a101c8585fb4120c14f2cfac318a4b8ddb1557d1ba10cc9c6a2f76479212888cd7d09f8790a2a0357c4ca223983510b1c60b9c570fefbd9d144b9ebfa78cfaf6c2d01ccb57ba9a22c5b7f047ff07e98964b4c4f44a24922304c513645c0aff98ee85362835f32ab63add50e98e2533696bd69d1a0b54bc4e658af49be755a790614585e9e43428c73b4615b4a5e02b10e77e7eede6dbbfe8561a395b84537642cf6129d19f02f79479f456889d7245f6461550288dcde6b661ffce401479e9af032d87085839288772365eb1295b1d590efa5395ff164baae9355ffd8836c36791d7666e6643ab36befffa3271f2e6268b43b68c7a0b13fb9fe5f75df3aadc73d68ebb888cbaf254fd49a5505f81349ff85b1fff0b6e2e645adce49fb7fdd717211955f89f4adad4caf1d9489d047f432b0312b87225f9e1287d27e7e8072e48b6c4e5bff7881c81b279281b815715ae78cfcb7a78f982971c2bf40aa3a5117f0fe4ec3dd8d726e06b836ac28e04ca326f8bf94dc0bab48d3212958d09560f6a31d3373997f3e199398eeb3efae97df616701066c3dac44f9a71b13c507c2f509cc307c40c413e0af559bd29c34c5bf20df6feed16799f44fd4678ff1608c3541ad8984295aa8ce2b57768b3cd3bf8eb424b4d8b4ee896568afc242f0182393460f7d0a4076967f8fbc7f4f37be9732dcac5e33b24056e40a853da028c59c712e03894d90768fb4301e64ef20ba0ef2bc17e3c421db03319f8d5b9e0cc448f0940e8a229d6b3df3da7b8e5ce25ddc58305fe2c5338ab696057ee6226206d5151eee9667cd4ba5746764605e123a20a09a6f4b6d945aad8b61d6aa5195dcb65c960ed1c1507c5bd16c4fe20bca31f89e9a83088ab4c62a8304b2ad9aa2bf6de81673372f4c1e5d900b72a5d285c300e6c5a961d29397f70f24b41f46dc0970c0d1cb873350d7deeceb96ebd1a17d596f0dea8c5fb14e73ca4100248578cbcae3f1609c332a6249cde6cf7aed011735da3bd4ad4bb08981d31198324c523a9caf31a2352ab95a1cf05bd8e90404f2989cf85e6b24c4ea0f5369423088b302da54a76c4b45960bda7c741af646d0335215bafc807ab7c625a39fe29635eff584cf6c66b847796ce2fd8610b336d432334874b7589daf14564c7fec982333e3b62f133afb5979c11ac36165a73fc2656360edb37a28cf1b829dbedf36c1d0848d67c5ba3e9be0ff9fb4ca4dcd71fb3459ed8518788131c3fdd9f768559610bddf90767d4714bd76ea19206369d1b4cce8d5e4241b5fc9c07e4e48ef9f5a8856fb088ebb2b76125ec112584320b39ee9da77c4b030cafc28072f71f74e8ae67e731625973b679e2ac694cbe92e1550d97bdc1d73643c5fe6ed2817dd375fd0cb8df7e1c2a23b1facdbbe44b193c634e655d688f915d1030f12132f313744576d8385abb9c3c9d0d4dcf3010419283d62676f8c9192a6acc7e6f5f7f8fd203c41a2a6b0bcda383e3f41515c5e6e729bb2bbcad3eaf7000000000000000000000000000000000014272f3f")) {
+        Option.Some(bytes) => bytes,
+        Option.None => string_new(),
+    }
+    assert(string_len(&signature) == 2420)
+    assert(!mldsa.verify(mldsa.Level.L44, &key, &string_from("mf"), &string_new(), &signature))
+}

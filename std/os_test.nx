@@ -1,0 +1,106 @@
+// The arguments, the environment, and files of settings.
+
+import "std/os"
+import "std/fs"
+
+fn text_of(value: Option<String>) -> String {
+    match value {
+        Option.Some(text) => text,
+        Option.None => string_from("(not set)"),
+    }
+}
+
+fn is(value: &String, expected: str) -> bool {
+    string_eq(value, &string_from(expected))
+}
+
+fn test_arguments_and_environment() {
+    let args = os.args()
+    assert(list_len(&args) >= 1 && string_len(&args[0]) > 0)
+    assert(is(&text_of(os.env("NEXUS_TEST_NOT_SET_ANYWHERE")), "(not set)"))
+    assert(os.set_env(&string_from("NEXUS_TEST_SET"), &string_from("a value")))
+    assert(is(&text_of(os.env("NEXUS_TEST_SET")), "a value"))
+    assert(is(&os.env_or("NEXUS_TEST_SET", "other"), "a value"))
+    assert(is(&os.env_or("NEXUS_TEST_NOT_SET_ANYWHERE", "other"), "other"))
+    assert(os.set_env(&string_from("NEXUS_TEST_SET"), &string_new()))
+    assert(is(&os.env_or("NEXUS_TEST_SET", "other"), "other"))
+    // A name the system does not take.
+    assert(!os.set_env(&string_from("A=B"), &string_from("x")))
+}
+
+fn test_a_file_of_settings_is_read() {
+    let text = string_from("# settings\n\nPORT=8080\nexport NAME=\"two words\"  # said twice\n  SPACED = a value with spaces   \nEMPTY=\nQUOTED='as $it is \\n'\nLINES=\"one\\ntwo\\t\\\"three\\\"\"\nHASH=a#b # a comment\nURL=mysql://user:pass@host/db?x=1\r\nLAST=end")
+    match os.parse_env(&text) {
+        Result.Err(_) => assert(false),
+        Result.Ok(found) => {
+            assert(list_len(&found) == 9)
+            assert(is(&found[0].name, "PORT") && is(&found[0].value, "8080"))
+            assert(is(&found[1].name, "NAME") && is(&found[1].value, "two words"))
+            assert(is(&found[2].name, "SPACED") && is(&found[2].value, "a value with spaces"))
+            assert(is(&found[3].name, "EMPTY") && is(&found[3].value, ""))
+            assert(is(&found[4].name, "QUOTED") && is(&found[4].value, "as $it is \\n"))
+            assert(is(&found[5].name, "LINES") && is(&found[5].value, "one\ntwo\t\"three\""))
+            assert(is(&found[6].name, "HASH") && is(&found[6].value, "a#b"))
+            assert(is(&found[7].name, "URL") && is(&found[7].value, "mysql://user:pass@host/db?x=1"))
+            assert(is(&found[8].name, "LAST") && is(&found[8].value, "end"))
+        }
+    }
+}
+
+fn wrong_line(text: str) -> i32 {
+    match os.parse_env(&string_from(text)) {
+        Result.Ok(_) => 0,
+        Result.Err(line) => line,
+    }
+}
+
+fn test_a_file_that_is_wrong_names_its_line() {
+    assert(wrong_line("") == 0)
+    assert(wrong_line("\n\n# only a comment") == 0)
+    assert(wrong_line("A=1\nno equals sign\nB=2") == 2)
+    assert(wrong_line("A=1\n=value") == 2)
+    assert(wrong_line("A=1\n\nB=\"never closed\nC=3") == 3)
+    assert(wrong_line("A=\"closed\" and more") == 1)
+    assert(wrong_line("two words=1") == 1)
+    assert(wrong_line("A=\"over\ntwo lines\"\nbad line") == 3)
+}
+
+fn test_a_file_sets_what_is_not_set() {
+    let path = string_from("nexus_std_os_test.env")
+    match fs.write_file(&path, &string_from("NEXUS_TEST_FROM_FILE=from the file\nNEXUS_TEST_KEPT=from the file\n")) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    assert(os.set_env(&string_from("NEXUS_TEST_KEPT"), &string_from("set before")))
+    match os.load_env(&path) {
+        Result.Ok(count) => assert(count == 2),
+        Result.Err(_) => assert(false),
+    }
+    assert(is(&text_of(os.env("NEXUS_TEST_FROM_FILE")), "from the file"))
+    assert(is(&text_of(os.env("NEXUS_TEST_KEPT")), "set before"))
+
+    // A file that is wrong sets nothing and names the line; a file
+    // that is not there gives the reason of the system.
+    match fs.write_file(&path, &string_from("NEXUS_TEST_NEVER=1\nwrong\n")) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    match os.load_env(&path) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(error.code == 0 && is(&error.message, "nexus_std_os_test.env: line 2 is not `NAME=value`")),
+    }
+    assert(is(&text_of(os.env("NEXUS_TEST_NEVER")), "(not set)"))
+    match fs.remove(&path) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    match os.load_env(&path) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(error.code != 0),
+    }
+}
+
+fn test_output_is_written() {
+    assert(os.write_out(&string_new()))
+    assert(os.write_err(&string_new()))
+}

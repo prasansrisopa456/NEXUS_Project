@@ -91,6 +91,8 @@ pub struct Types {
     traits: BTreeMap<String, TraitDecl>,
     /// The (trait, type) pairs that an `impl` exists for.
     impls: HashSet<(String, String)>,
+    /// The structs that implement `Drop`.
+    destructors: HashSet<String>,
     /// The methods of the `impl`s, as functions named like
     /// `Show.show<Point>`, with `Self` bound to the type.
     impl_fns: Vec<(FnDecl, Env)>,
@@ -700,7 +702,7 @@ impl Types {
     pub fn c_layout(&self, ty: &Ty) -> bool {
         match ty {
             Ty::I32 | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Ptr => true,
-            Ty::Struct(name) => self.structs[name].fields.iter().all(|(_, ty)| self.c_layout(ty)),
+            Ty::Struct(name) => !self.has_destructor(name) && self.structs[name].fields.iter().all(|(_, ty)| self.c_layout(ty)),
             _ => false,
         }
     }
@@ -759,13 +761,44 @@ impl Types {
         }
     }
 
+    /// True for a struct that implements `Drop`.
+    pub fn has_destructor(&self, name: &str) -> bool {
+        self.destructors.contains(name)
+    }
+
+    /// The name of the function that an `impl` of `Drop` gave a struct.
+    pub fn destructor_fn(name: &str) -> String {
+        instance_name(&format!("{DROP}.drop"), &[Ty::Struct(name.to_string())])
+    }
+
     pub fn needs_drop(&self, ty: &Ty) -> bool {
         match ty {
             // A type parameter may stand for a type that owns memory.
             Ty::String | Ty::List(_) | Ty::Arena(_) | Ty::Shared(_) | Ty::Bound(_) | Ty::Param(_) => true,
-            Ty::Struct(name) => self.structs[name].fields.iter().any(|(_, ty)| self.needs_drop(ty)),
+            Ty::Struct(name) => self.has_destructor(name) || self.structs[name].fields.iter().any(|(_, ty)| self.needs_drop(ty)),
             Ty::Enum(name) => self.enums[name].variants.iter().any(|(_, payload)| payload.iter().any(|ty| self.needs_drop(ty))),
             _ => false,
+        }
+    }
+
+    /// The struct with a `Drop` that a copy of a `ty` would copy, if
+    /// there is one. A `Shared` or a function with state is not copied
+    /// with its owner.
+    fn destructor_in(&self, ty: &Ty) -> Option<String> {
+        self.destructor_among(ty, &mut HashSet::new())
+    }
+
+    /// `seen` are the types looked at, since a type can hold a list of
+    /// itself.
+    fn destructor_among(&self, ty: &Ty, seen: &mut HashSet<String>) -> Option<String> {
+        match ty {
+            Ty::List(element) | Ty::Arena(element) => self.destructor_among(element, seen),
+            Ty::Struct(name) if self.has_destructor(name) => Some(name.clone()),
+            Ty::Struct(name) if seen.insert(name.clone()) => self.structs[name].fields.iter().find_map(|(_, ty)| self.destructor_among(ty, seen)),
+            Ty::Enum(name) if seen.insert(name.clone()) => {
+                self.enums[name].variants.iter().find_map(|(_, payload)| payload.iter().find_map(|ty| self.destructor_among(ty, seen)))
+            }
+            _ => None,
         }
     }
 
@@ -931,6 +964,16 @@ impl Types {
         if instance.len() > MAX_INSTANCE_NAME {
             return err(span, format!("function `{name}` is used with type arguments that are nested too deeply"));
         }
+        // A copy of a value with a `Drop` would be given to `drop` as
+        // well: a file would be closed twice.
+        if let ("clone" | "shared_unique", Some(found)) = (name, args.first().and_then(|ty| self.destructor_in(ty))) {
+            let message = if name == "clone" {
+                format!("a `{}` cannot be cloned: `{found}` has a `Drop`, and a copy would be given to it as well; share the value with `shared_new`, or make another", args[0])
+            } else {
+                format!("a `{}` inside a `Shared` cannot be written to: an owner that writes takes a copy of its own, and `{found}` has a `Drop`, which a copy would be given to as well", args[0])
+            };
+            return err(span, message);
+        }
         let decl = &self.generic_fns[name];
         let decl = decl.clone();
         let env: Env = decl.generics.iter().cloned().zip(args.iter().cloned()).collect();
@@ -973,7 +1016,9 @@ impl Types {
     fn const_type(&self, ty: &Ty) -> bool {
         match ty {
             Ty::I32 | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str => true,
-            Ty::Struct(name) => self.structs[name].fields.iter().all(|(_, ty)| self.const_type(ty)),
+            // A constant is written out again wherever it is used, and
+            // each of those would be given to `drop`.
+            Ty::Struct(name) => !self.has_destructor(name) && self.structs[name].fields.iter().all(|(_, ty)| self.const_type(ty)),
             _ => false,
         }
     }
@@ -1290,6 +1335,10 @@ pub const UNSAFE_FNS: [&str; 17] = [
 /// this bound can be used with the functions on addresses.
 pub const C_TYPE: &str = "CType";
 
+/// The built-in trait of a struct that has something to do when its
+/// owner ends, such as closing a file: `fn drop(self: &mut Self)`.
+pub const DROP: &str = "Drop";
+
 /// Built-in generic functions on addresses. `ptr_to` and `ptr_to_mut`
 /// give the address of a value, and `list_ptr` the address of the first
 /// element of a list, for C code to use. `ptr_get` reads a value from
@@ -1587,6 +1636,9 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
     // The built-in trait of the types that C has too.
     let c_type = TraitDecl { name: C_TYPE.to_string(), name_span: Span::default(), module: 0, public: true, methods: Vec::new() };
     types.traits.insert(c_type.name.clone(), c_type);
+    let this = Param { name: "self".to_string(), ty: TypeExpr::Named("Self".to_string(), Vec::new(), Span::default()), mode: Mode::Mut, span: Span::default() };
+    let drop = TraitMethod { name: "drop".to_string(), name_span: Span::default(), params: vec![this], ret: None };
+    types.traits.insert(DROP.to_string(), TraitDecl { name: DROP.to_string(), name_span: Span::default(), module: 0, public: true, methods: vec![drop] });
     for item in &prog.items {
         let Item::Trait(decl) = item else { continue };
         if types.kinds.contains_key(&decl.name) || types.traits.contains_key(&decl.name) {
@@ -1652,6 +1704,17 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
             }
         }
         types.fns.insert(decl.name.clone(), sig);
+    }
+
+    // Which structs have a `Drop` is known before anything asks what a
+    // type can do; what is wrong with an `impl` is reported further down.
+    for item in &prog.items {
+        let Item::Impl(decl) = item else { continue };
+        if decl.trait_name == DROP {
+            if let Ok(Ty::Struct(name)) = types.member(&decl.ty, &no_types) {
+                types.destructors.insert(name);
+            }
+        }
     }
 
     // Functions written in C. Values cross to C as they are, so only the
@@ -1743,6 +1806,12 @@ fn collect(prog: &Program, tests: bool) -> Result<Types> {
             return err(decl.trait_span, "`CType` is built in: a type has it when C has the type too, and it cannot be implemented");
         }
         let own = types.member(&decl.ty, &no_types)?;
+        if wanted.name == DROP {
+            let Ty::Struct(name) = &own else {
+                return err(decl.trait_span, format!("`Drop` is for a struct, and `{own}` is not one; put the value in a struct that has the `impl`"));
+            };
+            types.destructors.insert(name.clone());
+        }
         if !types.impls.insert((wanted.name.clone(), own.to_string())) {
             return err(decl.trait_span, format!("trait `{}` is implemented for `{own}` more than once", wanted.name));
         }
@@ -3063,10 +3132,14 @@ impl<'a> Checker<'a> {
                 // `value.function(args)` is `function(value, args)`. The
                 // value is borrowed the way the first parameter asks for.
                 let method = self.types.names.full(self.module, &variant, callee.span, "function")?;
-                let mode = match (self.types.generic_fns.get(&method), self.types.fns.get(&method)) {
-                    (Some(decl), _) => decl.params.first().map(|param| param.mode),
-                    (None, Some(sig)) => sig.modes.first().copied(),
-                    (None, None) => {
+                // A method of a trait that the type has comes before a
+                // function of that name, which may only be there because
+                // a module that was imported has one.
+                let is_method = self.has_trait_method(&variant, &base)?;
+                let mode = match (is_method, self.types.generic_fns.get(&method), self.types.fns.get(&method)) {
+                    (false, Some(decl), _) => decl.params.first().map(|param| param.mode),
+                    (false, None, Some(sig)) => sig.modes.first().copied(),
+                    _ => {
                         // A method of a trait that the type of the value implements.
                         let Some((method, sig)) = self.trait_method(&variant, None, &base, callee.span)? else {
                             return err(callee.span, format!("unknown function `{variant}`"));
@@ -3195,6 +3268,28 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// True if the type of `receiver` is known and implements a trait
+    /// that has a method `method`.
+    fn has_trait_method(&mut self, method: &str, receiver: &Expr) -> Result<bool> {
+        let candidates: Vec<String> =
+            self.types.traits.values().filter(|decl| decl.methods.iter().any(|declared| declared.name == method)).map(|decl| decl.name.clone()).collect();
+        if candidates.is_empty() {
+            return Ok(false);
+        }
+        let mut probe = match &receiver.kind {
+            ExprKind::Borrow { expr, .. } => (**expr).clone(),
+            _ => receiver.clone(),
+        };
+        let Ok(ty) = self.check_expr(&mut probe, None) else { return Ok(false) };
+        let ty = match ty {
+            Ty::Param(name) if name.starts_with('?') => return Ok(false),
+            Ty::Never | Ty::Unknown => return Ok(false),
+            Ty::Shared(inner) if !candidates.iter().any(|name| self.implements(name, &Ty::Shared(inner.clone()))) => *inner,
+            other => other,
+        };
+        Ok(candidates.iter().any(|name| self.implements(name, &ty)))
+    }
+
     /// The function that `method` is for the value `receiver`, if it is a
     /// method of a trait that the type of the value implements: its name,
     /// such as `Show.show<Point>`, and its signature. `only` names the
@@ -3245,6 +3340,9 @@ impl<'a> Checker<'a> {
                 return err(span, message);
             }
         };
+        if trait_name == DROP {
+            return err(span, "`drop` runs by itself when the owner of the value ends, and cannot be called; to end a value sooner, give it to a function that takes it");
+        }
         let name = instance_name(&format!("{trait_name}.{method}"), std::slice::from_ref(&ty));
         if !self.types.fns.contains_key(&name) {
             // The type is a type parameter: the trait gives the signature.

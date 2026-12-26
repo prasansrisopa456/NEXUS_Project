@@ -1,0 +1,242 @@
+// The program and what is around it: its arguments, the environment,
+// a file of settings (`.env`), its two outputs, and its end.
+
+import "std/io"
+import "std/fs"
+
+extern "os.c" fn nxos_arg_count() -> i32
+extern "os.c" fn nxos_arg(index: i32) -> Ptr
+extern "os.c" fn nxos_set(name: Ptr, value: Ptr, replace: i32) -> i32
+extern "os.c" fn nxos_write(fd: i32, from: Ptr, count: i32) -> i32
+extern "os.c" fn nxos_exit(code: i32)
+extern "stdlib.h" fn getenv(name: Ptr) -> Ptr
+
+/// The arguments the program was started with. The first is the name
+/// of the program itself.
+pub fn args() -> List<String> {
+    let mut all = list_new()
+    for i in 0..unsafe { nxos_arg_count() } {
+        list_push(&mut all, unsafe { string_from_ptr(nxos_arg(i)) })
+    }
+    all
+}
+
+/// The value of a variable of the environment, if it is set.
+pub fn env(name: str) -> Option<String> {
+    let name = string_from(name)
+    let found = unsafe { getenv(string_cstr(&name)) }
+    if ptr_is_null(found) {
+        return Option.None
+    }
+    Option.Some(unsafe { string_from_ptr(found) })
+}
+
+/// The value of a variable, or `otherwise` if it is not set or empty.
+pub fn env_or(name: str, otherwise: str) -> String {
+    match env(name) {
+        Option.Some(value) => {
+            if string_len(&value) > 0 {
+                return value
+            }
+            string_from(otherwise)
+        }
+        Option.None => string_from(otherwise),
+    }
+}
+
+/// Sets a variable of the environment, for this program and those it
+/// starts. Set variables before threads are started: the environment
+/// is not safe to change while another thread reads it.
+pub fn set_env(name: &String, value: &String) -> bool {
+    unsafe { nxos_set(string_cstr(name), string_cstr(value), 1) == 0 }
+}
+
+/// A variable in a file of settings.
+pub struct Variable {
+    name: String,
+    value: String,
+}
+
+fn is_space(byte: i32) -> bool {
+    byte == ' ' || byte == '\t' || byte == '\r'
+}
+
+fn is_name_byte(byte: i32) -> bool {
+    byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9' || byte == '_' || byte == '.'
+}
+
+/// The variables in the text of a `.env` file:
+///
+///     # a comment
+///     PORT=8080
+///     export NAME="two words"     # `export` is allowed and ignored
+///     KEY='as it is, with $ and \'
+///
+/// A value in double quotes may have `\n`, `\t`, `\"`, and `\\`, and may
+/// go over several lines. A value in single quotes is taken as it is.
+/// A value without quotes ends at the end of the line or at ` #`.
+/// Nothing is put in for `$NAME`. The error is the number of the line
+/// that is wrong.
+pub fn parse_env(text: &String) -> Result<List<Variable>, i32> {
+    let mut variables = list_new()
+    let length = string_len(text)
+    let mut at = 0
+    let mut line = 1
+    while at < length {
+        while at < length && is_space(string_byte(text, at)) {
+            at += 1
+        }
+        if at >= length {
+            break
+        }
+        let byte = string_byte(text, at)
+        if byte == '\n' {
+            at += 1
+            line += 1
+            continue
+        }
+        if byte == '#' {
+            while at < length && string_byte(text, at) != '\n' {
+                at += 1
+            }
+            continue
+        }
+        // `export `, then the name.
+        if at + 7 <= length && string_eq(&string_slice(text, at, at + 6), &string_from("export")) && is_space(string_byte(text, at + 6)) {
+            at += 7
+            while at < length && is_space(string_byte(text, at)) {
+                at += 1
+            }
+        }
+        let start = at
+        while at < length && is_name_byte(string_byte(text, at)) {
+            at += 1
+        }
+        let name = string_slice(text, start, at)
+        while at < length && is_space(string_byte(text, at)) {
+            at += 1
+        }
+        if string_len(&name) == 0 || at >= length || string_byte(text, at) != '=' {
+            return Result.Err(line)
+        }
+        at += 1
+        while at < length && is_space(string_byte(text, at)) {
+            at += 1
+        }
+        let mut value = string_new()
+        let quote = if at < length { string_byte(text, at) } else { 0 }
+        if quote == '"' || quote == '\'' {
+            let first_line = line
+            at += 1
+            loop {
+                if at >= length {
+                    return Result.Err(first_line)
+                }
+                let byte = string_byte(text, at)
+                at += 1
+                if byte == quote {
+                    break
+                }
+                if byte == '\n' {
+                    line += 1
+                }
+                if byte == '\\' && quote == '"' && at < length {
+                    let next = string_byte(text, at)
+                    at += 1
+                    if next == 'n' {
+                        string_push(&mut value, '\n')
+                    } else if next == 't' {
+                        string_push(&mut value, '\t')
+                    } else if next == 'r' {
+                        string_push(&mut value, '\r')
+                    } else {
+                        if next == '\n' {
+                            line += 1
+                        }
+                        string_push(&mut value, next)
+                    }
+                } else {
+                    string_push(&mut value, byte)
+                }
+            }
+            // After the quote only spaces and a comment may follow.
+            while at < length && is_space(string_byte(text, at)) {
+                at += 1
+            }
+            if at < length && string_byte(text, at) != '\n' && string_byte(text, at) != '#' {
+                return Result.Err(line)
+            }
+            while at < length && string_byte(text, at) != '\n' {
+                at += 1
+            }
+        } else {
+            let start = at
+            let mut end = at
+            while at < length && string_byte(text, at) != '\n' {
+                let byte = string_byte(text, at)
+                if byte == '#' && at > start && is_space(string_byte(text, at - 1)) {
+                    while at < length && string_byte(text, at) != '\n' {
+                        at += 1
+                    }
+                    break
+                }
+                at += 1
+                if !is_space(byte) {
+                    end = at
+                }
+            }
+            value = string_slice(text, start, end)
+        }
+        // A value cannot hold a zero byte in the environment.
+        for i in 0..string_len(&value) {
+            if string_byte(&value, i) == 0 {
+                return Result.Err(line)
+            }
+        }
+        list_push(&mut variables, Variable { name: name, value: value })
+    }
+    Result.Ok(variables)
+}
+
+/// Reads a `.env` file and sets its variables in the environment. A
+/// variable that is set already keeps its value, so what the one who
+/// starts the program sets wins over the file. Returns how many
+/// variables the file has. A file that is wrong sets nothing; the
+/// error then has code 0 and names the line. Call it before threads
+/// are started.
+pub fn load_env(path: &String) -> Result<i32, io.Error> {
+    let text = fs.read_file(path)?
+    let variables = match parse_env(&text) {
+        Result.Ok(variables) => variables,
+        Result.Err(line) => {
+            let mut message = string_clone(path)
+            string_push_str(&mut message, ": line ")
+            string_push_int(&mut message, line as i64)
+            string_push_str(&mut message, " is not `NAME=value`")
+            return Result.Err(io.Error { code: 0, message: message })
+        }
+    }
+    for variable in &variables {
+        unsafe { nxos_set(string_cstr(&variable.name), string_cstr(&variable.value), 0) }
+    }
+    Result.Ok(list_len(&variables))
+}
+
+/// Writes bytes to standard output, after what `print` has written.
+pub fn write_out(bytes: &String) -> bool {
+    unsafe { nxos_write(1, string_ptr(bytes), string_len(bytes)) >= 0 }
+}
+
+/// Writes bytes to standard error, where logs and messages for a
+/// person go. One call writes its bytes together, so lines from two
+/// threads do not mix as long as each is one call.
+pub fn write_err(bytes: &String) -> bool {
+    unsafe { nxos_write(2, string_ptr(bytes), string_len(bytes)) >= 0 }
+}
+
+/// Ends the program now with the exit code `code`: 0 says that all
+/// went well. Values that are alive are not ended first: files are
+/// closed by the system, and what `print` wrote is sent.
+pub fn exit(code: i32) {
+    unsafe { nxos_exit(code) }
+}

@@ -1,0 +1,31 @@
+struct Guard {
+    name: String,
+    n: i32,
+}
+impl Drop for Guard {
+    fn drop(self: &mut Guard) {
+        print(&self.name)
+    }
+}
+fn mk(s: str) -> Guard {
+    Guard { name: string_from(s), n: 0 }
+}
+
+fn main() {
+    let mut a: Arena<Guard> = arena_new()
+    let h0 = arena_add(&mut a, mk("a0"))
+    let h1 = arena_add(&mut a, mk("a1"))
+    let out = arena_remove(&mut a, h0)
+    print("arena removed")
+    a[h1].name = string_from("a1-renamed")
+    arena_remove(&mut a, h1)
+    print("arena removed and discarded")
+    let h2 = arena_add(&mut a, mk("a2"))
+    print("end of main")
+}
+// expect: arena removed
+// expect: arena removed and discarded
+// expect: end of main
+// expect: a1-renamed
+// expect: a0
+// expect: a2

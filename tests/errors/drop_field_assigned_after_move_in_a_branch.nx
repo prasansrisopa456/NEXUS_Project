@@ -1,0 +1,25 @@
+struct Guard {
+    name: String,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Guard) {
+        print(&self.name)
+    }
+}
+
+struct Outer {
+    g: Guard,
+}
+
+fn take(g: Guard) {
+}
+
+fn main() {
+    let mut o = Outer { g: Guard { name: string_from("a") } }
+    if string_len(&o.g.name) > 5 {
+        take(o.g)
+    }
+    o.g.name = string_from("b")
+}
+// error: `o.g` was moved on line 21 and cannot be used here

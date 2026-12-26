@@ -1,0 +1,7 @@
+// A module with a public function named as the method of a trait is.
+
+pub fn write(value: i32) -> String {
+    let mut out = string_from("text.write of ")
+    string_push_int(&mut out, value as i64)
+    out
+}

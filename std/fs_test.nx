@@ -4,6 +4,8 @@
 import "std/fs"
 import "std/io"
 
+extern "fs_test.c" fn nxfs_test_limit(most: i32) -> i32
+
 const NAME: str = "nexus_std_fs_test.tmp"
 
 fn bytes_of(count: i32) -> String {
@@ -89,4 +91,113 @@ fn test_text_is_read_in_parts() {
         Result.Ok(count) => assert(count == 0),
         Result.Err(_) => assert(false),
     }
+}
+
+// A file whose owner ends is closed. The process is allowed 64 open
+// files, and this opens 1000, one after the other, without a `close`.
+fn test_a_file_is_closed_when_its_owner_ends() {
+    let path = string_from(NAME)
+    assert(worked(fs.write_file(&path, &string_from("x"))))
+    assert(unsafe { nxfs_test_limit(64) } == 0)
+    for _ in 0..1000 {
+        match fs.open(&path) {
+            Result.Ok(file) => {},
+            Result.Err(e) => {
+                print(&e.message)
+                assert(false)
+            }
+        }
+    }
+    // Held in a list they stay open, and end with the list.
+    for _ in 0..10 {
+        let mut files = list_new()
+        for _ in 0..40 {
+            match fs.open(&path) {
+                Result.Ok(file) => list_push(&mut files, file),
+                Result.Err(_) => assert(false),
+            }
+        }
+        assert(list_len(&files) == 40)
+    }
+    // More than the limit at once is the error it should be.
+    let mut held = list_new()
+    let mut refused = false
+    for _ in 0..100 {
+        match fs.open(&path) {
+            Result.Ok(file) => list_push(&mut held, file),
+            Result.Err(_) => refused = true,
+        }
+    }
+    assert(refused)
+    assert(list_len(&held) < 64)
+    assert(worked(fs.remove(&path)))
+}
+
+fn test_directories() {
+    let dir = string_from("nexus_std_fs_test.dir")
+    let first = string_from("nexus_std_fs_test.dir/first")
+    let second = string_from("nexus_std_fs_test.dir/second")
+    // Left by a run that failed.
+    fs.remove(&first)
+    fs.remove(&second)
+    fs.remove_dir(&dir)
+
+    assert(!fs.exists(&dir))
+    assert(worked(fs.make_dir(&dir)))
+    assert(fs.exists(&dir) && fs.is_dir(&dir) && !fs.is_file(&dir))
+    // It is there already.
+    assert(!worked(fs.make_dir(&dir)))
+
+    match fs.read_dir(&dir) {
+        Result.Ok(names) => assert(list_len(&names) == 0),
+        Result.Err(_) => assert(false),
+    }
+    assert(worked(fs.write_file(&first, &string_from("12345"))))
+    assert(fs.is_file(&first) && !fs.is_dir(&first))
+    match fs.size(&first) {
+        Result.Ok(size) => assert(size == 5),
+        Result.Err(_) => assert(false),
+    }
+    assert(worked(fs.rename(&first, &second)))
+    assert(!fs.exists(&first) && fs.is_file(&second))
+    match fs.read_dir(&dir) {
+        Result.Ok(names) => assert(list_len(&names) == 1 && string_eq(&names[0], &string_from("second"))),
+        Result.Err(_) => assert(false),
+    }
+    // A directory that is not empty stays.
+    assert(!worked(fs.remove_dir(&dir)))
+    assert(worked(fs.remove(&second)))
+    assert(worked(fs.remove_dir(&dir)))
+    assert(!fs.exists(&dir))
+    match fs.read_dir(&dir) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(error.code != 0),
+    }
+    match fs.size(&dir) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(error.code != 0),
+    }
+}
+
+fn test_a_directory_with_many_names() {
+    let dir = string_from("nexus_std_fs_test.many")
+    fs.make_dir(&dir)
+    // More names than the first room of `read_dir` holds.
+    for i in 0..300 {
+        let mut path = string_from("nexus_std_fs_test.many/a-name-that-is-rather-long-")
+        string_push_int(&mut path, i as i64)
+        assert(worked(fs.write_file(&path, &string_new())))
+    }
+    match fs.read_dir(&dir) {
+        Result.Ok(names) => {
+            assert(list_len(&names) == 300)
+            for name in &names {
+                let mut path = string_from("nexus_std_fs_test.many/")
+                string_append(&mut path, name)
+                assert(worked(fs.remove(&path)))
+            }
+        }
+        Result.Err(_) => assert(false),
+    }
+    assert(worked(fs.remove_dir(&dir)))
 }

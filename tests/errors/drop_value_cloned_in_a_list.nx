@@ -1,0 +1,16 @@
+struct Guard {
+    name: String,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Guard) {
+        print(&self.name)
+    }
+}
+
+fn main() {
+    let mut guards: List<Guard> = list_new()
+    list_push(&mut guards, Guard { name: string_from("a") })
+    let others = clone(&guards)
+}
+// error: a `List<Guard>` cannot be cloned: `Guard` has a `Drop`, and a copy would be given to it as well; share the value with `shared_new`, or make another

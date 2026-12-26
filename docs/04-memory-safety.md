@@ -47,6 +47,25 @@ This model is validated by the v0.2 and v0.3 milestones in `20-v0.1-scope.md`. I
 
 Specify deterministic destruction for owned resources. Cleanup must run correctly on normal return and error propagation. Cancellation behavior must be defined; destructors should not block indefinitely or perform arbitrary asynchronous work.
 
+Built so far, in the bootstrap compiler:
+
+```nexus
+struct File { descriptor: i64 }
+
+impl Drop for File {
+    fn drop(self: &mut File) {
+        close_descriptor(self.descriptor)
+    }
+}
+```
+
+- `drop` runs once, when the owner ends: the end of a block, a `return`, a `?`, an assignment over the value, the release of a list, an arena, an enum, or a struct that holds it. Values of a block are released in the reverse of the order they were made; fields after the `drop` of the struct that holds them.
+- A struct with `Drop` is one value to the ownership check. No field can be moved out; `exchange` on a field is allowed. `drop` cannot be called.
+- Such a value cannot be cloned, be a `const`, be written through a `Shared`, or cross to C by value.
+- Only a struct, or an instance of a generic struct, can have one. There is no `impl<T> Drop`.
+- A value without a name, made inside an expression, lives to the end of its block.
+- A `panic` ends the program and runs no destructor. Cancellation is not defined: there are no tasks yet.
+
 ## 6. Garbage collection decision
 
 Do not add a tracing garbage collector, mandatory or optional, before 1.0. Shared data uses reference counting or regions. If v0.3 shows that these are insufficient for common programs, reopen ADR-001 and measure pause time, throughput, fragmentation, memory overhead, and implementation complexity before adding a managed heap.

@@ -1,0 +1,215 @@
+// Lines for a log: a time, a level, a message, and fields with names,
+// as text for a person or as JSON for a program that collects them.
+//
+//     let logger = log.new()
+//     log.info(&logger, "listening")
+//     let mut fields = log.fields()
+//     log.text(&mut fields, "path", &request.path)
+//     log.int(&mut fields, "status", 200)
+//     log.info_with(&logger, "request", &fields)
+//
+//     2026-12-26T09:30:00Z INFO listening
+//     2026-12-26T09:30:01Z INFO request path=/users status=200
+//
+// With `log.json()` in place of `log.new()`:
+//
+//     {"time":"2026-12-26T09:30:01Z","level":"info","msg":"request","path":"/users","status":200}
+//
+// Lines go to standard error, each in one write, so the lines of two
+// threads do not mix. A `Logger` holds nothing that changes, so every
+// thread can have it.
+
+import "std/encoding/json"
+import "std/os"
+import "std/time"
+
+/// How much a line matters.
+pub enum Level {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+/// Where lines go and which are written.
+pub struct Logger {
+    /// Lines below this level are not written.
+    least: Level,
+    /// JSON lines if true, text if false.
+    json: bool,
+}
+
+/// A logger that writes text lines of level `Info` and above.
+pub fn new() -> Logger {
+    Logger { least: Level.Info, json: false }
+}
+
+/// A logger that writes JSON lines of level `Info` and above.
+pub fn json() -> Logger {
+    Logger { least: Level.Info, json: true }
+}
+
+struct Field {
+    name: String,
+    // The value as JSON, and as the text format writes it.
+    encoded: String,
+    plain: String,
+}
+
+/// The fields of a line, in the order they were added.
+pub struct Fields {
+    all: List<Field>,
+}
+
+/// No fields yet.
+pub fn fields() -> Fields {
+    Fields { all: list_new() }
+}
+
+fn quoted(value: &String) -> String {
+    json.write(&json.Value.Text(string_clone(value)))
+}
+
+// Whether the text format can write a value as it is.
+fn is_plain(value: &String) -> bool {
+    if string_len(value) == 0 {
+        return false
+    }
+    for i in 0..string_len(value) {
+        let byte = string_byte(value, i)
+        if byte <= ' ' || byte == '"' || byte == '=' || byte == '\\' || byte == 127 {
+            return false
+        }
+    }
+    true
+}
+
+/// Adds a field with a text value.
+pub fn text(fields: &mut Fields, name: str, value: &String) {
+    let encoded = quoted(value)
+    let plain = if is_plain(value) { string_clone(value) } else { string_clone(&encoded) }
+    list_push(&mut fields.all, Field { name: string_from(name), encoded: encoded, plain: plain })
+}
+
+/// Adds a field with a whole number.
+pub fn int(fields: &mut Fields, name: str, value: i64) {
+    let mut digits = string_new()
+    string_push_int(&mut digits, value)
+    list_push(&mut fields.all, Field { name: string_from(name), encoded: string_clone(&digits), plain: digits })
+}
+
+/// Adds a field with a number.
+pub fn number(fields: &mut Fields, name: str, value: f64) {
+    let digits = json.write(&json.Value.Number(value))
+    list_push(&mut fields.all, Field { name: string_from(name), encoded: string_clone(&digits), plain: digits })
+}
+
+/// Adds a field that is true or false.
+pub fn flag(fields: &mut Fields, name: str, value: bool) {
+    let word = if value { "true" } else { "false" }
+    list_push(&mut fields.all, Field { name: string_from(name), encoded: string_from(word), plain: string_from(word) })
+}
+
+fn rank(level: &Level) -> i32 {
+    match level {
+        Level.Debug => 0,
+        Level.Info => 1,
+        Level.Warn => 2,
+        Level.Error => 3,
+    }
+}
+
+/// Whether the logger writes lines of `level`. Ask before work that is
+/// done only to make the fields of a line.
+pub fn writes(logger: &Logger, level: Level) -> bool {
+    rank(&level) >= rank(&logger.least)
+}
+
+/// The line as it would be written, with its end of line, for the time
+/// `unix`. This is what the other functions write; it is here for
+/// tests and for a program that sends its lines elsewhere.
+pub fn format(logger: &Logger, unix: i64, level: Level, message: str, fields: &Fields) -> String {
+    let stamp = time.rfc3339(unix)
+    let mut line = string_new()
+    if logger.json {
+        string_push_str(&mut line, "{\"time\":\"")
+        string_append(&mut line, &stamp)
+        string_push_str(&mut line, "\",\"level\":\"")
+        string_push_str(&mut line, match level {
+            Level.Debug => "debug",
+            Level.Info => "info",
+            Level.Warn => "warn",
+            Level.Error => "error",
+        })
+        string_push_str(&mut line, "\",\"msg\":")
+        string_append(&mut line, &quoted(&string_from(message)))
+        for field in &fields.all {
+            string_push(&mut line, ',')
+            string_append(&mut line, &quoted(&field.name))
+            string_push(&mut line, ':')
+            string_append(&mut line, &field.encoded)
+        }
+        string_push_str(&mut line, "}\n")
+    } else {
+        string_append(&mut line, &stamp)
+        string_push_str(&mut line, match level {
+            Level.Debug => " DEBUG ",
+            Level.Info => " INFO ",
+            Level.Warn => " WARN ",
+            Level.Error => " ERROR ",
+        })
+        // A message stays on its line.
+        for i in 0..str_len(message) {
+            let byte = str_byte(message, i)
+            string_push(&mut line, if byte == '\n' || byte == '\r' { ' ' } else { byte })
+        }
+        for field in &fields.all {
+            string_push(&mut line, ' ')
+            string_append(&mut line, &field.name)
+            string_push(&mut line, '=')
+            string_append(&mut line, &field.plain)
+        }
+        string_push(&mut line, '\n')
+    }
+    line
+}
+
+/// Writes a line of `level` with fields, if the logger writes that
+/// level.
+pub fn write(logger: &Logger, level: Level, message: str, fields: &Fields) {
+    if rank(&level) >= rank(&logger.least) {
+        os.write_err(&format(logger, time.unix(), level, message, fields))
+    }
+}
+
+pub fn debug(logger: &Logger, message: str) {
+    write(logger, Level.Debug, message, &fields())
+}
+
+pub fn info(logger: &Logger, message: str) {
+    write(logger, Level.Info, message, &fields())
+}
+
+pub fn warn(logger: &Logger, message: str) {
+    write(logger, Level.Warn, message, &fields())
+}
+
+pub fn error(logger: &Logger, message: str) {
+    write(logger, Level.Error, message, &fields())
+}
+
+pub fn debug_with(logger: &Logger, message: str, fields: &Fields) {
+    write(logger, Level.Debug, message, fields)
+}
+
+pub fn info_with(logger: &Logger, message: str, fields: &Fields) {
+    write(logger, Level.Info, message, fields)
+}
+
+pub fn warn_with(logger: &Logger, message: str, fields: &Fields) {
+    write(logger, Level.Warn, message, fields)
+}
+
+pub fn error_with(logger: &Logger, message: str, fields: &Fields) {
+    write(logger, Level.Error, message, fields)
+}

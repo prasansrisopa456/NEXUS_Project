@@ -1,0 +1,683 @@
+// Reading requests, bodies in chunks, the router, the client, and a
+// server and a client over a real connection in one test.
+
+import "std/net/http"
+import "std/net"
+import "std/io"
+import "std/time"
+import "std/encoding/json"
+
+extern "../net_test.c" "pthread" fn nxtest_start(entry: Ptr, number: i32, context: Ptr)
+extern "../net_test.c" "pthread" fn nxtest_join()
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+// The status that reading `head` gives: 200 for a head that is right.
+fn status_of(head: str) -> i32 {
+    match http.parse_head(&string_from(head)) {
+        Result.Ok(request) => match http.body_length(&request, 1024 * 1024) {
+            Result.Ok(length) => 200,
+            Result.Err(status) => status,
+        },
+        Result.Err(status) => status,
+    }
+}
+
+fn test_the_head_of_a_request() {
+    let head = string_from("POST /a%20b/c?name=J%C3%BCrgen+M&empty=&flag HTTP/1.1\r\nHost: example\r\ncontent-LENGTH: 5\r\nX-Note:  two  words \t\r\n\r\n")
+    match http.parse_head(&head) {
+        Result.Err(_) => assert(false),
+        Result.Ok(request) => {
+            assert(is(&request.method, "POST") && is(&request.path, "/a b/c") && is(&request.query, "name=J%C3%BCrgen+M&empty=&flag"))
+            assert(request.minor == 1 && list_len(&request.headers) == 3)
+            match http.header(&request, "x-note") {
+                Option.Some(value) => assert(is(value, "two  words")),
+                Option.None => assert(false),
+            }
+            match http.header(&request, "Missing") {
+                Option.Some(_) => assert(false),
+                Option.None => {},
+            }
+            match http.query_value(&request, "name") {
+                Option.Some(value) => assert(is(&value, "Jürgen M")),
+                Option.None => assert(false),
+            }
+            match http.query_value(&request, "empty") {
+                Option.Some(value) => assert(string_len(&value) == 0),
+                Option.None => assert(false),
+            }
+            match http.query_value(&request, "flag") {
+                Option.Some(value) => assert(string_len(&value) == 0),
+                Option.None => assert(false),
+            }
+            match http.query_value(&request, "nam") {
+                Option.Some(_) => assert(false),
+                Option.None => {},
+            }
+            match http.body_length(&request, 100) {
+                Result.Ok(length) => assert(length == 5),
+                Result.Err(_) => assert(false),
+            }
+            assert(http.keeps_open(&request))
+        }
+    }
+}
+
+fn test_heads_that_are_refused() {
+    assert(status_of("GET / HTTP/1.1\r\nHost: a\r\n\r\n") == 200)
+    assert(status_of("GET / HTTP/1.0\r\n\r\n") == 200)
+    // No host, or two.
+    assert(status_of("GET / HTTP/1.1\r\n\r\n") == 400)
+    assert(status_of("GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n") == 400)
+    // Not a request line.
+    assert(status_of("GET /\r\nHost: a\r\n\r\n") == 400)
+    assert(status_of("GET  / HTTP/1.1\r\nHost: a\r\n\r\n") == 400)
+    assert(status_of(" GET / HTTP/1.1\r\nHost: a\r\n\r\n") == 400)
+    assert(status_of("GET nothing HTTP/1.1\r\nHost: a\r\n\r\n") == 400)
+    assert(status_of("GET /a b HTTP/1.1\r\nHost: a\r\n\r\n") == 400)
+    assert(status_of("G(T / HTTP/1.1\r\nHost: a\r\n\r\n") == 400)
+    assert(status_of("GET /%zz HTTP/1.1\r\nHost: a\r\n\r\n") == 400)
+    assert(status_of("GET /%00 HTTP/1.1\r\nHost: a\r\n\r\n") == 400)
+    assert(status_of("GET /%4 HTTP/1.1\r\nHost: a\r\n\r\n") == 400)
+    assert(status_of("GET / HTTP/2.0\r\nHost: a\r\n\r\n") == 505)
+    assert(status_of("GET / HTTX/1.1\r\nHost: a\r\n\r\n") == 400)
+    // Ends of line that are not `\r\n`, and headers that are none.
+    assert(status_of("GET / HTTP/1.1\nHost: a\n\n") == 400)
+    assert(status_of("GET / HTTP/1.1\r\nHost: a\r\nX: a\rb\r\n\r\n") == 400)
+    assert(status_of("GET / HTTP/1.1\r\nHost: a\r\nNo colon\r\n\r\n") == 400)
+    assert(status_of("GET / HTTP/1.1\r\nHost: a\r\n: no name\r\n\r\n") == 400)
+    assert(status_of("GET / HTTP/1.1\r\nHost: a\r\nBad Name: x\r\n\r\n") == 400)
+    assert(status_of("GET / HTTP/1.1\r\nHost: a\r\n folded\r\n\r\n") == 400)
+    // Lengths.
+    assert(status_of("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 12\r\n\r\n") == 200)
+    assert(status_of("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 12\r\nContent-Length: 12\r\n\r\n") == 200)
+    assert(status_of("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 12\r\nContent-Length: 13\r\n\r\n") == 400)
+    assert(status_of("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: -1\r\n\r\n") == 400)
+    assert(status_of("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1 2\r\n\r\n") == 400)
+    assert(status_of("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 0x10\r\n\r\n") == 400)
+    assert(status_of("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 99999999999\r\n\r\n") == 400)
+    assert(status_of("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1048577\r\n\r\n") == 413)
+    // Chunks: alone they are read; with a length, twice, in HTTP/1.0,
+    // or with another coding, they are how requests are smuggled.
+    assert(status_of("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n") == 200)
+    assert(status_of("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: CHUNKED\r\n\r\n") == 200)
+    assert(status_of("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n") == 400)
+    assert(status_of("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n") == 400)
+    assert(status_of("POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n") == 400)
+    assert(status_of("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip, chunked\r\n\r\n") == 501)
+    assert(status_of("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: xchunked\r\n\r\n") == 501)
+
+    // A target that is too long.
+    let mut long = string_from("GET /")
+    for _ in 0..5000 {
+        string_push(&mut long, 'a')
+    }
+    string_push_str(&mut long, " HTTP/1.1\r\nHost: a\r\n\r\n")
+    match http.parse_head(&long) {
+        Result.Ok(_) => assert(false),
+        Result.Err(status) => assert(status == 414),
+    }
+}
+
+fn keeps(head: str) -> bool {
+    match http.parse_head(&string_from(head)) {
+        Result.Ok(request) => http.keeps_open(&request),
+        Result.Err(_) => {
+            assert(false)
+            false
+        }
+    }
+}
+
+fn test_connection_headers() {
+    assert(keeps("GET / HTTP/1.1\r\nHost: a\r\n\r\n"))
+    assert(keeps("GET / HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n"))
+    assert(keeps("GET / HTTP/1.1\r\nHost: a\r\nConnection: other\r\n\r\n"))
+    assert(!keeps("GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"))
+    assert(!keeps("GET / HTTP/1.0\r\n\r\n"))
+    assert(!keeps("GET / HTTP/1.1\r\nHost: a\r\nConnection: CLOSE\r\n\r\n"))
+}
+
+// The body that the chunks in `text` give, given to the reader in
+// parts of `step` bytes; "(400)" or the like if they are refused, and
+// "(more)" if they do not end.
+fn unchunked(text: str, step: i32, most: i32) -> String {
+    let all = string_from(text)
+    let mut buffer = string_new()
+    let mut chunks = http.chunks(0)
+    let mut at = 0
+    loop {
+        let state = http.take_chunks(&mut chunks, &buffer, most)
+        if state == 1 {
+            // What is left belongs to the next request.
+            let mut body = string_clone(&chunks.body)
+            string_push(&mut body, '|')
+            string_append(&mut body, &string_slice(&all, chunks.at, string_len(&all)))
+            return body
+        }
+        if state != 0 {
+            let mut refused = string_from("(")
+            string_push_int(&mut refused, state as i64)
+            string_push(&mut refused, ')')
+            return refused
+        }
+        if at >= string_len(&all) {
+            return string_from("(more)")
+        }
+        let end = if at + step < string_len(&all) { at + step } else { string_len(&all) }
+        string_append(&mut buffer, &string_slice(&all, at, end))
+        at = end
+    }
+}
+
+fn test_bodies_in_chunks() {
+    // However the bytes arrive, the body is the same.
+    let mut steps: List<i32> = list_new()
+    list_push(&mut steps, 1)
+    list_push(&mut steps, 2)
+    list_push(&mut steps, 3)
+    list_push(&mut steps, 7)
+    list_push(&mut steps, 1000)
+    for i in 0..5 {
+        let step = steps[i]
+        assert(is(&unchunked("5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n", step, 100), "hello world|"))
+        assert(is(&unchunked("0\r\n\r\n", step, 100), "|"))
+        assert(is(&unchunked("A\r\n0123456789\r\n0\r\n\r\nGET /next", step, 100), "0123456789|GET /next"))
+        assert(is(&unchunked("a;name=value\r\n0123456789\r\n0;last\r\nTrailer: x\r\nOther: y\r\n\r\n", step, 100), "0123456789|"))
+        assert(is(&unchunked("2\r\n\r\n\r\n0\r\n\r\n", step, 100), "\r\n|"))
+        // Wrong: no size, a size that is not base 16, no end of line
+        // after the bytes, a bare `\n`.
+        assert(is(&unchunked("\r\nhello\r\n0\r\n\r\n", step, 100), "(400)"))
+        assert(is(&unchunked("5x\r\nhello\r\n0\r\n\r\n", step, 100), "(400)"))
+        assert(is(&unchunked("-5\r\nhello\r\n0\r\n\r\n", step, 100), "(400)"))
+        assert(is(&unchunked("5\r\nhelloXX0\r\n\r\n", step, 100), "(400)"))
+        assert(is(&unchunked("5\nhello\n0\n\n", step, 100), "(400)"))
+        // Too long: one chunk, or all together, or a size no number holds.
+        assert(is(&unchunked("65\r\n", step, 100), "(413)"))
+        assert(is(&unchunked("32\r\n01234567890123456789012345678901234567890123456789\r\n33\r\n", step, 100), "(413)"))
+        assert(is(&unchunked("ffffffffffffffffffff\r\n", step, 100), "(413)"))
+        // Not whole yet.
+        assert(is(&unchunked("5\r\nhel", step, 100), "(more)"))
+        assert(is(&unchunked("5\r\nhello\r\n0\r\n", step, 100), "(more)"))
+        assert(is(&unchunked("5\r\nhello\r\n0\r\nTrailer: x\r\n", step, 100), "(more)"))
+    }
+    // A line that never ends.
+    let mut long = string_new()
+    for _ in 0..300 {
+        string_push(&mut long, '1')
+    }
+    let mut chunks = http.chunks(0)
+    assert(http.take_chunks(&mut chunks, &long, 1000000) == 400 || http.take_chunks(&mut chunks, &long, 1000000) == 413)
+}
+
+fn test_a_response_as_bytes() {
+    let mut response = http.text(404, "nothing here")
+    http.add_header(&mut response, "X-One", "1")
+    http.set_header(&mut response, "x-one", &string_from("2"))
+    // What a handler took from a client cannot start a header of its
+    // own, and the three headers of the server are the server's.
+    http.set_header(&mut response, "X-Echo", &string_from("a\r\nSet-Cookie: stolen=1"))
+    http.add_header(&mut response, "Content-Length", "999")
+    http.add_header(&mut response, "Connection", "upgrade")
+    let bytes = http.write_response(&response, true, true)
+    let end = http.head_end(&bytes, 0)
+    assert(end > 0)
+    let head = string_slice(&bytes, 0, end)
+    assert(is(&string_slice(&bytes, end, string_len(&bytes)), "nothing here\n"))
+    assert(is(&string_slice(&head, 0, 24), "HTTP/1.1 404 Not Found\r\n"))
+    assert(has(&head, "\r\nX-One: 2\r\n") && !has(&head, "X-One: 1"))
+    assert(has(&head, "\r\nX-Echo: a  Set-Cookie: stolen=1\r\n") && !has(&head, "\r\nSet-Cookie"))
+    assert(has(&head, "\r\nContent-Length: 13\r\n") && !has(&head, "999") && !has(&head, "upgrade"))
+    assert(has(&head, "\r\nConnection: keep-alive\r\n") && has(&head, "\r\nServer: nexus\r\n") && has(&head, " GMT\r\n"))
+    // For `HEAD`: the headers of the body, and no body.
+    let bare = http.write_response(&response, false, false)
+    assert(has(&bare, "\r\nContent-Length: 13\r\n") && has(&bare, "\r\nConnection: close\r\n\r\n"))
+    assert(http.head_end(&bare, 0) == string_len(&bare))
+    assert(is(&string_from(http.reason(200)), "OK") && is(&string_from(http.reason(299)), "Unknown"))
+}
+
+// Whether `text` holds `part`.
+fn has(text: &String, part: str) -> bool {
+    let size = str_len(part)
+    for start in 0..string_len(text) - size + 1 {
+        let mut same = true
+        for i in 0..size {
+            if string_byte(text, start + i) != str_byte(part, i) {
+                same = false
+                break
+            }
+        }
+        if same {
+            return true
+        }
+    }
+    false
+}
+
+// ---- the router ----
+
+fn named(request: &mut http.Request) -> http.Response {
+    let mut body = string_from("user ")
+    match http.param(request, "id") {
+        Option.Some(id) => string_append(&mut body, id),
+        Option.None => string_push_str(&mut body, "(none)"),
+    }
+    http.respond(200, "text/plain", body)
+}
+
+fn me(request: &mut http.Request) -> http.Response {
+    http.respond(200, "text/plain", string_from("me"))
+}
+
+fn file(request: &mut http.Request) -> http.Response {
+    let mut body = string_from("file ")
+    match http.param(request, "path") {
+        Option.Some(path) => string_append(&mut body, path),
+        Option.None => {},
+    }
+    http.respond(200, "text/plain", body)
+}
+
+fn made(request: &mut http.Request) -> http.Response {
+    http.respond(201, "text/plain", string_clone(&request.body))
+}
+
+fn post_of(request: &mut http.Request) -> http.Response {
+    let mut body = string_new()
+    match http.param(request, "id") {
+        Option.Some(id) => string_append(&mut body, id),
+        Option.None => {},
+    }
+    string_push(&mut body, '/')
+    match http.param(request, "post") {
+        Option.Some(post) => string_append(&mut body, post),
+        Option.None => {},
+    }
+    http.respond(200, "text/plain", body)
+}
+
+fn root(request: &mut http.Request) -> http.Response {
+    http.respond(200, "text/plain", string_from("root"))
+}
+
+fn routes() -> Bound<fn(&mut http.Request) -> http.Response> {
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/", bound(root))
+    http.route(&mut router, "GET", "/users/me", bound(me))
+    http.route(&mut router, "GET", "/users/:id", bound(named))
+    http.route(&mut router, "POST", "/users", bound(made))
+    http.route(&mut router, "DELETE", "/users/:id", bound(named))
+    http.route(&mut router, "GET", "/users/:id/posts/:post", bound(post_of))
+    http.route(&mut router, "GET", "/files/*path", bound(file))
+    http.handler(router)
+}
+
+// The status and the body of the answer to a request, as `200 body`.
+fn answer(handler: &Bound<fn(&mut http.Request) -> http.Response>, method: str, target: str) -> String {
+    let mut request = http.request(method, target, string_from("the body"))
+    let response = handler(&mut request)
+    let mut line = string_new()
+    string_push_int(&mut line, response.status as i64)
+    string_push(&mut line, ' ')
+    string_append(&mut line, &response.body)
+    match http.response_header(&response, "Allow") {
+        Option.Some(allowed) => {
+            string_push_str(&mut line, "Allow: ")
+            string_append(&mut line, allowed)
+        }
+        Option.None => {},
+    }
+    line
+}
+
+fn test_the_router() {
+    let handler = routes()
+    assert(is(&answer(&handler, "GET", "/"), "200 root"))
+    assert(is(&answer(&handler, "GET", "/users/42"), "200 user 42"))
+    assert(is(&answer(&handler, "GET", "/users/42?x=1"), "200 user 42"))
+    // The path is decoded before it is taken apart, so `%2F` is a `/`.
+    assert(is(&answer(&handler, "GET", "/users/a%2Fb"), "404 Not Found\n"))
+    assert(is(&answer(&handler, "GET", "/users/a%20b"), "200 user a b"))
+    // The first route that fits.
+    assert(is(&answer(&handler, "GET", "/users/me"), "200 me"))
+    assert(is(&answer(&handler, "HEAD", "/users/42"), "200 user 42"))
+    assert(is(&answer(&handler, "DELETE", "/users/42"), "200 user 42"))
+    assert(is(&answer(&handler, "POST", "/users"), "201 the body"))
+    assert(is(&answer(&handler, "GET", "/users/7/posts/9"), "200 7/9"))
+    assert(is(&answer(&handler, "GET", "/files/a/b/c.txt"), "200 file a/b/c.txt"))
+    assert(is(&answer(&handler, "GET", "/files/"), "200 file "))
+    assert(is(&answer(&handler, "GET", "/files"), "200 file "))
+    // No route, and a route with another method.
+    assert(is(&answer(&handler, "GET", "/nothing"), "404 Not Found\n"))
+    assert(is(&answer(&handler, "GET", "/users/42/"), "404 Not Found\n"))
+    assert(is(&answer(&handler, "GET", "/users/"), "404 Not Found\n"))
+    assert(is(&answer(&handler, "GET", "/users/42/posts"), "404 Not Found\n"))
+    assert(is(&answer(&handler, "GET", "/Users/42"), "404 Not Found\n"))
+    assert(is(&answer(&handler, "PUT", "/users/42"), "405 Method Not Allowed\nAllow: GET, HEAD, DELETE"))
+    assert(is(&answer(&handler, "GET", "/users"), "405 Method Not Allowed\nAllow: POST"))
+    assert(is(&answer(&handler, "HEAD", "/users"), "405 Method Not Allowed\nAllow: POST"))
+    // A router with no routes.
+    let none = http.handler(http.router())
+    assert(is(&answer(&none, "GET", "/"), "404 Not Found\n"))
+}
+
+// ---- URLs ----
+
+fn url(text: str) -> String {
+    match http.parse_url(&string_from(text)) {
+        Option.None => string_from("(none)"),
+        Option.Some(url) => {
+            let mut line = string_clone(&url.host)
+            string_push(&mut line, ' ')
+            string_push_int(&mut line, url.port as i64)
+            string_push(&mut line, ' ')
+            string_append(&mut line, &url.target)
+            line
+        }
+    }
+}
+
+fn test_urls() {
+    assert(is(&url("http://example.com"), "example.com 80 /"))
+    assert(is(&url("http://example.com/"), "example.com 80 /"))
+    assert(is(&url("HTTP://example.com:8080/a/b?c=d&e=f#part"), "example.com 8080 /a/b?c=d&e=f"))
+    assert(is(&url("http://example.com?c=d"), "example.com 80 /?c=d"))
+    assert(is(&url("http://127.0.0.1:1/x"), "127.0.0.1 1 /x"))
+    assert(is(&url("http://[::1]:8080/x"), "::1 8080 /x"))
+    assert(is(&url("http://[::1]/x"), "::1 80 /x"))
+    assert(is(&url("https://example.com/"), "(none)"))
+    assert(is(&url("example.com/"), "(none)"))
+    assert(is(&url("http://"), "(none)"))
+    assert(is(&url("http:///path"), "(none)"))
+    assert(is(&url("http://:80/"), "(none)"))
+    assert(is(&url("http://example.com:0/"), "(none)"))
+    assert(is(&url("http://example.com:65536/"), "(none)"))
+    assert(is(&url("http://example.com:8o/"), "(none)"))
+    assert(is(&url("http://example.com:/"), "(none)"))
+    assert(is(&url("http://[::1/x"), "(none)"))
+    assert(is(&url("http://[::1]8080/x"), "(none)"))
+    // A space or an end of line would let a URL from outside write a
+    // request of its own.
+    assert(is(&url("http://example.com/a b"), "(none)"))
+    assert(is(&url("http://example.com/a\r\nX: y"), "(none)"))
+}
+
+// ---- a server and a client ----
+
+fn echo(request: &mut http.Request) -> http.Response {
+    let mut body = string_clone(&request.method)
+    string_push(&mut body, ' ')
+    string_append(&mut body, &request.path)
+    string_push(&mut body, ' ')
+    string_append(&mut body, &request.body)
+    let mut response = http.respond(200, "text/plain", body)
+    http.set_header(&mut response, "X-Remote", &request.remote)
+    response
+}
+
+fn stop(request: &mut http.Request) -> http.Response {
+    net.stop()
+    http.text(200, "stopping")
+}
+
+fn big(request: &mut http.Request) -> http.Response {
+    let mut body = string_new()
+    for i in 0..300000 {
+        string_push(&mut body, 'a' + i % 26)
+    }
+    http.respond(200, "application/octet-stream", body)
+}
+
+fn empty(request: &mut http.Request) -> http.Response {
+    let mut response = http.respond(204, "text/plain", string_new())
+    response
+}
+
+// The thread of the server.
+fn serve(number: i32, context: Ptr) {
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/big", bound(big))
+    http.route(&mut router, "GET", "/empty", bound(empty))
+    http.route(&mut router, "POST", "/stop", bound(stop))
+    http.route(&mut router, "GET", "/*path", bound(echo))
+    http.route(&mut router, "POST", "/*path", bound(echo))
+    let mut limits = http.limits()
+    limits.body = 1000
+    limits.head = 2000
+    limits.head_time = 300 * time.MILLISECOND
+    limits.body_time = 300 * time.MILLISECOND
+    limits.idle_time = 2 * time.SECOND
+    http.run(net.listener_of(number), http.handler(router), limits)
+}
+
+// Starts the server; returns its port.
+fn start() -> i32 {
+    match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Err(_) => {
+            assert(false)
+            0
+        }
+        Result.Ok(listener) => {
+            let mut listener = listener
+            let port = net.port(&listener)
+            unsafe { nxtest_start(fn_ptr(serve), listener.fd, ptr_null()) }
+            listener.fd = -1
+            port
+        }
+    }
+}
+
+fn address(port: i32, path: str) -> String {
+    let mut url = string_from("http://127.0.0.1:")
+    string_push_int(&mut url, port as i64)
+    string_push_str(&mut url, path)
+    url
+}
+
+fn stop_server(port: i32) {
+    match http.fetch(&http.client(), "POST", &address(port, "/stop"), &list_new(), &string_new()) {
+        Result.Ok(response) => assert(response.status == 200),
+        Result.Err(_) => assert(false),
+    }
+    unsafe { nxtest_join() }
+}
+
+fn test_the_client_asks_the_server() {
+    let port = start()
+    let client = http.client()
+    match http.get(&client, &address(port, "/hello/world?x=1")) {
+        Result.Err(_) => assert(false),
+        Result.Ok(response) => {
+            assert(response.status == 200 && is(&response.body, "GET /hello/world "))
+            match http.response_header(&response, "content-type") {
+                Option.Some(kind) => assert(is(kind, "text/plain")),
+                Option.None => assert(false),
+            }
+            match http.response_header(&response, "X-Remote") {
+                Option.Some(remote) => assert(is(remote, "127.0.0.1")),
+                Option.None => assert(false),
+            }
+        }
+    }
+    let mut headers = list_new()
+    list_push(&mut headers, http.Header { name: string_from("X-Any"), value: string_from("thing") })
+    match http.fetch(&client, "POST", &address(port, "/made"), &headers, &string_from("a body")) {
+        Result.Ok(response) => assert(response.status == 200 && is(&response.body, "POST /made a body")),
+        Result.Err(_) => assert(false),
+    }
+    let mut value = json.object()
+    json.set(&mut value, "n", json.Value.Number(1.0))
+    match http.post_json(&client, &address(port, "/json"), &value) {
+        Result.Ok(response) => assert(is(&response.body, "POST /json {\"n\":1}")),
+        Result.Err(_) => assert(false),
+    }
+    // `HEAD` has the length of a body and no body; 204 has neither.
+    match http.fetch(&client, "HEAD", &address(port, "/head"), &list_new(), &string_new()) {
+        Result.Err(_) => assert(false),
+        Result.Ok(response) => {
+            assert(response.status == 200 && string_len(&response.body) == 0)
+            match http.response_header(&response, "Content-Length") {
+                Option.Some(length) => assert(is(length, "11")),
+                Option.None => assert(false),
+            }
+        }
+    }
+    match http.get(&client, &address(port, "/empty")) {
+        Result.Ok(response) => assert(response.status == 204 && string_len(&response.body) == 0),
+        Result.Err(_) => assert(false),
+    }
+    // An answer longer than one read, and one longer than the client
+    // takes.
+    match http.get(&client, &address(port, "/big")) {
+        Result.Ok(response) => assert(string_len(&response.body) == 300000 && string_byte(&response.body, 299999) == 'a' + 299999 % 26),
+        Result.Err(_) => assert(false),
+    }
+    let mut small = http.client()
+    small.most = 1000
+    match http.get(&small, &address(port, "/big")) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(is(&error.message, "the answer is too long")),
+    }
+    // A status that is not 200 is an answer too.
+    match http.fetch(&client, "PUT", &address(port, "/x"), &list_new(), &string_new()) {
+        Result.Ok(response) => assert(response.status == 405),
+        Result.Err(_) => assert(false),
+    }
+    match http.get(&client, &string_from("https://127.0.0.1/")) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(error.code == 0),
+    }
+    match http.fetch(&client, "GE T", &address(port, "/x"), &list_new(), &string_new()) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    stop_server(port)
+    // Nothing listens there now.
+    match http.get(&client, &address(port, "/")) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(error.code != 0),
+    }
+}
+
+// Sends `bytes` over a connection of its own, says that no more
+// comes, and returns all that comes back.
+fn raw(port: i32, bytes: str) -> String {
+    match net.connect(&string_from("127.0.0.1"), port, 5 * time.SECOND) {
+        Result.Err(_) => string_from("(no connection)"),
+        Result.Ok(conn) => {
+            let mut conn = conn
+            net.read_within(&mut conn, 10 * time.SECOND)
+            match conn.write(&string_from(bytes)) {
+                Result.Ok(_) => {},
+                Result.Err(_) => return string_from("(not written)"),
+            }
+            match net.end_writing(&mut conn) {
+                Result.Ok(_) => {},
+                Result.Err(_) => return string_from("(not ended)"),
+            }
+            match io.read_all(&mut conn) {
+                Result.Ok(all) => all,
+                Result.Err(_) => string_from("(not read)"),
+            }
+        }
+    }
+}
+
+// How many answers `text` holds, by their first lines.
+fn count(text: &String, part: str) -> i32 {
+    let size = str_len(part)
+    let mut found = 0
+    for start in 0..string_len(text) - size + 1 {
+        let mut same = true
+        for i in 0..size {
+            if string_byte(text, start + i) != str_byte(part, i) {
+                same = false
+                break
+            }
+        }
+        if same {
+            found += 1
+        }
+    }
+    found
+}
+
+fn test_what_a_server_does_with_raw_bytes() {
+    let port = start()
+    // Three requests sent at once, the last asks to close: three
+    // answers in order on one connection.
+    let three = raw(port, "GET /one HTTP/1.1\r\nHost: a\r\n\r\nPOST /two HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabcGET /three HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+    assert(count(&three, "HTTP/1.1 200 OK") == 3)
+    assert(has(&three, "GET /one ") && has(&three, "POST /two abc") && has(&three, "GET /three "))
+    assert(count(&three, "Connection: keep-alive") == 2 && count(&three, "Connection: close") == 1)
+
+    // A body in chunks, and then another request.
+    let chunked = raw(port, "POST /c HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\nGET /after HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+    assert(has(&chunked, "POST /c hello world") && has(&chunked, "GET /after "))
+
+    // A client that asks first whether to send the body.
+    let expect = raw(port, "POST /e HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n")
+    assert(has(&expect, "HTTP/1.1 100 Continue\r\n\r\n"))
+
+    // Refused, each with an answer that ends the connection.
+    assert(has(&raw(port, "nonsense\r\n\r\n"), "HTTP/1.1 400 Bad Request"))
+    assert(has(&raw(port, "GET / HTTP/3.0\r\nHost: a\r\n\r\n"), "HTTP/1.1 505 "))
+    assert(has(&raw(port, "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1001\r\n\r\n"), "HTTP/1.1 413 "))
+    assert(has(&raw(port, "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n3e9\r\n"), "HTTP/1.1 413 "))
+    assert(has(&raw(port, "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n"), "HTTP/1.1 400 "))
+    let mut long = string_from("GET / HTTP/1.1\r\nHost: a\r\nX-Long: ")
+    for _ in 0..3000 {
+        string_push(&mut long, 'x')
+    }
+    string_push_str(&mut long, "\r\n\r\n")
+    match net.connect(&string_from("127.0.0.1"), port, 5 * time.SECOND) {
+        Result.Err(_) => assert(false),
+        Result.Ok(conn) => {
+            let mut conn = conn
+            net.read_within(&mut conn, 10 * time.SECOND)
+            match conn.write(&long) {
+                Result.Ok(_) => {},
+                Result.Err(_) => {},
+            }
+            match io.read_all(&mut conn) {
+                Result.Ok(all) => assert(has(&all, "HTTP/1.1 431 ")),
+                // The server may close before all was taken.
+                Result.Err(_) => {},
+            }
+        }
+    }
+
+    // A request that stops in its headers, or in its body, is told that
+    // its time is over, well before the test gives up.
+    let before = time.steady()
+    assert(has(&raw_open(port, "GET /slow HTTP/1.1\r\nHost: a\r\n"), "HTTP/1.1 408 "))
+    assert(has(&raw_open(port, "POST /slow HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\nabc"), "HTTP/1.1 408 "))
+    assert(has(&raw_open(port, "POST /slow HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nab"), "HTTP/1.1 408 "))
+    let took = time.steady() - before
+    assert(took >= 800 * time.MILLISECOND && took < 8 * time.SECOND)
+    // A connection that says nothing is closed without an answer.
+    assert(string_len(&raw_open(port, "")) == 0)
+    stop_server(port)
+}
+
+// As `raw`, but the connection stays open for writing, as that of a
+// client that is slow.
+fn raw_open(port: i32, bytes: str) -> String {
+    match net.connect(&string_from("127.0.0.1"), port, 5 * time.SECOND) {
+        Result.Err(_) => string_from("(no connection)"),
+        Result.Ok(conn) => {
+            let mut conn = conn
+            net.read_within(&mut conn, 10 * time.SECOND)
+            match conn.write(&string_from(bytes)) {
+                Result.Ok(_) => {},
+                Result.Err(_) => return string_from("(not written)"),
+            }
+            match io.read_all(&mut conn) {
+                Result.Ok(all) => all,
+                Result.Err(_) => string_from("(not read)"),
+            }
+        }
+    }
+}

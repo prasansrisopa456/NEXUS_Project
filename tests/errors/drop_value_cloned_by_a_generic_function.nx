@@ -1,0 +1,22 @@
+struct Guard {
+    name: String,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Guard) {
+        print(&self.name)
+    }
+}
+
+fn twice<T>(value: &T) -> List<T> {
+    let mut both = list_new()
+    list_push(&mut both, clone(value))
+    list_push(&mut both, clone(value))
+    both
+}
+
+fn main() {
+    let g = Guard { name: string_from("a") }
+    let both = twice(&g)
+}
+// error: a `Guard` cannot be cloned: `Guard` has a `Drop`, and a copy would be given to it as well; share the value with `shared_new`, or make another (in `twice<Guard>`)

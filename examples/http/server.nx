@@ -1,4 +1,4 @@
-// A small HTTP/1.1 server.
+// A small HTTP/1.1 server, on the standard library.
 //
 //     nexus run examples/http/server.nx
 //     curl http://127.0.0.1:8080/hello?name=NEXUS
@@ -7,93 +7,27 @@
 // variable `PORT` (8080 if it is not set; 0 lets the system pick one).
 // Every connection has a thread of its own.
 //
-// `http.nx` is HTTP, in NEXUS. `net.nx` and `net.c` are the FFI layer:
-// sockets and threads.
+// `std/net/http` is HTTP, in NEXUS. `std/net` is sockets and threads,
+// over C.
 
-import http
-import net
+import "std/net/http"
+import "std/net"
+import "std/os"
 
-const DEFAULT_PORT: i32 = 8080
 const PLAIN_TEXT: str = "text/plain; charset=utf-8"
 // The largest number that `/sum` takes: small enough that the sum of
 // two cannot overflow.
 const LARGEST: i64 = 1000000000000
 
-/// What the server knows from its start to its end. It is the state of
-/// the function that answers requests, so every thread reads it and
-/// none can change it.
-struct Site {
-    /// The first line of the page at `/`.
-    title: String,
-    /// True if `POST /stop` ends the server; for tests.
-    can_stop: bool,
-}
-
-/// One page of the server: the method it takes, and the function
-/// that answers.
-struct Route {
-    method: str,
-    answer: fn(&Site, &http.Request) -> http.Response,
-}
-
-/// The page at a path, if there is one.
-fn route(site: &Site, path: &String) -> Option<Route> {
-    if is(path, "/") {
-        Option.Some(Route { method: "GET", answer: index })
-    } else if is(path, "/hello") {
-        Option.Some(Route { method: "GET", answer: hello })
-    } else if is(path, "/sum") {
-        Option.Some(Route { method: "GET", answer: sum })
-    } else if is(path, "/headers") {
-        Option.Some(Route { method: "GET", answer: headers })
-    } else if is(path, "/echo") {
-        Option.Some(Route { method: "POST", answer: echo })
-    } else if is(path, "/stop") && site.can_stop {
-        Option.Some(Route { method: "POST", answer: stop })
-    } else {
-        Option.None
-    }
-}
-
-/// The program that the server runs: it answers each request.
-fn answer(site: &Site, request: &http.Request) -> http.Response {
-    match route(site, &request.path) {
-        Option.Some(found) => only(site, request, &found),
-        Option.None => http.status_only(404),
-    }
-}
-
-fn is(text: &String, word: str) -> bool {
-    if string_len(text) != str_len(word) {
-        return false
-    }
-    for i in 0..string_len(text) {
-        if string_byte(text, i) != str_byte(word, i) {
-            return false
-        }
-    }
-    true
-}
-
-/// The answer of the route if the request has its method, or `HEAD`
-/// where `GET` is allowed; the answer 405 otherwise.
-fn only(site: &Site, request: &http.Request, route: &Route) -> http.Response {
-    let takes_get = str_byte(route.method, 0) == 'G'
-    if is(&request.method, route.method) || is(&request.method, "HEAD") && takes_get {
-        return route.answer(site, request)
-    }
-    let mut refused = http.status_only(405)
-    http.add_header(&mut refused, "Allow", if takes_get { "GET, HEAD" } else { route.method })
-    refused
-}
-
-fn stop(site: &Site, request: &http.Request) -> http.Response {
+fn stop(request: &mut http.Request) -> http.Response {
     net.stop()
     http.text(200, "stopping")
 }
 
-fn index(site: &Site, request: &http.Request) -> http.Response {
-    let mut body = string_clone(&site.title)
+// `title` is the state of this handler: the first line of the page.
+// Every thread reads it and none can change it.
+fn index(title: &String, request: &mut http.Request) -> http.Response {
+    let mut body = string_clone(title)
     string_push_str(&mut body, "\n\n")
     string_push_str(&mut body, "GET  /hello?name=...   a greeting\n")
     string_push_str(&mut body, "GET  /sum?a=1&b=2      the sum of two numbers\n")
@@ -102,7 +36,7 @@ fn index(site: &Site, request: &http.Request) -> http.Response {
     http.respond(200, PLAIN_TEXT, body)
 }
 
-fn hello(site: &Site, request: &http.Request) -> http.Response {
+fn hello(request: &mut http.Request) -> http.Response {
     let mut body = string_from("Hello, ")
     match http.query_value(request, "name") {
         Option.Some(name) => string_append(&mut body, &name),
@@ -129,7 +63,7 @@ fn number(request: &http.Request, name: str) -> Result<i64, http.Response> {
     }
 }
 
-fn sum(site: &Site, request: &http.Request) -> http.Response {
+fn sum(request: &mut http.Request) -> http.Response {
     let a = match number(request, "a") {
         Result.Ok(a) => a,
         Result.Err(response) => return response,
@@ -144,7 +78,7 @@ fn sum(site: &Site, request: &http.Request) -> http.Response {
     http.respond(200, PLAIN_TEXT, body)
 }
 
-fn headers(site: &Site, request: &http.Request) -> http.Response {
+fn headers(request: &mut http.Request) -> http.Response {
     let mut body = string_new()
     for header in &request.headers {
         string_append(&mut body, &header.name)
@@ -155,40 +89,41 @@ fn headers(site: &Site, request: &http.Request) -> http.Response {
     http.respond(200, PLAIN_TEXT, body)
 }
 
-fn echo(site: &Site, request: &http.Request) -> http.Response {
+fn echo(request: &mut http.Request) -> http.Response {
     http.respond(200, "application/octet-stream", string_clone(&request.body))
 }
 
-fn is_set(name: str) -> bool {
-    match net.variable(name) {
-        Option.Some(value) => true,
-        Option.None => false,
-    }
-}
-
 fn main() -> i32 {
-    let port = match net.variable("PORT") {
-        Option.Some(text) => match string_to_int(&text) {
-            Option.Some(port) => port as i32,
-            Option.None => DEFAULT_PORT,
-        },
-        Option.None => DEFAULT_PORT,
+    let port = match string_to_int(&os.env_or("PORT", "8080")) {
+        Option.Some(port) => port as i32,
+        Option.None => 8080,
     }
-    match net.listen(port) {
+    match net.listen(&string_from("127.0.0.1"), port) {
         Result.Ok(listener) => {
             let mut line = string_from("listening on http://127.0.0.1:")
             string_push_int(&mut line, net.port(&listener) as i64)
-            print(&line)
-            net.flush_output()
-            let site = Site { title: string_from("A server written in NEXUS."), can_stop: is_set("NEXUS_HTTP_CAN_STOP") }
-            http.run(listener, bind(site, answer))
+            string_push(&mut line, '\n')
+            os.write_out(&line)
+
+            let mut router = http.router()
+            http.route(&mut router, "GET", "/", bind(string_from("A server written in NEXUS."), index))
+            http.route(&mut router, "GET", "/hello", bound(hello))
+            http.route(&mut router, "GET", "/sum", bound(sum))
+            http.route(&mut router, "GET", "/headers", bound(headers))
+            http.route(&mut router, "POST", "/echo", bound(echo))
+            // For tests: `POST /stop` ends the server.
+            match os.env("NEXUS_HTTP_CAN_STOP") {
+                Option.Some(_) => http.route(&mut router, "POST", "/stop", bound(stop)),
+                Option.None => {},
+            }
+            http.run(listener, http.handler(router), http.limits())
             0
         }
-        Result.Err(reason) => {
+        Result.Err(error) => {
             let mut line = string_from("cannot listen on port ")
             string_push_int(&mut line, port as i64)
             string_push_str(&mut line, ": ")
-            string_append(&mut line, &reason)
+            string_append(&mut line, &error.message)
             print(&line)
             1
         }

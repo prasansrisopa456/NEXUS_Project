@@ -704,13 +704,6 @@ fn libraries_are_found() {
     let _ = std::fs::remove_dir_all(&work);
 }
 
-/// The parts of the HTTP server that need no connection.
-#[test]
-fn http_reader_and_writer_work() {
-    let files = vec![Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("examples/http/http_test.nx")];
-    report("HTTP", files.len(), 1, run_all(&files, check_run));
-}
-
 /// One answer of the server: the status line, the headers, the body.
 struct Answer {
     status: String,
@@ -741,7 +734,7 @@ fn read_answer(stream: &mut std::net::TcpStream, with_body: bool) -> Option<Answ
     Some(Answer { status, head, body })
 }
 
-/// The HTTP server of `examples/http`, with real connections: requests
+/// The HTTP server of `examples/http`, which is `std/net/http`, with real connections: requests
 /// that are right, requests that are wrong, many clients at once, and a
 /// stop that leaves no memory behind.
 #[test]
@@ -813,7 +806,8 @@ fn http_server_answers_requests() {
         ("garbage\r\n\r\n", "400 Bad Request"),
         ("GET / HTTP/1.1\r\n\r\n", "400 Bad Request"),
         ("GET / HTTP/2.0\r\nHost: x\r\n\r\n", "505 HTTP Version Not Supported"),
-        ("POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n", "501 Not Implemented"),
+        ("POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\n\r\n", "501 Not Implemented"),
+        ("POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nContent-Length: 4\r\n\r\nbody", "400 Bad Request"),
         ("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 2000000\r\n\r\n", "413 Content Too Large"),
         ("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\nContent-Length: 5\r\n\r\nbody", "400 Bad Request"),
     ] {
@@ -845,6 +839,10 @@ fn http_server_answers_requests() {
     std::thread::sleep(Duration::from_millis(50));
     stream.write_all(b",then").unwrap();
     assert_eq!(text(&read_answer(&mut stream, true).unwrap()), "first,then");
+    // A body in chunks, and the request after it.
+    stream.write_all(b"POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nchunks\r\n3\r\n, 2\r\n0\r\n\r\nGET /sum?a=5&b=6 HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    assert_eq!(text(&read_answer(&mut stream, true).unwrap()), "chunks, 2");
+    assert_eq!(text(&read_answer(&mut stream, true).unwrap()), "11\n");
     // The client asks for the connection to be closed.
     stream.write_all(b"GET /hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
     assert!(read_answer(&mut stream, true).unwrap().head.contains("Connection: close\r\n"));

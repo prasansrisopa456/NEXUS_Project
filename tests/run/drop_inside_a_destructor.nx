@@ -1,0 +1,48 @@
+struct Guard {
+    name: String,
+    n: i32,
+}
+impl Drop for Guard {
+    fn drop(self: &mut Guard) {
+        print(&self.name)
+    }
+}
+fn mk(s: str) -> Guard {
+    Guard { name: string_from(s), n: 0 }
+}
+
+struct Chain { depth: i32, log: List<Guard> }
+impl Drop for Chain {
+    fn drop(self: &mut Chain) {
+        print("drop chain")
+        print(self.depth)
+        list_push(&mut self.log, mk("pushed in drop"))
+        if self.depth > 0 {
+            let child = Chain { depth: self.depth - 1, log: list_new() }
+            let moved = child
+        }
+        let g = mk("local in drop")
+        let old = exchange(&mut self.log, list_new())
+        print("end of drop")
+    }
+}
+fn main() {
+    let c = Chain { depth: 2, log: list_new() }
+    print("end of main")
+}
+// expect: end of main
+// expect: drop chain
+// expect: 2
+// expect: drop chain
+// expect: 1
+// expect: drop chain
+// expect: 0
+// expect: end of drop
+// expect: pushed in drop
+// expect: local in drop
+// expect: end of drop
+// expect: pushed in drop
+// expect: local in drop
+// expect: end of drop
+// expect: pushed in drop
+// expect: local in drop

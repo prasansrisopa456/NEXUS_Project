@@ -102,7 +102,7 @@ Required constructs:
 - `break` / `continue`;
 - `match` with exhaustive pattern checking;
 - `return`;
-- `defer` or an equivalent deterministic cleanup construct, subject to semantic review.
+- deterministic cleanup. Built: the trait `Drop`, whose one method `fn drop(self: &mut Self)` the compiler calls once when the owner of a struct ends. There is no `defer`. The rules are in `04-memory-safety.md`, section 5.
 
 ## 7. Error handling
 

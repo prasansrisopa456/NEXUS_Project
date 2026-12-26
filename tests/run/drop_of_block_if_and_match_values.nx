@@ -1,0 +1,37 @@
+struct Guard {
+    name: String,
+    n: i32,
+}
+impl Drop for Guard {
+    fn drop(self: &mut Guard) {
+        print(&self.name)
+    }
+}
+fn mk(s: str) -> Guard {
+    Guard { name: string_from(s), n: 0 }
+}
+
+fn main() {
+    let n = { let g = mk("block"); g.n }
+    print(n)
+    let len = { let g = mk("block2"); string_len(&g.name) }
+    print(len)
+    let v = if n == 0 { mk("if value") } else { mk("else value") }
+    let m = match n { 0 => mk("match value"), _ => mk("other") }
+    let mut i = 0
+    let w = loop {
+        let t = mk("loop local")
+        i += 1
+        if i == 2 { break }
+    }
+    print("end of main")
+}
+// expect: block
+// expect: 0
+// expect: block2
+// expect: 6
+// expect: loop local
+// expect: loop local
+// expect: end of main
+// expect: match value
+// expect: if value

@@ -1,0 +1,16 @@
+struct Fd {
+    n: i32,
+}
+
+impl Drop for Fd {
+    fn drop(self: &mut Fd) {
+        print(self.n)
+    }
+}
+
+extern fn abs(x: i32) -> Fd
+
+fn main() {
+    let fd = unsafe { abs(1) }
+}
+// error: a C function cannot return a `Fd`; the types it can return are `i32`, `i64`, `f64`, `bool`, `Ptr`, and structs of these

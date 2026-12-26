@@ -25,6 +25,25 @@ Keep the core library stable, portable, and well-tested. Fast-moving or vendor-s
 - `gpu`: optional GPU abstraction (post-1.0);
 - `game`: optional game runtime modules (post-1.0).
 
+Built so far, in `std/` of this repository; `std/README.md` is the guide, with an example for each:
+
+| Proposed | Built as |
+|---|---|
+| `collections` | `std/collections/map`; lists and arenas are in the compiler |
+| `time` | `std/time`: two clocks, `sleep`, durations, dates, RFC 3339 and HTTP dates. No timer |
+| `io` and `fs` | `std/io`, `std/fs`: files, directories |
+| `net` | `std/net`: TCP, UDP, name lookup, time limits |
+| `http` | `std/net/http` with a router and a client, and `std/net/http/middleware`. HTTP/1.1 only, no TLS |
+| `crypto` | `std/crypto/sha1`, `sha256`, `sha512`, `sha3`, `hmac`, `rand`, `mldsa` |
+| `encoding` | `std/encoding/hex`, `base64`, `json` |
+| `process` | `std/os`: arguments, environment, `.env` files, exit. No child processes |
+| `testing` | `nexus test` runs `fn test_...`; there is no module of assertions |
+| not in the list | `std/log` |
+
+Not started: `string` beyond what the compiler has, `math`, `async`, `sync`, `actor`, `reflect`.
+
 ## 3. Security-sensitive modules
 
 Cryptography should use reviewed implementations or bindings to established libraries initially. Do not invent cryptographic algorithms. API design should make secure defaults easy and insecure choices explicit.
+
+Where the code stands against this: the hashes, HMAC, and ML-DSA in `std/crypto` are written in NEXUS and checked against published values and against OpenSSL. They are standard algorithms, not new ones, but they are not reviewed implementations, and the signing of ML-DSA has not been checked for timing that depends on the key. Random bytes come from the system.

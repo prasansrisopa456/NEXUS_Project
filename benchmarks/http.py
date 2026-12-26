@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Measures the HTTP server of `examples/http` against one in Rust and one in Go.
+"""Measures the HTTP server of `examples/http`, on `std/net/http`, against one in Rust and one in Go.
 
     python3 benchmarks/http.py [runs] [directory]
 
 The three servers answer `GET /hello?name=NEXUS` with the same text.
-The one in NEXUS and the one in Rust are written on sockets, with a
-thread for every connection; the one in Go uses the HTTP of its library,
+The one in NEXUS uses the HTTP of its standard library and the one in
+Rust is written on sockets, both with a thread for every connection; the one in Go uses the HTTP of its library,
 with a goroutine for every connection. `benchmarks/http/load` asks from
 16 connections at once, on the same machine, so the numbers say as much
 about the system as about the servers.

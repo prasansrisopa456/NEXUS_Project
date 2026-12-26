@@ -8,13 +8,30 @@ extern "fs.c" fn nxfs_read(fd: i32, into: Ptr, room: i32) -> i32
 extern "fs.c" fn nxfs_write(fd: i32, from: Ptr, count: i32) -> i32
 extern "fs.c" fn nxfs_close(fd: i32) -> i32
 extern "fs.c" fn nxfs_remove(path: Ptr) -> i32
+extern "fs.c" fn nxfs_make_dir(path: Ptr) -> i32
+extern "fs.c" fn nxfs_remove_dir(path: Ptr) -> i32
+extern "fs.c" fn nxfs_rename(from: Ptr, to: Ptr) -> i32
+extern "fs.c" fn nxfs_kind(path: Ptr) -> i32
+extern "fs.c" fn nxfs_size(path: Ptr) -> i64
+extern "fs.c" fn nxfs_names(path: Ptr, into: Ptr, room: i32) -> i32
 extern "string.h" fn strerror(code: i32) -> Ptr
 
-/// An open file. The language has no way yet to close it when its
-/// owner ends, so the program calls `close`; a file that is not closed
-/// stays open until the program ends.
+/// An open file. It is closed when its owner ends. `close` does the
+/// same sooner and tells whether it worked, which matters for a file
+/// that was written: an error there can mean that what was written did
+/// not reach the disk.
 pub struct File {
+    // Below zero once the file is closed.
     fd: i32,
+}
+
+impl Drop for File {
+    fn drop(self: &mut File) {
+        if self.fd >= 0 {
+            unsafe { nxfs_close(self.fd) }
+            self.fd = -1
+        }
+    }
 }
 
 fn failure(code: i32) -> io.Error {
@@ -45,10 +62,13 @@ pub fn append(path: &String) -> Result<File, io.Error> {
     open_as(path, 2)
 }
 
-/// Closes the file. An error here can mean that what was written did
-/// not reach the disk.
+/// Closes the file now, and says whether that worked.
 pub fn close(file: File) -> Result<i32, io.Error> {
-    let code = unsafe { nxfs_close(file.fd) }
+    let mut file = file
+    let fd = file.fd
+    // So that the end of `file` does not close it again.
+    file.fd = -1
+    let code = unsafe { nxfs_close(fd) }
     if code < 0 {
         return Result.Err(failure(0 - code))
     }
@@ -82,20 +102,14 @@ impl io.Writer for File {
 /// All the bytes of a file.
 pub fn read_file(path: &String) -> Result<String, io.Error> {
     let mut file = open(path)?
-    let read = io.read_all(&mut file)
-    let closed = close(file)
-    let bytes = read?
-    closed?
-    Result.Ok(bytes)
+    io.read_all(&mut file)
 }
 
 /// Makes the file hold `bytes` and nothing else.
 pub fn write_file(path: &String, bytes: &String) -> Result<i32, io.Error> {
     let mut file = create(path)?
-    let wrote = file.write(bytes)
-    let closed = close(file)
-    let count = wrote?
-    closed?
+    let count = file.write(bytes)?
+    close(file)?
     Result.Ok(count)
 }
 
@@ -106,4 +120,80 @@ pub fn remove(path: &String) -> Result<i32, io.Error> {
         return Result.Err(failure(0 - code))
     }
     Result.Ok(0)
+}
+
+fn done(code: i32) -> Result<i32, io.Error> {
+    if code < 0 {
+        return Result.Err(failure(0 - code))
+    }
+    Result.Ok(0)
+}
+
+/// Makes a directory. The one above it must be there.
+pub fn make_dir(path: &String) -> Result<i32, io.Error> {
+    done(unsafe { nxfs_make_dir(string_cstr(path)) })
+}
+
+/// Removes a directory, which must be empty.
+pub fn remove_dir(path: &String) -> Result<i32, io.Error> {
+    done(unsafe { nxfs_remove_dir(string_cstr(path)) })
+}
+
+/// Gives a file or directory another name, in place of what has that
+/// name. A reader sees the old file or the new one, never a part: write
+/// a file under another name and rename it to replace a file safely.
+pub fn rename(from: &String, to: &String) -> Result<i32, io.Error> {
+    done(unsafe { nxfs_rename(string_cstr(from), string_cstr(to)) })
+}
+
+/// Whether there is something at `path`.
+pub fn exists(path: &String) -> bool {
+    unsafe { nxfs_kind(string_cstr(path)) != 0 }
+}
+
+/// Whether `path` is a file.
+pub fn is_file(path: &String) -> bool {
+    unsafe { nxfs_kind(string_cstr(path)) == 1 }
+}
+
+/// Whether `path` is a directory.
+pub fn is_dir(path: &String) -> bool {
+    unsafe { nxfs_kind(string_cstr(path)) == 2 }
+}
+
+/// The size of a file in bytes.
+pub fn size(path: &String) -> Result<i64, io.Error> {
+    let size = unsafe { nxfs_size(string_cstr(path)) }
+    if size < 0 {
+        return Result.Err(failure((0 - size) as i32))
+    }
+    Result.Ok(size)
+}
+
+/// The names in a directory, without `.` and `..`, in the order the
+/// system gives them, which is no order to count on.
+pub fn read_dir(path: &String) -> Result<List<String>, io.Error> {
+    let mut room = 4096
+    loop {
+        let mut bytes = string_new()
+        let need = unsafe { nxfs_names(string_cstr(path), string_spare(&mut bytes, room), room) }
+        if need < 0 {
+            return Result.Err(failure(0 - need))
+        }
+        // A name may have been added since: ask again with more room.
+        if need > room {
+            room = need + 4096
+            continue
+        }
+        unsafe { string_added(&mut bytes, need) }
+        let mut names = list_new()
+        let mut start = 0
+        for i in 0..need {
+            if string_byte(&bytes, i) == 0 {
+                list_push(&mut names, string_slice(&bytes, start, i))
+                start = i + 1
+            }
+        }
+        return Result.Ok(names)
+    }
 }

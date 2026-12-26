@@ -1,0 +1,16 @@
+struct Guard {
+    name: String,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Guard) {
+        print(&self.name)
+    }
+}
+
+fn main() {
+    let mut a = shared_new(Guard { name: string_from("a") })
+    let b = clone(&a)
+    a.name = string_from("b")
+}
+// error: a `Guard` inside a `Shared` cannot be written to: an owner that writes takes a copy of its own, and `Guard` has a `Drop`, which a copy would be given to as well

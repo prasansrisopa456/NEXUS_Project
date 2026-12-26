@@ -1,0 +1,16 @@
+struct Plain {
+    name: String,
+    n: i32,
+}
+fn mk(s: str) -> Plain {
+    Plain { name: string_from(s), n: 0 }
+}
+fn main() {
+    let mut l: List<Plain> = list_new()
+    list_push(&mut l, mk("l0"))
+    let mut ll: List<List<Plain>> = list_new()
+    list_push(&mut ll, l)
+    let gone = list_remove(&mut ll, 0)
+    print("end of main")
+}
+// expect: end of main

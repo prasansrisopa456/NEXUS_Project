@@ -1,5 +1,6 @@
 // JSON Web Tokens (RFC 7519) signed with HMAC (RFC 7515): HS256,
-// HS384, and HS512.
+// HS384, and HS512; or with ML-DSA (FIPS 204), the signature of the
+// post-quantum standards: ML-DSA-44, ML-DSA-65, and ML-DSA-87.
 //
 //     let token = jwt.sign(&claims, &key, jwt.Algorithm.HS256)
 //     match jwt.verify(&token, &key, &jwt.rules(jwt.Algorithm.HS256, time.unix())) {
@@ -11,18 +12,29 @@
 // its own algorithm is only compared with that, so a token that says
 // `none`, or names another algorithm than the key is for, is refused.
 //
-// Not here: signatures with a public key (RS256, ES256, EdDSA), which
-// need a library for them, and encrypted tokens (JWE).
+// With HMAC one key signs and verifies. With ML-DSA the key that signs
+// is a seed of 32 bytes, and the key that verifies is its public key,
+// `mldsa.public_key(level, &seed)`, which anyone may have.
+//
+// Not here: the older signatures with a public key (RS256, ES256,
+// EdDSA), which need a library for them, and encrypted tokens (JWE).
 
 import "std/encoding/json"
 import "std/encoding/base64"
 import "std/crypto/hmac"
+import "std/crypto/mldsa"
+import "std/crypto/rand"
 
 /// The way a token is signed.
 pub enum Algorithm {
     HS256,
     HS384,
     HS512,
+    /// ML-DSA of FIPS 204, named `ML-DSA-44`, `ML-DSA-65`, and
+    /// `ML-DSA-87` in a token.
+    MLDSA44,
+    MLDSA65,
+    MLDSA87,
 }
 
 /// Why a token was refused. A server tells its client only that the
@@ -44,7 +56,7 @@ pub enum Error {
     Issuer,
     /// `aud` does not name the audience the rules name.
     Audience,
-    /// The key is empty.
+    /// The key is empty, or is not a public key of the algorithm.
     Key,
 }
 
@@ -73,6 +85,20 @@ fn name_of(algorithm: &Algorithm) -> str {
         Algorithm.HS256 => "HS256",
         Algorithm.HS384 => "HS384",
         Algorithm.HS512 => "HS512",
+        Algorithm.MLDSA44 => "ML-DSA-44",
+        Algorithm.MLDSA65 => "ML-DSA-65",
+        Algorithm.MLDSA87 => "ML-DSA-87",
+    }
+}
+
+// The parameter set of an algorithm with a public key; nothing for
+// HMAC.
+fn level_of(algorithm: &Algorithm) -> Option<mldsa.Level> {
+    match algorithm {
+        Algorithm.MLDSA44 => Option.Some(mldsa.Level.L44),
+        Algorithm.MLDSA65 => Option.Some(mldsa.Level.L65),
+        Algorithm.MLDSA87 => Option.Some(mldsa.Level.L87),
+        _ => Option.None,
     }
 }
 
@@ -81,13 +107,28 @@ fn signature(algorithm: &Algorithm, key: &String, signed: &String) -> String {
         Algorithm.HS256 => hmac.sum_sha256(key, signed),
         Algorithm.HS384 => hmac.sum_sha384(key, signed),
         Algorithm.HS512 => hmac.sum_sha512(key, signed),
+        Algorithm.MLDSA44 => mldsa.sign(mldsa.Level.L44, key, signed, &string_new(), &rand.bytes(32)),
+        Algorithm.MLDSA65 => mldsa.sign(mldsa.Level.L65, key, signed, &string_new(), &rand.bytes(32)),
+        Algorithm.MLDSA87 => mldsa.sign(mldsa.Level.L87, key, signed, &string_new(), &rand.bytes(32)),
+    }
+}
+
+// Whether `given` is the signature of `signed`: with HMAC under the
+// one key, with ML-DSA under the public key.
+fn signed_by(algorithm: &Algorithm, key: &String, signed: &String, given: &String) -> bool {
+    match level_of(algorithm) {
+        Option.Some(level) => mldsa.verify(level, key, signed, &string_new(), given),
+        Option.None => hmac.equal(given, &signature(algorithm, key, signed)),
     }
 }
 
 /// A token with the claims `claims`, which must be a JSON object,
 /// signed with `key`. The program stops if `claims` is not an object
-/// or the key is empty. A key should have as many random bytes as the
-/// sum of the algorithm: 32, 48, or 64 from `rand.bytes`.
+/// or the key is empty. A key of HMAC should have as many random bytes
+/// as the sum of the algorithm: 32, 48, or 64 from `rand.bytes`. A key
+/// of ML-DSA is a seed of exactly 32 bytes from `rand.bytes`, and the
+/// program stops for another length; two tokens of the same claims
+/// then differ, since ML-DSA signs with fresh random bytes.
 pub fn sign(claims: &json.Value, key: &String, algorithm: Algorithm) -> String {
     assert(string_len(key) > 0)
     match claims {
@@ -156,11 +197,19 @@ fn names(claims: &json.Value, audience: &String) -> bool {
 }
 
 /// The claims of `token`, if it was signed with `key` and meets
-/// `rules`. Nothing of the claims is read before the signature has
+/// `rules`. For ML-DSA `key` is the public key of the signer. Nothing of the claims is read before the signature has
 /// been found right.
 pub fn verify(token: &String, key: &String, rules: &Rules) -> Result<json.Value, Error> {
     if string_len(key) == 0 {
         return Result.Err(Error.Key)
+    }
+    match level_of(&rules.algorithm) {
+        Option.Some(level) => {
+            if string_len(key) != mldsa.public_key_size(level) {
+                return Result.Err(Error.Key)
+            }
+        }
+        Option.None => {},
     }
     // Exactly two dots.
     let length = string_len(token)
@@ -197,8 +246,7 @@ pub fn verify(token: &String, key: &String, rules: &Rules) -> Result<json.Value,
     }
 
     let given = ok_or(base64.decode_url(&string_slice(token, second + 1, length)), Error.Malformed)?
-    let expected = signature(&rules.algorithm, key, &string_slice(token, 0, second))
-    if !hmac.equal(&given, &expected) {
+    if !signed_by(&rules.algorithm, key, &string_slice(token, 0, second), &given) {
         return Result.Err(Error.Signature)
     }
 
@@ -247,6 +295,6 @@ pub fn describe(error: &Error) -> str {
         Error.NotYet => "the token is not valid yet",
         Error.Issuer => "the token is from another issuer",
         Error.Audience => "the token is for another audience",
-        Error.Key => "the key is empty",
+        Error.Key => "the key is empty or of the wrong length",
     }
 }

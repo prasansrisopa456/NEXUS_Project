@@ -1,0 +1,18 @@
+struct Holder {
+    inner: Option<String>,
+}
+
+impl Drop for Holder {
+    fn drop(self: &mut Holder) {
+    }
+}
+
+fn main() {
+    let h = Holder { inner: Option.Some(string_from("a")) }
+    let text = match h.inner {
+        Option.Some(text) => text,
+        Option.None => string_new(),
+    }
+    print(&text)
+}
+// error: cannot move a part out of a `Holder`: it has a `Drop`, which is given the whole value when its owner ends; pass the part with `&`, `clone` it, or take it with `exchange` and leave another value

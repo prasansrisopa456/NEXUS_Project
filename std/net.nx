@@ -1,0 +1,350 @@
+// The network: TCP connections and listeners, UDP, and the addresses
+// of a name. Every `unsafe` block of this module is a call of `net.c`.
+//
+// A connection is closed when its owner ends. Reading and writing wait
+// without end unless a time is set with `read_within` and
+// `write_within`: a server sets them, or a client that says nothing
+// holds a thread for ever.
+//
+// A server gets a thread for every connection from `serve`. The
+// compiler does not check what threads share; `serve` is safe because
+// the threads share only what cannot change. Concurrency that the
+// compiler checks is a later milestone.
+
+import "std/io"
+import "std/time"
+
+extern "net.c" "pthread" fn nxnet_reason(code: i32, into: Ptr, room: i32) -> i32
+extern "net.c" "pthread" fn nxnet_timeout_code() -> i32
+extern "net.c" "pthread" fn nxnet_listen(host: Ptr, port: i32) -> i32
+extern "net.c" "pthread" fn nxnet_udp(host: Ptr, port: i32) -> i32
+extern "net.c" "pthread" fn nxnet_port(fd: i32) -> i32
+extern "net.c" "pthread" fn nxnet_accept(listener: i32, wait: i64) -> i32
+extern "net.c" "pthread" fn nxnet_connect(host: Ptr, port: i32, wait: i64) -> i32
+extern "net.c" "pthread" fn nxnet_read(fd: i32, into: Ptr, room: i32, wait: i64) -> i32
+extern "net.c" "pthread" fn nxnet_write(fd: i32, from: Ptr, count: i32, wait: i64) -> i32
+extern "net.c" "pthread" fn nxnet_end_writing(fd: i32) -> i32
+extern "net.c" "pthread" fn nxnet_close(fd: i32) -> i32
+extern "net.c" "pthread" fn nxnet_peer(fd: i32, into: Ptr, room: i32) -> i32
+extern "net.c" "pthread" fn nxnet_lookup(name: Ptr, into: Ptr, room: i32) -> i32
+extern "net.c" "pthread" fn nxnet_send_to(fd: i32, from: Ptr, count: i32, host: Ptr, port: i32) -> i32
+extern "net.c" "pthread" fn nxnet_receive(fd: i32, into: Ptr, room: i32, wait: i64, from: Ptr, from_room: i32) -> i32
+extern "net.c" "pthread" fn nxnet_serve(listener: i32, entry: Ptr, context: Ptr, most: i32)
+extern "net.c" "pthread" fn nxnet_stop()
+extern "net.c" "pthread" fn nxnet_open() -> i32
+
+// The error of a result of `net.c`, which is below zero.
+fn failure(result: i32) -> io.Error {
+    let code = 0 - result
+    let mut message = string_new()
+    unsafe {
+        let length = nxnet_reason(code, string_spare(&mut message, 256), 256)
+        string_added(&mut message, length)
+    }
+    io.Error { code: code, message: message }
+}
+
+/// Whether an error says that the time set for reading, writing, or
+/// connecting ran out.
+pub fn timed_out(error: &io.Error) -> bool {
+    error.code == unsafe { nxnet_timeout_code() }
+}
+
+/// An address and a port.
+pub struct Address {
+    /// As numbers: `127.0.0.1` or `::1`.
+    host: String,
+    port: i32,
+}
+
+// `text` is an address, a space, and a port.
+fn address_of(text: &String) -> Address {
+    let mut space = 0
+    while space < string_len(text) && string_byte(text, space) != ' ' {
+        space += 1
+    }
+    let port = match string_to_int(&string_slice(text, if space < string_len(text) { space + 1 } else { space }, string_len(text))) {
+        Option.Some(port) => port as i32,
+        Option.None => 0,
+    }
+    Address { host: string_slice(text, 0, space), port: port }
+}
+
+// ---- TCP ----
+
+/// A socket that waits for connections. It is closed when its owner
+/// ends.
+pub struct Listener {
+    fd: i32,
+}
+
+impl Drop for Listener {
+    fn drop(self: &mut Listener) {
+        if self.fd >= 0 {
+            unsafe { nxnet_close(self.fd) }
+            self.fd = -1
+        }
+    }
+}
+
+/// One connection. It is closed when its owner ends.
+pub struct Conn {
+    fd: i32,
+    // The reading of the steady clock by which a read or a write must
+    // be done; 0 for no end.
+    read_by: i64,
+    write_by: i64,
+}
+
+impl Drop for Conn {
+    fn drop(self: &mut Conn) {
+        if self.fd >= 0 {
+            unsafe { nxnet_close(self.fd) }
+            self.fd = -1
+        }
+    }
+}
+
+/// Listens on `port` of the address `host` of this machine:
+/// `127.0.0.1` for this machine only, an empty host for every address
+/// it has. Port 0 lets the system pick one, which `port` then tells.
+pub fn listen(host: &String, port: i32) -> Result<Listener, io.Error> {
+    let fd = unsafe { nxnet_listen(string_cstr(host), port) }
+    if fd < 0 {
+        return Result.Err(failure(fd))
+    }
+    Result.Ok(Listener { fd: fd })
+}
+
+/// A listener for a socket that listens already and has the number
+/// `number`: one that whoever started the program made and passed on.
+/// The listener owns the socket from here on.
+pub fn listener_of(number: i32) -> Listener {
+    Listener { fd: number }
+}
+
+/// The port that a listener has.
+pub fn port(listener: &Listener) -> i32 {
+    unsafe { nxnet_port(listener.fd) }
+}
+
+/// The next connection to the listener. `wait` is how long to wait for
+/// one, in nanoseconds; below zero waits without end.
+pub fn accept(listener: &Listener, wait: i64) -> Result<Conn, io.Error> {
+    let fd = unsafe { nxnet_accept(listener.fd, wait) }
+    if fd < 0 {
+        return Result.Err(failure(fd))
+    }
+    Result.Ok(Conn { fd: fd, read_by: 0, write_by: 0 })
+}
+
+/// A connection to `port` of `host`, a name or an address. `wait` is
+/// how long each address of the name is given, in nanoseconds; below
+/// zero leaves it to the system, which may take minutes.
+pub fn connect(host: &String, port: i32, wait: i64) -> Result<Conn, io.Error> {
+    let fd = unsafe { nxnet_connect(string_cstr(host), port, wait) }
+    if fd < 0 {
+        return Result.Err(failure(fd))
+    }
+    Result.Ok(Conn { fd: fd, read_by: 0, write_by: 0 })
+}
+
+/// Everything read from now on must be done within `length`
+/// nanoseconds, all reads together: a read after that fails with an
+/// error for which `timed_out` is true. 0 or less takes the end away.
+pub fn read_within(conn: &mut Conn, length: i64) {
+    conn.read_by = if length > 0 { time.steady() + length } else { 0 }
+}
+
+/// The same for writes.
+pub fn write_within(conn: &mut Conn, length: i64) {
+    conn.write_by = if length > 0 { time.steady() + length } else { 0 }
+}
+
+// How long is left until `by`: below zero for no end, and at least 0.
+fn left(by: i64) -> i64 {
+    if by == 0 {
+        return -1
+    }
+    let left = by - time.steady()
+    if left < 0 { 0 } else { left }
+}
+
+/// The address and port of the other side.
+pub fn peer(conn: &Conn) -> Address {
+    let mut text = string_new()
+    unsafe {
+        let length = nxnet_peer(conn.fd, string_spare(&mut text, 80), 80)
+        string_added(&mut text, length)
+    }
+    address_of(&text)
+}
+
+/// Says that nothing more will be written, so that the other side
+/// reads the end. What it sends can still be read.
+pub fn end_writing(conn: &mut Conn) -> Result<i32, io.Error> {
+    let code = unsafe { nxnet_end_writing(conn.fd) }
+    if code < 0 {
+        return Result.Err(failure(code))
+    }
+    Result.Ok(0)
+}
+
+impl io.Reader for Conn {
+    fn read(self: &mut Conn, into: &mut String, most: i32) -> Result<i32, io.Error> {
+        if most <= 0 {
+            return Result.Ok(0)
+        }
+        let count = unsafe { nxnet_read(self.fd, string_spare(into, most), most, left(self.read_by)) }
+        if count < 0 {
+            return Result.Err(failure(count))
+        }
+        unsafe { string_added(into, count) }
+        Result.Ok(count)
+    }
+}
+
+impl io.Writer for Conn {
+    fn write(self: &mut Conn, bytes: &String) -> Result<i32, io.Error> {
+        let count = unsafe { nxnet_write(self.fd, string_ptr(bytes), string_len(bytes), left(self.write_by)) }
+        if count < 0 {
+            return Result.Err(failure(count))
+        }
+        Result.Ok(count)
+    }
+}
+
+// ---- names ----
+
+/// The addresses of a name, as the system finds them: its files first,
+/// then DNS. An address gives itself.
+pub fn lookup(name: &String) -> Result<List<String>, io.Error> {
+    let mut room = 1024
+    loop {
+        let mut bytes = string_new()
+        let need = unsafe { nxnet_lookup(string_cstr(name), string_spare(&mut bytes, room), room) }
+        if need < 0 {
+            return Result.Err(failure(need))
+        }
+        if need > room {
+            room = need
+            continue
+        }
+        unsafe { string_added(&mut bytes, need) }
+        let mut found: List<String> = list_new()
+        let mut start = 0
+        for i in 0..need {
+            if string_byte(&bytes, i) == 0 {
+                // A name often has each address once for every kind of
+                // socket.
+                let address = string_slice(&bytes, start, i)
+                let mut known = false
+                for other in &found {
+                    if string_eq(other, &address) {
+                        known = true
+                    }
+                }
+                if !known {
+                    list_push(&mut found, address)
+                }
+                start = i + 1
+            }
+        }
+        return Result.Ok(found)
+    }
+}
+
+// ---- UDP ----
+
+/// A socket for packets. It is closed when its owner ends.
+pub struct Udp {
+    fd: i32,
+}
+
+impl Drop for Udp {
+    fn drop(self: &mut Udp) {
+        if self.fd >= 0 {
+            unsafe { nxnet_close(self.fd) }
+            self.fd = -1
+        }
+    }
+}
+
+/// A socket for packets on `port` of the address `host` of this
+/// machine. Port 0 lets the system pick one: enough for a socket that
+/// only asks and takes the answers.
+pub fn udp(host: &String, port: i32) -> Result<Udp, io.Error> {
+    let fd = unsafe { nxnet_udp(string_cstr(host), port) }
+    if fd < 0 {
+        return Result.Err(failure(fd))
+    }
+    Result.Ok(Udp { fd: fd })
+}
+
+/// The port that the socket has.
+pub fn udp_port(socket: &Udp) -> i32 {
+    unsafe { nxnet_port(socket.fd) }
+}
+
+/// Sends one packet to `port` of `host`. A packet can be lost on its
+/// way, and nothing tells.
+pub fn send_to(socket: &Udp, bytes: &String, host: &String, port: i32) -> Result<i32, io.Error> {
+    let count = unsafe { nxnet_send_to(socket.fd, string_ptr(bytes), string_len(bytes), string_cstr(host), port) }
+    if count < 0 {
+        return Result.Err(failure(count))
+    }
+    Result.Ok(count)
+}
+
+/// Takes the next packet: adds at most `most` of its bytes to `into`
+/// (the rest of a longer packet is lost) and tells where it came from.
+/// `wait` is how long to wait for one, in nanoseconds; below zero
+/// waits without end.
+pub fn receive(socket: &Udp, into: &mut String, most: i32, wait: i64) -> Result<Address, io.Error> {
+    let mut from = string_new()
+    let count = unsafe { nxnet_receive(socket.fd, string_spare(into, most), most, wait, string_spare(&mut from, 80), 80) }
+    if count < 0 {
+        return Result.Err(failure(count))
+    }
+    unsafe {
+        string_added(into, count)
+        Result.Ok(address_of(&string_from_ptr(string_spare(&mut from, 80))))
+    }
+}
+
+// ---- a server ----
+
+/// Accepts connections until `stop` is called. Each connection gets a
+/// thread of its own, which calls `entry` with the number of the
+/// connection and with `context`. `entry` is `fn_ptr` of a function
+/// that takes an `i32` and a `Ptr` and returns nothing; it makes the
+/// number a connection with `conn_of`, and the connection is closed
+/// when that function is done with it.
+///
+/// With `most` connections open, one more is closed at once: a limit
+/// on the threads and the memory that clients can make the server use.
+///
+/// The threads share nothing that NEXUS owns: a NEXUS program has no
+/// global values, and each call of `entry` has its own. `context` is
+/// an address that every thread gets, such as `bound_to_ptr` of a
+/// function with state, which no thread can change. Returns when
+/// `stop` was called and every connection has ended.
+pub fn serve(listener: Listener, entry: Ptr, context: Ptr, most: i32) {
+    unsafe { nxnet_serve(listener.fd, entry, context, most) }
+}
+
+/// Makes `serve` return, once the connections that are open have ended.
+pub fn stop() {
+    unsafe { nxnet_stop() }
+}
+
+/// How many connections `serve` has open now.
+pub fn open_connections() -> i32 {
+    unsafe { nxnet_open() }
+}
+
+/// The connection with the number that `serve` gave to its function.
+/// Call it once for a number: the connection it gives owns the number.
+pub fn conn_of(number: i32) -> Conn {
+    Conn { fd: number, read_by: 0, write_by: 0 }
+}

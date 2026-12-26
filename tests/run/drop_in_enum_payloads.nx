@@ -1,0 +1,66 @@
+struct Guard {
+    name: String,
+    n: i32,
+}
+impl Drop for Guard {
+    fn drop(self: &mut Guard) {
+        print(&self.name)
+    }
+}
+fn mk(s: str) -> Guard {
+    Guard { name: string_from(s), n: 0 }
+}
+
+enum E { One(Guard), Two(Guard, Guard), Mixed(i32, Guard, String), None }
+fn take(g: Guard) { print("take") }
+fn run(e: E) {
+    match e {
+        E.One(g) => take(g),
+        E.Two(a, _) => print("two: second unbound"),
+        E.Mixed(n, _, s) => print(&s),
+        E.None => print("none"),
+    }
+    print("end of run")
+}
+fn peek(e: &E) {
+    match e {
+        E.One(g) => print(&g.name),
+        E.Two(a, b) => print(&b.name),
+        _ => print("other"),
+    }
+}
+fn main() {
+    run(E.One(mk("one")))
+    run(E.Two(mk("two-a"), mk("two-b")))
+    run(E.Mixed(1, mk("mixed"), string_from("s")))
+    let e = E.Two(mk("peek-a"), mk("peek-b"))
+    peek(&e)
+    match e {
+        E.Two(a, b) => {
+            print("arm")
+        },
+        _ => {},
+    }
+    let w = E.One(mk("wild"))
+    match w {
+        _ => print("wild arm"),
+    }
+    print("end of main")
+}
+// expect: take
+// expect: one
+// expect: end of run
+// expect: two-b
+// expect: two: second unbound
+// expect: two-a
+// expect: end of run
+// expect: mixed
+// expect: s
+// expect: end of run
+// expect: peek-b
+// expect: arm
+// expect: peek-b
+// expect: peek-a
+// expect: wild arm
+// expect: end of main
+// expect: wild

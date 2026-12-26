@@ -1,10 +1,12 @@
 // Tokens that other code made are verified: the example of RFC 7515,
-// the one that jwt.io shows, and tokens signed by Python's `hmac`.
-// Then every way a token must be refused.
+// the one that jwt.io shows, tokens signed by Python's `hmac`, and
+// tokens signed with ML-DSA by OpenSSL 4.1. Then every way a token
+// must be refused.
 
 import "github.com/prasansrisopa456/NEXUS_Project/packages/jwt"
 import "std/encoding/json"
 import "std/encoding/base64"
+import "std/crypto/mldsa"
 
 const KEY: str = "a key of the test, 32 bytes long"
 
@@ -158,4 +160,110 @@ fn test_issuer_and_audience() {
     // The rules name them and the token has none.
     assert(with("issuer", "", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.d0jxNn6-Eb3Elz-EOKr6h8mxz8eXUd5yugZ3OoAxwaM") == 6)
     assert(with("", "service", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.d0jxNn6-Eb3Elz-EOKr6h8mxz8eXUd5yugZ3OoAxwaM") == 7)
+}
+
+// ---- ML-DSA ----
+
+// The seed 00 01 .. 1f, from which OpenSSL made the keys that signed
+// the three tokens below.
+fn seed() -> String {
+    let mut seed = string_new()
+    for i in 0..32 {
+        string_push(&mut seed, i)
+    }
+    seed
+}
+
+fn subject_is_user_42(result: Result<json.Value, jwt.Error>) -> bool {
+    match result {
+        Result.Ok(claims) => match json.text_at(&claims, "sub") {
+            Option.Some(subject) => string_eq(&subject, &string_from("user-42")),
+            Option.None => false,
+        },
+        Result.Err(_) => false,
+    }
+}
+
+fn test_a_token_openssl_signed_with_ml_dsa_44() {
+    let token = string_from("eyJhbGciOiJNTC1EU0EtNDQiLCJ0eXAiOiJKV1QifQ.eyJzdWIiOiJ1c2VyLTQyIiwiZXhwIjoyMDAwMDAwMDAwfQ.LnbBfL8UQ_vilucJ5U3qlyeDUnhEmLmnI9m1QL0nkfSc_MPShGjDO50ye_Kf6v8f9mz30gBkhBw560tufOgd1kECsEVlg5aFBPJ1LVuZKRauB-kV_VMTp6xfCnk2S0jNHJixT0K0loDFFy0aEFJ3ofmQgkch76EHYuB2xZQDcfrqiOMfWDAYLHMvFP_5h1vm7acfoyDIvgRPhDXnbZ7hnuVWNLzZ04zO8hHZCZnbPdQPaczMQ051J_ZOlXlb5RKVZ2XpeiNgre0EtQG0TGQfFfBFGMKVawJTJlKYzl06FFscUTGzB-VfI9XERnUJYFny6AmCC-fzkzykPHfKE6JwILOPYJKvKkwAvdEJTfQ96XXoiUHsZZ5SzQ7ClAs0il4Zmbz4A_qJ25qbuJ6bk5EetZFsnslizeZTTBSS1lHWhe2HTIAEa-RLfJ3NIesgK5Xy5wtnrxZ2O_-TMLL8J1eIlJfMCz7vGy-9iAL16-izLMFIrT0kjoBKuLtc4eKuNVz2FL6crEgSdZ_TRlIB-us9IuRXFLHCSGSJZWxlAkehQj3INGz5NQXRmTCrLfcXL83PZbAU1noUoJoYakiWa2qG9cd9ixXbX_ZsWTRKtPENkPSlr0S6D28YCHMbjCvqb31B94aHfXAyVo8CSHHP0WYFnmpMcSOfGFiyxACevVWaBcegv3SgJC4skpI9d2Jw9cU8t9uOMc2arq7TXAlcHjnHB4WadapxsT8pcrzdlTkdQLH1Gf2FFHcnR1IpKrsOFX5rAT1KYA2zm_Uh18PTe55C1hWrtZmlhRBbqD1WEbY2nzZgoq-iHYLa7URfek80NV7Y-BZziYLbkpoiTuc9s7-ibu3GsWFpdaQGE4RahBIC9IaASc_Gwsbg2bkBtI9NbL3CL8CkYZ3ng1k-WZ-RGDGtJuIjhyLGQhV-fjQ21aVA46O0mqcdr1UfHMMttsDz6nJwj3R5ZOIqO9BarSRT9q29w2aRPC6oVoH78loXT06iARboaamkaeLZQXifhWSuD_mdrJtaSBk58bFhoK6RSV_kHA-qtA6hXrzQ28edHeBD3FT0K9aQBcfgTMTht96k5nEvorxfEDEBkFhuSIFXQu4Z00a-amWtNYldKO9axlX_uzR_dYWyWMNKNM9HDSfOcN8Io3HI1ZKi1C5vg6NmfoGY0bW9MO93wgbn309LmZzdivsOr5unOUoxDv3LWn6aoDrKWzDS_FDFQRrCeQe14iYkkfe7-oainrJtXrZ4TbW7GLm9W8-5Ba_eMfp9PvQqw-Ylfq_zJy0I4v4CjH3elnTBowH_m6txbu_KeS-L8r5vhszPi9tVwa4NQspZ3A_o1b4asNVC6hFzMowWBO3SQYiqEao0FRzlsV4XOcasyud_RtazPBRCobXJSMnegauk2NOhshUO1E2t3t5jA3zvh7_2AFD-bUzs-tqu4p30oAQm-eBhnKqgnzeFpHieKtbyOegu6rRhemlCXDe5Jlsx3rx-ToeKc8saYpI0QxzMsPUHhmlI0MCpxsqL9VjiAPEtv6S5FbheMNZLABkR24VtFMRUYvgVZa6ETliOQstPoPp3VhXj9xJZ2BrbpgfCP37hno2TsVTNpWTxcoihc8s89y_z6GrM6yDYjNxhClUaAbi-VI6zO-KUHXgA7CCoRVEbJ4jCTGBCBrFXf-e69KSDfYEjyEyXUaY4CC6P7pHWaxif1mFygTx5-Vn2nuaqF30ooRQTunLiHhJbgNXST5bqxZgfTz-BqE5Y2DMThJdBf2_LQVToTlLAcQvr1Dmpj15rBNDHusKz4RUR_ONd247edZPlgPQSxj-mA6Uovw5Nq8PnjEe1xaDOHERzJqE2pGGuLsYrofXu46ED474AJUvh-2oD78Mw9YKg6efrR2k3-EdVd2Wg2qKCjcERQ_oaS4rfuQav6U8A5z_U-4NRiuRhiw43SRhzDIcYi5CPdhJBu3AVEdEIyu1yWvc-PIu6jdj4D6vSYs5mpirX3VpGBMRRx_oC1MWGpJkDfVIUlH44plazejd1gR7pvQcPbrfjX-Q4xpF1WxMBRE3bwpOMVFcwdXB_BFqUq0XLwa0VtUfFMkFmoBImpVb76B-sWpeF7hw4ZpttdnBCiy51ipFh1UPV07I_X9YFZEQ53zZfnkDygeaBlbtb_2-8v0Ts-r-fguGO3Nh6PJPjwR5cbfmMqvxjJ6nydAPftQwM74hd617gj0ha_3nwy1G3snqskUY8vTpQZsy1SP-el0uCRvHr5guOfly3pckz8bML8EUAMD3yve6ctIUxQluKqBn9WwOP8NItmsNQqUaoRlmNtl_sJYMfkqeZZyXvSzg1HT9DdcvN4KtxzBwQqB-JKfKuwcoR776b2guTnKLNGd8pbKupbwMmN46Yw5DH1e4jltbA2t-CvT2QLSceHX2VCzmf6W7gMdClTIpc9-hrbrPv5q5b3IuKs_4S0Bty4tEM8pJlNGdU5aAtjN03sNy4HXs30akS3x3cOyNefc6YNwScEeDd4BHv939-Ujhqm4TyVUqjTIXqLi9JdMvL0Ue6uVEpu9Je0lzI5l6Wa197_Ad0GmTpGr9djBEhwT2evX_qvfvZ8ekJo0I2hUy0l500tyUzwdotrO4yvYsnObAocC860RoY8wSv1a5xkIIEnA4QyOFOBH8ZFsj23mN3UfYPkAbjS3mFkWnJ-1UrIS8WRouGyKgYpnK-eEAdhZngXUm6lWLJpU9sLQjGLsXYrpfZAqsLSXNRHdezZxwfjTWHRuzXs3ItJFIR-znRAmTs26wAoFm8YVhZtORLrA321lshm_whfUpM8gZa3ZNdLZM9Lso2x9-uhWl5RgeR47CZYQvkthTC7O9BWthXRCKiVHbE1NnWaefm1InIif08kKSs7jK0ecZ1Y-KItl_EkiYogyhOFFaavE2ywu_gEPK8GYra7e5XqhzBNQMB-3j901OAbqXdzPM42zRPCejAcxwH-LQCGia9iicJunj5zrZBdrKqa6LqN4-P7lyR-Pn0CzQRKdCwNAOAUfOlPFnCj1Cr7T82TBd4s8I7S3oKk8shvKpVikhmfhdNqB08fzLVUAru8LeE7dKDFXWWfaouOZgnlOdgn800-EDfDDSh__cADE1Wbnido7XR1Oru-wQON0ZNUHSBhaS0tsPMz9wIExkeJEhmaHBxmqGquM_t_gsWGStGXXZ8hYmco6anrb3g9QAAAAAAAAAAAAAAAAAAAA4eL0E")
+    let key = mldsa.public_key(mldsa.Level.L44, &seed())
+    assert(subject_is_user_42(jwt.verify(&token, &key, &jwt.rules(jwt.Algorithm.MLDSA44, 1900000000))))
+    assert(code(jwt.verify(&token, &key, &jwt.rules(jwt.Algorithm.MLDSA44, 2000000000))) == 4)
+}
+
+fn test_a_token_openssl_signed_with_ml_dsa_65() {
+    let token = string_from("eyJhbGciOiJNTC1EU0EtNjUiLCJ0eXAiOiJKV1QifQ.eyJzdWIiOiJ1c2VyLTQyIiwiZXhwIjoyMDAwMDAwMDAwfQ.0WZXonYLuOJKwEW7QkQf6clt-WYtOCZ90qIxhaa3SwXypxQYJYsMwKoEa2BSj3zc0ENbPvbxu4LGI42xGsA_KiX4kz-Zfm3M8rnCxa0SmICHTTqG4eXdtrxrMU56ywjiyJZ6kFVXftmzb1gCIe-uQh5e2mpSpTc0wchlBjWX9uxHC9zt0X8Yzp54vlVy_tMao1o0hzOZGdKK1rfS_4uOMcxK1PZbDjumdRe83emMwuYPRlrx7nzGf2H74ddikepZtgvAM80KKl_AwiOKB-lrHSaeKgcGI3FcOWjxasOo7Mx7-1laAzt8HntvCFqXbZ19oPZkEDa53NDGbmAanHhAzQJeZGQlNIBe_JwtgmF93M2OgNc4lkxS2xpuBJ2jLs319ISxxE6ogPuVUHuVvQHSDUNVU9KMBCY7kfaCvwAiTJkaISRa_9P4ZbF6soeuXrKuu6SLu2Rq41eEmeIiBseAb2Vjioz4ozTQUhkxsM5ocyQKcwJN0uZs_XA2gfGYw-ludaPTWJiGLJDU5RolN0y_-M0S9ChZznjnQBu-Elk5iYXQ78UQBdQ77kDkHxWTGlcz8g5GIk2knRY9dqOUnkmBKCDw6Ag5Dt7y6OJGIlyPt15A-1mcm0tzf7p3pPqn3eXVNv84o9cUejCcf-2v0Mx5e3eIrjXPHm23P9KwymBZLY5jNaX3iMcuehmAPjNwhHiWiwT1UIIpY5ptYEokN6_AGE0ixHP8js0GRrXCQbdAgSs8KHXntgxqUMp7AplkVZ6RyB6Nt_-PLpulUY4hDU5EcSYb2H_BaQE4LRsw_pYngdNc9Wzc3irCJG5-Ac8qvUJ9gOFO9fYUBja8FtPDW9kDhekGn7fUjksCh49udzNkzGQLYdvdavWgtFNjC82M0Eszdw7w-PcmfDTveQ7HMUw7y9nyiaSc_qMgPMDJNx5X2vSHP-8tn40Ujtf-IryGd65tdt1jRWl5qHqIkL2G17k_q15UgIf34HSWxWgaD85TEn5i-TQU8dQSQfRCyAWNKzYlyQAcm5rw6g2QQsS5MgSyaPVS2t_IzQXbv_1kX1JOvjfpL9isFs6e0nFky-oBGO-e8uo43-M7dVM1IxVGYe0bda43HDGC38FKqYUP7YPjzxBRRTfNg9naafdQlc9dbrwYJk649Kt8SQDygNgBVPxa2OmVlk4EYm7ufFa7OCt-ZcXoecB7WuQpxMgHqgM2GiXHaCEj6A-gL653g8JSEorLqPhJtKYRb5xNU4yK8lNVngAPWEYju6IA4qDxn-h54YiOJe0VYL4YbLWg2INmkKXDvTwQ-EBG5yd3l_Jg4yPymf4vS96d7XiDOeBlE1Zr39RudynpRJXLma-TyYxxdY2ZBrIRKdUkqzfvfz9xi-O4efEoca1XSgqkiX614IdApJJw-SdN9DT6Vx0pD900wSiSHlnyOOKL4lVyJ1x0o6vT5MJbPQRF7TW-I38Wv2lrWYbSfucMU2GwfNfPSd6WaQ2U2AgJC1dvDJthSzjUgtQda5yqNnY7MmZV7eUbHcurjaT1ZwgoJ-j4fWjJ_LZk-n33KQX5Ag-LSdoye_GZu1f0g_webN-JtHq21UoFwLc8mBEIfd-hLIeqmCqZGYBSKT22tvoDv5mOgA63kDgBZ6f43C4ECDwQ_w8U2XJZQ3cF2VKhaUdE6-B368fQIcmfL_NNwgykhkT0Hbtt0MrZZHItoi_m_9QkOaKJ5pMz0fOQwNexOqSZDLh2PKc_w9MjQ9t4_pEYe5BRX6J5Y5JcCjmucwhMLA13Xsrc1wSFH87Oq_a3SQY4AUwPuWj7smyTrez85EiEBDZVFwSbqojf0z5BZYtwMG4-nG4xApE8O-gro7o4xSq6DVHRVN45rEMp3_Dk3IeMKK_N2_QLFsMmpKP1aKJgQcZS1I3_600eCyJEbFWQYVsIUYKxbf6lJV4pDtzf9QUxmCguJz6by4WIsBrdDgT7VgVuxnsrvO_EcthCOvbnnLkznsuwq1Plt0ILQz1q4mVrKZmIyBtYFw1VOMaNMjaFmVR2ogA4B3Kdv9oxyReDaTqziJq52zRUw6XrI9H5f3Cf1QqfCRqtHkS8vqMxHecluvycIqQ4fjM2lwZ5jQZT9i2tb6xjj7mPwruPzQFntwu0Rp0ec5BVULQEVB2iSEI2D36lwt64awgqSmEVfjkN60Fh_-LIHHiz7FykgWWZtV4bK7di8saIrDMJ1QxkWJ1-rIEDXgJBxYilDNjE7JvF4C2vOn-LeY-s6T0WSQotOpbg_BT1dIaRM3EpkbGTLfxmIbI-qm3vkC08vZmFzVFRYiao_RoY_M3oURiy-rVCuFA8UcLs6vlc4ueMZwCfCEXeih9zqsHzHzDe8l6_cja77lwHw4QpGJjVNGnnx5zc26yzPiQWINvhiswEXpXA4sCo1aaKwLkj6xUMmbv9dAJyQynIqpC_tDZ8EyNpbYJULXmT9ljddU9IAgg7q8gGDQrRGfdPlD95ZQLOCgbGrlZ3dMecEJkDGPSBw7zLohnUimICZwgIe7G7Liwpzw04saoM4ssX7WMx4UFjxF8AUc_e39DW89EBKp2jGNH-HwjPQK4UXbvCLTsKbe_BpzVobg9r3ssq6DALQnSwamdZJyBZ5FuFZfkUO2vX7xIXcxsumtQqmRs5kr0yqZiDt2wRR4WyfWHegpHtUxXF9SJKMdALsV6h6RGsXTxUFFtgZ-VsdkN2MAx5oBFrSoVAvJYFZ2D-uljt2Hcqn96aLAdQe6QN2s3PCd3OZASwiY6AySDS859-G4dX9k2sI2CjLbUtOszh4PvIZeln0Mi-w44PnV1YlIS5UfC2FgOm84W_wk40-RDOtjEbc8vBiAgBKLyw5X8CKfdo4Ckbn5Wh-FnoFcM91T_mNcxKlYAzSzCowpVf5TtcKBnrtt6xWGpnaXjchHupuLhhbl8eUDzH6rhBfRgLRcJcx1mUQ4oyigNl0a4TDPxtjDxqO4te-zUi_ik_71NPeY0vQp1V5Fz_-dsPaYr9dwFr-ujK1465hq6e-_63dZ8grahSZg-W3wj4S9SSL_GZS5ThmBLMODmfUqiW23i3TcMfcOmgueNWrVv7KpodXpuROgdcB7FYZ6ubuykgO9d6i6sA7wl0EDlk55bHYnZ2WLAkwSnIEI5TbDMZWixPSOGFQrkcnVD0gEFF7tZWTLc8yakwAD5sTJH4p5WOtXteFp9RrxMfANFm_8fwftvroYgG4-qubGtfipDENcbq-oMaz96t70LPTliiEATq55mXNg_02jwf8GROG41peJF9u423yx5WvTuJM5uUx_UnOYzoyC3t7bFw0j6Odx6WOUYf0WBX0YQAkY0QWRKjbpil2FwcDTtMicfSl1bDxu1Pa-V-m45wj6a2HA8p47RdzulDkkgajGdNecrgInfGD2j73vuGu_0SLC9xJGIJnw2ldZnuxqbK6TDwRbKjJjAeFzfiW-fHbtlKgWBVae4drO2IOqjZeNebUKjK1E3JfyCWtXKgcJGkovGKf0Cbour6yHS14KObMN_aJDaB2RpySjEJYC90eX-qqpuMJ9p6Lq22kv38f7OEyBPAqV1Qg1gkeJ-jnd8hQSJrS4n_-X_BTVZETbTfvC8Vp5euHImZs8hXUccYTfo5RiqNH9CDqCwODVASvEz1t46oRP2tESXotUhFBZox5lxLUQQQRpWkyqMc56idhLLBtL0my62KDso2qZLrNjLeBsMnbPhvWWOiYqQoB19INEDrqh2quONEMR3g_NyZaRFeeJYUSRzCqgPJDhYeI7-u0mNQjoveuOEuKnMRrhoiVPJdobhuXZtj2_f0sOieeJp8-VtfgreTpJ6N53EIoOr-NASn_mco704xPuIiTX-lzDaM6ijSa2UF91EWB-PsZGEFBdu5jTxPD_Fvuw3rQ4Mu39TWgoFV9uQZj-r29_FJ3Hk01dcVwC7PfWO1v04eP_Cdbb5SOG5fEYQrZEXBfi7Z6itbkExascQMP5qRVfVD94pzqRB0MhtBroI8ncoEhpIi_lJpDpJQEhfT25p-F3sCASEeBai7VLWLMAokyWv8eFQkClWkqoqlzRz6Ofclkyo2wr66Hs3uiDqeT0v13R2dizgYhSvPg9MtzBIrsQqAow4QnAbaHGu1xg90lHD-IgIxaxIB_GTfMaelaXlahEBGbvJAskBWfvpp3AETPvv6Aekx_Ohg4Ba0B34WmWw6lGRxp5YeJIEdAlluUFr_6365hUOmYEkf8M19tXxWcu4VF2N_tq7fWufK4qqeJft9ZnpAsFe1V3U4fxZXXRRawhrAVcCUniBQ0GZh2zmC0jSpVu1msQWAHPAwJsZaf6oLEB4qLmSEnbsxUqW_1i98AgULOF6ho7S88kpSuzJWX9Pn8gAAAAAAAAAAAAAAAAAAAAAAAAAACQ4QGh0j")
+    let key = mldsa.public_key(mldsa.Level.L65, &seed())
+    assert(subject_is_user_42(jwt.verify(&token, &key, &jwt.rules(jwt.Algorithm.MLDSA65, 1900000000))))
+}
+
+fn test_a_token_openssl_signed_with_ml_dsa_87() {
+    let token = string_from("eyJhbGciOiJNTC1EU0EtODciLCJ0eXAiOiJKV1QifQ.eyJzdWIiOiJ1c2VyLTQyIiwiZXhwIjoyMDAwMDAwMDAwfQ.oF4nMD7-EvzG7cZnuZpCSzldAfCQj0fqQiFW5nQ9y7RA5SnXghvAp4z2GBlOEUps6ipAcFEowgHVwPgnot-z3BXzxrR0acpj3rqa2GCxcYa8tMZV0eOmZY4O5Q7mnxn660uOdYcAoAl3c4O8rF0Xi_rkV9f7CWTFqQ0uOP7Mvkv9dW6Z3yGlF6O0yV2CuX2sqYs9lADswQipjc4W3HDBFLRYOPH3xBjOs6Ntm6eus_JQ2IT24Nbw3Ces1oNh072Lsef1EvStsni2HwiIj5fgPoy-AEn6pcHORt2GdQ-3_spHqe8JO4NprnhtSDa1peyz-sz_9Fc-JwOcvDjCWjn6VzjMA2VAsV9mycqO_zgrwrD0WJGWGFqKfH6W_gLxMUcEKTc0Z3qrRXudHnkjSr8wEjeWRC4eukQMdXLbCl75codK05w9ZCQd89TmHDBNbKy8GYhWLBRCPY4TbJXFxtzt1c0TITFkh6xi3dPDkWh_J5GSoyigjSput02Z12a6WCAXK7ZXrBuQ17LslSzUa11oUCBHWeTwPk-fPsucze_bwzw-wUXpfFYWUlTtczvaIA3XxdfMg6PAmbiLJnKuxoqVlp_ytGObWR6snFyUWhHt7IfSResgIoGmPf6-3UVSiRPjXJshyxLxLztcw3jYmf94JKKa6ZoA1HbwPv-bISyiGGLIcbkBOB8fNBKCZ13DQ5cREWgmcS4ipMX9PA4kOD6ObYZ7sSHQkzyraH6ApdVc3YQFijRJ9ppgV8wpmbNU86Tz437VGDxg8Cgw_vEwEd096CmhW5EzJeoCLonTq95luTNUaTGqd62NpLbqisMmvy8NeBtyC2DpfC8sMMChkMYwmeC_0ytc0csx8QW0JfcZKnPAEqAtOoaP7TaG3NcmicTKtVGJJTNNx-csKStrJx4RVJ5oYXbTalR9cyXDFD9uMKIt2mWlletcyqNbl9nHqoWZqxoASM7xkWXxFrAqQdYy9syvkQAtwIB1ypFgXYL7Itwnv_wSgww-w35LFYALmiWleiQVAJOUawQl6pOvSheLz41FIayqj9wOzl1weZlFf5Hl8C33ulFcSZOlNXfeoZscngnR9ebDkhltNmSgtX2e9wHKYVMplqLesrw5A_JeXLQ5AYDCfZSbIm98hDBHjW386n5ErBaVn8Jy03sLkQi_2BcxzowGjJjATnJriCWPDYuGed6SLzLW2Y-YID4PhGnK2J2d5mvloeG4d9folLc_HZrSXln-JBNOtcv1gLI5WhVSfehfxUBOyxdaZcCbdMwWjgfFNKt0x7UD7hstirAalnXEzSoIWrZBX50OCBBe0NVPMl10hwyXbHIX05PNtQIS5XBQDB99j899b8qY0bJOaf9FBWbiJ8wuqUopnonrj43wfOy7vVJOFCGPxbXLqLVG935E0A1rPJXkiIxN_RrlZBzmQgI4rbzxnaOUHboCowXW3T87sdic4p6qDCdkEuRga5z9B4cgpbG7IoOF0Yomh4JgK0fORP5ORPMrKG8xIL6jKLQfOtsMyrvuzsDNAssHdwtWLBrqg_7qxwfsbR9gCvk3madeLGuLqwd74OZxBfE0_7op2tsnZ6IDoP_NPbhl5PxghhCfpKcG3qGdPKV1ZyDfvX3uRrZEJIcv1ZNTF-tIALWE8vjy4lLSxMFkSgRcgz5X-lc3AgAjvWMbr2-BW_c7VtrVqrVu5xOk5Yl6qEpMpS5Mu5Bi8TrFWUgvxwUlVbWrnnzlmhJB-Q85y7Ldx17G6j8cBNGyxk-nqbc2kNeSwIUOwiohwEnRc-UBonKxU7Xb6FIx6pJ8qtR_9CIfy153PtJdhmA8yOd5-71BHZlb546jqBe4DOaxLU_1jYxjM1r3czYi4SISD_LNbAXbqZzuups6EHKID41TfnY6FBA_pzBMsJztXzFLl14EBThtdJSo-2RYRLKuzdaTZ2X7lA4ly02iwbwUGpeDHHDRcy809W84sa2nReYQx8lKgSp5CqFWthAPcwpG8kPGx2Y2aedS-Ftu3I18RC3IOGT8EM23IDLuhy2zpATNA-KK0K1_k5LKu8Sf_SkSLpS0mDAYIDkVssu9HNF-duOepftxkdD2O7RLdPYtW2TvIZpTTzsF_eBwYxkG5wLokgov3vNQlljp2uhZSO4KwZQAAi95ywpyMEKP0GdMweK38dXB3JO78jxyVdQZ0XPK_D2TEGUN7bFoi00ciDI5ZXugF6xjB3K_Y2KsRopmYSgAa4ePdDaWMPUebOJjL-7uG0aVpOOXGzYtWODLl38JNq0yQ8Puwcd-BwYjB6JL7w7drZPKxfFrw__xlOTXZrNs2OPXja93K_uKUPfh_5QlUjR0SG3huI1YdV4HWkGpmyF5zn-op3XteoXMw8Wt036c9EzQD1U2UCO3kWniEf5CcX_ITu3TLTEjYubDms22hFg2XbpuMNWO4T3mxKokmLMmXANPViJBY3lCh7cB5IXb8C6ZRHAgRsEpG0q5732MmOcC_z_fDBsdCU49001YovQHNpaLPGK-je4RCa1q-Im9I1UboP1YCnrEHbmJmkmCeRcMJAC4uzDjYGA8t5qjE6LplZZTPyc6iUvdq7s8LXRLyY1JQCfzzI6TsZuIEOptIHBptYmEVZJYE_EEV4FsE1iXC6jZVBAXVhkRHAjR3aNaiVTfeOVdz9R5IpvA9stvl5ALuhyYlx_URpZhM0ZG8zknnA_LtPK9gEmX9tCkyB8FjWFkXPH2iRhdpLehJGs4fIYRtMCi9q8fKLfD2rh1DKbU4vh8J8hOmdhJAdN3ca6nczfhi9DsKRNUnktraCyUFNxhUOZsQ7-0WH4_MFi9otGH4tPmzUG8z0hH9jGkLLIZRpFMQpWkKBGL-ywEZ8rX1FJ0NQGeHsiwc4zm1hCZ1vqXPcGUo8LKY8UP31KXuHQL-jUcD37e8uEfYinzt317MUbt_EHfJK0_IGWVc5jeEu_ewIHxgm27uAtsC5lR2vCEPeGz8eDGNIT5VjH48_Oa6gTAOC-gWWBjudixu28FPeBKdjHEQgPdm1M8UWySVZ6uOja_aIfwlTBCWhBbacTNI364HGSRH1tJ-WO-xgTMYY-zWOu4B-GgiHK2CN6E0JY9yXsBwuZ8dqFwdXYnvg6MimokPcN_1bAhqVQmJwLvUhFSw3pMzaEIO9asg2BzaAi1FNt8wddfBpCQUWaVgARlpuGrKgzSEGsbCcs0AY7b_LQJxIY-Ntgw0j7jsQsf7wa9cOV1RNtmuO6lMtYVle1hs8dQeIN-PBmEcD8Od1175yTxgTuLXev6XBJxQvYW2yNRxCBH_i6sQKAEon1WqTq1F0dPM7qnRUZbr06G6VLYNbrMDJx-6quGwyMuMj76iDUR4MHreoU_pr2j4I_IliowveKpbolcnUrjRUiqVUwJSmd2VL4iOcbIBnzBnryTbNyiHazmNGsq_DG4oNkoPs0qZxa-_-jPVK3smrezyjGPLXgz-qtyoCataEyPR-3_Fehz9w43qxHJLxkb3NN3hh1h7FAg0fj7TGW3cPAJRGz199TH-ANqBncpp7onCXaZRkZZIdcz3IzT67U7aSEIwCvvm8b_KisSzhZDoEySfcfNZRxEmL1MsihXyLNbIOQCdhvWkJysK5jKquTOY8JWsC-6yLwygV2YEpNwef7ekvQ_jlUiQP_XwGJbP1lwI8buoW-ogHNkLWLkTDaa4M7XiVWvFXhwlmlZsHntOBUUuVgCfB1o-0toVNE02YimM02cwZmMTActNaPknca1zcGkSh1PQ3BEbdMVZfvT86STRbXtBmry1LjX3mFVhEf2Lyu8AtIYY2_I7YCQZZoW4KNMD2aC6DTW8uEw0dgaIRCLRYKODD0k253BfZDboTmU_o0saw0UIXRjqrmEOyIQ0Upmiu7RTgIka5X5DqNIvv7nsjEeREzB8GUiEI_yghADt_kqR-x5F-TGffEs_G8f7LzW5TXsAg5FXAP6WwiYGDeGrZ2GQ4mcm6MzVM0fJjjivu7PZDryuMP5-xd67IHQEa5zXBCCc2uoW0hy0vySlI2a8l7Xl_6IZPoxssoTierteZiTs0kWveBYUIyWDYesE9UbMDDTUiB29YvQBUZISmi1p6Z1xUlRqEFyeBhX88kiy7-9cMivUVOqP-EkcNw1Sql88x4XjDBkdqJKFXLahfOn5eqcrf3QWitfeb0bJSuvvR1Cm_oikis-6naegh0abOCTqgI5WuIIE8uNVhX4c8D4e0ckJKlE-ISxl7h1kI0_iUZKrxOdtwguatJqvYatNHjOiCI-QqNMiBGBUCvHpLFVsPiNrdpiLlravMhDCocIvLq2HX-PhTIEa4w-jHSDjBnlyNeVzfJXRfQCcmwXgWsIEUpuqkycEV2--o1cDxQByiex1jyXX3WIEEf5x-4rWOpUvu85392awEm48corCVVSUaIZHBSLyCV-2HerSF0wozmUw9vyKgiUAdwO9iGkMdfdX2MwuI5LgzBz-moIzrrzUO3thNIuoDcQ2ii16K-DohlcNkQBhQ2x9hbMYR_6MMwIBdDIzCfJRPHpeLpXYP-BY2Nf36DMWIcehMtNsWXjCLgXlaHh3mNHc5u11_rnUezZ2Y7ghpKwC_lxGJ7f4OB4WOvAmbcPWY3XP-axlAWgIASejPa__ebK1EVcfHkG6HCSJWcJ1QeJonOESh2G4zuE4LC1geFrtZprmQjJXhY57IQ_WQC5PfdBpsPQlTf0i3Fje43iU48HBQAv09ojcD5B8JCbQ8LvyqrvT8Go6vU23BQWAwoUE07CUsyjuVPgfuRbGpmXUjWQ7e3HOORngzyXWkA1ITaKHpaTtf_gryjWRxP1H4apqjR-0gA_PA7MMViYYBoB4P3Ig5TAwvQXO1Shr84RD9E3mcW-UfiL8j8ei3FqRRbyl1XPiCTu8YDZ-1OjptcgpRl93ipN-yM-Iwe_WRhR686p2CTmk5iX_CQQiSHWrAWVE3h5vVmt49tHYNW1yChv88KawVolpcPnIxMzg9vasFMUO-TOV2u03q8J3Vz_M4y33-BVhzJBv5cOyzOEOIR-8VmjQS4AGgcz6mrOQhTDpCRL8FT-qcperZU-U1vdXUE9Tofw3rZ1pp3Gy0NrMf7UM-hsNhpCn4Yoz8QJ9sM8fL5xpg2XC0nXw0pLkgjJ2XxfPdcJdj-lVPxOVXTai8cr89GCwdHH79KfqYZJhzHaKrDGFNT5ReiyMHKK76aGWw40U3TrlqT43g3Wb8EROljqX75NdVfyuunamIyjGK8wWhhzAZRmg7LRY28MWw6uOizCE736pMSqXl_U_A5u5UKqyOyMnPMKhOKke4q9ZZeplkrNtzHWLWZql_V4RW2_xUlv4gr9hI1Xta3JycRuYs-rVGnjVRERc70kOVchGGKoJVlN6NEvC7xtmd3XcULeWZoAUORu3rH03CGABNpqkgKCGm3fkPm-LhFJ3GoB5dNk8djYQfHMcv01O59wHMcGjJhwBB6Qb4Q0uN8Gj0S-tn-yBzM_c_Ra_vB6S-DburK51KM8zWf3MTFgQpBCUzo05c0S_Uuecwg-r8Gd5z_DbftsYNjrZqN75_fNP9wFRZXwaDWJF_2hPmfuZjzj4KAXyqc-ZN4qyMyMmhLPgXz7mmyFxxbkVYgbPAWR8H1VkWrqFciMxAAW4SOdQA5dt6aSAmRAxlRCJfoEPXbWt20k0k3qd4A2_uY9DXIMM3m7T9PvkF6f7gD6WUn2v0byyu5foMDcbrnpeWuqaKm0_D0baFBVQBw8MTimvAMkg6-20PWdxI1xaHl93oOlApEUA2838Nk4yYvAByWqN1dMkxvwCfMi-X5wPKYdCTIt9uTW6Y6k1Qpkv4BH7s7fX30jwxGAzlpG5t7swVi3bvCX3RBb6CUiQ9FqjjSu6-o4qBg6h2Y_2cYABG7iABslp9BSKTfgGZ_nL1uC4vXkFpZFHK3wKF8UvT2QhO46xkS2gkzvPFGkmAHFMcb_bglYlM7i42zD7_Nr-oQ2qt4EoU8EuukmErGvE2ngWyq7x8pAdjQCfV_D43JcmB5DxfexI--JvhTJOPrMtXKdkctYzMULYmp_iY601e32EyBUe3ytuwFcpcbiBgiNk9HU2TBGSlFfoKu7HR-nsL_AWWWNs8EmT7PBzeLm9wAAAAAAAAAAAAAAAAAAAAAAAAAKERYdJSswOA")
+    let key = mldsa.public_key(mldsa.Level.L87, &seed())
+    assert(subject_is_user_42(jwt.verify(&token, &key, &jwt.rules(jwt.Algorithm.MLDSA87, 1900000000))))
+}
+
+fn claims_of_user_42() -> json.Value {
+    let mut claims = json.object()
+    json.set(&mut claims, "sub", json.text("user-42"))
+    claims
+}
+
+fn test_ml_dsa_signs_with_the_seed_and_verifies_with_the_public_key() {
+    let claims = claims_of_user_42()
+    let key44 = mldsa.public_key(mldsa.Level.L44, &seed())
+    let key65 = mldsa.public_key(mldsa.Level.L65, &seed())
+    let key87 = mldsa.public_key(mldsa.Level.L87, &seed())
+    let token44 = jwt.sign(&claims, &seed(), jwt.Algorithm.MLDSA44)
+    let token65 = jwt.sign(&claims, &seed(), jwt.Algorithm.MLDSA65)
+    let token87 = jwt.sign(&claims, &seed(), jwt.Algorithm.MLDSA87)
+    assert(subject_is_user_42(jwt.verify(&token44, &key44, &jwt.rules(jwt.Algorithm.MLDSA44, 0))))
+    assert(subject_is_user_42(jwt.verify(&token65, &key65, &jwt.rules(jwt.Algorithm.MLDSA65, 0))))
+    assert(subject_is_user_42(jwt.verify(&token87, &key87, &jwt.rules(jwt.Algorithm.MLDSA87, 0))))
+
+    // The header names the algorithm as the standard of JOSE does.
+    match base64.decode_url(&string_slice(&token65, 0, 42)) {
+        Option.Some(header) => assert(string_eq(&header, &string_from("{\"alg\":\"ML-DSA-65\",\"typ\":\"JWT\"}"))),
+        Option.None => assert(false),
+    }
+
+    // Signed twice, the tokens differ and both pass.
+    let again = jwt.sign(&claims, &seed(), jwt.Algorithm.MLDSA44)
+    assert(!string_eq(&token44, &again))
+    assert(subject_is_user_42(jwt.verify(&again, &key44, &jwt.rules(jwt.Algorithm.MLDSA44, 0))))
+}
+
+fn test_ml_dsa_refuses_another_key_a_change_and_another_algorithm() {
+    let claims = claims_of_user_42()
+    let key = mldsa.public_key(mldsa.Level.L44, &seed())
+    let token = jwt.sign(&claims, &seed(), jwt.Algorithm.MLDSA44)
+
+    // The public key of another seed.
+    let mut other_seed = seed()
+    string_push(&mut other_seed, 7)
+    let other = mldsa.public_key(mldsa.Level.L44, &string_slice(&other_seed, 1, 33))
+    assert(code(jwt.verify(&token, &other, &jwt.rules(jwt.Algorithm.MLDSA44, 0))) == 3)
+
+    // A key that is not a public key of the algorithm: the seed, a
+    // key of another level, a key cut short.
+    assert(code(jwt.verify(&token, &seed(), &jwt.rules(jwt.Algorithm.MLDSA44, 0))) == 8)
+    assert(code(jwt.verify(&token, &mldsa.public_key(mldsa.Level.L65, &seed()), &jwt.rules(jwt.Algorithm.MLDSA44, 0))) == 8)
+    assert(code(jwt.verify(&token, &string_slice(&key, 0, 1311), &jwt.rules(jwt.Algorithm.MLDSA44, 0))) == 8)
+
+    // One letter of the claims changed, and the signature cut short.
+    let length = string_len(&token)
+    let mut changed = string_slice(&token, 0, 50)
+    string_push(&mut changed, string_byte(&token, 50) ^ 1)
+    string_append(&mut changed, &string_slice(&token, 51, length))
+    assert(code(jwt.verify(&changed, &key, &jwt.rules(jwt.Algorithm.MLDSA44, 0))) == 3)
+    assert(code(jwt.verify(&string_slice(&token, 0, length - 4), &key, &jwt.rules(jwt.Algorithm.MLDSA44, 0))) == 3)
+
+    // The rules name the algorithm. A token someone signed with HMAC,
+    // with the public key as the key of HMAC, is refused; and a token
+    // of ML-DSA is refused where the rules name HMAC or another level.
+    let forged = jwt.sign(&claims, &key, jwt.Algorithm.HS256)
+    assert(code(jwt.verify(&forged, &key, &jwt.rules(jwt.Algorithm.HS256, 0))) == 0)
+    assert(code(jwt.verify(&forged, &key, &jwt.rules(jwt.Algorithm.MLDSA44, 0))) == 2)
+    assert(code(jwt.verify(&token, &key, &jwt.rules(jwt.Algorithm.HS256, 0))) == 2)
+    assert(code(jwt.verify(&token, &mldsa.public_key(mldsa.Level.L65, &seed()), &jwt.rules(jwt.Algorithm.MLDSA65, 0))) == 2)
 }
