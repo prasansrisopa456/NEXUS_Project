@@ -67,12 +67,10 @@ fn is(text: &String, word: str) -> bool {
     if string_len(text) != str_len(word) {
         return false
     }
-    let mut i = 0
-    while i < string_len(text) {
+    for i in 0..string_len(text) {
         if string_byte(text, i) != str_byte(word, i) {
             return false
         }
-        i += 1
     }
     true
 }
@@ -148,13 +146,11 @@ fn sum(site: &Site, request: &http.Request) -> http.Response {
 
 fn headers(site: &Site, request: &http.Request) -> http.Response {
     let mut body = string_new()
-    let mut i = 0
-    while i < list_len(&request.headers) {
-        string_append(&mut body, &request.headers[i].name)
+    for header in &request.headers {
+        string_append(&mut body, &header.name)
         string_push_str(&mut body, ": ")
-        string_append(&mut body, &request.headers[i].value)
+        string_append(&mut body, &header.value)
         string_push(&mut body, '\n')
-        i += 1
     }
     http.respond(200, PLAIN_TEXT, body)
 }

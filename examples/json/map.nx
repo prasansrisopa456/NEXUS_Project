@@ -157,10 +157,8 @@ fn slot_of<K, V>(m: &Map<K, V>, code: i64, i: i32) -> i32 {
 
 fn new_slots(count: i32) -> List<i32> {
     let mut slots: List<i32> = list_new()
-    let mut i = 0
-    while i < count {
+    for _ in 0..count {
         list_push(&mut slots, 0)
-        i += 1
     }
     slots
 }
@@ -170,9 +168,8 @@ fn new_slots(count: i32) -> List<i32> {
 fn rebuild<K, V>(m: &mut Map<K, V>, count: i32) {
     m.slots = new_slots(count)
     m.removed = 0
-    let mut i = 0
-    while i < list_len(&m.entries) {
-        let mut slot = first_slot(m.entries[i].hash, count)
+    for i, entry in &m.entries {
+        let mut slot = first_slot(entry.hash, count)
         while m.slots[slot] != 0 {
             slot += 1
             if slot == count {
@@ -180,7 +177,6 @@ fn rebuild<K, V>(m: &mut Map<K, V>, count: i32) {
             }
         }
         m.slots[slot] = i + 1
-        i += 1
     }
 }
 

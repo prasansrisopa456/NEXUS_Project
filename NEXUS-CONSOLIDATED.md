@@ -177,7 +177,8 @@ Rules fixed by the v0.1 implementation:
 - a statement ends at the end of its line, and `;` may separate statements on one line;
 - the last expression of a block, written without `;`, is the value of the block;
 - enum variants are written with their enum name, as in `Shape.Circle(2.0)`, both when constructing and in `match` patterns;
-- in the head of `if`, `while`, and `match`, a struct literal must be wrapped in parentheses.
+- in the head of `if`, `while`, `for`, and `match`, a struct literal must be wrapped in parentheses;
+- `for x in &list`, `for x in &mut list`, `for i, x in &list`, and `for i in start..end` are the loops over a list and over numbers. `for` and `in` are words only there, so they are still names elsewhere.
 
 Rules fixed by the v0.2 implementation so far:
 - `String` is an owned heap string; a literal has type `str` and becomes a `String` through `string_from("...")`;
@@ -432,6 +433,8 @@ A borrow can also be the value of a `let`: `let name = &user.name` gives the pla
 A function can return a borrow, `fn name_of(user: &User) -> &String`, if the borrow is of something that a borrowed parameter refers to. The compiler checks this inside the function: the place that is returned must start at a `&` or `&mut` parameter, or at a borrow that another call made from such parameters only. In the caller the result is an address in a local, which is the first borrow in the compiler that is not re-made from its place at each use, so it is the one that needs a rule about time. The rule uses no lifetime: the result is taken to borrow from every borrowed argument of the call, all of them for a `&` result and the `&mut` ones for a `&mut` result. One analysis over the control-flow graph of the caller (`borrow.rs`) then shows that the address is good at every use. For each local that holds such a result it computes the places that the result may have been made from on any path to a point, where a result made from another result has the places of the first; it computes where the local is still used later; and it rejects every statement that assigns to, moves, ends, or mutably borrows a place that overlaps one of these while the local is still used, and, for a `&mut` result, every statement that reads one. Two places overlap unless they are different fields of one struct or different values of one variant. The analysis sees every statement of the function, also the ones the compiler adds to end a value, so it does not depend on a list of the ways a value can change. A `&String` or `&List<T>` result may be a part, which exists only as three words on a stack, so these are returned by writing the words into a place of the caller. Giving a string to C code with `string_ptr` does not move its bytes: every string has a byte after its capacity for the 0, because a part of the string may be borrowed elsewhere at that moment.
 
 A result of the type `Option<&T>` is an address that may be null. It is the only place where this type can be written, and the result can only be taken apart by a `match` where the call stands or returned as it is, so no borrow is ever stored inside a value. A write inside a `Shared` value may copy the whole value for the writer, so it is refused while a returned borrow or a pattern refers into that value, whichever part the write is to; and the owner is made the only one after all arguments of a call are worked out, because a later argument may make another owner.
+
+There is no iterator, because an iterator is a borrow kept in a value. `for x in &list` is the loop `while index < len { let x = &list[index] ... }` written by the compiler, so the name of the element is a borrow in a `let`, made again at each turn from the list and a number, and the rules of the loop are the rules that such a name already had. While the loop runs, the list can be read and its elements can be changed, and the list cannot grow, shrink, be replaced, or be mutably borrowed. A position in anything that is not a list is a number or a handle that the program keeps, and each step borrows the collection again.
 
 A function with state, `Bound<fn(A) -> R>`, owns its state together with its other owners and gives the function a `&` borrow of it at each call. Nothing can change the state, so the owners may be in different threads; the count of the owners is changed atomically.
 
@@ -1551,7 +1554,7 @@ The eight stages of v0.3 are done and its three exit criteria are met. The evalu
 7. the benchmarks against Rust and Go — done, see below;
 8. the written evaluation against the kill criteria — done, in `22-v0.3-evaluation.md`. It finds that no criterion says stop, that the third was not tested, and that the check of returned borrows has to become one analysis before Phase 4.
 
-Of the four things that the evaluation asks for before Phase 4, the first is done: see "After stage 8" below.
+Of the four things that the evaluation asks for before Phase 4, the first two are done: see "After stage 8" below. The other two need people: Go developers for the tutorial, and the owner for the target user, the thesis, and the names.
 
 ### Stage 1: arenas with checked handles
 
@@ -1895,6 +1898,34 @@ What this does and does not show. It is one review, and what it found was a mist
 
 - Tests: 2 new programs in `tests/run` and 13 in `tests/errors`. The suite has 243, 482, and 58 of them, and the 243 run under the sanitizers and the check for memory that is not freed without a report.
 
+### After stage 8, second part: a loop over a collection, and why there is no iterator
+
+The second recommendation of `22-v0.3-evaluation.md`: design iterators under the rules, or show that a loop over a collection needs none. The answer is the second, with limits that are listed below.
+
+Done:
+- **`for`**, in three forms: `for x in &list { ... }`, where `x` is each element in place; `for i, x in &mut list { ... }`, with the index and with writes through `x`; and `for i in start..end { ... }` over numbers, the end not included. What is walked is a `List<T>` or a part of one: a variable, a field, an element, `&items[1..]`, or what a call returns, `for entry in &entries(&table)`. `break`, `continue`, and `return` work, and a function can return a borrow of the element it stopped at;
+- **there is no value that walks a list.** The parser writes the loop out as the `while` with an index that it stands for, in which the name of the element is `let x = &list[index]`. Such a name is made again at each turn from the list and a number, so nothing holds an address between turns, and the rules of the loop are the rules that a borrow in a `let` already had. No rule about borrows was added. The compiler got one lock for the list of a loop, so that the list cannot grow, shrink, be replaced, or be mutably borrowed while the loop runs, and messages that speak of the loop. Elements can be read and assigned in the body, and a list from a call keeps the source of the call unchanged through `borrow.rs`;
+- **it costs nothing that was measured**: one loop over 5,000,000 structs, 60 times, takes 0.13 s written with `for` and written with `while` (Apple M4, one program).
+
+What it covers, measured on the programs that existed. The examples had 59 `while` loops:
+- 36 became `for`: 15 over the elements of a list, 3 of them with the index; 1 over the indexes of a list; 9 over the bytes of a string, as `for i in 0..string_len(&text)`; 11 that only count. Every one compiled at the first try, and the 13 files are 74 lines shorter;
+- 23 stay `while`: 13 move a cursor over text until a byte fails a test and use the cursor afterwards, which is what a parser does, and 1 does it backwards; 3 have a step that is not 1; 1 is a queue that grows while it is walked; 2 probe the slots of the map; 3 have a condition that is not a count (a size that fits, a socket that is read until a message is whole). None of these is a walk over a collection, and none would be an iterator in another language either, except the first group, which Rust would write with `position` or `take_while`.
+
+What an iterator is used for elsewhere, each written in `tests/run/for_does_the_work_of_iterators.nx`: map and collect, filter, a sum, `find` that gives the element back as `Option<&T>`, `any`, two lists in step, windows of two, chunks as parts of the list, keeping some elements in place, the entries of a table through a function that returns `&List<Entry>`, a chain of nodes along its handles, every value of an arena through `arena_handles`, the lines of a text through a value that holds a position and takes the text at each step, and a loop inside a function that takes the body as a function value. The program was right at the first run except for one comparison of strings.
+
+What cannot be written, which is the price of the rule and should be weighed as that:
+- **a value that holds a borrow of a collection and a position**, the iterator of Rust, C++, and Go's `range` over a function. A position is a number or a handle, the collection is passed again at each step, and the two travel apart;
+- **a chain that is not run until it is asked**, `filter(...).map(...).take(3)`. It is written as one loop with an `if`, which is longer by a few lines and cannot be passed on half done;
+- **one function for every kind of collection.** A function takes `&List<T>`, or a function value to call for each element. A collection of the program gives out the list that it keeps, as the map does, or its handles; a tree has to choose an order and offer a function for it;
+- **taking the elements out**, `for x in list`. A list is emptied from its end with `list_pop`;
+- **text**: a `String` is walked by the index of its bytes. There is no `for` over bytes or characters.
+
+Smaller things that the conversion asked for and that are not there: a range that includes its end (`..=` is refused with a message), a step other than 1, and a range walked from its end. The index of a `for` cannot be assigned, and the message for that speaks of `let mut`, which is not what the reader wrote.
+
+The verdict for the first kill criterion: iterators as values are rejected by the rule, and there is a rewrite that is short enough to teach, `for` over a list and a position that the program keeps. Whether a Go developer finds it clear is the third recommendation and is still not tested. The lazy chain is the one loss that a program in Rust style would feel.
+
+- Tests: 2 new programs in `tests/run` and 14 in `tests/errors`. The suite has 245, 496, and 58 of them; the 245 and the examples run under the sanitizers without a report.
+
 ---
 
 # 21 — Competitive Assessment
@@ -2051,6 +2082,7 @@ But "not triggered" is weaker here than it sounds, because one criterion was not
 1. **Replace the list of locks with one analysis of returned borrows**, in the manner of `own.rs`, and state what it guarantees. Then have it reviewed a third time by someone who has not seen the first two. If such an analysis cannot be written without lifetimes in the source, that is the thesis failing, and it is better to learn it here than under a scheduler.
    *Done after this document was written.* The check is `compiler/src/borrow.rs`, one flow analysis; the third review found one hole, which the new analysis itself had made, and it is closed. The details are in `20-v0.1-scope.md`, "After stage 8". The names of a `let` and of a pattern keep their lexical rule.
 2. **Design iterators under the rules, or show that a loop over a collection needs none.** This is the untested fourth of the first criterion.
+   *Done after this document was written.* There is no iterator and the language has `for` over a list and over a range of numbers, written out by the parser as a `while` with a borrow in a `let`. Of the 59 `while` loops of the examples 36 became `for`; the 23 that stayed are cursors over text, queues, and probes. What is lost is a value that walks a collection and a chain that is not run until asked. The details are in `20-v0.1-scope.md`, "After stage 8, second part".
 3. **Write the tutorial and give it to two or three Go developers** with a small task, and write down where they stop. This is the third criterion, and it needs people outside the project.
 4. **The owner confirms or replaces** the target user, the thesis, and the names, which `00-positioning.md` has asked for since before v0.1.
 

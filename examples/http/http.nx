@@ -95,14 +95,11 @@ pub fn write_response(response: &Response, keep: bool, with_body: bool) -> Strin
     string_push(&mut out, ' ')
     string_push_str(&mut out, reason(response.status))
     string_push_str(&mut out, "\r\n")
-    let mut i = 0
-    while i < list_len(&response.headers) {
-        let header = &response.headers[i]
+    for header in &response.headers {
         string_append(&mut out, &header.name)
         string_push_str(&mut out, ": ")
         string_append(&mut out, &header.value)
         string_push_str(&mut out, "\r\n")
-        i += 1
     }
     string_push_str(&mut out, "Content-Length: ")
     string_push_int(&mut out, string_len(&response.body) as i64)
@@ -122,12 +119,10 @@ pub fn write_response(response: &Response, keep: bool, with_body: bool) -> Strin
 /// The value of a header of the request, where it is: no copy is made.
 /// The name is compared without regard to capitals.
 pub fn header(request: &Request, name: str) -> Option<&String> {
-    let mut i = 0
-    while i < list_len(&request.headers) {
-        if same_name(&request.headers[i].name, name) {
-            return Option.Some(&request.headers[i].value)
+    for header in &request.headers {
+        if same_name(&header.name, name) {
+            return Option.Some(&header.value)
         }
-        i += 1
     }
     Option.None
 }
@@ -161,12 +156,10 @@ fn same_bytes(text: &String, name: str) -> bool {
     if string_len(text) != str_len(name) {
         return false
     }
-    let mut i = 0
-    while i < string_len(text) {
+    for i in 0..string_len(text) {
         if string_byte(text, i) != str_byte(name, i) {
             return false
         }
-        i += 1
     }
     true
 }
@@ -179,12 +172,10 @@ fn same_name(have: &String, name: str) -> bool {
     if string_len(have) != str_len(name) {
         return false
     }
-    let mut i = 0
-    while i < string_len(have) {
+    for i in 0..string_len(have) {
         if lower(string_byte(have, i)) != lower(str_byte(name, i)) {
             return false
         }
-        i += 1
     }
     true
 }
@@ -245,13 +236,12 @@ fn is_token(byte: i32) -> bool {
 /// an earlier look stopped.
 pub fn head_end(buffer: &String, from: i32) -> i32 {
     let len = string_len(buffer)
-    let mut i = if from > 3 { from - 3 } else { 0 }
-    while i + 3 < len {
+    let start = if from > 3 { from - 3 } else { 0 }
+    for i in start..len - 3 {
         let first = string_byte(buffer, i) == '\r' && string_byte(buffer, i + 1) == '\n'
         if first && string_byte(buffer, i + 2) == '\r' && string_byte(buffer, i + 3) == '\n' {
             return i + 4
         }
-        i += 1
     }
     0 - 1
 }
@@ -260,8 +250,7 @@ pub fn head_end(buffer: &String, from: i32) -> i32 {
 // that stands alone is not the end of a line, and makes the head wrong.
 fn line_end(head: &String, from: i32) -> i32 {
     let len = string_len(head)
-    let mut i = from
-    while i < len {
+    for i in from..len {
         let byte = string_byte(head, i)
         if byte == '\r' {
             if i + 1 < len && string_byte(head, i + 1) == '\n' {
@@ -272,7 +261,6 @@ fn line_end(head: &String, from: i32) -> i32 {
         if byte == '\n' || byte == 0 {
             return 0 - 1
         }
-        i += 1
     }
     0 - 1
 }
@@ -366,12 +354,10 @@ pub fn parse_head(head: &String) -> Result<Request, i32> {
 
 fn count_headers(request: &Request, name: str) -> i32 {
     let mut count = 0
-    let mut i = 0
-    while i < list_len(&request.headers) {
-        if same_name(&request.headers[i].name, name) {
+    for header in &request.headers {
+        if same_name(&header.name, name) {
             count += 1
         }
-        i += 1
     }
     count
 }
@@ -382,14 +368,12 @@ fn whole_number(text: &String) -> Option<i64> {
         return Option.None
     }
     let mut number: i64 = 0
-    let mut at = 0
-    while at < string_len(text) {
+    for at in 0..string_len(text) {
         let digit = string_byte(text, at) - '0'
         if digit < 0 || digit > 9 {
             return Option.None
         }
         number = number * 10 + digit as i64
-        at += 1
     }
     Option.Some(number)
 }
@@ -402,9 +386,7 @@ pub fn body_length(request: &Request) -> Result<i32, i32> {
         return Result.Err(501)
     }
     let mut length: i64 = 0 - 1
-    let mut i = 0
-    while i < list_len(&request.headers) {
-        let header = &request.headers[i]
+    for header in &request.headers {
         if same_name(&header.name, "Content-Length") {
             let number = match whole_number(&header.value) {
                 Option.Some(number) => number,
@@ -417,7 +399,6 @@ pub fn body_length(request: &Request) -> Result<i32, i32> {
             }
             length = number
         }
-        i += 1
     }
     if length < 0 {
         return Result.Ok(0)

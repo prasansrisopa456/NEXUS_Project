@@ -15,13 +15,11 @@ fn total(order: &Json) -> f64 {
         Json.Object(members) => match map_find(&members, &key("items")) {
             Option.Some(at) => match members.entries[at].value {
                 Json.Array(items) => {
-                    let mut i = 0
-                    while i < list_len(&items) {
-                        match line_total(&items[i]) {
+                    for item in &items {
+                        match line_total(item) {
                             Option.Some(amount) => sum += amount,
                             Option.None => {}
                         }
-                        i += 1
                     }
                 }
                 _ => {}
@@ -43,12 +41,11 @@ fn print_expensive(order: &Json, limit: f64) {
         Json.Object(members) => match map_find(&members, &key("items")) {
             Option.Some(at) => match members.entries[at].value {
                 Json.Array(items) => {
-                    let mut i = 0
-                    while i < list_len(&items) {
-                        match json_number_at(&items[i], "price") {
+                    for item in &items {
+                        match json_number_at(item, "price") {
                             Option.Some(price) => {
                                 if price > limit {
-                                    match json_text_at(&items[i], "name") {
+                                    match json_text_at(item, "name") {
                                         Option.Some(name) => print(&name),
                                         Option.None => print("(no name)"),
                                     }
@@ -56,7 +53,6 @@ fn print_expensive(order: &Json, limit: f64) {
                             }
                             Option.None => {}
                         }
-                        i += 1
                     }
                 }
                 _ => {}

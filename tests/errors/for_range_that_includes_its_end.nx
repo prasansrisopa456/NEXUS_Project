@@ -1,0 +1,4 @@
+fn main() {
+    for i in 1..=20 { print(i) }
+}
+// error: a range ends before its second number; write `start..end + 1` to include it

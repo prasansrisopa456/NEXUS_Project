@@ -1,0 +1,16 @@
+struct Item { name: String, count: i32 }
+fn make() -> List<Item> { let mut l: List<Item> = list_new(); list_push(&mut l, Item { name: string_from("p"), count: 1 }); list_push(&mut l, Item { name: string_from("q"), count: 2 }); l }
+fn same(l: &List<Item>) -> &List<Item> { return l }
+fn same_mut(l: &mut List<Item>) -> &mut List<Item> { return l }
+fn biggest(items: &List<Item>) -> &Item {
+    for item in &items { if item.count > 1 { return item } }
+    return &items[0]
+}
+
+fn main() {
+    let mut xs = make()
+    print(&biggest(&xs).name)
+    for x in &mut same_mut(&mut xs) { x.count = 7 }
+    for x in &mut make() { x.count = 7 }
+}
+// error: a `for` loop with `&mut` changes the list that it walks, so the list is a variable or the `&mut` borrow that a call returns

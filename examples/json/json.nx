@@ -134,13 +134,11 @@ fn parse_value(text: &String, c: &mut Cursor) -> Result<Json, JsonError> {
 }
 
 fn parse_word(text: &String, c: &mut Cursor, word: str, value: Json) -> Result<Json, JsonError> {
-    let mut i = 0
-    while i < str_len(word) {
+    for i in 0..str_len(word) {
         if peek(&text, &c) != str_byte(word, i) {
             return fail(&c, "expected a value")
         }
         c.pos += 1
-        i += 1
     }
     Result.Ok(value)
 }
@@ -232,15 +230,13 @@ fn hex_digit(b: i32) -> i32 {
 // Reads the four hex digits of a `\u` escape.
 fn parse_hex4(text: &String, c: &mut Cursor) -> Result<i32, JsonError> {
     let mut code = 0
-    let mut i = 0
-    while i < 4 {
+    for _ in 0..4 {
         let digit = hex_digit(peek(&text, &c))
         if digit < 0 {
             return fail(&c, "expected four hex digits after `\\u`")
         }
         code = code * 16 + digit
         c.pos += 1
-        i += 1
     }
     Result.Ok(code)
 }
@@ -334,8 +330,7 @@ fn parse_utf8(text: &String, c: &mut Cursor, out: &mut String, b: i32) -> Result
     }
     string_push(&mut out, b)
     c.pos += 1
-    let mut i = 0
-    while i < rest {
+    for i in 0..rest {
         let next = peek(&text, &c)
         // The second byte is limited further, so that no code point has
         // two encodings and none is a surrogate or above U+10FFFF.
@@ -357,7 +352,6 @@ fn parse_utf8(text: &String, c: &mut Cursor, out: &mut String, b: i32) -> Result
         }
         string_push(&mut out, next)
         c.pos += 1
-        i += 1
     }
     Result.Ok(true)
 }
@@ -455,27 +449,23 @@ fn write_value(out: &mut String, value: &Json) {
         Json.Text(s) => write_string(&mut out, &s),
         Json.Array(items) => {
             string_push(&mut out, '[')
-            let mut i = 0
-            while i < list_len(&items) {
+            for i, item in &items {
                 if i > 0 {
                     string_push(&mut out, ',')
                 }
-                write_value(&mut out, &items[i])
-                i += 1
+                write_value(&mut out, item)
             }
             string_push(&mut out, ']')
         }
         Json.Object(members) => {
             string_push(&mut out, '{')
-            let mut i = 0
-            while i < map_len(&members) {
+            for i, entry in &members.entries {
                 if i > 0 {
                     string_push(&mut out, ',')
                 }
-                write_string(&mut out, &members.entries[i].key)
+                write_string(&mut out, &entry.key)
                 string_push(&mut out, ':')
-                write_value(&mut out, &members.entries[i].value)
-                i += 1
+                write_value(&mut out, &entry.value)
             }
             string_push(&mut out, '}')
         }
@@ -492,8 +482,7 @@ fn hex_char(n: i32) -> i32 {
 
 fn write_string(out: &mut String, s: &String) {
     string_push(&mut out, '"')
-    let mut i = 0
-    while i < string_len(&s) {
+    for i in 0..string_len(&s) {
         let b = string_byte(&s, i)
         if b == '"' || b == '\\' {
             string_push(&mut out, '\\')
@@ -511,7 +500,6 @@ fn write_string(out: &mut String, s: &String) {
         } else {
             string_push(&mut out, b)
         }
-        i += 1
     }
     string_push(&mut out, '"')
 }

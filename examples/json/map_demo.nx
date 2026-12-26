@@ -80,12 +80,10 @@ fn main() {
 
     // Two thousand entries, then every second one removed.
     let mut big: Map<String, i32> = map_new()
-    let mut n = 0
-    while n < 2000 {
+    for n in 0..2000 {
         map_insert(&mut big, number_key(n), n * n)
-        n += 1
     }
-    n = 0
+    let mut n = 0
     while n < 2000 {
         map_remove(&mut big, &number_key(n))
         n += 2
@@ -93,23 +91,19 @@ fn main() {
     print(map_len(&big))
     let mut sum = 0
     let mut missing = 0
-    n = 0
-    while n < 2000 {
+    for n in 0..2000 {
         match map_find(&big, &number_key(n)) {
             Option.Some(i) => sum += big.entries[i].value - n * n + 1,
             Option.None => missing += 1,
         }
-        n += 1
     }
     print(sum)
     print(missing)
 
     // Keys of other types: a number, and a struct with a list in it.
     let mut squares: Map<i32, i64> = map_new()
-    n = 0
-    while n < 100 {
+    for n in 0..100 {
         map_insert(&mut squares, n, (n * n) as i64)
-        n += 1
     }
     match map_find(&squares, &12) {
         Option.Some(i) => print(squares.entries[i].value),

@@ -1,0 +1,94 @@
+struct Item { name: String, count: i32 }
+
+fn total(items: &List<Item>) -> i32 {
+    let mut sum = 0
+    for item in &items {
+        if item.count < 0 { continue }
+        sum += item.count
+    }
+    sum
+}
+
+fn bump(items: &mut List<Item>) {
+    for i, item in &mut items {
+        item.count += i
+        string_push_str(&mut item.name, "!")
+    }
+}
+
+fn tail(items: &List<Item>) -> &List<Item> {
+    return &items[1..]
+}
+
+fn make() -> List<i64> {
+    let mut out: List<i64> = list_new()
+    for i in 0..5 { list_push(&mut out, (i * i) as i64) }
+    out
+}
+
+fn find(items: &List<Item>, name: &String) -> Option<i32> {
+    for i, item in &items {
+        if string_eq(&item.name, name) { return Option.Some(i) }
+    }
+    Option.None
+}
+
+fn main() {
+    let mut items: List<Item> = list_new()
+    list_push(&mut items, Item { name: string_from("a"), count: 1 })
+    list_push(&mut items, Item { name: string_from("b"), count: -2 })
+    list_push(&mut items, Item { name: string_from("c"), count: 3 })
+    print(total(&items))
+    bump(&mut items)
+    print(total(&items))
+    for item in &tail(&items) { print(&item.name) }
+    for square in &make() { print(square) }
+    for item in &items[0..2] {
+        for other in &items {
+            if item.count < other.count { print(&other.name) }
+        }
+    }
+    let n: i64 = 3
+    let mut sum: i64 = 0
+    for i in 0..n { sum += i }
+    print(sum)
+    for i in 2..2 { print(i) }
+    let mut rows: List<List<i32>> = list_new()
+    for r in 0..3 {
+        let mut row: List<i32> = list_new()
+        for c in 0..3 { list_push(&mut row, r * 3 + c) }
+        list_push(&mut rows, row)
+    }
+    for row in &mut rows {
+        for cell in &mut row { cell *= 2 }
+    }
+    for row in &rows { print(row[2]) }
+    let key = string_from("c!")
+    match find(&items, &key) {
+        Option.Some(i) => print(i),
+        Option.None => print("none"),
+    }
+    for i in 0..10 {
+        if i == 2 { break }
+        print(i)
+    }
+}
+// expect: 4
+// expect: 6
+// expect: b!
+// expect: c!
+// expect: 0
+// expect: 1
+// expect: 4
+// expect: 9
+// expect: 16
+// expect: c!
+// expect: a!
+// expect: c!
+// expect: 3
+// expect: 4
+// expect: 10
+// expect: 16
+// expect: 2
+// expect: 0
+// expect: 1

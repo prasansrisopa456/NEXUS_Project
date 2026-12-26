@@ -47,10 +47,8 @@ fn main() {
     let config = shared_new(Config { name: string_from("main"), limits: limits, retries: 3 })
     print(shared_count(&config))
     let mut workers = list_new()
-    let mut i = 0
-    while i < 3 {
+    for i in 0..3 {
         list_push(&mut workers, Worker { id: i, config: clone(&config) })
-        i += 1
     }
     print(shared_count(&config))
     print(&config.name)

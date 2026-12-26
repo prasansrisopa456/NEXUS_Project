@@ -114,9 +114,8 @@ fn main() {
     let mut response = http.text(404, "nothing here")
     http.add_header(&mut response, "X-Why", "test")
     let written = http.write_response(&response, false, true)
-    let mut at = 0
     let mut line = string_new()
-    while at < string_len(&written) {
+    for at in 0..string_len(&written) {
         let byte = string_byte(&written, at)
         if byte == '\n' {
             if string_len(&line) > 0 && string_byte(&line, 0) != 'D' {
@@ -126,7 +125,6 @@ fn main() {
         } else if byte != '\r' {
             string_push(&mut line, byte)
         }
-        at += 1
     }
     // The answer to `HEAD` has the same head and no body.
     let head_only = http.write_response(&response, true, false)

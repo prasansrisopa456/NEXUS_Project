@@ -19,10 +19,8 @@ fn show(text: str) {
 
 fn repeat(text: str, count: i32) -> String {
     let mut out = string_new()
-    let mut i = 0
-    while i < count {
+    for _ in 0..count {
         string_push_str(&mut out, text)
-        i += 1
     }
     out
 }
@@ -71,19 +69,15 @@ fn count_values(value: &Json) -> i32 {
     match value {
         Json.Array(items) => {
             let mut total = 1
-            let mut i = 0
-            while i < list_len(&items) {
-                total += count_values(&items[i])
-                i += 1
+            for item in &items {
+                total += count_values(item)
             }
             total
         }
         Json.Object(members) => {
             let mut total = 1
-            let mut i = 0
-            while i < list_len(&members.entries) {
-                total += count_values(&members.entries[i].value)
-                i += 1
+            for entry in &members.entries {
+                total += count_values(&entry.value)
             }
             total
         }

@@ -18,10 +18,8 @@ fn connect(graph: &mut Arena<Node>, from: Handle<Node>, to: Handle<Node>) {
 // The names of the nodes that can be reached from `start`, nearest first.
 fn reachable(graph: &mut Arena<Node>, start: Handle<Node>) -> String {
     let all = arena_handles(graph)
-    let mut i = 0
-    while i < list_len(&all) {
-        graph[all[i]].seen = false
-        i += 1
+    for node in &all {
+        graph[node].seen = false
     }
     let mut names = string_new()
     let mut queue = list_new()
@@ -33,15 +31,12 @@ fn reachable(graph: &mut Arena<Node>, start: Handle<Node>) -> String {
         next += 1
         string_append(&mut names, &graph[at].name)
         string_push(&mut names, ' ')
-        let mut e = 0
-        while e < list_len(&graph[at].edges) {
-            let to = graph[at].edges[e]
+        for to in &graph[at].edges {
             // An edge to a node that was removed is skipped.
             if arena_has(graph, to) && !graph[to].seen {
                 graph[to].seen = true
                 list_push(&mut queue, to)
             }
-            e += 1
         }
     }
     names

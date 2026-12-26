@@ -63,6 +63,8 @@ enum Holder {
     Let(String),
     /// A borrow that a call returned.
     Call,
+    /// The list that a `for` loop walks.
+    Loop,
 }
 
 #[derive(Clone)]
@@ -330,6 +332,7 @@ impl<'a> Builder<'a> {
             Holder::Let(name) => format!("`{name}` borrows a value inside it and is used later"),
             Holder::Pattern => "a pattern of this `match` arm refers to a value inside it".to_string(),
             Holder::Call => unreachable!("a mark forbids nothing"),
+            Holder::Loop => "a `for` loop is walking it, or a list inside it".to_string(),
         };
         let name = self.locals[place.local].name.clone();
         let what = if name.is_empty() { "this value".to_string() } else { format!("`{name}`") };
@@ -770,7 +773,13 @@ impl<'a> Builder<'a> {
                         last = Some(block.stmts.len());
                     }
                     if let Some(last) = last {
-                        held.push((Lock { place: place.clone(), kind: LockKind::Inside, holder: Holder::Let(name.clone()) }, last));
+                        // The list of a `for` loop keeps its own shape
+                        // too, for as long as the loop runs.
+                        let (kind, holder) = match name.starts_with("$list") {
+                            true => (LockKind::Whole, Holder::Loop),
+                            false => (LockKind::Inside, Holder::Let(name.clone())),
+                        };
+                        held.push((Lock { place: place.clone(), kind, holder }, last));
                     }
                     let scope = self.scopes.last_mut().unwrap();
                     scope.names.remove(name);

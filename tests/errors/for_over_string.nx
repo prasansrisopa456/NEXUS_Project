@@ -1,0 +1,15 @@
+struct Item { name: String, count: i32 }
+fn make() -> List<Item> { let mut l: List<Item> = list_new(); list_push(&mut l, Item { name: string_from("p"), count: 1 }); list_push(&mut l, Item { name: string_from("q"), count: 2 }); l }
+fn same(l: &List<Item>) -> &List<Item> { return l }
+fn same_mut(l: &mut List<Item>) -> &mut List<Item> { return l }
+fn biggest(items: &List<Item>) -> &Item {
+    for item in &items { if item.count > 1 { return item } }
+    return &items[0]
+}
+
+fn main() {
+    let mut xs = make()
+    let s = string_from("abc")
+    for b in &s { print(b) }
+}
+// error: a `for` loop walks a list, a part of a list, or a range of numbers `start..end`, found `String`

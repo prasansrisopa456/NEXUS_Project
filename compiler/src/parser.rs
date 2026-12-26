@@ -535,6 +535,172 @@ impl Parser {
         Ok(Stmt::Let { name, mutable, ty, init, span, var_ty: Ty::Unknown })
     }
 
+    /// `for x in &list { ... }`, `for i, x in &mut list { ... }`, and
+    /// `for i in start..end { ... }`.
+    ///
+    /// There is no value that walks a list. The loop is written out here
+    /// as the `while` with an index that it stands for, in which the
+    /// name of the element is a `let` that borrows `list[index]`, so the
+    /// rules of a borrow in a `let` are the rules of the loop:
+    ///
+    /// ```text
+    /// {
+    ///     let $list = &list
+    ///     let $len = list_len($list)
+    ///     let mut $next = 0
+    ///     while $next < $len {
+    ///         let i = $next
+    ///         $next += 1
+    ///         let x = &$list[i]
+    ///         { ... }
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// The index goes up before the body, so that `continue` goes on to
+    /// the next element. The names with `$` cannot be written in a
+    /// program.
+    fn parse_for(&mut self) -> Result<Expr> {
+        let start = self.bump().span;
+        let (first, first_span) = self.ident("a name for the element")?;
+        let second = match self.eat(&Tok::Comma) {
+            true => Some(self.ident("a name for the element")?),
+            false => None,
+        };
+        match self.peek() {
+            Tok::Ident(word) if word == "in" => self.bump(),
+            other => return err(self.span(), format!("expected `in`, found {}", other.describe())),
+        };
+        let id = start.start;
+        let hidden = |word: &str| format!("${word}{id}");
+        let name = |name: &str, span: Span| Expr::new(ExprKind::Ident(name.to_string()), span);
+        let bind = |name: String, mutable: bool, init: Expr| {
+            let span = init.span;
+            Stmt::Let { name, mutable, ty: None, init, span, var_ty: Ty::Unknown }
+        };
+
+        let iter = self.parse_head()?;
+        let at = iter.span;
+        let mut stmts = Vec::new();
+        // The element: the index itself for a range, or a borrow of
+        // `list[index]`.
+        let element: Option<(String, bool)>;
+        let (index, index_span, lower) = if self.at_range() {
+            if let Some((_, span)) = second {
+                return err(span, "a loop over a range of numbers has one name: `for i in start..end`");
+            }
+            self.bump();
+            self.bump();
+            if self.peek() == &Tok::Eq {
+                return err(self.span(), "a range ends before its second number; write `start..end + 1` to include it");
+            }
+            let end = self.parse_head()?;
+            // A number written out takes its type from the other end:
+            // it is assigned to a variable that starts as the other.
+            let literal = |expr: &Expr| matches!(expr.kind, ExprKind::Int(_));
+            let set = |target: &str, value: Expr| {
+                let span = value.span;
+                let kind = ExprKind::Assign { op: None, target: Box::new(name(target, span)), value: Box::new(value) };
+                Stmt::Expr(Expr::new(kind, span))
+            };
+            match (literal(&iter), literal(&end)) {
+                (true, false) => {
+                    let span = end.span;
+                    stmts.push(bind(hidden("len"), false, end));
+                    stmts.push(bind(hidden("next"), true, name(&hidden("len"), span)));
+                    stmts.push(set(&hidden("next"), iter));
+                }
+                (false, true) => {
+                    let span = iter.span;
+                    stmts.push(bind(hidden("next"), true, iter));
+                    stmts.push(bind(hidden("len"), true, name(&hidden("next"), span)));
+                    stmts.push(set(&hidden("len"), end));
+                }
+                _ => {
+                    stmts.push(bind(hidden("next"), true, iter));
+                    stmts.push(bind(hidden("len"), false, end));
+                }
+            }
+            element = None;
+            (first, first_span, None)
+        } else {
+            let ExprKind::Borrow { mutable, expr: inner } = iter.kind else {
+                let message = "a `for` loop borrows the list that it walks; write `&` or `&mut` before it, or `start..end` for a range of numbers";
+                return err(at, message);
+            };
+            // What a call returns gets a name first: its value, or the
+            // borrow that it returned.
+            let place = match inner.kind {
+                ExprKind::Call { .. } => {
+                    stmts.push(bind(hidden("value"), false, *inner));
+                    Box::new(name(&hidden("value"), at))
+                }
+                _ => inner,
+            };
+            stmts.push(bind(hidden("list"), false, Expr::new(ExprKind::Borrow { mutable, expr: place }, at)));
+            let len = ExprKind::Call {
+                callee: Box::new(name("list_len", at)),
+                type_args: Vec::new(),
+                args: vec![name(&hidden("list"), at)],
+            };
+            stmts.push(bind(hidden("len"), false, Expr::new(len, at)));
+            let zero = Some(Expr::new(ExprKind::Int(0), at));
+            match second {
+                // `for i, x in`: the first name is the index.
+                Some((second, _)) => {
+                    element = Some((second, mutable));
+                    (first, first_span, zero)
+                }
+                None => {
+                    element = Some((first, mutable));
+                    (hidden("index"), first_span, zero)
+                }
+            }
+        };
+        self.finish_for(start, at, stmts, (index, index_span, lower), element, id)
+    }
+
+    fn finish_for(
+        &mut self,
+        start: Span,
+        at: Span,
+        mut stmts: Vec<Stmt>,
+        (index, index_span, lower): (String, Span, Option<Expr>),
+        element: Option<(String, bool)>,
+        id: usize,
+    ) -> Result<Expr> {
+        let hidden = |word: &str| format!("${word}{id}");
+        let name = |name: &str, span: Span| Expr::new(ExprKind::Ident(name.to_string()), span);
+        let bind = |name: String, mutable: bool, init: Expr| {
+            let span = init.span;
+            Stmt::Let { name, mutable, ty: None, init, span, var_ty: Ty::Unknown }
+        };
+        if let Some(lower) = lower {
+            stmts.push(bind(hidden("next"), true, lower));
+        }
+        let body = self.parse_block()?;
+        let span = start.to(body.span);
+
+        let mut inner = vec![bind(index.clone(), false, name(&hidden("next"), index_span))];
+        let step = ExprKind::Assign {
+            op: Some(BinOp::Add),
+            target: Box::new(name(&hidden("next"), at)),
+            value: Box::new(Expr::new(ExprKind::Int(1), at)),
+        };
+        inner.push(Stmt::Expr(Expr::new(step, at)));
+        if let Some((element, mutable)) = element {
+            let place = ExprKind::Index(Box::new(name(&hidden("list"), at)), Box::new(name(&index, at)));
+            let borrow = ExprKind::Borrow { mutable, expr: Box::new(Expr::new(place, at)) };
+            inner.push(bind(element, false, Expr::new(borrow, at)));
+        }
+        let body_span = body.span;
+        let turn = Block { stmts: inner, tail: Some(Box::new(Expr::new(ExprKind::Block(body), body_span))), span: body_span };
+        let cond = ExprKind::Binary(BinOp::Lt, Box::new(name(&hidden("next"), at)), Box::new(name(&hidden("len"), at)));
+        let walk = ExprKind::While { cond: Box::new(Expr::new(cond, at)), body: turn };
+        stmts.push(Stmt::Expr(Expr::new(walk, span)));
+        Ok(Expr::new(ExprKind::Block(Block { stmts, tail: None, span }), span))
+    }
+
     fn parse_expr_or_assign(&mut self) -> Result<Expr> {
         let target = self.parse_expr()?;
         let op = match self.peek() {
@@ -765,6 +931,13 @@ impl Parser {
             Tok::True | Tok::False => {
                 let value = self.bump().tok == Tok::True;
                 Ok(Expr::new(ExprKind::Bool(value), start))
+            }
+            Tok::Ident(word)
+                if word == "for"
+                    && matches!(self.peek_at(1), Tok::Ident(_))
+                    && matches!(self.peek_at(2), Tok::Comma | Tok::Ident(_)) =>
+            {
+                self.parse_for()
             }
             Tok::Ident(name) => {
                 self.bump();

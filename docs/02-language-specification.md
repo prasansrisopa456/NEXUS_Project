@@ -45,7 +45,8 @@ Rules fixed by the v0.1 implementation:
 - a statement ends at the end of its line, and `;` may separate statements on one line;
 - the last expression of a block, written without `;`, is the value of the block;
 - enum variants are written with their enum name, as in `Shape.Circle(2.0)`, both when constructing and in `match` patterns;
-- in the head of `if`, `while`, and `match`, a struct literal must be wrapped in parentheses.
+- in the head of `if`, `while`, `for`, and `match`, a struct literal must be wrapped in parentheses;
+- `for x in &list`, `for x in &mut list`, `for i, x in &list`, and `for i in start..end` are the loops over a list and over numbers. `for` and `in` are words only there, so they are still names elsewhere.
 
 Rules fixed by the v0.2 implementation so far:
 - `String` is an owned heap string; a literal has type `str` and becomes a `String` through `string_from("...")`;

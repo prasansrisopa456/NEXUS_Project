@@ -1,0 +1,250 @@
+// What an iterator is used for in other languages, written with `for`
+// and the borrows that the language has. No value here walks a
+// collection: a loop borrows the list, and a position is a number or a
+// handle.
+struct User { name: String, age: i32 }
+
+struct Entry { key: String, value: i32 }
+struct Table { entries: List<Entry> }
+
+struct Node { text: String, next: Option<Handle<Node>> }
+
+struct Lines { at: i32 }
+
+fn user(name: str, age: i32) -> User { User { name: string_from(name), age: age } }
+
+// map and collect
+fn ages(users: &List<User>) -> List<i32> {
+    let mut out: List<i32> = list_new()
+    for user in &users { list_push(&mut out, user.age) }
+    out
+}
+
+// filter, and a fold
+fn sum_of_adults(users: &List<User>) -> i32 {
+    let mut sum = 0
+    for user in &users {
+        if user.age < 18 { continue }
+        sum += user.age
+    }
+    sum
+}
+
+// find: the element itself comes back, not a copy
+fn oldest(users: &List<User>) -> Option<&User> {
+    if list_len(users) == 0 { return Option.None }
+    let mut best = 0
+    for i, user in &users {
+        if user.age > users[best].age { best = i }
+    }
+    return Option.Some(&users[best])
+}
+
+// any
+fn has(users: &List<User>, name: &String) -> bool {
+    for user in &users {
+        if string_eq(&user.name, name) { return true }
+    }
+    false
+}
+
+// zip: two lists by one index
+fn dot(a: &List<i32>, b: &List<i32>) -> i32 {
+    let mut sum = 0
+    for i, x in &a {
+        if i >= list_len(b) { break }
+        sum += x * b[i]
+    }
+    sum
+}
+
+// windows of two
+fn is_sorted(xs: &List<i32>) -> bool {
+    for i in 1..list_len(xs) {
+        if xs[i - 1] > xs[i] { return false }
+    }
+    true
+}
+
+// chunks: a part of a list is walked like a list
+fn sum(xs: &List<i32>) -> i32 {
+    let mut total = 0
+    for x in &xs { total += x }
+    total
+}
+
+fn chunk_sums(xs: &List<i32>, size: i32) -> List<i32> {
+    let mut out: List<i32> = list_new()
+    let mut start = 0
+    while start < list_len(xs) {
+        let mut end = start + size
+        if end > list_len(xs) { end = list_len(xs) }
+        list_push(&mut out, sum(&xs[start..end]))
+        start = end
+    }
+    out
+}
+
+// retain: the list changes while it is walked, so the loop is over
+// numbers and not over the list
+fn keep_even(xs: &mut List<i32>) {
+    let mut kept = 0
+    for i in 0..list_len(xs) {
+        if xs[i] % 2 == 0 {
+            list_swap(xs, kept, i)
+            kept += 1
+        }
+    }
+    while list_len(xs) > kept { let gone = list_pop(xs) }
+}
+
+// a collection of the program gives out the list that it keeps
+fn entries(table: &Table) -> &List<Entry> {
+    return &table.entries
+}
+
+fn entries_mut(table: &mut Table) -> &mut List<Entry> {
+    return &mut table.entries
+}
+
+// a walk along handles: the position is a handle, and each step borrows
+// the arena again
+fn join(nodes: &Arena<Node>, first: Option<Handle<Node>>) -> String {
+    let mut out = string_new()
+    let mut at = first
+    loop {
+        match at {
+            Option.Some(node) => {
+                string_append(&mut out, &nodes[node].text)
+                at = nodes[node].next
+            },
+            Option.None => break,
+        }
+    }
+    out
+}
+
+// a source that is not a list: the state is a value that owns nothing
+// of the text, and the text is passed at each step
+fn next_line(lines: &mut Lines, text: &String) -> Option<&String> {
+    let len = string_len(text)
+    if lines.at >= len { return Option.None }
+    let start = lines.at
+    let mut end = start
+    while end < len && string_byte(text, end) != '\n' { end += 1 }
+    lines.at = end + 1
+    return Option.Some(&text[start..end])
+}
+
+// the loop inside a function, the body as a function value
+fn each<T>(items: &List<T>, f: fn(&T)) {
+    for item in &items { f(item) }
+}
+
+fn count_where<T>(items: &List<T>, test: fn(&T) -> bool) -> i32 {
+    let mut count = 0
+    for item in &items {
+        if test(item) { count += 1 }
+    }
+    count
+}
+
+fn show(user: &User) { print(&user.name) }
+fn is_adult(user: &User) -> bool { user.age >= 18 }
+
+fn main() {
+    let mut users: List<User> = list_new()
+    list_push(&mut users, user("ann", 31))
+    list_push(&mut users, user("bo", 12))
+    list_push(&mut users, user("cy", 47))
+
+    let list = ages(&users)
+    print(sum(&list))
+    print(sum_of_adults(&users))
+    match oldest(&users) {
+        Option.Some(found) => print(&found.name),
+        Option.None => print("nobody"),
+    }
+    let name = string_from("bo")
+    print(has(&users, &name))
+    print(dot(&list, &list[1..]))
+    print(is_sorted(&list))
+    for part in &chunk_sums(&list, 2) { print(part) }
+
+    // a year later, in place
+    for user in &mut users { user.age += 1 }
+    print(sum_of_adults(&users))
+
+    // from the end
+    let count = list_len(&users)
+    for i in 0..count { print(&users[count - 1 - i].name) }
+
+    let mut numbers: List<i32> = list_new()
+    for n in 1..9 { list_push(&mut numbers, n) }
+    keep_even(&mut numbers)
+    for n in &numbers { print(n) }
+
+    let mut table = Table { entries: list_new() }
+    list_push(&mut table.entries, Entry { key: string_from("x"), value: 1 })
+    list_push(&mut table.entries, Entry { key: string_from("y"), value: 2 })
+    for entry in &mut entries_mut(&mut table) { entry.value *= 10 }
+    for entry in &entries(&table) {
+        print(&entry.key)
+        print(entry.value)
+    }
+
+    let mut nodes: Arena<Node> = arena_new()
+    let c = arena_add(&mut nodes, Node { text: string_from("c"), next: Option.None })
+    let b = arena_add(&mut nodes, Node { text: string_from("b"), next: Option.Some(c) })
+    let a = arena_add(&mut nodes, Node { text: string_from("a"), next: Option.Some(b) })
+    print(&join(&nodes, Option.Some(a)))
+    // every value of an arena: its handles are a list of their own, so
+    // the arena can change while they are walked
+    for node in &arena_handles(&nodes) {
+        if string_len(&nodes[node].text) == 1 && string_byte(&nodes[node].text, 0) == 'b' {
+            let gone = arena_remove(&mut nodes, node)
+        }
+    }
+    print(arena_len(&nodes))
+
+    let text = string_from("first line\nsecond\nthird")
+    let mut lines = Lines { at: 0 }
+    loop {
+        match next_line(&mut lines, &text) {
+            Option.Some(line) => print(line),
+            Option.None => break,
+        }
+    }
+
+    each(&users, show)
+    print(count_where(&users, is_adult))
+}
+// expect: 90
+// expect: 78
+// expect: cy
+// expect: true
+// expect: 936
+// expect: false
+// expect: 43
+// expect: 47
+// expect: 80
+// expect: cy
+// expect: bo
+// expect: ann
+// expect: 2
+// expect: 4
+// expect: 6
+// expect: 8
+// expect: x
+// expect: 10
+// expect: y
+// expect: 20
+// expect: abc
+// expect: 2
+// expect: first line
+// expect: second
+// expect: third
+// expect: ann
+// expect: bo
+// expect: cy
+// expect: 2

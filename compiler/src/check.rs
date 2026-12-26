@@ -2050,6 +2050,13 @@ impl<'a> Checker<'a> {
                     };
                     self.infer_failed.set(false);
                     let unchecked = init.clone();
+                    let walked = match &init.kind {
+                        ExprKind::Call { args, .. } => match args.first() {
+                            Some(Expr { kind: ExprKind::Ident(list), span, .. }) => Some((list.clone(), *span)),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
                     let mut checked = self.check_expr(init, declared.as_ref());
                     if checked.is_err() && declared.is_none() && self.infer_failed.get() && self.solving.borrow().is_none() {
                         // The value alone does not decide its type; the
@@ -2058,6 +2065,18 @@ impl<'a> Checker<'a> {
                             *init = unchecked;
                             checked = self.check_expr(init, Some(&found));
                             declared = Some(found);
+                        }
+                    }
+                    if checked.is_err() && name.starts_with("$len") {
+                        // The length of what a `for` loop walks.
+                        if let Some((list, span)) = &walked {
+                            match self.lookup(list) {
+                                Some((Ty::List(_), ..)) | None => {}
+                                Some((found, ..)) => {
+                                    let message = format!("a `for` loop walks a list, a part of a list, or a range of numbers `start..end`, found `{found}`");
+                                    return err(*span, message);
+                                }
+                            }
                         }
                     }
                     let init_ty = checked?;
@@ -3553,6 +3572,14 @@ impl<'a> Checker<'a> {
     /// parameter, or a field of one. `verb` is "assign to" or "mutably borrow".
     fn check_mutable(&self, target: &Expr, verb: &str) -> Result<()> {
         match &target.kind {
+            // What a `for` loop walks, when it is the result of a call.
+            ExprKind::Ident(name) if name.starts_with("$value") => match self.lookup(name) {
+                Some((_, _, Mode::Mut)) => Ok(()),
+                _ => {
+                    let message = "a `for` loop with `&mut` changes the list that it walks, so the list is a variable or the `&mut` borrow that a call returns";
+                    err(target.span, message)
+                }
+            },
             ExprKind::Ident(name) => match self.lookup(name) {
                 Some((_, true, _)) | Some((_, _, Mode::Mut)) => Ok(()),
                 // Parameters are in the outermost scope; any other borrow is

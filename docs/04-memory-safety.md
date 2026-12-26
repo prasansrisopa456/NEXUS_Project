@@ -37,6 +37,8 @@ A function can return a borrow, `fn name_of(user: &User) -> &String`, if the bor
 
 A result of the type `Option<&T>` is an address that may be null. It is the only place where this type can be written, and the result can only be taken apart by a `match` where the call stands or returned as it is, so no borrow is ever stored inside a value. A write inside a `Shared` value may copy the whole value for the writer, so it is refused while a returned borrow or a pattern refers into that value, whichever part the write is to; and the owner is made the only one after all arguments of a call are worked out, because a later argument may make another owner.
 
+There is no iterator, because an iterator is a borrow kept in a value. `for x in &list` is the loop `while index < len { let x = &list[index] ... }` written by the compiler, so the name of the element is a borrow in a `let`, made again at each turn from the list and a number, and the rules of the loop are the rules that such a name already had. While the loop runs, the list can be read and its elements can be changed, and the list cannot grow, shrink, be replaced, or be mutably borrowed. A position in anything that is not a list is a number or a handle that the program keeps, and each step borrows the collection again.
+
 A function with state, `Bound<fn(A) -> R>`, owns its state together with its other owners and gives the function a `&` borrow of it at each call. Nothing can change the state, so the owners may be in different threads; the count of the owners is changed atomically.
 
 This model is validated by the v0.2 and v0.3 milestones in `20-v0.1-scope.md`. If the kill criteria in `00-positioning.md` trigger, the model is revisited.

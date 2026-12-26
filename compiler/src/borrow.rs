@@ -285,6 +285,8 @@ impl<'a> Analysis<'a> {
         let what = if name.is_empty() { "this value".to_string() } else { format!("`{name}`") };
         let why = match self.f.locals[holder].name.as_str() {
             "" => "a borrow that a call returned may refer to it and is still in use".to_string(),
+            // The names that `for` gives cannot be written in a program.
+            name if name.starts_with('$') => "a `for` loop is walking a list that may be inside it".to_string(),
             name => format!("`{name}` borrows from it and is used later"),
         };
         let msg = match verb {

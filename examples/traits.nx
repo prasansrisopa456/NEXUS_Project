@@ -65,10 +65,8 @@ fn describe<T: Shape>(shape: &T) -> String {
 
 fn total<T: Shape>(shapes: &List<T>) -> f64 {
     let mut sum = 0.0
-    let mut i = 0
-    while i < list_len(shapes) {
-        sum = sum + shapes[i].area()
-        i += 1
+    for shape in &shapes {
+        sum = sum + shape.area()
     }
     sum
 }
