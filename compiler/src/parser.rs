@@ -601,7 +601,7 @@ impl Parser {
             let end = self.parse_head()?;
             // A number written out takes its type from the other end:
             // it is assigned to a variable that starts as the other.
-            let literal = |expr: &Expr| matches!(expr.kind, ExprKind::Int(_));
+            let literal = |expr: &Expr| matches!(expr.kind, ExprKind::Int(_) | ExprKind::Bits(_));
             let set = |target: &str, value: Expr| {
                 let span = value.span;
                 let kind = ExprKind::Assign { op: None, target: Box::new(name(target, span)), value: Box::new(value) };
@@ -714,6 +714,9 @@ impl Parser {
             Tok::StarEq => Some(BinOp::Mul),
             Tok::SlashEq => Some(BinOp::Div),
             Tok::PercentEq => Some(BinOp::Rem),
+            Tok::AmpEq => Some(BinOp::BitAnd),
+            Tok::PipeEq => Some(BinOp::BitOr),
+            Tok::CaretEq => Some(BinOp::BitXor),
             _ => return Ok(target),
         };
         self.bump();
@@ -745,8 +748,34 @@ impl Parser {
         result
     }
 
-    fn binary_op(&self) -> Option<(BinOp, u8)> {
+    /// The operator at this place, how tightly it binds, and how many
+    /// tokens it is: `<<`, `>>` and `>>>` are signs that touch, so that
+    /// `List<List<i32>>` stays two ends of a type.
+    fn binary_op(&self) -> Option<(BinOp, u8, usize)> {
+        let touches = |offset: usize, tok: &Tok| {
+            let at = self.pos + offset;
+            at < self.toks.len() && &self.toks[at].tok == tok && self.toks[at - 1].span.end == self.toks[at].span.start
+        };
+        match self.peek() {
+            Tok::Lt if touches(1, &Tok::Lt) => return Some((BinOp::Shl, 5, 2)),
+            Tok::Gt if touches(1, &Tok::Gt) && touches(2, &Tok::Gt) => return Some((BinOp::Ushr, 5, 3)),
+            Tok::Gt if touches(1, &Tok::Gt) => return Some((BinOp::Shr, 5, 2)),
+            _ => {}
+        }
+        let (op, prec) = self.simple_op()?;
+        Some((op, prec, 1))
+    }
+
+    // As in Go: `&` binds like `*`, and `|` and `^` like `+`, so that
+    // `a & mask == 0` compares the masked value.
+    fn simple_op(&self) -> Option<(BinOp, u8)> {
         Some(match self.peek() {
+            Tok::Amp => (BinOp::BitAnd, 5),
+            Tok::Pipe => (BinOp::BitOr, 4),
+            Tok::Caret => (BinOp::BitXor, 4),
+            Tok::PlusPercent => (BinOp::WrapAdd, 4),
+            Tok::MinusPercent => (BinOp::WrapSub, 4),
+            Tok::StarPercent => (BinOp::WrapMul, 5),
             Tok::OrOr => (BinOp::Or, 1),
             Tok::AndAnd => (BinOp::And, 2),
             Tok::EqEq => (BinOp::Eq, 3),
@@ -766,11 +795,13 @@ impl Parser {
 
     fn parse_binary(&mut self, min_prec: u8) -> Result<Expr> {
         let mut lhs = self.parse_cast()?;
-        while let Some((op, prec)) = self.binary_op() {
+        while let Some((op, prec, tokens)) = self.binary_op() {
             if prec < min_prec {
                 break;
             }
-            self.bump();
+            for _ in 0..tokens {
+                self.bump();
+            }
             let rhs = self.parse_binary(prec + 1)?;
             let span = lhs.span.to(rhs.span);
             lhs = Expr::new(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), span);
@@ -923,6 +954,10 @@ impl Parser {
             Tok::Int(value) => {
                 self.bump();
                 Ok(Expr::new(ExprKind::Int(value as i128), start))
+            }
+            Tok::Bits(value) => {
+                self.bump();
+                Ok(Expr::new(ExprKind::Bits(value.min(i128::MAX as u128) as i128), start))
             }
             Tok::Float(value) => {
                 self.bump();
@@ -1190,9 +1225,9 @@ impl Parser {
     fn parse_pattern(&mut self) -> Result<Pat> {
         match self.peek().clone() {
             Tok::True | Tok::False => Ok(Pat::Bool(self.bump().tok == Tok::True)),
-            Tok::Int(value) => {
+            Tok::Int(value) | Tok::Bits(value) => {
                 self.bump();
-                Ok(Pat::Int(value as i128))
+                Ok(Pat::Int(value.min(i128::MAX as u128) as i128))
             }
             Tok::Minus if matches!(self.peek_at(1), Tok::Int(_)) => {
                 self.bump();

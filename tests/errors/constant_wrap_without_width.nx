@@ -1,0 +1,6 @@
+const A: i32 = 5 +% 1
+
+fn main() {
+    print(A)
+}
+// error: operator `+%` needs to know the width of its numbers; write `as i32` or `as i64` after one of them

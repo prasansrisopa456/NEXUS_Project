@@ -1,0 +1,32 @@
+// `+%`, `-%`, `*%` give the low bits of the result where `+`, `-`, `*`
+// stop the program.
+const WRAPPED: i32 = 0x7fffffff as i32 +% 1
+
+fn main() {
+    let most: i32 = 2147483647
+    print(most +% 1)
+    print(most *% 2)
+    print(0 -% most -% 2)
+    print(WRAPPED)
+    let top: i64 = 9223372036854775807
+    print(top +% top)
+    print(top *% top)
+    // The same precedence as the operators that trap.
+    print(1 +% 2 *% 3)
+    // A hash of the kind these are for (FNV-1a, 32 bits).
+    let mut hash: i32 = 0x811c9dc5
+    for byte in 97..100 {
+        hash = (hash ^ byte) *% 16777619
+    }
+    print(hash)
+    print(most + 1)
+}
+// expect: -2147483648
+// expect: -2
+// expect: 2147483647
+// expect: -2147483648
+// expect: -2
+// expect: 1
+// expect: 7
+// expect: 440920331
+// panic: integer overflow (line 22)

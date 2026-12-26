@@ -1,0 +1,109 @@
+// Files. Every `unsafe` block of this module is a call of `fs.c` or of
+// the C library.
+
+import "std/io"
+
+extern "fs.c" fn nxfs_open(path: Ptr, how: i32) -> i32
+extern "fs.c" fn nxfs_read(fd: i32, into: Ptr, room: i32) -> i32
+extern "fs.c" fn nxfs_write(fd: i32, from: Ptr, count: i32) -> i32
+extern "fs.c" fn nxfs_close(fd: i32) -> i32
+extern "fs.c" fn nxfs_remove(path: Ptr) -> i32
+extern "string.h" fn strerror(code: i32) -> Ptr
+
+/// An open file. The language has no way yet to close it when its
+/// owner ends, so the program calls `close`; a file that is not closed
+/// stays open until the program ends.
+pub struct File {
+    fd: i32,
+}
+
+fn failure(code: i32) -> io.Error {
+    io.Error { code: code, message: unsafe { string_from_ptr(strerror(code)) } }
+}
+
+fn open_as(path: &String, how: i32) -> Result<File, io.Error> {
+    let fd = unsafe { nxfs_open(string_cstr(path), how) }
+    if fd < 0 {
+        return Result.Err(failure(0 - fd))
+    }
+    Result.Ok(File { fd: fd })
+}
+
+/// Opens a file to read it.
+pub fn open(path: &String) -> Result<File, io.Error> {
+    open_as(path, 0)
+}
+
+/// Opens a file to write it. A file that is there is emptied, and one
+/// that is not is made.
+pub fn create(path: &String) -> Result<File, io.Error> {
+    open_as(path, 1)
+}
+
+/// Opens a file to add to its end, and makes it if it is not there.
+pub fn append(path: &String) -> Result<File, io.Error> {
+    open_as(path, 2)
+}
+
+/// Closes the file. An error here can mean that what was written did
+/// not reach the disk.
+pub fn close(file: File) -> Result<i32, io.Error> {
+    let code = unsafe { nxfs_close(file.fd) }
+    if code < 0 {
+        return Result.Err(failure(0 - code))
+    }
+    Result.Ok(0)
+}
+
+impl io.Reader for File {
+    fn read(self: &mut File, into: &mut String, most: i32) -> Result<i32, io.Error> {
+        if most <= 0 {
+            return Result.Ok(0)
+        }
+        let count = unsafe { nxfs_read(self.fd, string_spare(into, most), most) }
+        if count < 0 {
+            return Result.Err(failure(0 - count))
+        }
+        unsafe { string_added(into, count) }
+        Result.Ok(count)
+    }
+}
+
+impl io.Writer for File {
+    fn write(self: &mut File, bytes: &String) -> Result<i32, io.Error> {
+        let count = unsafe { nxfs_write(self.fd, string_ptr(bytes), string_len(bytes)) }
+        if count < 0 {
+            return Result.Err(failure(0 - count))
+        }
+        Result.Ok(count)
+    }
+}
+
+/// All the bytes of a file.
+pub fn read_file(path: &String) -> Result<String, io.Error> {
+    let mut file = open(path)?
+    let read = io.read_all(&mut file)
+    let closed = close(file)
+    let bytes = read?
+    closed?
+    Result.Ok(bytes)
+}
+
+/// Makes the file hold `bytes` and nothing else.
+pub fn write_file(path: &String, bytes: &String) -> Result<i32, io.Error> {
+    let mut file = create(path)?
+    let wrote = file.write(bytes)
+    let closed = close(file)
+    let count = wrote?
+    closed?
+    Result.Ok(count)
+}
+
+/// Removes a file.
+pub fn remove(path: &String) -> Result<i32, io.Error> {
+    let code = unsafe { nxfs_remove(string_cstr(path)) }
+    if code < 0 {
+        return Result.Err(failure(0 - code))
+    }
+    Result.Ok(0)
+}

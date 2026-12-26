@@ -122,7 +122,7 @@ fn mentions(expr: &Expr, name: &str) -> bool {
     };
     match &expr.kind {
         ExprKind::Ident(found) => found == name,
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::FnRef(_) => false,
+        ExprKind::Int(_) | ExprKind::Bits(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::FnRef(_) => false,
         ExprKind::Break | ExprKind::Continue | ExprKind::Return(None) => false,
         ExprKind::Unary(_, a)
         | ExprKind::Deref(a)
@@ -823,7 +823,7 @@ impl<'a> Builder<'a> {
         let span = expr.span;
         let types = self.types;
         match &expr.kind {
-            ExprKind::Int(value) => Some(Operand::Int(*value, ty.clone())),
+            ExprKind::Int(value) | ExprKind::Bits(value) => Some(Operand::Int(*value, ty.clone())),
             ExprKind::Float(value) => Some(Operand::Float(*value)),
             ExprKind::Bool(value) => Some(Operand::Bool(*value)),
             ExprKind::Str(text) => Some(Operand::Str(text.clone())),

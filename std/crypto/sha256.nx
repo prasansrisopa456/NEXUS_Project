@@ -1,0 +1,225 @@
+// SHA-256 (FIPS 180-4), written in NEXUS.
+//
+// A word of the algorithm is an `i32`: `+%` adds without the trap for
+// overflow, `>>>` shifts zeros in from the left, and a number written
+// in base 16 names the 32 bits of the word.
+
+/// The number of bytes in a sum.
+pub const SIZE: i32 = 32
+
+/// The number of bytes that the algorithm takes in at a time.
+pub const BLOCK: i32 = 64
+
+/// A sum that is being made. `write` takes in bytes, in as many parts
+/// as the caller has them, and `finish` gives the sum of all of them.
+pub struct Hasher {
+    state: List<i32>,
+    // Bytes that do not fill a block yet: fewer than 64.
+    pending: String,
+    // The number of bytes written so far.
+    length: i64,
+    // The 64 constants of the algorithm, and room for the 64 words
+    // that a block is spread into.
+    k: List<i32>,
+    words: List<i32>,
+}
+
+// The first 32 bits of the fractions of the cube roots of the first 64
+// primes.
+fn constants() -> List<i32> {
+    let mut k = list_new()
+    list_push(&mut k, 0x428a2f98)
+    list_push(&mut k, 0x71374491)
+    list_push(&mut k, 0xb5c0fbcf)
+    list_push(&mut k, 0xe9b5dba5)
+    list_push(&mut k, 0x3956c25b)
+    list_push(&mut k, 0x59f111f1)
+    list_push(&mut k, 0x923f82a4)
+    list_push(&mut k, 0xab1c5ed5)
+    list_push(&mut k, 0xd807aa98)
+    list_push(&mut k, 0x12835b01)
+    list_push(&mut k, 0x243185be)
+    list_push(&mut k, 0x550c7dc3)
+    list_push(&mut k, 0x72be5d74)
+    list_push(&mut k, 0x80deb1fe)
+    list_push(&mut k, 0x9bdc06a7)
+    list_push(&mut k, 0xc19bf174)
+    list_push(&mut k, 0xe49b69c1)
+    list_push(&mut k, 0xefbe4786)
+    list_push(&mut k, 0x0fc19dc6)
+    list_push(&mut k, 0x240ca1cc)
+    list_push(&mut k, 0x2de92c6f)
+    list_push(&mut k, 0x4a7484aa)
+    list_push(&mut k, 0x5cb0a9dc)
+    list_push(&mut k, 0x76f988da)
+    list_push(&mut k, 0x983e5152)
+    list_push(&mut k, 0xa831c66d)
+    list_push(&mut k, 0xb00327c8)
+    list_push(&mut k, 0xbf597fc7)
+    list_push(&mut k, 0xc6e00bf3)
+    list_push(&mut k, 0xd5a79147)
+    list_push(&mut k, 0x06ca6351)
+    list_push(&mut k, 0x14292967)
+    list_push(&mut k, 0x27b70a85)
+    list_push(&mut k, 0x2e1b2138)
+    list_push(&mut k, 0x4d2c6dfc)
+    list_push(&mut k, 0x53380d13)
+    list_push(&mut k, 0x650a7354)
+    list_push(&mut k, 0x766a0abb)
+    list_push(&mut k, 0x81c2c92e)
+    list_push(&mut k, 0x92722c85)
+    list_push(&mut k, 0xa2bfe8a1)
+    list_push(&mut k, 0xa81a664b)
+    list_push(&mut k, 0xc24b8b70)
+    list_push(&mut k, 0xc76c51a3)
+    list_push(&mut k, 0xd192e819)
+    list_push(&mut k, 0xd6990624)
+    list_push(&mut k, 0xf40e3585)
+    list_push(&mut k, 0x106aa070)
+    list_push(&mut k, 0x19a4c116)
+    list_push(&mut k, 0x1e376c08)
+    list_push(&mut k, 0x2748774c)
+    list_push(&mut k, 0x34b0bcb5)
+    list_push(&mut k, 0x391c0cb3)
+    list_push(&mut k, 0x4ed8aa4a)
+    list_push(&mut k, 0x5b9cca4f)
+    list_push(&mut k, 0x682e6ff3)
+    list_push(&mut k, 0x748f82ee)
+    list_push(&mut k, 0x78a5636f)
+    list_push(&mut k, 0x84c87814)
+    list_push(&mut k, 0x8cc70208)
+    list_push(&mut k, 0x90befffa)
+    list_push(&mut k, 0xa4506ceb)
+    list_push(&mut k, 0xbef9a3f7)
+    list_push(&mut k, 0xc67178f2)
+    k
+}
+
+pub fn new() -> Hasher {
+    // The same of the square roots of the first 8 primes.
+    let mut state = list_new()
+    list_push(&mut state, 0x6a09e667)
+    list_push(&mut state, 0xbb67ae85)
+    list_push(&mut state, 0x3c6ef372)
+    list_push(&mut state, 0xa54ff53a)
+    list_push(&mut state, 0x510e527f)
+    list_push(&mut state, 0x9b05688c)
+    list_push(&mut state, 0x1f83d9ab)
+    list_push(&mut state, 0x5be0cd19)
+    let mut words = list_new()
+    for _ in 0..64 {
+        list_push(&mut words, 0)
+    }
+    Hasher { state: state, pending: string_new(), length: 0, k: constants(), words: words }
+}
+
+fn rotate(word: i32, by: i32) -> i32 {
+    word >>> by | word << (32 - by)
+}
+
+// Takes in the 64 bytes of `bytes` that start at `at`.
+fn block(state: &mut List<i32>, words: &mut List<i32>, k: &List<i32>, bytes: &String, at: i32) {
+    for i in 0..16 {
+        let from = at + i * 4
+        words[i] = string_byte(bytes, from) << 24 | string_byte(bytes, from + 1) << 16 | string_byte(bytes, from + 2) << 8 | string_byte(bytes, from + 3)
+    }
+    for i in 16..64 {
+        let x = words[i - 15]
+        let y = words[i - 2]
+        let small0 = rotate(x, 7) ^ rotate(x, 18) ^ x >>> 3
+        let small1 = rotate(y, 17) ^ rotate(y, 19) ^ y >>> 10
+        words[i] = words[i - 16] +% small0 +% words[i - 7] +% small1
+    }
+    let mut a = state[0]
+    let mut b = state[1]
+    let mut c = state[2]
+    let mut d = state[3]
+    let mut e = state[4]
+    let mut f = state[5]
+    let mut g = state[6]
+    let mut h = state[7]
+    for i in 0..64 {
+        let big1 = rotate(e, 6) ^ rotate(e, 11) ^ rotate(e, 25)
+        let choice = e & f ^ (e ^ -1) & g
+        let first = h +% big1 +% choice +% k[i] +% words[i]
+        let big0 = rotate(a, 2) ^ rotate(a, 13) ^ rotate(a, 22)
+        let majority = a & b ^ a & c ^ b & c
+        let second = big0 +% majority
+        h = g
+        g = f
+        f = e
+        e = d +% first
+        d = c
+        c = b
+        b = a
+        a = first +% second
+    }
+    state[0] = state[0] +% a
+    state[1] = state[1] +% b
+    state[2] = state[2] +% c
+    state[3] = state[3] +% d
+    state[4] = state[4] +% e
+    state[5] = state[5] +% f
+    state[6] = state[6] +% g
+    state[7] = state[7] +% h
+}
+
+/// Takes in `bytes`, after what was written before.
+pub fn write(hasher: &mut Hasher, bytes: &String) {
+    let count = string_len(bytes)
+    hasher.length += count as i64
+    let mut at = 0
+    if string_len(&hasher.pending) > 0 {
+        while at < count && string_len(&hasher.pending) < BLOCK {
+            string_push(&mut hasher.pending, string_byte(bytes, at))
+            at += 1
+        }
+        if string_len(&hasher.pending) < BLOCK {
+            return
+        }
+        block(&mut hasher.state, &mut hasher.words, &hasher.k, &hasher.pending, 0)
+        hasher.pending = string_new()
+    }
+    while count - at >= BLOCK {
+        block(&mut hasher.state, &mut hasher.words, &hasher.k, bytes, at)
+        at += BLOCK
+    }
+    while at < count {
+        string_push(&mut hasher.pending, string_byte(bytes, at))
+        at += 1
+    }
+}
+
+/// The sum of everything that was written: 32 bytes.
+pub fn finish(hasher: Hasher) -> String {
+    let mut hasher = hasher
+    let bits = hasher.length * 8
+    // One bit, then zeros up to 8 bytes before the end of a block, then
+    // the number of bits that were written.
+    let mut tail = string_new()
+    string_push(&mut tail, 0x80)
+    let mut used = (hasher.length % 64) as i32 + 1
+    while used % 64 != 56 {
+        string_push(&mut tail, 0)
+        used += 1
+    }
+    for i in 0..8 {
+        string_push(&mut tail, (bits >>> (56 - i as i64 * 8) & 255) as i32)
+    }
+    write(&mut hasher, &tail)
+    let mut sum = string_new()
+    for word in &hasher.state {
+        string_push(&mut sum, word >>> 24)
+        string_push(&mut sum, word >>> 16 & 255)
+        string_push(&mut sum, word >>> 8 & 255)
+        string_push(&mut sum, word & 255)
+    }
+    sum
+}
+
+/// The SHA-256 sum of `bytes`: 32 bytes.
+pub fn sum(bytes: &String) -> String {
+    let mut hasher = new()
+    write(&mut hasher, bytes)
+    finish(hasher)
+}

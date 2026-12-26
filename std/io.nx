@@ -1,0 +1,66 @@
+// What everything that gives bytes or takes them has in common, so
+// that code which hashes, parses, or copies does not need to know
+// whether the bytes are a file, a connection, or a `String`.
+
+/// Why reading or writing failed: the number the system gave, or 0 if
+/// the failure is not the system's, and the reason in words.
+pub struct Error {
+    code: i32,
+    message: String,
+}
+
+/// Something bytes can be read from.
+pub trait Reader {
+    /// Adds at most `most` bytes to `into` and returns how many: 0 at
+    /// the end, and never 0 before it unless `most` is 0.
+    fn read(self: &mut Self, into: &mut String, most: i32) -> Result<i32, Error>
+}
+
+/// Something bytes can be written to.
+pub trait Writer {
+    /// Writes all of `bytes`.
+    fn write(self: &mut Self, bytes: &String) -> Result<i32, Error>
+}
+
+/// Everything that is left in `from`.
+pub fn read_all<R: Reader>(from: &mut R) -> Result<String, Error> {
+    let mut all = string_new()
+    loop {
+        let count = from.read(&mut all, 65536)?
+        if count == 0 {
+            return Result.Ok(all)
+        }
+    }
+}
+
+/// A `String` as a `Reader`, which gives its bytes from the first on.
+pub struct Text {
+    bytes: String,
+    at: i32,
+}
+
+pub fn text(bytes: String) -> Text {
+    Text { bytes: bytes, at: 0 }
+}
+
+impl Reader for Text {
+    fn read(self: &mut Text, into: &mut String, most: i32) -> Result<i32, Error> {
+        let mut end = string_len(&self.bytes)
+        if most < end - self.at {
+            end = self.at + most
+        }
+        let count = end - self.at
+        for i in self.at..end {
+            string_push(into, string_byte(&self.bytes, i))
+        }
+        self.at = end
+        Result.Ok(count)
+    }
+}
+
+impl Writer for String {
+    fn write(self: &mut String, bytes: &String) -> Result<i32, Error> {
+        string_append(self, bytes)
+        Result.Ok(string_len(bytes))
+    }
+}

@@ -1,0 +1,52 @@
+// HMAC (RFC 2104): a sum of a message that only someone with the key
+// can make, and a comparison for such sums.
+
+import "std/crypto/sha256"
+
+// The key as one block of the hash: a longer key is replaced by its
+// sum, and a shorter one is filled with zeros. Every byte is then
+// combined with `pad`.
+fn block_of(key: &String, pad: i32) -> String {
+    let mut block = string_new()
+    if string_len(key) > sha256.BLOCK {
+        let short = sha256.sum(key)
+        for i in 0..string_len(&short) {
+            string_push(&mut block, string_byte(&short, i) ^ pad)
+        }
+    } else {
+        for i in 0..string_len(key) {
+            string_push(&mut block, string_byte(key, i) ^ pad)
+        }
+    }
+    while string_len(&block) < sha256.BLOCK {
+        string_push(&mut block, pad)
+    }
+    block
+}
+
+/// HMAC with SHA-256 of `message` under `key`: 32 bytes.
+pub fn sum_sha256(key: &String, message: &String) -> String {
+    let mut inner = sha256.new()
+    sha256.write(&mut inner, &block_of(key, 0x36))
+    sha256.write(&mut inner, message)
+    let mut outer = sha256.new()
+    sha256.write(&mut outer, &block_of(key, 0x5c))
+    sha256.write(&mut outer, &sha256.finish(inner))
+    sha256.finish(outer)
+}
+
+/// Whether `a` and `b` are the same bytes. Use this, and not
+/// `string_eq`, to compare a sum that a client sent with the right one:
+/// the time it takes does not tell how many of the first bytes were
+/// right, only whether the lengths differ.
+pub fn equal(a: &String, b: &String) -> bool {
+    let length = string_len(a)
+    if length != string_len(b) {
+        return false
+    }
+    let mut difference = 0
+    for i in 0..length {
+        difference |= string_byte(a, i) ^ string_byte(b, i)
+    }
+    difference == 0
+}

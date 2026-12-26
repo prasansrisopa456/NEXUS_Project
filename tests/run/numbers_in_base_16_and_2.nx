@@ -1,0 +1,30 @@
+// A number written in base 16 or 2 names the bits of its type.
+const SIGN: i32 = 0x80000000
+const ALL: i64 = 0xffff_ffff_ffff_ffff
+
+fn main() {
+    print(SIGN)
+    print(ALL)
+    let a: i32 = 0xffffffff
+    print(a)
+    // As an `i64` the same digits are a positive number.
+    let b: i64 = 0xffffffff
+    print(b)
+    print(0x7fffffff)
+    print(0b1111_0000)
+    print(0xAbC)
+    print(-0x10)
+    match 255 {
+        0xff => print(1),
+        _ => print(2),
+    }
+}
+// expect: -2147483648
+// expect: -1
+// expect: -1
+// expect: 4294967295
+// expect: 2147483647
+// expect: 240
+// expect: 2748
+// expect: -16
+// expect: 1

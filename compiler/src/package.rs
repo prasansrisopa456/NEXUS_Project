@@ -148,6 +148,22 @@ pub fn cache_root() -> PathBuf {
     home.join("pkg")
 }
 
+/// The path of the package that comes with the compiler. Every
+/// program may import from it without a `require`.
+pub const STD: &str = "std";
+
+/// The directory of the standard library: `NEXUS_STD` if that is set,
+/// else `std` or `lib/nexus/std` beside the compiler or above it, which
+/// finds it in the repository and where an installation puts it.
+pub fn std_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("NEXUS_STD") {
+        return Some(PathBuf::from(dir));
+    }
+    let exe = std::env::current_exe().ok()?;
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+    exe.ancestors().skip(1).flat_map(|dir| [dir.join("std"), dir.join("lib/nexus/std")]).find(|dir| dir.join(FILE).is_file())
+}
+
 /// The directory of one version of a package in the cache.
 pub fn cache_dir(path: &str, version: &str) -> PathBuf {
     cache_root().join(format!("{path}@{version}"))

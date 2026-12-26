@@ -1,0 +1,7 @@
+fn main() {
+    let n = 32
+    print(1 << 31)
+    print(1 << n)
+}
+// expect: -2147483648
+// panic: shift by a negative amount or by the width of the type or more (line 4)

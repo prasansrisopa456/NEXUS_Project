@@ -1,0 +1,59 @@
+// `&`, `|`, `^`, `<<`, `>>`, `>>>` on whole numbers, with the order of
+// Go: `&` and the shifts bind like `*`, and `|` and `^` like `+`.
+const MASK: i64 = 0xffff_ffff
+const HIGH: i32 = 1 as i32 << 31 >>> 31
+const LOW: i32 = 0b1010 & 0b0110 | 1
+
+fn rotate(x: i64, n: i64) -> i64 {
+    (x >> n | x << (32 - n)) & MASK
+}
+
+fn main() {
+    print(0xff & 0x0f)
+    print(0xf0 | 0x0f)
+    print(0xff ^ 0x0f)
+    print(1 << 4)
+    print(-16 >> 2)
+    print(-16 >>> 28)
+    let big: i64 = -1
+    print(big >>> 60)
+    print(MASK)
+    print(HIGH)
+    print(LOW)
+    print(rotate(0x12345678, 8))
+    let mut flags = 0b0001
+    flags |= 0b0100
+    flags &= 0b0110
+    flags ^= 0b1111
+    print(flags)
+    // 1 + (2 & 3), and (1 | 2) == 3.
+    print(1 + 2 & 3)
+    print(1 | 2 == 3)
+    // (1 << 3) - 1, not 1 << 2.
+    print(1 << 3 - 1)
+    // Two ends of a type are not a shift.
+    let lists: List<List<i32>> = list_new()
+    print(list_len(&lists))
+    let a = 9
+    let b = 2
+    print(a>>b)
+    print(a > b)
+}
+// expect: 15
+// expect: 255
+// expect: 240
+// expect: 16
+// expect: -4
+// expect: 15
+// expect: 15
+// expect: 4294967295
+// expect: 1
+// expect: 3
+// expect: 2014458966
+// expect: 11
+// expect: 3
+// expect: true
+// expect: 7
+// expect: 0
+// expect: 2
+// expect: true

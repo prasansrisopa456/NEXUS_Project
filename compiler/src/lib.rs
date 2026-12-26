@@ -105,14 +105,26 @@ fn load(file: &str, src: &str) -> Result<Sources, String> {
                 false => (from, packages[from].dir.join(format!("{}.nx", import.path.replace('.', "/"))), import.path.clone()),
                 true => {
                     let this = &packages[from];
-                    if this.path.is_empty() {
+                    let of_std = package::rest_of(&import.path, package::STD).is_some();
+                    if this.path.is_empty() && !of_std {
                         let message = format!("`import \"{}\"` names a package, and this program is not in one: there is no `{}` beside it or above it", import.path, package::FILE);
                         return Err(fail(&sources, message));
                     }
                     // The longest path of a package that the import
-                    // starts with: this package or one that it requires.
-                    let mut known = vec![(this.path.clone(), this.dir.clone(), None)];
+                    // starts with: this package, one that it requires,
+                    // or the standard library, which needs no `require`.
+                    let mut known = Vec::new();
+                    if !this.path.is_empty() {
+                        known.push((this.path.clone(), this.dir.clone(), None));
+                    }
                     known.extend(this.requires.iter().map(|require| (require.path.clone(), require.dir.clone(), require.version.clone())));
+                    if of_std && known.iter().all(|(path, ..)| path != package::STD) {
+                        let Some(dir) = package::std_dir() else {
+                            let message = format!("the standard library was not found for `{}`: there is no `std` beside the compiler or above it; set `NEXUS_STD` to its directory", import.path);
+                            return Err(fail(&sources, message));
+                        };
+                        known.push((package::STD.to_string(), dir, None));
+                    }
                     let best = known.iter().filter(|(path, ..)| package::rest_of(&import.path, path).is_some()).max_by_key(|(path, ..)| path.len());
                     let Some((found, found_dir, version)) = best else {
                         let message = format!(

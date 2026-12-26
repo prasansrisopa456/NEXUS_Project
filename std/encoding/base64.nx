@@ -1,0 +1,130 @@
+// Bytes as text in base 64 (RFC 4648), and back: the standard alphabet
+// with `=` to fill the last group, and the alphabet for URLs and file
+// names without the fill, which is what JWT uses.
+
+const STANDARD: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+const URL: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+fn encode_with(bytes: &String, alphabet: str, fill: bool) -> String {
+    let mut text = string_new()
+    let length = string_len(bytes)
+    let mut i = 0
+    while i + 3 <= length {
+        let group = string_byte(bytes, i) << 16 | string_byte(bytes, i + 1) << 8 | string_byte(bytes, i + 2)
+        string_push(&mut text, str_byte(alphabet, group >> 18))
+        string_push(&mut text, str_byte(alphabet, group >> 12 & 63))
+        string_push(&mut text, str_byte(alphabet, group >> 6 & 63))
+        string_push(&mut text, str_byte(alphabet, group & 63))
+        i += 3
+    }
+    let rest = length - i
+    if rest == 1 {
+        let group = string_byte(bytes, i) << 16
+        string_push(&mut text, str_byte(alphabet, group >> 18))
+        string_push(&mut text, str_byte(alphabet, group >> 12 & 63))
+        if fill {
+            string_push_str(&mut text, "==")
+        }
+    }
+    if rest == 2 {
+        let group = string_byte(bytes, i) << 16 | string_byte(bytes, i + 1) << 8
+        string_push(&mut text, str_byte(alphabet, group >> 18))
+        string_push(&mut text, str_byte(alphabet, group >> 12 & 63))
+        string_push(&mut text, str_byte(alphabet, group >> 6 & 63))
+        if fill {
+            string_push(&mut text, '=')
+        }
+    }
+    text
+}
+
+// The six bits that a character stands for, or -1. `url` picks the
+// alphabet: the two differ in their last two characters.
+fn value_of(character: i32, url: bool) -> i32 {
+    if character >= 'A' && character <= 'Z' {
+        return character - 'A'
+    }
+    if character >= 'a' && character <= 'z' {
+        return character - 'a' + 26
+    }
+    if character >= '0' && character <= '9' {
+        return character - '0' + 52
+    }
+    if url {
+        if character == '-' {
+            return 62
+        }
+        if character == '_' {
+            return 63
+        }
+        return -1
+    }
+    if character == '+' {
+        return 62
+    }
+    if character == '/' {
+        return 63
+    }
+    -1
+}
+
+// Decodes `length` characters, which do not include the fill. Text has
+// one way to be written: bits that are left over must be zero, and one
+// character cannot be left over.
+fn decode_with(text: &String, length: i32, url: bool) -> Option<String> {
+    if length % 4 == 1 {
+        return Option.None
+    }
+    let mut bytes = string_new()
+    let mut group = 0
+    let mut bits = 0
+    for i in 0..length {
+        let value = value_of(string_byte(text, i), url)
+        if value < 0 {
+            return Option.None
+        }
+        group = (group << 6 | value) & 0xffff
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            string_push(&mut bytes, group >> bits & 255)
+        }
+    }
+    if group & ((1 << bits) - 1) != 0 {
+        return Option.None
+    }
+    Option.Some(bytes)
+}
+
+/// Base 64 with the standard alphabet, filled with `=` to a multiple of
+/// four characters.
+pub fn encode(bytes: &String) -> String {
+    encode_with(bytes, STANDARD, true)
+}
+
+/// The bytes of standard base 64, or nothing if `text` is not exactly
+/// what `encode` writes: the fill must be there, and nothing else, such
+/// as a space or a line end, may be.
+pub fn decode(text: &String) -> Option<String> {
+    let mut length = string_len(text)
+    if length % 4 != 0 {
+        return Option.None
+    }
+    let mut fill = 0
+    while fill < 2 && length > 0 && string_byte(text, length - 1) == '=' {
+        length -= 1
+        fill += 1
+    }
+    decode_with(text, length, false)
+}
+
+/// Base 64 with `-` and `_` in place of `+` and `/`, and without fill.
+pub fn encode_url(bytes: &String) -> String {
+    encode_with(bytes, URL, false)
+}
+
+/// The bytes of what `encode_url` writes, or nothing if `text` is
+/// anything else, also if it has fill.
+pub fn decode_url(text: &String) -> Option<String> {
+    decode_with(text, string_len(text), true)
+}

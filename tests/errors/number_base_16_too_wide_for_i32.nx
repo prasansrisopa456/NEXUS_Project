@@ -1,0 +1,5 @@
+fn main() {
+    let a: i32 = 0x1ffffffff
+    print(a)
+}
+// error: integer literal `8589934591` does not fit in `i32`

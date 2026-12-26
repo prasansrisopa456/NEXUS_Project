@@ -1,0 +1,4 @@
+fn main() {
+    print(0xfg)
+}
+// error: the number `0xfg` has a character that is not a digit of its base

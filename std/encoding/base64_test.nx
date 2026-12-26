@@ -1,0 +1,83 @@
+// The values of RFC 4648, section 10, and what must be refused.
+
+import "std/encoding/base64"
+
+fn same(bytes: str, text: str) {
+    let bytes = string_from(bytes)
+    let text = string_from(text)
+    assert(string_eq(&base64.encode(&bytes), &text))
+    match base64.decode(&text) {
+        Option.Some(back) => assert(string_eq(&back, &bytes)),
+        Option.None => assert(false),
+    }
+}
+
+fn test_values_of_the_rfc() {
+    same("", "")
+    same("f", "Zg==")
+    same("fo", "Zm8=")
+    same("foo", "Zm9v")
+    same("foob", "Zm9vYg==")
+    same("fooba", "Zm9vYmE=")
+    same("foobar", "Zm9vYmFy")
+}
+
+fn test_every_byte_and_every_length() {
+    let mut bytes = string_new()
+    for i in 0..600 {
+        string_push(&mut bytes, i * 7 % 256)
+        match base64.decode(&base64.encode(&bytes)) {
+            Option.Some(back) => assert(string_eq(&back, &bytes)),
+            Option.None => assert(false),
+        }
+        match base64.decode_url(&base64.encode_url(&bytes)) {
+            Option.Some(back) => assert(string_eq(&back, &bytes)),
+            Option.None => assert(false),
+        }
+    }
+}
+
+fn test_url_alphabet() {
+    let mut bytes = string_new()
+    string_push(&mut bytes, 251)
+    string_push(&mut bytes, 255)
+    string_push(&mut bytes, 254)
+    assert(string_eq(&base64.encode(&bytes), &string_from("+//+")))
+    assert(string_eq(&base64.encode_url(&bytes), &string_from("-__-")))
+    assert(string_eq(&base64.encode_url(&string_from("f")), &string_from("Zg")))
+}
+
+fn refused(text: str) -> bool {
+    match base64.decode(&string_from(text)) {
+        Option.Some(_) => false,
+        Option.None => true,
+    }
+}
+
+fn refused_url(text: str) -> bool {
+    match base64.decode_url(&string_from(text)) {
+        Option.Some(_) => false,
+        Option.None => true,
+    }
+}
+
+fn test_decode_refuses() {
+    assert(refused("Zg"))
+    assert(refused("Zg="))
+    assert(refused("Zg==="))
+    assert(refused("Z==="))
+    assert(refused("===="))
+    assert(refused("Zm9v\n"))
+    assert(refused("Zm 9"))
+    assert(refused("Zm9-"))
+    assert(refused("Z=g="))
+    // Bits that are left over and not zero: "Zh==" would also be "f".
+    assert(refused("Zh=="))
+    assert(refused("Zm9="))
+    assert(refused_url("Zg=="))
+    assert(refused_url("Zm9+"))
+    assert(refused_url("Z"))
+    assert(refused_url("Zh"))
+    assert(!refused_url("Zg"))
+    assert(!refused_url(""))
+}

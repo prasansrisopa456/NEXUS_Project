@@ -1,0 +1,6 @@
+fn main() {
+    let a: i64 = 1
+    let n: i32 = 3
+    print(a << n)
+}
+// error: operator `<<` needs both sides to have the same type, found `i64` and `i32`

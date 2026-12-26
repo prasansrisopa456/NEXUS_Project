@@ -1,0 +1,4 @@
+fn main() {
+    print(1.5 +% 2.0)
+}
+// error: operator `+%` cannot be used with `f64`

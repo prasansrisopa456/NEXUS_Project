@@ -1,6 +1,6 @@
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. Nothing in it is built. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 and a part of M1 are built; nothing else is. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -42,6 +42,8 @@ Milestones 1 to 3 are safe to start now: they are small, they are the first real
 
 ### M0 — What the language needs for the rest
 
+**Done, with one change:** no new type for bytes; a `String` is the bytes. See "The production plan, first part" in `20-v0.1-scope.md`. Open: a common error type, and whether a database interface needs dynamic dispatch.
+
 To be checked or added before the first package, because every later one leans on them:
 
 - a type for bytes, apart from `String`, that the runtime can read into and write from without a copy;
@@ -53,6 +55,8 @@ To be checked or added before the first package, because every later one leans o
 Done when: a file reads bytes from a file through `Reader`, hashes them, and prints the hex, with no `unsafe` outside `std`.
 
 ### M1 — Encodings and hashes, and the first package outside `std`
+
+**Partly done:** `hex`, `base64`, `sha256`, `hmac` are in `std/` with their tests. Not yet: `json`, `sha1`, `sha512`, `rand`, `jwt`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -77,6 +81,9 @@ Done when: `nexus get` fetches `jwt` from a real git host, which has never been 
 | `std/log` | levels, structured fields, JSON lines | write |
 | `std/net` | TCP listener and connection, UDP, name lookup, deadlines on read and write | wrap sockets |
 | `std/net/http` | `examples/http` moved: server with keep-alive, chunked bodies, limits on header and body size, timeouts; a router; a client | write |
+| `std/net/http/middleware` | a handler wrapped by another: request log, request id, recovery from a failed handler, limits on body size and time, CORS, security headers, checking a JWT, a rate limit per client, gzip when `compress/gzip` exists | write |
+
+A middleware is a function that takes a handler and returns one. The language has functions as values and `bind(state, function)` for a function with state, which the server already uses for its handler; whether a chain of them reads well without closures is one of the things this milestone finds out.
 
 Size: medium. About 4,000 lines.
 

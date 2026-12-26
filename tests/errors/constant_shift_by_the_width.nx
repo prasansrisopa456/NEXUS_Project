@@ -1,0 +1,6 @@
+const A: i32 = 1 as i32 << 32
+
+fn main() {
+    print(A)
+}
+// error: this constant shifts by 32, and `i32` has 32 bits

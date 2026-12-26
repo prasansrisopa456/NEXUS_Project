@@ -2072,6 +2072,35 @@ let converts = matches!(name.as_str(), "string_to_float" | "string_to_int")
             BinOp::Add => self.checked("sadd", &t, a, b, line),
             BinOp::Sub => self.checked("ssub", &t, a, b, line),
             BinOp::Mul => self.checked("smul", &t, a, b, line),
+            BinOp::WrapAdd | BinOp::WrapSub | BinOp::WrapMul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                let instruction = match op {
+                    BinOp::WrapAdd => "add",
+                    BinOp::WrapSub => "sub",
+                    BinOp::WrapMul => "mul",
+                    BinOp::BitAnd => "and",
+                    BinOp::BitOr => "or",
+                    _ => "xor",
+                };
+                let out = self.tmp();
+                self.emit(format!("{out} = {instruction} {t} {a}, {b}"));
+                out
+            }
+            BinOp::Shl | BinOp::Shr | BinOp::Ushr => {
+                // A shift by the width or more has no meaning to the
+                // processor, so it stops the program like an overflow.
+                let width = if *ty == Ty::I64 { 64 } else { 32 };
+                let bad = self.tmp();
+                self.emit(format!("{bad} = icmp uge {t} {b}, {width}"));
+                self.trap_if(&bad, "shift by a negative amount or by the width of the type or more", line);
+                let instruction = match op {
+                    BinOp::Shl => "shl",
+                    BinOp::Shr => "ashr",
+                    _ => "lshr",
+                };
+                let out = self.tmp();
+                self.emit(format!("{out} = {instruction} {t} {a}, {b}"));
+                out
+            }
             _ => {
                 let zero = self.tmp();
                 self.emit(format!("{zero} = icmp eq {t} {b}, 0"));

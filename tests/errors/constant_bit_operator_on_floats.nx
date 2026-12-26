@@ -1,0 +1,6 @@
+const A: f64 = 1.5 ^ 2.0
+
+fn main() {
+    print(A)
+}
+// error: operator `^` cannot be used with `f64`

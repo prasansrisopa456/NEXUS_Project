@@ -1,0 +1,92 @@
+// Files are written, read back, added to, and removed, in the
+// directory the test runs in.
+
+import "std/fs"
+import "std/io"
+
+const NAME: str = "nexus_std_fs_test.tmp"
+
+fn bytes_of(count: i32) -> String {
+    let mut bytes = string_new()
+    for i in 0..count {
+        string_push(&mut bytes, i * 13 % 256)
+    }
+    bytes
+}
+
+fn read_back(path: &String) -> String {
+    match fs.read_file(path) {
+        Result.Ok(bytes) => bytes,
+        Result.Err(e) => {
+            print(&e.message)
+            assert(false)
+            string_new()
+        }
+    }
+}
+
+fn worked(result: Result<i32, io.Error>) -> bool {
+    match result {
+        Result.Ok(_) => true,
+        Result.Err(_) => false,
+    }
+}
+
+fn test_a_file_holds_what_was_written() {
+    let path = string_from(NAME)
+    // Every byte value, and more than one read of 65536 bytes.
+    let bytes = bytes_of(200000)
+    assert(worked(fs.write_file(&path, &bytes)))
+    assert(string_eq(&read_back(&path), &bytes))
+    // Writing again replaces what was there.
+    assert(worked(fs.write_file(&path, &string_from("short"))))
+    assert(string_eq(&read_back(&path), &string_from("short")))
+    assert(worked(fs.write_file(&path, &string_new())))
+    assert(string_len(&read_back(&path)) == 0)
+    assert(worked(fs.remove(&path)))
+}
+
+fn test_append_adds_to_the_end() {
+    let path = string_from(NAME)
+    assert(worked(fs.write_file(&path, &string_from("one "))))
+    match fs.append(&path) {
+        Result.Err(_) => assert(false),
+        Result.Ok(file) => {
+            let mut file = file
+            assert(worked(file.write(&string_from("two"))))
+            assert(worked(fs.close(file)))
+        }
+    }
+    assert(string_eq(&read_back(&path), &string_from("one two")))
+    assert(worked(fs.remove(&path)))
+}
+
+fn test_a_missing_file_is_an_error() {
+    let path = string_from("nexus_std_fs_test_missing.tmp")
+    match fs.read_file(&path) {
+        Result.Ok(_) => assert(false),
+        Result.Err(e) => {
+            assert(e.code != 0)
+            assert(string_len(&e.message) > 0)
+        }
+    }
+    assert(!worked(fs.remove(&path)))
+}
+
+fn test_text_is_read_in_parts() {
+    let mut text = io.text(string_from("hello"))
+    let mut out = string_new()
+    match text.read(&mut out, 2) {
+        Result.Ok(count) => assert(count == 2),
+        Result.Err(_) => assert(false),
+    }
+    match io.read_all(&mut text) {
+        Result.Ok(rest) => assert(string_eq(&rest, &string_from("llo"))),
+        Result.Err(_) => assert(false),
+    }
+    assert(string_eq(&out, &string_from("he")))
+    match text.read(&mut out, 2) {
+        Result.Ok(count) => assert(count == 0),
+        Result.Err(_) => assert(false),
+    }
+}

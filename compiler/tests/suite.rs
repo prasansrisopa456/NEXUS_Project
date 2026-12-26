@@ -174,6 +174,56 @@ fn nexus_in(dir: &Path, args: &[&str]) -> (String, i32) {
     (text, output.status.code().unwrap_or(-1))
 }
 
+/// The standard library is found beside the compiler, a program that
+/// is in no package imports from it, and its own tests pass.
+#[test]
+fn the_standard_library_is_imported_and_passes_its_tests() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut tests = Vec::new();
+    let mut dirs = vec![root.join("std")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            match path.is_dir() {
+                true => dirs.push(path),
+                false if path.to_string_lossy().ends_with("_test.nx") => tests.push(path),
+                false => {}
+            }
+        }
+    }
+    tests.sort();
+    assert!(tests.len() >= 5, "the tests of `std` were not found: {tests:?}");
+    let scratch = std::env::temp_dir().join(format!("nexus-std-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    for test in &tests {
+        // The tests of files write in the directory they run in.
+        let (output, code) = nexus_in(&scratch, &["test", test.to_str().unwrap()]);
+        assert!(code == 0 && output.contains(" passed, 0 failed"), "{}: {output}", test.display());
+    }
+
+    let program = "import \"std/encoding/hex\"\nimport \"std/crypto/sha256\"\n\nfn main() {\n    print(&hex.encode(&sha256.sum(&string_from(\"abc\"))))\n}\n";
+    std::fs::write(scratch.join("sum.nx"), program).unwrap();
+    let (output, code) = nexus_in(&scratch, &["run", "sum.nx"]);
+    assert!(code == 0 && output.starts_with("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"), "a program in no package: {output}");
+
+    // Another package is still not there without a `require`.
+    std::fs::write(scratch.join("other.nx"), "import \"example.test/other\"\n\nfn main() {}\n").unwrap();
+    let (output, code) = nexus_in(&scratch, &["run", "other.nx"]);
+    assert!(code != 0 && output.contains("this program is not in one"), "a package that is not `std`: {output}");
+
+    // `NEXUS_STD` names another place, and one without the library is an error.
+    let run = |std_dir: &Path| {
+        let output = Command::new(env!("CARGO_BIN_EXE_nexus")).args(["run", "sum.nx"]).current_dir(&scratch).env("NEXUS_STD", std_dir).output().unwrap();
+        (format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)), output.status.code().unwrap_or(-1))
+    };
+    let (output, code) = run(&root.join("std"));
+    assert!(code == 0 && output.starts_with("ba7816bf"), "with NEXUS_STD: {output}");
+    let (output, code) = run(&scratch.join("nowhere"));
+    assert!(code != 0 && output.contains("`std` is not a package"), "with NEXUS_STD that has no library: {output}");
+    std::fs::remove_dir_all(&scratch).unwrap();
+}
+
 /// Without a file, a command works on the package of the directory it
 /// is run in, and `nexus new` makes a package that runs.
 #[test]

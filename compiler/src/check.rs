@@ -990,6 +990,10 @@ impl Types {
         if found != *wanted {
             return err(expr.span, format!("expected `{wanted}`, found `{found}`"));
         }
+        let value = match (&expr.kind, value) {
+            (ExprKind::Bits(_), Const::Int(number)) => Const::Int(bits_as(number, wanted)),
+            (_, value) => value,
+        };
         if let Const::Int(number) = &value {
             Self::const_fits(*number, wanted, expr.span)?;
         }
@@ -1011,7 +1015,7 @@ impl Types {
         let span = expr.span;
         let not_constant = || err(span, "the value of a constant is made of literals, operators and other constants only");
         match &expr.kind {
-            ExprKind::Int(number) => Ok((Ty::Unknown, Const::Int(*number))),
+            ExprKind::Int(number) | ExprKind::Bits(number) => Ok((Ty::Unknown, Const::Int(*number))),
             ExprKind::Float(number) => Ok((Ty::F64, Const::Float(*number))),
             ExprKind::Bool(value) => Ok((Ty::Bool, Const::Bool(*value))),
             ExprKind::Str(text) => Ok((Ty::Str, Const::Str(text.clone()))),
@@ -1100,12 +1104,39 @@ impl Types {
                         if matches!(op, BinOp::Div | BinOp::Rem) && b == 0 {
                             return err(span, "this constant divides by zero");
                         }
+                        // The bits of a value in the width of the type: a
+                        // number that is written out has 64 until something
+                        // decides its type.
+                        let width: u32 = if ty == Ty::I32 { 32 } else { 64 };
+                        let wrap = |n: i128| if width == 32 { n as i32 as i128 } else { n as i64 as i128 };
+                        if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Ushr) && !(0..width as i128).contains(&b) {
+                            return err(span, format!("this constant shifts by {b}, and `{}` has {width} bits", if width == 32 { "i32" } else { "i64" }));
+                        }
+                        // Written-out numbers on both sides have no width yet,
+                        // and what these operators give depends on it.
+                        let needs_width = matches!(op, BinOp::WrapAdd | BinOp::WrapSub | BinOp::WrapMul) || (*op == BinOp::Ushr && a < 0);
+                        if ty == Ty::Unknown && needs_width {
+                            let message = format!("operator `{}` needs to know the width of its numbers; write `as i32` or `as i64` after one of them", op.symbol());
+                            return err(span, message);
+                        }
+                        let wrap = |n: i128| if ty == Ty::Unknown { n } else { wrap(n) };
                         let number = match op {
                             BinOp::Add => a + b,
                             BinOp::Sub => a - b,
                             BinOp::Mul => a * b,
                             BinOp::Div => a / b,
-                            _ => a % b,
+                            BinOp::Rem => a % b,
+                            BinOp::WrapAdd => wrap(a.wrapping_add(b)),
+                            BinOp::WrapSub => wrap(a.wrapping_sub(b)),
+                            BinOp::WrapMul => wrap(a.wrapping_mul(b)),
+                            BinOp::BitAnd => a & b,
+                            BinOp::BitOr => a | b,
+                            BinOp::BitXor => a ^ b,
+                            BinOp::Shl => wrap(a << b),
+                            BinOp::Shr => a >> b,
+                            BinOp::Ushr if width == 32 => ((a as i32 as u32) >> b) as i32 as i128,
+                            BinOp::Ushr => ((a as i64 as u64) >> b) as i64 as i128,
+                            _ => unreachable!("not arithmetic"),
                         };
                         Self::const_fits(number, &ty, span)?;
                         Ok((ty, Const::Int(number)))
@@ -1116,7 +1147,8 @@ impl Types {
                             BinOp::Sub => a - b,
                             BinOp::Mul => a * b,
                             BinOp::Div => a / b,
-                            _ => a % b,
+                            BinOp::Rem => a % b,
+                            _ => return err(span, format!("operator `{}` cannot be used with `f64`", op.symbol())),
                         };
                         Ok((ty, Const::Float(number)))
                     }
@@ -1809,9 +1841,21 @@ struct Checker<'a> {
     placeholders: std::cell::Cell<usize>,
 }
 
+/// A number that was written in base 16 or 2, as a value of `ty`. One
+/// that is too large for the type but has no more bits than it is the
+/// number with those bits: `0xffffffff` is -1 as an `i32`. Anything
+/// else is left as it is, for the test of the range to refuse.
+fn bits_as(value: i128, ty: &Ty) -> i128 {
+    match ty {
+        Ty::I32 if (0..=u32::MAX as i128).contains(&value) => value as u32 as i32 as i128,
+        Ty::I64 if (0..=u64::MAX as i128).contains(&value) => value as u64 as i64 as i128,
+        _ => value,
+    }
+}
+
 fn is_untyped_int(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Int(_) => true,
+        ExprKind::Int(_) | ExprKind::Bits(_) => true,
         ExprKind::Unary(UnOp::Neg, inner) => is_untyped_int(inner),
         _ => false,
     }
@@ -3249,6 +3293,10 @@ impl<'a> Checker<'a> {
 
     fn check_kind(&mut self, expr: &mut Expr, expected: Option<&Ty>) -> Result<Ty> {
         let span = expr.span;
+        if let ExprKind::Bits(value) = expr.kind {
+            let ty = if expected == Some(&Ty::I64) { Ty::I64 } else { Ty::I32 };
+            expr.kind = ExprKind::Int(bits_as(value, &ty));
+        }
         match &mut expr.kind {
             ExprKind::Int(value) => {
                 let ty = if expected == Some(&Ty::I64) { Ty::I64 } else { Ty::I32 };
@@ -3258,6 +3306,7 @@ impl<'a> Checker<'a> {
                 }
                 Ok(ty)
             }
+            ExprKind::Bits(_) => unreachable!("made an `Int` above"),
             ExprKind::Float(_) => Ok(Ty::F64),
             ExprKind::Bool(_) => Ok(Ty::Bool),
             ExprKind::Str(_) => Ok(Ty::Str),
@@ -3319,6 +3368,7 @@ impl<'a> Checker<'a> {
                 let allowed = match op {
                     // Two handles are the same if they name the same value.
                     BinOp::Eq | BinOp::Ne => operand.is_numeric() || operand == Ty::Bool || matches!(operand, Ty::Handle(_) | Ty::Ptr | Ty::Fn(..)),
+                    _ if op.is_bits() => matches!(operand, Ty::I32 | Ty::I64),
                     _ => operand.is_numeric(),
                 };
                 if !allowed && operand != Ty::Never {

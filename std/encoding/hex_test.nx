@@ -1,0 +1,53 @@
+import "std/encoding/hex"
+
+fn all_bytes() -> String {
+    let mut bytes = string_new()
+    for i in 0..256 {
+        string_push(&mut bytes, i)
+    }
+    bytes
+}
+
+fn test_encode() {
+    assert(string_eq(&hex.encode(&string_new()), &string_from("")))
+    assert(string_eq(&hex.encode(&string_from("hello")), &string_from("68656c6c6f")))
+    let mut bytes = string_new()
+    string_push(&mut bytes, 0)
+    string_push(&mut bytes, 1)
+    string_push(&mut bytes, 171)
+    string_push(&mut bytes, 255)
+    assert(string_eq(&hex.encode(&bytes), &string_from("0001abff")))
+}
+
+fn test_decode_gives_back_every_byte() {
+    let bytes = all_bytes()
+    let text = hex.encode(&bytes)
+    assert(string_len(&text) == 512)
+    match hex.decode(&text) {
+        Option.Some(back) => assert(string_eq(&back, &bytes)),
+        Option.None => assert(false),
+    }
+}
+
+fn test_decode_takes_both_cases() {
+    match hex.decode(&string_from("0aB9Ff")) {
+        Option.Some(bytes) => assert(string_eq(&hex.encode(&bytes), &string_from("0ab9ff"))),
+        Option.None => assert(false),
+    }
+}
+
+fn refused(text: str) -> bool {
+    match hex.decode(&string_from(text)) {
+        Option.Some(_) => false,
+        Option.None => true,
+    }
+}
+
+fn test_decode_refuses() {
+    assert(refused("abc"))
+    assert(refused("0g"))
+    assert(refused("0x10"))
+    assert(refused(" 10"))
+    assert(refused("1 "))
+    assert(!refused(""))
+}

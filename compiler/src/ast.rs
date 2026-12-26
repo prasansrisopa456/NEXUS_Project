@@ -372,11 +372,28 @@ pub enum BinOp {
     Ge,
     And,
     Or,
+    /// `+%`, `-%`, `*%`: the low bits of the result, without a trap.
+    WrapAdd,
+    WrapSub,
+    WrapMul,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    /// `>>` keeps the sign; `>>>` brings in zeros.
+    Shr,
+    Ushr,
 }
 
 impl BinOp {
     pub fn is_arith(self) -> bool {
-        matches!(self, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem)
+        matches!(self, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem) || self.is_bits()
+    }
+
+    /// True for the operators that only whole numbers have.
+    pub fn is_bits(self) -> bool {
+        use BinOp::*;
+        matches!(self, WrapAdd | WrapSub | WrapMul | BitAnd | BitOr | BitXor | Shl | Shr | Ushr)
     }
 
     pub fn symbol(self) -> &'static str {
@@ -394,6 +411,15 @@ impl BinOp {
             BinOp::Ge => ">=",
             BinOp::And => "&&",
             BinOp::Or => "||",
+            BinOp::WrapAdd => "+%",
+            BinOp::WrapSub => "-%",
+            BinOp::WrapMul => "*%",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
+            BinOp::Ushr => ">>>",
         }
     }
 }
@@ -401,6 +427,8 @@ impl BinOp {
 #[derive(Clone, Debug)]
 pub enum ExprKind {
     Int(i128),
+    /// A number written in base 16 or 2; the checker makes it an `Int`.
+    Bits(i128),
     Float(f64),
     Bool(bool),
     Str(String),

@@ -1,0 +1,48 @@
+// The test cases of RFC 4231 for HMAC with SHA-256 (all but the one
+// that cuts the sum short), and keys around the size of a block.
+
+import "std/crypto/hmac"
+import "std/encoding/hex"
+
+fn repeated(byte: i32, count: i32) -> String {
+    let mut text = string_new()
+    for _ in 0..count {
+        string_push(&mut text, byte)
+    }
+    text
+}
+
+fn is(key: &String, message: &String, expected: str) -> bool {
+    string_eq(&hex.encode(&hmac.sum_sha256(key, message)), &string_from(expected))
+}
+
+fn test_cases_of_the_rfc() {
+    assert(is(&repeated(0x0b, 20), &string_from("Hi There"), "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"))
+    assert(is(&string_from("Jefe"), &string_from("what do ya want for nothing?"), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"))
+    assert(is(&repeated(0xaa, 20), &repeated(0xdd, 50), "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe"))
+    let mut counting = string_new()
+    for i in 1..26 {
+        string_push(&mut counting, i)
+    }
+    assert(is(&counting, &repeated(0xcd, 50), "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b"))
+    assert(is(&repeated(0xaa, 131), &string_from("Test Using Larger Than Block-Size Key - Hash Key First"), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"))
+    assert(is(&repeated(0xaa, 131), &string_from("This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm."), "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2"))
+}
+
+// A key of 64 bytes is used as it is, and one of 65 is hashed first.
+fn test_keys_at_the_size_of_a_block() {
+    assert(is(&repeated('k', 64), &string_from("m"), "3b7a8d453e76edb519238a515105a57508d0f169f480ebeee120a9e7803289fa"))
+    assert(is(&repeated('k', 65), &string_from("m"), "c2d7d4c2256ddb097409ec0c67e1d58fa1a007fc6932cac0d892a525d08af7cc"))
+    assert(is(&string_new(), &string_new(), "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad"))
+}
+
+fn test_equal() {
+    assert(hmac.equal(&string_new(), &string_new()))
+    assert(hmac.equal(&string_from("abc"), &string_from("abc")))
+    assert(!hmac.equal(&string_from("abc"), &string_from("abd")))
+    assert(!hmac.equal(&string_from("abc"), &string_from("xbc")))
+    assert(!hmac.equal(&string_from("abc"), &string_from("ab")))
+    assert(!hmac.equal(&string_from("ab"), &string_from("abc")))
+    // Bytes that differ in the high bit only.
+    assert(!hmac.equal(&repeated(0x80, 4), &repeated(0, 4)))
+}

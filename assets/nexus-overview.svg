@@ -19,11 +19,11 @@
 <text x="36" y="384" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#e0f2fe" text-anchor="start">A value is freed where its owner ends</text>
 <rect x="16" y="414" width="250" height="202" rx="18" fill="#141a29" stroke="#232b3f" stroke-width="1"/>
 <text x="36" y="458" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#a8b3c7" text-anchor="start">Tested by</text>
-<text x="36" y="514" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="58" font-weight="800" fill="#f1f5f9" text-anchor="start">809</text>
+<text x="36" y="514" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="58" font-weight="800" fill="#f1f5f9" text-anchor="start">829</text>
 <text x="152" y="514" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="19" font-weight="600" fill="#a8b3c7" text-anchor="start">programs</text>
-<text x="36" y="548" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7790" text-anchor="start">245 must run and print the right thing</text>
-<text x="36" y="568" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7790" text-anchor="start">497 must be rejected by the compiler</text>
-<text x="36" y="588" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7790" text-anchor="start">58 are split into modules</text>
+<text x="36" y="548" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7790" text-anchor="start">250 must run and print the right thing</text>
+<text x="36" y="568" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7790" text-anchor="start">512 must be rejected by the compiler</text>
+<text x="36" y="588" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#6b7790" text-anchor="start">67 are split into modules</text>
 <rect x="280" y="16" width="560" height="330" rx="18" fill="#141a29" stroke="#232b3f" stroke-width="1"/>
 <path d="M466.28 73.88 L481.0 47.2 L495.72 73.88" fill="none" stroke="#64748b" stroke-width="4.14" stroke-linecap="round" stroke-linejoin="round"/>
 <circle cx="466.28" cy="73.88" r="5.98" fill="#f1f5f9"/>

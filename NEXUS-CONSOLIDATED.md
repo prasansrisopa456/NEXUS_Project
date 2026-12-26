@@ -1965,6 +1965,43 @@ What it is not, to be plain about it:
 
 - Tests: 9 directories in `tests/modules`, 1 program in `tests/errors`, 4 tests of the commands, two of which make repositories and fetch from them, one through a server that the test starts and that refuses a version that is too large and a client that asks too often, and 8 unit tests (SHA-256 against its published values, versions, the repositories that a path is tried at, the paths a proxy may name, addresses, hosts, escaping, and fetches in a minute). The suite has 245, 497, and 67 programs, and 20 and 14 tests.
 
+### The production plan, first part: operators on bits, and a standard library
+
+`24-production-plan.md` lists what a service in production needs, in milestones. This is M0 and the part of M1 that needs no decision by the owner. The plan asked for a type for bytes and for arithmetic that wraps; what was built, and why:
+
+- **Operators on the bits of a whole number**: `&`, `|`, `^`, `<<`, `>>`, and `>>>`, with `&=`, `|=`, `^=`. `>>` keeps the sign and `>>>` brings in zeros, because the language has no unsigned type to tell them apart by. They bind as in Go, not as in C: `&` and the shifts like `*`, `|` and `^` like `+`, so `a & mask == 0` compares the masked value, and `x << 32 - n` is `(x << 32) - n`. A shift by a negative amount or by the width of the type or more stops the program, like an overflow; a shift to the left drops the bits that leave. There is no operator for "not": `x ^ -1`.
+- **Arithmetic that wraps**: `+%`, `-%`, `*%` give the low bits of the result where `+`, `-`, `*` stop the program. This is the "explicit operation" that the table of decisions of v0.1 names. In a constant, both sides written out have no width, and the compiler asks for `as i32` or `as i64`.
+- **Numbers in base 16 and 2**: `0xff`, `0b1010`, with `_` between digits. Such a number names the bits of its type: `0xffffffff` is -1 as an `i32`, as in Java, because a table of 32-bit constants could not be written otherwise. A number in base 10 that does not fit is still an error.
+- **No new type for bytes.** A `String` already is a sequence of any bytes with a length, as a string is in Go; `string_push` takes 0 to 255 and `string_spare` lets C code write into one without a copy. The library takes bytes as a `String`. What a separate type would add is a check that text is UTF-8, which nothing in the language does today. This is a decision the owner can take back; the cost of doing so grows with every module of `std`.
+- **`import "std/..."` without a `require`.** The compiler looks for the package `std` where `NEXUS_STD` says, else in `std` or `lib/nexus/std` beside itself or above, which finds it in this repository and where an installation would put it. A program that is in no package can import from it too.
+
+The library, in `std/`, each module with tests beside it in `*_test.nx`:
+
+| Module | Contents | Checked against |
+|---|---|---|
+| `std/encoding/hex` | `encode`, `decode` | every byte value; odd lengths and bad digits refused |
+| `std/encoding/base64` | `encode`, `decode`, `encode_url`, `decode_url` | the values of RFC 4648; every length to 600; text that has a second way to be written is refused |
+| `std/crypto/sha256` | `new`, `write`, `finish`, `sum` | the sums NIST publishes, a million bytes, lengths at the edges of a block (from `shasum`), and the same input in parts of 1 to 130 bytes |
+| `std/crypto/hmac` | `sum_sha256`, `equal` | RFC 4231, and keys of 64 and 65 bytes (from Python's `hmac`) |
+| `std/io` | `Reader`, `Writer`, `Error`, `read_all`, a `String` as a `Reader` and as a `Writer` | — |
+| `std/fs` | `open`, `create`, `append`, `close`, `remove`, `read_file`, `write_file`; a `File` is a `Reader` and a `Writer` | a file of 200,000 bytes written and read back |
+
+The check that M0 set itself runs: a program reads a file of 123,457 random bytes through `Reader`, 1000 at a time, and prints the same sum as `shasum -a 256`. Its only `unsafe` is in `std/fs.nx`.
+
+What it showed:
+
+- **the language was enough.** SHA-256 is 150 lines with no `unsafe`, and the traits, generic functions over a trait, and `?` on `Result` worked across packages the first time they were tried there.
+- **speed.** 200 MB through `sha256.write` took 0.52 s, 383 MB a second, the median of 7 runs on an Apple M4 Max with the release compiler. That is plain code against plain code; Go and OpenSSL use the SHA instructions of the processor and are several times faster, which was not measured here. The inner loop reads its words from a `List<i32>` with a check of every index.
+- **a file is not closed by itself.** A struct cannot say what happens when its owner ends, so `fs.close` is called by hand, and a forgotten call leaks the file until the program ends. Connections and locks will need the same. This is the first gap of the language that the library found.
+- **no value that every hasher has.** A program has no global values, so each `Hasher` builds its table of 64 constants when it is made. HMAC of a short message makes two.
+- **`hmac.equal` has no early return**, and nothing in the language promises that the compiler keeps it that way.
+- **a constant and a variable differ in one case.** `1 << 31` in a constant is refused as a value that does not fit, where the same in a function gives the lowest `i32`.
+- **module names collide with functions.** `hmac` could not call its function `sha256`, because it imports a module of that name; it is `sum_sha256`.
+
+Not done from M0 and M1: a common error type beyond `io.Error`; `sha1` and `sha512`; random bytes; JSON as a module of `std` (it is still `examples/json`); and `jwt`, which the plan puts in a repository of its own.
+
+- Tests: 5 programs in `tests/run`, 15 in `tests/errors`, 19 tests in `std/`, which one new test of the suite runs, with a program in no package that imports `std`, and with `NEXUS_STD`. The suite has 250, 512, and 67 programs, and 20 and 15 tests. The tests of `std` and the new programs run under the sanitizers without a report.
+
 ---
 
 # 21 — Competitive Assessment
@@ -2495,7 +2532,7 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. Nothing in it is built. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 and a part of M1 are built; nothing else is. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -2537,6 +2574,8 @@ Milestones 1 to 3 are safe to start now: they are small, they are the first real
 
 ### M0 — What the language needs for the rest
 
+**Done, with one change:** no new type for bytes; a `String` is the bytes. See "The production plan, first part" in `20-v0.1-scope.md`. Open: a common error type, and whether a database interface needs dynamic dispatch.
+
 To be checked or added before the first package, because every later one leans on them:
 
 - a type for bytes, apart from `String`, that the runtime can read into and write from without a copy;
@@ -2548,6 +2587,8 @@ To be checked or added before the first package, because every later one leans o
 Done when: a file reads bytes from a file through `Reader`, hashes them, and prints the hex, with no `unsafe` outside `std`.
 
 ### M1 — Encodings and hashes, and the first package outside `std`
+
+**Partly done:** `hex`, `base64`, `sha256`, `hmac` are in `std/` with their tests. Not yet: `json`, `sha1`, `sha512`, `rand`, `jwt`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -2572,6 +2613,9 @@ Done when: `nexus get` fetches `jwt` from a real git host, which has never been 
 | `std/log` | levels, structured fields, JSON lines | write |
 | `std/net` | TCP listener and connection, UDP, name lookup, deadlines on read and write | wrap sockets |
 | `std/net/http` | `examples/http` moved: server with keep-alive, chunked bodies, limits on header and body size, timeouts; a router; a client | write |
+| `std/net/http/middleware` | a handler wrapped by another: request log, request id, recovery from a failed handler, limits on body size and time, CORS, security headers, checking a JWT, a rate limit per client, gzip when `compress/gzip` exists | write |
+
+A middleware is a function that takes a handler and returns one. The language has functions as values and `bind(state, function)` for a function with state, which the server already uses for its handler; whether a chain of them reads well without closures is one of the things this milestone finds out.
 
 Size: medium. About 4,000 lines.
 

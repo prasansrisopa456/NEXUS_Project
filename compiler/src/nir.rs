@@ -305,6 +305,15 @@ fn binary_name(op: BinOp) -> &'static str {
         BinOp::Ge => "ge",
         BinOp::And => "and",
         BinOp::Or => "or",
+        BinOp::WrapAdd => "wrap_add",
+        BinOp::WrapSub => "wrap_sub",
+        BinOp::WrapMul => "wrap_mul",
+        BinOp::BitAnd => "bit_and",
+        BinOp::BitOr => "bit_or",
+        BinOp::BitXor => "bit_xor",
+        BinOp::Shl => "shl",
+        BinOp::Shr => "shr",
+        BinOp::Ushr => "ushr",
     }
 }
 

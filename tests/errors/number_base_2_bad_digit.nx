@@ -1,0 +1,4 @@
+fn main() {
+    print(0b102)
+}
+// error: the number `0b102` has a character that is not a digit of its base

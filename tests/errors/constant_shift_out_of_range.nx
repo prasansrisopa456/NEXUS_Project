@@ -1,0 +1,6 @@
+const A: i32 = 1 << 31
+
+fn main() {
+    print(A)
+}
+// error: the value `2147483648` does not fit in `i32`

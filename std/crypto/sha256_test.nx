@@ -1,0 +1,60 @@
+// The sums that NIST publishes for SHA-256, and lengths around the
+// edges of a block.
+
+import "std/crypto/sha256"
+import "std/encoding/hex"
+
+fn sum_is(text: &String, expected: str) -> bool {
+    string_eq(&hex.encode(&sha256.sum(text)), &string_from(expected))
+}
+
+fn repeated(byte: i32, count: i32) -> String {
+    let mut text = string_new()
+    for _ in 0..count {
+        string_push(&mut text, byte)
+    }
+    text
+}
+
+fn test_published_sums() {
+    assert(sum_is(&string_new(), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"))
+    assert(sum_is(&string_from("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
+    assert(sum_is(&string_from("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"))
+}
+
+fn test_a_million_bytes() {
+    assert(sum_is(&repeated('a', 1000000), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"))
+}
+
+// 55 bytes are the most that fit in one block with the padding, 56
+// need a second block, and 64 are one block exactly.
+fn test_lengths_at_the_edges_of_a_block() {
+    assert(sum_is(&repeated('a', 55), "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"))
+    assert(sum_is(&repeated('a', 56), "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"))
+    assert(sum_is(&repeated('a', 63), "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34"))
+    assert(sum_is(&repeated('a', 64), "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"))
+    assert(sum_is(&repeated('a', 65), "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0"))
+    assert(sum_is(&repeated(255, 129), "c458df9bcd770f7a870b3bf6fa4c6f7c19d03c5015e40b0d8dbede68a0764e54"))
+}
+
+// Written in parts of every size, the sum is that of the whole.
+fn test_parts_give_the_sum_of_the_whole() {
+    let mut whole = string_new()
+    for i in 0..300 {
+        string_push(&mut whole, i * 31 % 256)
+    }
+    let expected = sha256.sum(&whole)
+    for size in 1..131 {
+        let mut hasher = sha256.new()
+        let mut at = 0
+        while at < 300 {
+            let mut end = at + size
+            if end > 300 {
+                end = 300
+            }
+            sha256.write(&mut hasher, &string_slice(&whole, at, end))
+            at = end
+        }
+        assert(string_eq(&sha256.finish(hasher), &expected))
+    }
+}

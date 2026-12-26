@@ -1,0 +1,8 @@
+// The standard library of NEXUS. It comes with the compiler, and a
+// program imports from it without a `require`:
+//
+//     import "std/encoding/hex"
+//     import "std/crypto/sha256"
+//
+// A `String` is a sequence of bytes, as in Go: text is UTF-8 by
+// convention, and the functions here that take bytes take a `String`.

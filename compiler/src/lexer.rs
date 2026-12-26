@@ -10,6 +10,9 @@ use crate::diag::{err, Result, Span};
 pub enum Tok {
     Ident(String),
     Int(u128),
+    /// A number written in base 16 or 2, which may name the bits of
+    /// its type: `0xffffffff` is -1 as an `i32`.
+    Bits(u128),
     Float(f64),
     Str(String),
     Fn,
@@ -64,6 +67,14 @@ pub enum Tok {
     StarEq,
     SlashEq,
     PercentEq,
+    Pipe,
+    Caret,
+    PlusPercent,
+    MinusPercent,
+    StarPercent,
+    AmpEq,
+    PipeEq,
+    CaretEq,
     Newline,
     Eof,
 }
@@ -73,7 +84,7 @@ impl Tok {
     pub fn describe(&self) -> String {
         match self {
             Tok::Ident(name) => format!("`{name}`"),
-            Tok::Int(_) | Tok::Float(_) => "a number".into(),
+            Tok::Int(_) | Tok::Bits(_) | Tok::Float(_) => "a number".into(),
             Tok::Str(_) => "a string".into(),
             Tok::Newline => "end of line".into(),
             Tok::Eof => "end of file".into(),
@@ -135,6 +146,14 @@ impl Tok {
             Tok::StarEq => "*=",
             Tok::SlashEq => "/=",
             Tok::PercentEq => "%=",
+            Tok::Pipe => "|",
+            Tok::Caret => "^",
+            Tok::PlusPercent => "+%",
+            Tok::MinusPercent => "-%",
+            Tok::StarPercent => "*%",
+            Tok::AmpEq => "&=",
+            Tok::PipeEq => "|=",
+            Tok::CaretEq => "^=",
             _ => "?",
         }
     }
@@ -151,6 +170,7 @@ fn ends_statement(tok: &Tok) -> bool {
         tok,
         Tok::Ident(_)
             | Tok::Int(_)
+            | Tok::Bits(_)
             | Tok::Float(_)
             | Tok::Str(_)
             | Tok::True
@@ -212,6 +232,24 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                 while i < b.len() && b[i] != b'\n' {
                     i += 1;
                 }
+            }
+            b'0' if matches!(b.get(i + 1), Some(b'x' | b'b')) => {
+                // `0xff` and `0b1010`: a whole number in base 16 or 2.
+                let (radix, name) = if b[i + 1] == b'x' { (16, "0x") } else { (2, "0b") };
+                i += 2;
+                let digits = i;
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                    i += 1;
+                }
+                let text: String = src[digits..i].chars().filter(|c| *c != '_').collect();
+                if text.is_empty() {
+                    return err(Span::new(start, i), format!("`{name}` needs digits after it"));
+                }
+                let Ok(value) = u128::from_str_radix(&text, radix) else {
+                    let what = if text.len() > 32 { "is too large" } else { "has a character that is not a digit of its base" };
+                    return err(Span::new(start, i), format!("the number `{}` {what}", &src[start..i]));
+                };
+                out.push(Token { tok: Tok::Bits(value), span: Span::new(start, i) });
             }
             b'0'..=b'9' => {
                 while i < b.len() && b[i].is_ascii_digit() {
@@ -331,6 +369,12 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                     b"&&" => (Tok::AndAnd, 2),
                     b"||" => (Tok::OrOr, 2),
                     b"+=" => (Tok::PlusEq, 2),
+                    b"+%" => (Tok::PlusPercent, 2),
+                    b"-%" => (Tok::MinusPercent, 2),
+                    b"*%" => (Tok::StarPercent, 2),
+                    b"&=" => (Tok::AmpEq, 2),
+                    b"|=" => (Tok::PipeEq, 2),
+                    b"^=" => (Tok::CaretEq, 2),
                     b"-=" => (Tok::MinusEq, 2),
                     b"*=" => (Tok::StarEq, 2),
                     b"/=" => (Tok::SlashEq, 2),
@@ -358,6 +402,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                             b'%' => Tok::Percent,
                             b'!' => Tok::Bang,
                             b'&' => Tok::Amp,
+                            b'|' => Tok::Pipe,
+                            b'^' => Tok::Caret,
                             _ => {
                                 let ch = src[i..].chars().next().unwrap();
                                 return err(Span::new(i, i + ch.len_utf8()), format!("unexpected character `{ch}`"));

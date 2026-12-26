@@ -1,0 +1,8 @@
+fn main() {
+    let n = -1
+    let x: i64 = 1
+    print(x << 63)
+    print(x >> n as i64)
+}
+// expect: -9223372036854775808
+// panic: shift by a negative amount or by the width of the type or more (line 5)

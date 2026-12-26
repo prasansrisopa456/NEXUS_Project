@@ -1,0 +1,5 @@
+fn main() {
+    let a: i64 = 0x1_0000_0000_0000_0000
+    print(a)
+}
+// error: integer literal `18446744073709551616` does not fit in `i64`
