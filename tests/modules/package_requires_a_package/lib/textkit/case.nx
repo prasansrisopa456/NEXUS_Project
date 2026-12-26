@@ -1,0 +1,8 @@
+pub fn upper(text: &String) -> String {
+    let mut out = string_new()
+    for i in 0..string_len(text) {
+        let b = string_byte(text, i)
+        if b >= 'a' && b <= 'z' { string_push(&mut out, b - 32) } else { string_push(&mut out, b) }
+    }
+    out
+}

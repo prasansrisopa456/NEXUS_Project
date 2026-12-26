@@ -1,0 +1,3 @@
+import "a/b"
+fn main() { }
+// error: names a package, and this program is not in one

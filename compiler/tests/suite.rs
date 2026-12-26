@@ -166,6 +166,41 @@ fn test_command_reports_results() {
     report("test command", files.len(), 5, run_all(&files, check_test_command));
 }
 
+/// Runs the compiler in `dir` with the arguments, and gives its output
+/// and exit code.
+fn nexus_in(dir: &Path, args: &[&str]) -> (String, i32) {
+    let output = Command::new(env!("CARGO_BIN_EXE_nexus")).args(args).current_dir(dir).env("NEXUS_LEAK_CHECK", "1").output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    (text, output.status.code().unwrap_or(-1))
+}
+
+/// Without a file, a command works on the package of the directory it
+/// is run in, and `nexus new` makes a package that runs.
+#[test]
+fn commands_work_on_the_package_of_the_directory() {
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("tests/modules/package_requires_a_package");
+    let (output, code) = nexus_in(&package, &["run"]);
+    assert!(code == 0 && output.starts_with("GREEN TEA!"), "in the directory of the package: {output}");
+    // From a directory inside the package, the package is the same.
+    let (output, code) = nexus_in(&package.join("stock"), &["run"]);
+    assert!(code == 0 && output.starts_with("GREEN TEA!"), "in a directory of the package: {output}");
+
+    let scratch = std::env::temp_dir().join(format!("nexus-new-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let (output, code) = nexus_in(&scratch, &["run"]);
+    assert!(code == 2 && output.contains("there is no `nexus.mod`"), "outside a package: {output}");
+    let (output, code) = nexus_in(&scratch, &["new", "shop"]);
+    assert!(code == 0, "nexus new: {output}");
+    let (output, code) = nexus_in(&scratch.join("shop"), &["run"]);
+    assert!(code == 0 && output == "Hello, NEXUS\n", "the new package: {output}");
+    let (output, code) = nexus_in(&scratch.join("shop"), &["build"]);
+    assert!(code == 0 && scratch.join("shop/shop").is_file(), "the build is named after the package: {output}");
+    let (output, code) = nexus_in(&scratch, &["new", "shop"]);
+    assert!(code == 1 && output.contains("already exists"), "nexus new twice: {output}");
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
 /// A build keeps one object file for every source file. After a change
 /// to one file, only that file is compiled again.
 #[test]

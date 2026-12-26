@@ -1,0 +1,18 @@
+// `import "path"` names a package by the path of its `nexus.mod`, and
+// a file or a directory of it by what follows.
+import "github.com/someone/textkit"
+import "github.com/someone/textkit/words" as w
+import "github.com/someone/shop/stock"
+import stock.lib as same
+
+fn main() {
+    let tea = stock.item("green tea", 3)
+    print(&textkit.shout(&tea.name))
+    print(w.count_words(&tea.name))
+    print(textkit.count_words(&tea.name))
+    print(same.item("cup", 2).count + tea.count)
+}
+// expect: GREEN TEA!
+// expect: 2
+// expect: 2
+// expect: 5

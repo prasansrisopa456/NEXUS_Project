@@ -1,0 +1,5 @@
+import "github.com/someone/textkit"
+fn main() {
+    print(&textkit.upper(&string_from("a")))
+}
+// error: has no public function `upper`

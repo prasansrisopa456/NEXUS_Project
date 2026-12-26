@@ -1,0 +1,3 @@
+import "github.com/someone/textkit/nothing"
+fn main() { }
+// error: cannot find module `github.com/someone/textkit/nothing`: there is no file

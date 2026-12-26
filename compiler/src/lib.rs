@@ -6,6 +6,7 @@
 
 pub mod ast;
 pub mod borrow;
+pub mod package;
 pub mod check;
 pub mod cshim;
 pub mod diag;
@@ -61,13 +62,23 @@ struct Sources {
 }
 
 /// Parses the main file and loads its imports. `import a.b` names the
-/// file `a/b.nx` in the directory of the main file.
+/// file `a/b.nx` of the package of the file that says it, and
+/// `import "path"` a file of the package that the path starts with; see
+/// `package.rs`. A program without a `nexus.mod` is a package of its
+/// own, in the directory of the main file.
 fn load(file: &str, src: &str) -> Result<Sources, String> {
     let dir = Path::new(file).parent().unwrap_or(Path::new("")).to_path_buf();
     let canonical = |path: &Path| std::fs::canonicalize(path).unwrap_or(path.to_path_buf());
     let mut sources = Sources { program: ast::Program::default(), files: vec![file.to_string()], text: src.to_string() };
     let mut paths = vec![canonical(Path::new(file))];
     sources.program.modules.push(ast::Module::default());
+    // The packages of the program, the first being that of the main
+    // file, and the package of each file.
+    let mut packages = vec![match package::Package::find(&dir) {
+        Some(found) => found?,
+        None => package::Package::bare(&dir),
+    }];
+    let mut package_of = vec![0];
 
     let mut index = 0;
     let mut start = 0;
@@ -83,30 +94,96 @@ fn load(file: &str, src: &str) -> Result<Sources, String> {
         let mut parsed = parsed.map_err(|d| diag::render(&d, &sources.files, &sources.text))?;
 
         for import in &parsed.imports {
-            let path = dir.join(format!("{}.nx", import.path.replace('.', "/")));
+            let fail = |sources: &Sources, msg: String| diag::render(&diag::Diag { msg, span: import.span }, &sources.files, &sources.text);
+            let from = package_of[index];
+            // The package of the imported file, the file, and the name
+            // of the module inside its package.
+            let (owner, path, inner) = match import.quoted {
+                false => (from, packages[from].dir.join(format!("{}.nx", import.path.replace('.', "/"))), import.path.clone()),
+                true => {
+                    let this = &packages[from];
+                    if this.path.is_empty() {
+                        let message = format!("`import \"{}\"` names a package, and this program is not in one: there is no `{}` beside it or above it", import.path, package::FILE);
+                        return Err(fail(&sources, message));
+                    }
+                    // The longest path of a package that the import
+                    // starts with: this package or one that it requires.
+                    let own = (this.path.clone(), this.dir.clone());
+                    let known = std::iter::once(&own).chain(&this.requires);
+                    let best = known.filter(|(path, _)| package::rest_of(&import.path, path).is_some()).max_by_key(|(path, _)| path.len());
+                    let Some((found, found_dir)) = best else {
+                        let message = format!(
+                            "no package for `{}`: `{}` does not require it; add `require <path> <directory>` there",
+                            import.path,
+                            this.dir.join(package::FILE).display()
+                        );
+                        return Err(fail(&sources, message));
+                    };
+                    let rest = package::rest_of(&import.path, found).unwrap().to_string();
+                    let found_dir = canonical(found_dir);
+                    let owner = match packages.iter().position(|package| canonical(&package.dir) == found_dir) {
+                        Some(owner) => owner,
+                        None => {
+                            if !found_dir.join(package::FILE).is_file() {
+                                let message = format!("`{}` is not a package: there is no `{}` in `{}`", found, package::FILE, found_dir.display());
+                                return Err(fail(&sources, message));
+                            }
+                            let package = package::Package::read(&found_dir)?;
+                            if package.path != *found {
+                                let message = format!("the package in `{}` is `{}`, not `{}`", found_dir.display(), package.path, found);
+                                return Err(fail(&sources, message));
+                            }
+                            packages.push(package);
+                            packages.len() - 1
+                        }
+                    };
+                    let dir = &packages[owner].dir;
+                    let (path, inner) = match rest.as_str() {
+                        "" => (dir.join("lib.nx"), "lib".to_string()),
+                        rest => match dir.join(format!("{rest}.nx")) {
+                            file if file.is_file() => (file, package::dotted(rest)),
+                            _ => (dir.join(rest).join("lib.nx"), format!("{}.lib", package::dotted(rest))),
+                        },
+                    };
+                    (owner, path, inner)
+                }
+            };
             let position = match paths.iter().position(|known| *known == canonical(&path)) {
                 Some(position) => position,
                 None => {
-                    let fail = |msg: String| diag::render(&diag::Diag { msg, span: import.span }, &sources.files, &sources.text);
                     let text = std::fs::read_to_string(&path)
-                        .map_err(|_| fail(format!("cannot find module `{}`: there is no file `{}`", import.path, path.display())))?;
+                        .map_err(|_| fail(&sources, format!("cannot find module `{}`: there is no file `{}`", import.path, path.display())))?;
                     if text.contains(diag::FILE_SEPARATOR) {
-                        return Err(fail(format!("module `{}` is not a text file", import.path)));
+                        return Err(fail(&sources, format!("module `{}` is not a text file", import.path)));
                     }
+                    // A module of another package has the path of its
+                    // package before its name.
+                    let name = match owner {
+                        0 => inner,
+                        _ => format!("{}.{inner}", package::dotted(&packages[owner].path)),
+                    };
                     sources.text.push(diag::FILE_SEPARATOR);
                     sources.text.push_str(&text);
                     sources.files.push(path.display().to_string());
-                    sources.program.modules.push(ast::Module { name: import.path.clone(), imports: Vec::new() });
+                    sources.program.modules.push(ast::Module { name, imports: Vec::new() });
                     paths.push(canonical(&path));
+                    package_of.push(owner);
                     paths.len() - 1
                 }
             };
             if position == 0 {
                 let msg = format!("`{}` is the program's main file and cannot be imported", import.path);
-                return Err(diag::render(&diag::Diag { msg, span: import.span }, &sources.files, &sources.text));
+                return Err(fail(&sources, msg));
             }
-            let last = import.path.rsplit('.').next().unwrap_or(&import.path).to_string();
+            let last = match import.quoted {
+                true => import.path.rsplit('/').next().unwrap_or(&import.path).to_string(),
+                false => import.path.rsplit('.').next().unwrap_or(&import.path).to_string(),
+            };
             let qualifier = import.alias.clone().unwrap_or(last);
+            let is_name = qualifier.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !qualifier.starts_with(|c: char| c.is_ascii_digit());
+            if !is_name {
+                return Err(fail(&sources, format!("`{qualifier}` cannot be the name of a module in a program; give it one with `as`")));
+            }
             let import = ast::ImportRef { module: position, qualifier, public: import.public, span: import.span };
             sources.program.modules[index].imports.push(import);
         }

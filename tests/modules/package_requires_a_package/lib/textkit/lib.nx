@@ -1,0 +1,8 @@
+import case
+pub import "github.com/someone/textkit/words"
+
+pub fn shout(text: &String) -> String {
+    let mut out = case.upper(text)
+    string_push(&mut out, '!')
+    out
+}

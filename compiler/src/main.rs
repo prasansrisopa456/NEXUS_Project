@@ -7,12 +7,16 @@ const USAGE: &str = "\
 NEXUS bootstrap compiler 0.2-dev
 
 Usage:
-  nexus build <file.nx> [-o <output>]   compile to a native executable
-  nexus run <file.nx>                   compile and run
-  nexus test <file.nx>                  run every function named `test_...`
-  nexus check <file.nx>                 type-check only
-  nexus emit-ir <file.nx>               print the NEXUS IR
-  nexus emit-llvm <file.nx>             print the generated LLVM IR
+  nexus build [file.nx] [-o <output>]   compile to a native executable
+  nexus run [file.nx]                   compile and run
+  nexus test [file.nx]                  run every function named `test_...`
+  nexus check [file.nx]                 type-check only
+  nexus emit-ir [file.nx]               print the NEXUS IR
+  nexus emit-llvm [file.nx]             print the generated LLVM IR
+  nexus new <name>                      make a directory with a new package
+
+Without a file, the program is the package of this directory: the
+nearest `nexus.mod` here or above, which names the main file.
 
 Options for programs that call C, after the file:
   -L <dir>    look for the libraries of `extern \"name\" fn` in <dir> too
@@ -59,14 +63,40 @@ fn options(args: &[String]) -> Options {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (Some(command), Some(file)) = (args.first(), args.get(1)) else {
+    let Some(command) = args.first() else {
         eprint!("{USAGE}");
         exit(2);
     };
+    if command == "new" {
+        new_package(args.get(1));
+        return;
+    }
     if !matches!(command.as_str(), "build" | "run" | "test" | "check" | "emit-ir" | "emit-llvm") {
         eprintln!("error: unknown command `{command}`\n\n{USAGE}");
         exit(2);
     }
+    // Without a file, the program is the package that this directory is
+    // in, and starts at the file that its `nexus.mod` names.
+    let named = args.get(1).filter(|arg| !arg.starts_with('-'));
+    let mut program_name = None;
+    let (file, rest) = match named {
+        Some(file) => (file.clone(), &args[2..]),
+        None => match nexus::package::Package::find(Path::new(".")) {
+            Some(Ok(package)) => {
+                program_name = Some(package.program_name());
+                (package.dir.join(&package.main).display().to_string(), &args[1..])
+            }
+            Some(Err(message)) => {
+                eprint!("{message}");
+                exit(1);
+            }
+            None => {
+                eprintln!("error: no file was named, and there is no `nexus.mod` in this directory or above it\n\n{USAGE}");
+                exit(2);
+            }
+        },
+    };
+    let file = &file;
 
     let src = match std::fs::read_to_string(file) {
         Ok(src) => src,
@@ -75,7 +105,7 @@ fn main() {
             exit(1);
         }
     };
-    let options = options(&args[2..]);
+    let options = options(rest);
     let output = match nexus::compile(file, &src, command == "test") {
         Ok(output) => output,
         Err(diagnostics) => {
@@ -91,7 +121,11 @@ fn main() {
         "emit-ir" => print!("{}", output.nir),
         "emit-llvm" => print!("{}", output.llvm),
         "build" => {
-            let path = options.output.clone().unwrap_or_else(|| PathBuf::from(Path::new(file).file_stem().unwrap_or_default()));
+            let default = || match &program_name {
+                Some(name) => PathBuf::from(name),
+                None => PathBuf::from(Path::new(file).file_stem().unwrap_or_default()),
+            };
+            let path = options.output.clone().unwrap_or_else(default);
             link(&output, &path, &options);
         }
         "run" => {
@@ -115,6 +149,33 @@ fn main() {
         }
         _ => run_tests(&output, &options),
     }
+}
+
+/// `nexus new <name>`: a directory with a `nexus.mod` and a main file.
+fn new_package(name: Option<&String>) {
+    let Some(name) = name else {
+        eprintln!("error: `nexus new` needs a name, as in `nexus new shop`");
+        exit(2);
+    };
+    let dir = Path::new(name);
+    let module = dir.file_name().map(|last| last.to_string_lossy().to_string()).unwrap_or_default();
+    if module.is_empty() || !module.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+        eprintln!("error: `{name}` cannot be the name of a package; use letters, digits, `-`, and `_`");
+        exit(2);
+    }
+    if dir.exists() {
+        eprintln!("error: `{name}` already exists");
+        exit(1);
+    }
+    let main = "fn main() {\n    print(\"Hello, NEXUS\")\n}\n";
+    let written = std::fs::create_dir_all(dir)
+        .and_then(|_| std::fs::write(dir.join(nexus::package::FILE), format!("module {module}\n")))
+        .and_then(|_| std::fs::write(dir.join("main.nx"), main));
+    if let Err(error) = written {
+        eprintln!("error: cannot write `{name}`: {error}");
+        exit(1);
+    }
+    println!("created `{name}`: run it with `cd {name}` and `nexus run`");
 }
 
 /// Runs each test in its own process, so that one failure does not stop

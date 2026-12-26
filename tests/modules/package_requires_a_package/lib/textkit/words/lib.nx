@@ -1,0 +1,5 @@
+import words.count
+
+pub fn count_words(text: &String) -> i32 {
+    count.spaces(text) + 1
+}

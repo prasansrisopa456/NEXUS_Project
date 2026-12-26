@@ -1,0 +1,7 @@
+pub fn spaces(text: &String) -> i32 {
+    let mut n = 0
+    for i in 0..string_len(text) {
+        if string_byte(text, i) == ' ' { n += 1 }
+    }
+    n
+}

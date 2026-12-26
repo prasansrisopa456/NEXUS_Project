@@ -46,6 +46,7 @@ cargo build                                   # build the compiler
 cargo run -- run examples/fizzbuzz.nx         # compile and run a program
 cargo run -- build examples/hello.nx -o hello # produce a native executable
 cargo run -- test tests/testcmd/passing.nx    # run the `test_...` functions in a file
+cargo run -- new shop                         # make a directory with a new package
 cargo run -- emit-ir examples/fizzbuzz.nx     # print the NEXUS IR
 cargo run -- run examples/http/server.nx      # an HTTP server on http://127.0.0.1:8080
 cargo test                                    # run the compiler test suite

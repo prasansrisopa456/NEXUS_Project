@@ -1,0 +1,4 @@
+import "github.com/other/thing"
+fn main() { }
+// error: no package for `github.com/other/thing`
+// error: does not require it; add `require <path> <directory>` there

@@ -139,6 +139,8 @@ pub struct Import {
     pub alias: Option<String>,
     /// `pub import`: the module's exports are passed on.
     pub public: bool,
+    /// `import "a/b"`: the path of a package, and of a file of it.
+    pub quoted: bool,
     pub span: Span,
 }
 

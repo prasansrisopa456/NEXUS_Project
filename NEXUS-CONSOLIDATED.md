@@ -206,7 +206,8 @@ Rules fixed by the v0.2 implementation so far:
 - `value.function(args)` means `function(value, args)`, with the value borrowed as the first parameter of the function asks;
 - `?` on a `Result` whose error type differs from the function's wraps the error in the one variant of the function's error enum that holds it;
 - `module.name` names a `pub` declaration of an imported module; the module is called by the last part of its path, or by the name after `as`; `pub import` passes a module's exports on;
-- `import a.b` at the top level of a file makes the `pub` functions, structs, and enums of the file `a/b.nx` usable by their names; the path is relative to the directory of the main file;
+- `import a.b` at the top level of a file makes the `pub` functions, structs, and enums of the file `a/b.nx` usable by their names; the path is relative to the directory of the package, which is that of its `nexus.mod`, or of the main file for a program without one;
+- `import "github.com/someone/textkit/words"` names a file of a package by path: the longest `module` path at its start says which package, this one or one that its `nexus.mod` requires, and the rest is the file `words.nx` or `words/lib.nx` of it; the path of a package alone is its `lib.nx`;
 - a declaration without `pub` is private to its file; cyclic imports are allowed, because a module has no code that runs when it is loaded.
 
 ## 4. Mutability
@@ -900,6 +901,12 @@ nexus package add example/library
 ```
 
 ## 2. Package manager
+
+What exists, as the first two of five steps (see `20-v0.1-scope.md`, "Packages"): a package is a directory with a file `nexus.mod`, which says the path of the package, its main file, and the packages it requires, each with the directory it is in. `import "path"` names a file of a package by the path of the package, as in Go. `nexus build`, `run`, `test`, and `check` without a file work on the package of the current directory, and `nexus new <name>` makes one.
+
+What does not exist: versions, fetching a package from where it is published, a lock file with checksums, a cache, and a place that shows the documentation of packages. A required package is a directory on the same machine.
+
+Where it is meant to go is Go's design and not a central registry: the path of a package is the address of its repository, a version is a tag of it, `nexus.mod` lists the versions, and a second file keeps their checksums. That needs no server to start with.
 
 Required properties:
 - semantic versioning;
@@ -1925,6 +1932,24 @@ Smaller things that the conversion asked for and that are not there: a range tha
 The verdict for the first kill criterion: iterators as values are rejected by the rule, and there is a rewrite that is short enough to teach, `for` over a list and a position that the program keeps. Whether a Go developer finds it clear is the third recommendation and is still not tested. The lazy chain is the one loss that a program in Rust style would feel.
 
 - Tests: 2 new programs in `tests/run` and 14 in `tests/errors`. The suite has 245, 496, and 58 of them; the 245 and the examples run under the sanitizers without a report.
+
+### Packages: the first two steps
+
+Asked for by the owner, outside the four recommendations: libraries that are installed, as in Go. Five steps were proposed: a file that makes a directory a package; imports by the path of a package; fetching a version with one command; documentation from the source; a site and a proxy. The first two are done, and nothing of the other three.
+
+Done:
+- **`nexus.mod`** makes a directory a package. `module github.com/someone/shop` is the path that others import it by, `main cmd/shop.nx` the file a build starts from (`main.nx` without the line), and `require github.com/someone/textkit ../textkit` a package that this one imports, with the directory it is in. The format is lines of words, as in `go.mod`;
+- **`import "github.com/someone/textkit/words"`**: the longest `module` path at the start says which package, this one or one it requires, and the rest is a file of it, `words.nx` or `words/lib.nx`. The path of a package alone is its `lib.nx`. The module is called by the last part of the path, or by the name after `as`. A package cannot import a package that its own `nexus.mod` does not require, also if another package of the program does;
+- **`import a.b`** is, as before, the file `a/b.nx`, now of the package of the file that says it. For a program without a `nexus.mod` nothing changes;
+- **commands without a file**: `nexus build`, `run`, `test`, `check`, `emit-ir`, and `emit-llvm` work on the package of the current directory, the nearest `nexus.mod` in it or above it, and a build is named after the last part of the path. `nexus new shop` makes a directory with a `nexus.mod` and a `main.nx` that runs.
+
+What it is not, to be plain about it:
+- **a package is not all the files of a directory**, as it is in Go. A module is still one file, with what it marks `pub`. The entry of a package or of a directory is `lib.nx`, which passes on what the other files export with `pub import`. This kept the compiler's idea of a module as it was; whether it should be Go's is for the owner;
+- **there are no versions and nothing is fetched.** `require path v1.2.0` is refused with a message. A required package is a directory on this machine;
+- a package cannot say what C libraries it needs beyond what `extern` already says in its files, and nothing shows the user which packages have `unsafe` code;
+- in messages a module of another package is called by a name with dots, `github.com.someone.textkit.lib`, which is how the compiler knows it and not what was written.
+
+- Tests: 8 new directories in `tests/modules`, 1 program in `tests/errors`, and 1 test of the commands. The suite has 245, 497, and 66 programs, and 12 and 11 tests.
 
 ---
 

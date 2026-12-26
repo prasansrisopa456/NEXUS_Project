@@ -1,0 +1,2 @@
+pub struct Item { name: String, count: i32 }
+pub fn item(name: str, count: i32) -> Item { Item { name: string_from(name), count: count } }

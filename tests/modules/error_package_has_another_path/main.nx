@@ -1,0 +1,3 @@
+import "github.com/someone/other"
+fn main() { }
+// error: is `github.com/someone/textkit`, not `github.com/someone/other`

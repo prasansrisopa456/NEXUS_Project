@@ -1,0 +1,3 @@
+import "github.com/someone/go-kit"
+fn main() { }
+// error: `go-kit` cannot be the name of a module in a program; give it one with `as`

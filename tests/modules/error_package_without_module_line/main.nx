@@ -1,0 +1,2 @@
+fn main() { }
+// error: has no `module` line; write `module <path>` in it

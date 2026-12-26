@@ -13,8 +13,12 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program> {
         let public = parser.eat(&Tok::Pub);
         if parser.peek() == &Tok::Import {
             let start = parser.bump().span;
-            let (mut path, mut end) = parser.ident("a module name")?;
-            while parser.eat(&Tok::Dot) {
+            let quoted = matches!(parser.peek(), Tok::Str(_));
+            let (mut path, mut end) = match parser.peek().clone() {
+                Tok::Str(path) => (path, parser.bump().span),
+                _ => parser.ident("a module name")?,
+            };
+            while !quoted && parser.eat(&Tok::Dot) {
                 let (part, span) = parser.ident("a module name")?;
                 path = format!("{path}.{part}");
                 end = span;
@@ -25,7 +29,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program> {
                 alias = Some(name);
                 end = span;
             }
-            imports.push(Import { path, alias, public, span: start.to(end) });
+            imports.push(Import { path, alias, public, quoted, span: start.to(end) });
             continue;
         }
         match parser.peek() {
