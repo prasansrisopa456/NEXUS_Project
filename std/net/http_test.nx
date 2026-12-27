@@ -441,6 +441,25 @@ fn empty(request: &mut http.Request) -> http.Response {
     response
 }
 
+// More than the buffers of a connection hold, so that it cannot all be
+// sent while the client reads nothing. (macOS and Linux let the two of
+// them grow to about 10 MB; 4 MB did fit, on a busy machine.)
+const HUGE: i32 = 16000000
+
+fn huge(request: &mut http.Request) -> http.Response {
+    let mut body = string_new()
+    for i in 0..HUGE {
+        string_push(&mut body, 'a' + i % 26)
+    }
+    http.respond(200, "application/octet-stream", body)
+}
+
+// A handler that holds its thread.
+fn nap(request: &mut http.Request) -> http.Response {
+    time.sleep(time.SECOND)
+    http.text(200, "rested")
+}
+
 // The server of a test: its port, and the group whose one task runs
 // it.
 struct Running {
@@ -452,6 +471,11 @@ struct Running {
 // hands it the listener.
 struct Serving {
     listener: Shared<sync.Channel<net.Listener>>,
+    park_after: i64,
+    idle_time: i64,
+    // For the head of a request, and again for its body.
+    request_time: i64,
+    write_time: i64,
 }
 
 // The task of the server.
@@ -459,15 +483,19 @@ fn serve(state: &Serving) {
     let mut router = http.router()
     http.route(&mut router, "GET", "/big", bound(big))
     http.route(&mut router, "GET", "/empty", bound(empty))
+    http.route(&mut router, "GET", "/huge", bound(huge))
+    http.route(&mut router, "GET", "/nap", bound(nap))
     http.route(&mut router, "POST", "/stop", bound(stop))
     http.route(&mut router, "GET", "/*path", bound(echo))
     http.route(&mut router, "POST", "/*path", bound(echo))
     let mut limits = http.limits()
     limits.body = 1000
     limits.head = 2000
-    limits.head_time = 300 * time.MILLISECOND
-    limits.body_time = 300 * time.MILLISECOND
-    limits.idle_time = 2 * time.SECOND
+    limits.head_time = state.request_time
+    limits.body_time = state.request_time
+    limits.idle_time = state.idle_time
+    limits.park_after = state.park_after
+    limits.write_time = state.write_time
     match sync.receive(&*state.listener) {
         Option.Some(listener) => http.run(listener, http.handler(router), limits),
         Option.None => assert(false),
@@ -476,6 +504,18 @@ fn serve(state: &Serving) {
 
 // Starts the server.
 fn start() -> Running {
+    start_limited(http.limits().park_after, 2 * time.SECOND)
+}
+
+fn start_limited(park_after: i64, idle_time: i64) -> Running {
+    start_with_times(park_after, idle_time, 300 * time.MILLISECOND)
+}
+
+fn start_with_times(park_after: i64, idle_time: i64, request_time: i64) -> Running {
+    start_writing(park_after, idle_time, request_time, http.limits().write_time)
+}
+
+fn start_writing(park_after: i64, idle_time: i64, request_time: i64, write_time: i64) -> Running {
     match net.listen(&string_from("127.0.0.1"), 0) {
         Result.Err(_) => {
             assert(false)
@@ -486,7 +526,7 @@ fn start() -> Running {
             let hand: Shared<sync.Channel<net.Listener>> = shared_new(sync.channel(1))
             assert(sync.send(&*hand, listener))
             let group = task.group()
-            assert(task.start(&group, bind(Serving { listener: hand }, serve)))
+            assert(task.start(&group, bind(Serving { listener: hand, park_after: park_after, idle_time: idle_time, request_time: request_time, write_time: write_time }, serve)))
             Running { port: port, group: group }
         }
     }
@@ -705,4 +745,507 @@ fn raw_open(port: i32, bytes: str) -> String {
             }
         }
     }
+}
+
+// Sends one request on a connection that stays open and reads until
+// the answer holds `expected`.
+fn asked(conn: &mut net.Conn, request: str, expected: str) -> bool {
+    match conn.write(&string_from(request)) {
+        Result.Ok(_) => {},
+        Result.Err(_) => return false,
+    }
+    let mut answer = string_new()
+    while !has(&answer, expected) {
+        match conn.read(&mut answer, 4096) {
+            Result.Ok(count) => {
+                if count == 0 {
+                    return false
+                }
+            },
+            Result.Err(_) => return false,
+        }
+    }
+    true
+}
+
+// Waits, for at most five seconds, until the server has `open`
+// connections of which none has a thread. A fixed wait would fail on
+// a machine that is busy.
+fn settled(open: i32) -> bool {
+    let end = time.steady() + 5 * time.SECOND
+    while time.steady() < end {
+        if net.open_connections() == open && net.busy_connections() == 0 {
+            return true
+        }
+        time.sleep(10 * time.MILLISECOND)
+    }
+    false
+}
+
+fn test_connections_that_wait_have_no_thread() {
+    let server = start()
+    let mut open: List<net.Conn> = list_new()
+    for _ in 0..60 {
+        match net.connect(&string_from("127.0.0.1"), server.port, 5 * time.SECOND) {
+            Result.Ok(conn) => {
+                let mut conn = conn
+                net.read_within(&mut conn, 5 * time.SECOND)
+                list_push(&mut open, conn)
+            },
+            Result.Err(_) => assert(false),
+        }
+    }
+    for conn in &mut open {
+        assert(asked(conn, "GET /first HTTP/1.1\r\nHost: a\r\n\r\n", "GET /first "))
+    }
+    // Every connection is open, and after the short time a thread
+    // stays with one, none has a thread.
+    assert(settled(60))
+    // Each is given a thread again when it has something to say, in
+    // any order, and what was sent in two parts is one request.
+    let mut at = list_len(&open) - 1
+    while at >= 0 {
+        match open[at].write(&string_from("GET /sec")) {
+            Result.Ok(_) => {},
+            Result.Err(_) => assert(false),
+        }
+        at -= 2
+    }
+    time.sleep(50 * time.MILLISECOND)
+    at = list_len(&open) - 1
+    while at >= 0 {
+        assert(asked(&mut open[at], "ond HTTP/1.1\r\nHost: a\r\n\r\n", "GET /second "))
+        at -= 2
+    }
+    assert(settled(60))
+
+    // A connection that waits longer than the server allows (two
+    // seconds here) is closed: its next read gives the end.
+    time.sleep(2 * time.SECOND)
+    assert(settled(0))
+    for conn in &mut open {
+        let mut rest = string_new()
+        match conn.read(&mut rest, 100) {
+            Result.Ok(count) => assert(count == 0),
+            Result.Err(error) => assert(!net.timed_out(&error)),
+        }
+    }
+    stop_server(&server)
+}
+
+fn test_a_stop_closes_the_connections_that_wait() {
+    let server = start()
+    let mut idle: List<net.Conn> = list_new()
+    for _ in 0..10 {
+        match net.connect(&string_from("127.0.0.1"), server.port, 5 * time.SECOND) {
+            Result.Ok(conn) => {
+                let mut conn = conn
+                net.read_within(&mut conn, 5 * time.SECOND)
+                assert(asked(&mut conn, "GET /first HTTP/1.1\r\nHost: a\r\n\r\n", "GET /first "))
+                list_push(&mut idle, conn)
+            },
+            Result.Err(_) => assert(false),
+        }
+    }
+    assert(settled(10))
+    // The server ends at once, with ten clients that have said
+    // nothing for less than the two seconds it would give them.
+    let before = time.steady()
+    stop_server(&server)
+    assert(time.steady() - before < 1800 * time.MILLISECOND)
+    assert(net.open_connections() == 0)
+    for conn in &mut idle {
+        let mut rest = string_new()
+        match conn.read(&mut rest, 100) {
+            Result.Ok(count) => assert(count == 0),
+            Result.Err(error) => assert(!net.timed_out(&error)),
+        }
+    }
+}
+
+// No time before a connection is set aside, and no limit on how long it
+// may wait then.
+fn test_limits_of_no_time() {
+    let server = start_limited(0, 0)
+    let mut quiet: List<net.Conn> = list_new()
+    for _ in 0..5 {
+        match net.connect(&string_from("127.0.0.1"), server.port, 5 * time.SECOND) {
+            Result.Ok(conn) => {
+                let mut conn = conn
+                net.read_within(&mut conn, 5 * time.SECOND)
+                assert(asked(&mut conn, "GET /first HTTP/1.1\r\nHost: a\r\n\r\n", "GET /first "))
+                list_push(&mut quiet, conn)
+            },
+            Result.Err(_) => assert(false),
+        }
+    }
+    assert(settled(5))
+    // Longer than the server takes between two looks at who has waited.
+    time.sleep(1300 * time.MILLISECOND)
+    assert(settled(5))
+    for conn in &mut quiet {
+        assert(asked(conn, "GET /second HTTP/1.1\r\nHost: a\r\n\r\n", "GET /second "))
+    }
+    stop_server(&server)
+}
+
+fn connections_to(port: i32, count: i32) -> List<net.Conn> {
+    let mut open: List<net.Conn> = list_new()
+    for _ in 0..count {
+        match net.connect(&string_from("127.0.0.1"), port, 5 * time.SECOND) {
+            Result.Ok(conn) => {
+                let mut conn = conn
+                net.read_within(&mut conn, 10 * time.SECOND)
+                list_push(&mut open, conn)
+            },
+            Result.Err(_) => assert(false),
+        }
+    }
+    open
+}
+
+fn say(conns: &mut List<net.Conn>, text: str) {
+    for conn in &mut conns {
+        match conn.write(&string_from(text)) {
+            Result.Ok(_) => {},
+            Result.Err(_) => assert(false),
+        }
+    }
+    time.sleep(30 * time.MILLISECOND)
+}
+
+// A request that has come in part holds no thread, at whatever place
+// it stopped, and is whole when the rest has come.
+fn test_clients_that_send_slowly_hold_no_thread() {
+    let server = start_with_times(http.limits().park_after, 2 * time.SECOND, 10 * time.SECOND)
+    let mut sized = connections_to(server.port, 10)
+    let mut chunked = connections_to(server.port, 10)
+    say(&mut sized, "POST /slow HTTP/1.1\r\nHo")
+    say(&mut chunked, "POST /slow HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nab")
+    assert(settled(20))
+    say(&mut sized, "st: a\r\nContent-Length: 6\r\n\r\nabc")
+    say(&mut chunked, "c\r\n3\r\n")
+    assert(settled(20))
+    say(&mut sized, "d")
+    say(&mut chunked, "def\r\n0\r\n")
+    assert(settled(20))
+    for conn in &mut sized {
+        assert(asked(conn, "ef", "POST /slow abcdef"))
+    }
+    for conn in &mut chunked {
+        assert(asked(conn, "\r\n", "POST /slow abcdef"))
+    }
+    // The connections are as good as before.
+    for conn in &mut sized {
+        assert(asked(conn, "GET /after HTTP/1.1\r\nHost: a\r\n\r\n", "GET /after "))
+    }
+    stop_server(&server)
+}
+
+// The time for a request is counted from its start: a byte now and then
+// does not begin it again.
+fn test_a_request_that_drips_is_still_too_late() {
+    let server = start()
+    let mut open = connections_to(server.port, 1)
+    let began = time.steady()
+    say(&mut open, "GET /drip HTTP/1.1\r\nHost: a\r\nX: ")
+    let mut answer = string_new()
+    // 300 milliseconds are allowed, and this would go on for 3 seconds.
+    for _ in 0..100 {
+        match open[0].write(&string_from("x")) {
+            Result.Ok(_) => {},
+            Result.Err(_) => break,
+        }
+        time.sleep(30 * time.MILLISECOND)
+        if net.open_connections() == 0 {
+            break
+        }
+    }
+    assert(time.steady() - began < 2 * time.SECOND)
+    match open[0].read(&mut answer, 4096) {
+        Result.Ok(_) => assert(has(&answer, "HTTP/1.1 408 ")),
+        // The bytes sent after the server closed can lose the answer.
+        Result.Err(error) => assert(!net.timed_out(&error)),
+    }
+    stop_server(&server)
+}
+
+// A server that is stopped does not wait for a request that is half
+// there.
+fn test_a_stop_closes_a_request_half_received() {
+    let server = start_with_times(http.limits().park_after, 2 * time.SECOND, 60 * time.SECOND)
+    let mut open = connections_to(server.port, 3)
+    say(&mut open, "GET /half HTTP/1.1\r\n")
+    assert(settled(3))
+    let before = time.steady()
+    stop_server(&server)
+    assert(time.steady() - before < 2 * time.SECOND)
+    assert(net.open_connections() == 0)
+}
+
+// A time of 0 or less is no limit, as it is to `net.read_within`, and
+// the longest time there is does not wrap around.
+fn test_times_without_a_limit() {
+    let times: i64 = 0
+    let longest: i64 = 9223372036854775807
+    for round in 0..2 {
+        let server = start_with_times(http.limits().park_after, 2 * time.SECOND, if round == 0 { times } else { longest })
+        let mut open = connections_to(server.port, 1)
+        say(&mut open, "POST /slow HTTP/1.1\r\nHost: a\r\nContent-")
+        say(&mut open, "Length: 4\r\n\r\nab")
+        assert(asked(&mut open[0], "cd", "POST /slow abcd"))
+        stop_server(&server)
+    }
+}
+
+
+// What frames a chunked body is kept until the body is whole, so it is
+// held to a size as well.
+fn test_the_framing_of_a_chunked_body_has_a_limit() {
+    let server = start_with_times(http.limits().park_after, 2 * time.SECOND, 5 * time.SECOND)
+    // Lines after the last chunk, without end: 50 of them at a time.
+    let mut open = connections_to(server.port, 1)
+    say(&mut open, "POST /x HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n")
+    let mut lines = string_new()
+    for _ in 0..2000 {
+        string_push_str(&mut lines, "a: b\r\n")
+    }
+    match open[0].write(&lines) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    let mut answer = string_new()
+    match open[0].read(&mut answer, 4096) {
+        Result.Ok(_) => assert(has(&answer, "HTTP/1.1 431 ")),
+        Result.Err(error) => assert(!net.timed_out(&error)),
+    }
+    // A long extension on every chunk of one byte.
+    let mut wide = connections_to(server.port, 1)
+    say(&mut wide, "POST /x HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n")
+    let mut chunk = string_from("1;")
+    for _ in 0..200 {
+        string_push(&mut chunk, 'e')
+    }
+    string_push_str(&mut chunk, "\r\nx\r\n")
+    let mut chunks = string_new()
+    for _ in 0..200 {
+        string_append(&mut chunks, &chunk)
+    }
+    match wide[0].write(&chunks) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    let mut refused = string_new()
+    match wide[0].read(&mut refused, 4096) {
+        Result.Ok(_) => assert(has(&refused, "HTTP/1.1 413 ")),
+        Result.Err(error) => assert(!net.timed_out(&error)),
+    }
+    // Chunks of one byte up to the limit of the body are a request.
+    let mut small = connections_to(server.port, 1)
+    say(&mut small, "POST /x HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n")
+    let mut ones = string_new()
+    for _ in 0..900 {
+        string_push_str(&mut ones, "1\r\ny\r\n")
+    }
+    match small[0].write(&ones) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    assert(asked(&mut small[0], "0\r\n\r\n", "POST /x yyyyyyyyyy"))
+    stop_server(&server)
+}
+
+// Reads the answer to `GET /huge` and says whether every byte of it is
+// right. What came after it is left in `answer`.
+fn whole_huge(conn: &mut net.Conn, answer: &mut String) -> bool {
+    let mut end = -1
+    loop {
+        if end < 0 {
+            end = http.head_end(answer, 0)
+        }
+        if end >= 0 && string_len(answer) >= end + HUGE {
+            break
+        }
+        match conn.read(answer, 65536) {
+            Result.Ok(count) => {
+                if count == 0 {
+                    return false
+                }
+            },
+            Result.Err(_) => return false,
+        }
+    }
+    for i in 0..HUGE {
+        if string_byte(answer, end + i) != 'a' + i % 26 {
+            return false
+        }
+    }
+    let rest = string_slice(answer, end + HUGE, string_len(answer))
+    exchange(answer, rest)
+    true
+}
+
+// Waits until the server has begun what it was asked, so that `settled`
+// does not answer before the turns have started.
+fn begun() {
+    time.sleep(300 * time.MILLISECOND)
+}
+
+// An answer that the client does not take at once waits without a
+// thread, is whole when it has been read, and what was asked after it
+// is answered then.
+fn test_an_answer_read_slowly_holds_no_thread() {
+    let server = start()
+    let mut open = connections_to(server.port, 4)
+    say(&mut open, "GET /huge HTTP/1.1\r\nHost: a\r\n\r\nGET /after HTTP/1.1\r\nHost: a\r\n\r\n")
+    begun()
+    assert(settled(4))
+    for conn in &mut open {
+        let mut answer = string_new()
+        assert(whole_huge(conn, &mut answer))
+        while !has(&answer, "GET /after ") {
+            match conn.read(&mut answer, 4096) {
+                Result.Ok(count) => assert(count > 0),
+                Result.Err(_) => assert(false),
+            }
+        }
+    }
+    assert(settled(4))
+    stop_server(&server)
+}
+
+fn test_a_client_that_never_reads_is_closed() {
+    let server = start_writing(http.limits().park_after, 30 * time.SECOND, 5 * time.SECOND, 500 * time.MILLISECOND)
+    let mut open = connections_to(server.port, 3)
+    let before = time.steady()
+    say(&mut open, "GET /huge HTTP/1.1\r\nHost: a\r\n\r\n")
+    assert(settled(0))
+    assert(time.steady() - before >= 400 * time.MILLISECOND)
+    stop_server(&server)
+}
+
+// A server that is stopped sends the answers it has begun.
+fn test_a_stop_lets_an_answer_leave() {
+    let server = start()
+    let mut open = connections_to(server.port, 1)
+    say(&mut open, "GET /huge HTTP/1.1\r\nHost: a\r\n\r\n")
+    begun()
+    assert(settled(1))
+    match http.fetch(&http.client(), "POST", &address(server.port, "/stop"), &list_new(), &string_new()) {
+        Result.Ok(response) => assert(response.status == 200),
+        Result.Err(_) => assert(false),
+    }
+    time.sleep(200 * time.MILLISECOND)
+    let mut answer = string_new()
+    assert(whole_huge(&mut open[0], &mut answer))
+    task.wait(&server.group)
+    assert(net.open_connections() == 0)
+}
+
+// A request from a connection that waited is taken by the loop, and its
+// handler is not run there: while one rests, another is answered.
+fn test_a_handler_does_not_run_on_the_loop() {
+    let server = start()
+    let mut open = connections_to(server.port, 2)
+    assert(settled(2))
+    match open[0].write(&string_from("GET /nap HTTP/1.1\r\nHost: a\r\n\r\n")) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    time.sleep(100 * time.MILLISECOND)
+    let before = time.steady()
+    assert(asked(&mut open[1], "GET /quick HTTP/1.1\r\nHost: a\r\n\r\n", "GET /quick "))
+    assert(time.steady() - before < 500 * time.MILLISECOND)
+    let mut answer = string_new()
+    while !has(&answer, "rested") {
+        match open[0].read(&mut answer, 4096) {
+            Result.Ok(count) => assert(count > 0),
+            Result.Err(_) => assert(false),
+        }
+    }
+    stop_server(&server)
+}
+
+// How many times `part` is in `text`.
+fn times(text: &String, part: str) -> i32 {
+    let size = str_len(part)
+    let mut found = 0
+    for start in 0..string_len(text) - size + 1 {
+        let mut same = true
+        for i in 0..size {
+            if string_byte(text, start + i) != str_byte(part, i) {
+                same = false
+                break
+            }
+        }
+        if same {
+            found += 1
+        }
+    }
+    found
+}
+
+// What a client had asked for before the server was stopped is
+// answered, and the answer on its way arrives whole. (The request that
+// waited for its thread was closed as a connection with nothing to do.)
+fn test_a_stop_answers_what_was_asked_before_it() {
+    let server = start()
+    let mut open = connections_to(server.port, 1)
+    let mut requests = string_from("GET /huge HTTP/1.1\r\nHost: a\r\n\r\n")
+    for _ in 0..200 {
+        string_push_str(&mut requests, "GET /after HTTP/1.1\r\nHost: a\r\n\r\n")
+    }
+    match open[0].write(&requests) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    begun()
+    assert(settled(1))
+    match http.fetch(&http.client(), "POST", &address(server.port, "/stop"), &list_new(), &string_new()) {
+        Result.Ok(response) => assert(response.status == 200),
+        Result.Err(_) => assert(false),
+    }
+    time.sleep(200 * time.MILLISECOND)
+    let mut answer = string_new()
+    assert(whole_huge(&mut open[0], &mut answer))
+    // Until the server closes the connection.
+    loop {
+        match open[0].read(&mut answer, 65536) {
+            Result.Ok(count) => {
+                if count == 0 {
+                    break
+                }
+            },
+            Result.Err(_) => break,
+        }
+    }
+    assert(times(&answer, "GET /after ") == 200)
+    task.wait(&server.group)
+}
+
+// The time for an answer is for all of it: a client that takes a little
+// now and then does not begin it again.
+fn test_a_client_that_reads_too_slowly_is_closed() {
+    let server = start_writing(http.limits().park_after, 30 * time.SECOND, 5 * time.SECOND, 500 * time.MILLISECOND)
+    let mut open = connections_to(server.port, 1)
+    say(&mut open, "GET /huge HTTP/1.1\r\nHost: a\r\n\r\n")
+    let mut taken = 0
+    let began = time.steady()
+    // At this pace the whole answer would take more than ten seconds.
+    while time.steady() - began < 8 * time.SECOND {
+        let mut part = string_new()
+        match open[0].read(&mut part, 65536) {
+            Result.Ok(count) => {
+                if count == 0 {
+                    break
+                }
+                taken += count
+            },
+            Result.Err(_) => break,
+        }
+        time.sleep(50 * time.MILLISECOND)
+    }
+    assert(taken < HUGE)
+    assert(settled(0))
+    stop_server(&server)
 }

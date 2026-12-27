@@ -1,6 +1,6 @@
 # 05 — Concurrency and Parallel Execution
 
-> This document is the proposal. What is built is in `25-concurrency-threads.md`: threads owned by a group, a mutex that owns its value, an atomic number, and a channel. The syntax of section 3 below, `async`, a scheduler, and actors are not built.
+> This document is the proposal. What is built is in `25-concurrency-threads.md`: threads owned by a group and asked to stop by it, deadlines, a mutex that owns its value, an atomic number, a channel, connections that wait without a thread, and `task.each`, which lends the elements of a list to several threads. The syntax of section 3 below, `async`, a scheduler of green threads, and actors are not built.
 
 ## 1. Model
 

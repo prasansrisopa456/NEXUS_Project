@@ -4,6 +4,26 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+void *nxrt_stop_new(void);
+void nxrt_stop_retain(void *stop);
+void nxrt_stop_release(void *stop);
+void nxrt_stop_now(void *stop);
+void nxrt_stop_by(void *stop, int64_t wait);
+void nxrt_stop_enter(void *stop);
+int32_t nxrt_stop_asked(void *stop);
+int32_t nxrt_stopped(void);
+
+// The request to stop is in the runtime, where every wait can see it;
+// these hand it to `task.nx`.
+void *nxtask_stop_new(void) { return nxrt_stop_new(); }
+void nxtask_stop_retain(void *stop) { nxrt_stop_retain(stop); }
+void nxtask_stop_release(void *stop) { nxrt_stop_release(stop); }
+void nxtask_stop_now(void *stop) { nxrt_stop_now(stop); }
+void nxtask_stop_by(void *stop, int64_t wait) { nxrt_stop_by(stop, wait); }
+void nxtask_stop_enter(void *stop) { nxrt_stop_enter(stop); }
+int32_t nxtask_stop_asked(void *stop) { return nxrt_stop_asked(stop); }
+int32_t nxtask_stopped(void) { return nxrt_stopped(); }
+
 struct start {
     void (*entry)(void *);
     void *context;

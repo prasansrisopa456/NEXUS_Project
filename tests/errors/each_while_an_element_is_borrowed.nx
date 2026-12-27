@@ -1,0 +1,15 @@
+import "std/task"
+
+fn add(first: &i32, n: &mut i32) {
+    n += first
+}
+
+fn main() -> i32 {
+    let mut numbers: List<i32> = list_new()
+    list_push(&mut numbers, 1)
+    let first = &numbers[0]
+    task.each(&mut numbers, 4, 0, add)
+    print(first)
+    0
+}
+// error: cannot mutably borrow `numbers` here, because `first` borrows a value inside it and is used later

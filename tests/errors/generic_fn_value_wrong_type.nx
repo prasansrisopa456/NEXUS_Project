@@ -1,0 +1,8 @@
+fn same<T>(value: T) -> T {
+    value
+}
+
+fn main() {
+    let work: fn(i64) -> bool = same
+}
+// error: fn(i64) -> bool

@@ -1,0 +1,7 @@
+fn nothing() {
+}
+
+fn main() {
+    let found = Option.Some(nothing())
+}
+// error: `()` cannot be used as a type argument of `Option`

@@ -1,0 +1,13 @@
+import "std/task"
+
+fn add(other: &List<i32>, n: &mut i32) {
+    n += list_len(other)
+}
+
+fn main() -> i32 {
+    let mut numbers: List<i32> = list_new()
+    list_push(&mut numbers, 1)
+    task.each(&mut numbers, 4, numbers, add)
+    0
+}
+// error: `numbers` was moved on line 10 and cannot be used here

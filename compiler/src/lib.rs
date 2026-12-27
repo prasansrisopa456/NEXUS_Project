@@ -192,7 +192,8 @@ fn load(file: &str, src: &str) -> Result<Sources, String> {
                     sources.text.push(diag::FILE_SEPARATOR);
                     sources.text.push_str(&text);
                     sources.files.push(path.display().to_string());
-                    sources.program.modules.push(ast::Module { name, shown, imports: Vec::new() });
+                    let standard = packages[owner].path == package::STD;
+                    sources.program.modules.push(ast::Module { name, shown, imports: Vec::new(), standard });
                     paths.push(canonical(&path));
                     package_of.push(owner);
                     paths.len() - 1

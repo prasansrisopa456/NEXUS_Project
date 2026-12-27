@@ -2,12 +2,22 @@
 // The compiler embeds this file and compiles it together with each program.
 
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
+#include <poll.h>
+#include <pthread.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
+#include <sys/event.h>
+#define NX_KQUEUE 1
+#endif
 
 // Layout must match `%String` in the generated LLVM IR.
 typedef struct {
@@ -1173,4 +1183,435 @@ void nxrt_shared_unique(NxShared **slot, const NxType *value, void (*drop)(void 
     if (__atomic_sub_fetch(&old->count, 1, __ATOMIC_SEQ_CST) == 0) {
         nxrt_shared_release(old, drop);
     }
+}
+
+// ---- asking tasks to stop ----
+//
+// A group of tasks has one of these, and each of its tasks runs with
+// it as the thread's own. A task is asked to stop, never made to: the
+// request is a flag, or a time after which the flag counts as set, and
+// every wait that can give "nothing" as its answer looks at it. A
+// group that is made inside a task has that task's as its parent, so a
+// request reaches the tasks of the tasks.
+//
+// A task that waits on a socket has to be woken when it is asked. Each
+// such task has something of its own that the group can wake: on
+// Linux a pipe, which the task waits on beside the socket with `poll`;
+// on macOS and the BSDs the `kqueue` that the thread waits with, which
+// takes an event from another thread. The group knows these of its
+// tasks. One pipe for the group, which every task waits on, was
+// measured first: with 16 threads it cost an eighth of the requests a
+// server answers, since every wait of every thread went through one
+// object of the system.
+typedef struct NxStop {
+    _Atomic int refs;
+    _Atomic int stopped;
+    // A reading of the steady clock, or 0 for none.
+    _Atomic int64_t deadline;
+    // Guards the pipes and the groups below.
+    pthread_mutex_t mutex;
+    // What wakes each task that waits on sockets: the writing end of
+    // its pipe, or its `kqueue`. Where both can be, a pipe is kept as
+    // `PIPE_WAKE(end)`, below zero.
+    int *pipes;
+    int pipe_count, pipe_room;
+    struct NxStop *parent;
+    // The groups made inside tasks of this one, and this one's place
+    // among those of its parent.
+    struct NxStop *below, *next, *before;
+} NxStop;
+
+// The same both ways: a pipe end to what is kept, and back.
+#define PIPE_WAKE(end) (-(end) - 1)
+
+static _Thread_local NxStop *stop_of_thread = NULL;
+// The pipe of this thread's task: -1 until it is asked for, -2 if the
+// system gave none.
+static _Thread_local int wake_read = -1, wake_write = -1;
+
+static int64_t steady_nanos(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+}
+
+// One for a new group, with one owner. Its parent is the one of the
+// thread that makes it.
+void *nxrt_stop_new(void) {
+    NxStop *stop = calloc(1, sizeof *stop);
+    if (stop == NULL) nxrt_panic("out of memory", 0);
+    atomic_init(&stop->refs, 1);
+    pthread_mutex_init(&stop->mutex, NULL);
+    NxStop *parent = stop_of_thread;
+    stop->parent = parent;
+    if (parent != NULL) {
+        atomic_fetch_add(&parent->refs, 1);
+        pthread_mutex_lock(&parent->mutex);
+        stop->next = parent->below;
+        if (stop->next != NULL) stop->next->before = stop;
+        parent->below = stop;
+        pthread_mutex_unlock(&parent->mutex);
+    }
+    return stop;
+}
+
+void nxrt_stop_retain(void *handle) {
+    atomic_fetch_add(&((NxStop *)handle)->refs, 1);
+}
+
+void nxrt_stop_release(void *handle) {
+    NxStop *stop = handle;
+    while (stop != NULL && atomic_fetch_sub(&stop->refs, 1) == 1) {
+        NxStop *parent = stop->parent;
+        if (parent != NULL) {
+            // Out of the parent's list before the memory goes: a
+            // request that walks the list holds the parent's lock.
+            pthread_mutex_lock(&parent->mutex);
+            if (stop->before != NULL) stop->before->next = stop->next;
+            else parent->below = stop->next;
+            if (stop->next != NULL) stop->next->before = stop->before;
+            pthread_mutex_unlock(&parent->mutex);
+        }
+        pthread_mutex_destroy(&stop->mutex);
+        free(stop->pipes);
+        free(stop);
+        stop = parent;
+    }
+}
+
+// Wakes the tasks of a group that wait on sockets, and those of the
+// groups below, so that each looks again at the flag and at the times.
+static void wake_all(NxStop *stop) {
+    pthread_mutex_lock(&stop->mutex);
+    for (int i = 0; i < stop->pipe_count; i++) {
+        int wake = stop->pipes[i];
+#ifdef NX_KQUEUE
+        if (wake >= 0) {
+            struct kevent user;
+            EV_SET(&user, 1, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+            kevent(wake, &user, 1, NULL, 0, NULL);
+            continue;
+        }
+        wake = PIPE_WAKE(wake);
+#endif
+        // The pipe does not block. One that is full wakes its task
+        // already.
+        (void)!write(wake, "", 1);
+    }
+    for (NxStop *below = stop->below; below != NULL; below = below->next) {
+        wake_all(below);
+    }
+    pthread_mutex_unlock(&stop->mutex);
+}
+
+// Asks for a stop now. It cannot be taken back.
+void nxrt_stop_now(void *handle) {
+    NxStop *stop = handle;
+    atomic_store(&stop->stopped, 1);
+    wake_all(stop);
+}
+
+// A time `wait` nanoseconds after `now`, or the last time the clock can
+// tell if that is further.
+static int64_t time_after(int64_t now, int64_t wait) {
+    return wait > INT64_MAX - now ? INT64_MAX : now + wait;
+}
+
+// Asks for a stop `wait` nanoseconds from now, unless an earlier time
+// is already set.
+void nxrt_stop_by(void *handle, int64_t wait) {
+    NxStop *stop = handle;
+    int64_t now = steady_nanos();
+    int64_t at = wait <= 0 ? now : time_after(now, wait);
+    int64_t set = atomic_load(&stop->deadline);
+    while (set == 0 || at < set) {
+        if (atomic_compare_exchange_weak(&stop->deadline, &set, at)) {
+            // A task that sleeps already has not seen this time.
+            wake_all(stop);
+            return;
+        }
+    }
+}
+
+static bool stop_asked(NxStop *stop, int64_t now) {
+    for (; stop != NULL; stop = stop->parent) {
+        int64_t deadline = atomic_load(&stop->deadline);
+        if (atomic_load(&stop->stopped) || (deadline != 0 && now >= deadline)) return true;
+    }
+    return false;
+}
+
+// Tells the group of this thread's task what wakes the task. False
+// without memory for it.
+static bool wake_known(int wake) {
+    NxStop *stop = stop_of_thread;
+    pthread_mutex_lock(&stop->mutex);
+    if (stop->pipe_count == stop->pipe_room) {
+        int room = stop->pipe_room == 0 ? 16 : stop->pipe_room * 2;
+        int *grown = realloc(stop->pipes, (size_t)room * sizeof *grown);
+        if (grown == NULL) {
+            pthread_mutex_unlock(&stop->mutex);
+            return false;
+        }
+        stop->pipes = grown;
+        stop->pipe_room = room;
+    }
+    stop->pipes[stop->pipe_count++] = wake;
+    pthread_mutex_unlock(&stop->mutex);
+    return true;
+}
+
+static void wake_forgotten(NxStop *stop, int wake) {
+    pthread_mutex_lock(&stop->mutex);
+    for (int i = 0; i < stop->pipe_count; i++) {
+        if (stop->pipes[i] == wake) {
+            stop->pipes[i] = stop->pipes[--stop->pipe_count];
+            break;
+        }
+    }
+    pthread_mutex_unlock(&stop->mutex);
+}
+
+#ifdef NX_KQUEUE
+// The `kqueue` this thread waits with: -1 until it is asked for, -2 if
+// the system gave none. `poll` is not used where there is `kqueue`:
+// on macOS each call of it costs time for every socket the program has
+// open, and a server with 10,000 idle connections was measured to
+// answer half as many requests through it.
+static _Thread_local int thread_queue = -1;
+
+static int queue_of_thread(void) {
+    if (thread_queue != -1) return thread_queue;
+    thread_queue = -2;
+    int queue = kqueue();
+    if (queue < 0) return -2;
+    fcntl(queue, F_SETFD, FD_CLOEXEC);
+    if (stop_of_thread != NULL) {
+        // The event that a request to stop sets off. It tells of one
+        // trigger once; the flag and the times are what stay.
+        struct kevent wake;
+        EV_SET(&wake, 1, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
+        if (kevent(queue, &wake, 1, NULL, 0, NULL) < 0 || !wake_known(queue)) {
+            close(queue);
+            return -2;
+        }
+    }
+    thread_queue = queue;
+    return queue;
+}
+#endif
+
+// What a group keeps for the writing end of a pipe.
+static int pipe_kept(int end) {
+#ifdef NX_KQUEUE
+    return PIPE_WAKE(end);
+#else
+    return end;
+#endif
+}
+
+// The thread runs a task of this group from here on, or, with NULL,
+// has run it: what wakes the task is taken from its group and closed.
+// The group is alive at both calls; the task owns it.
+void nxrt_stop_enter(void *handle) {
+    NxStop *old = stop_of_thread;
+#ifdef NX_KQUEUE
+    if (thread_queue >= 0) {
+        if (old != NULL) wake_forgotten(old, thread_queue);
+        close(thread_queue);
+    }
+    thread_queue = -1;
+#endif
+    if (old != NULL && wake_read >= 0) {
+        wake_forgotten(old, pipe_kept(wake_write));
+        close(wake_read);
+        close(wake_write);
+    }
+    wake_read = wake_write = -1;
+    stop_of_thread = handle;
+}
+
+// The end of this task's pipe to wait on, or -1 if there is none.
+static int task_wake(void) {
+    if (wake_read != -1) return wake_read < 0 ? -1 : wake_read;
+    int ends[2];
+    wake_read = -2;
+    if (pipe(ends) < 0) return -1;
+    for (int i = 0; i < 2; i++) {
+        fcntl(ends[i], F_SETFD, FD_CLOEXEC);
+        fcntl(ends[i], F_SETFL, fcntl(ends[i], F_GETFL) | O_NONBLOCK);
+    }
+    if (!wake_known(pipe_kept(ends[1]))) {
+        close(ends[0]);
+        close(ends[1]);
+        return -1;
+    }
+    wake_read = ends[0];
+    wake_write = ends[1];
+    // A request made before the pipe was known wrote nothing to it;
+    // the wait looks at the flag after this, and so misses nothing.
+    return wake_read;
+}
+
+// True if this handle, or a group above it, was asked to stop.
+int32_t nxrt_stop_asked(void *handle) {
+    return stop_asked(handle, steady_nanos());
+}
+
+// True if the task that this thread runs was asked to stop.
+int32_t nxrt_stopped(void) {
+    return stop_of_thread != NULL && stop_asked(stop_of_thread, steady_nanos());
+}
+
+// True if this thread runs a task, which can be asked to stop.
+int32_t nxrt_stoppable(void) {
+    return stop_of_thread != NULL;
+}
+
+// How long until the nearest time at which this thread's task is to
+// stop, in nanoseconds, or -1 if there is no such time.
+int64_t nxrt_stop_left(void) {
+    int64_t now = steady_nanos();
+    int64_t nearest = -1;
+    for (NxStop *stop = stop_of_thread; stop != NULL; stop = stop->parent) {
+        int64_t deadline = atomic_load(&stop->deadline);
+        if (deadline != 0) {
+            int64_t left = deadline > now ? deadline - now : 0;
+            if (nearest < 0 || left < nearest) nearest = left;
+        }
+    }
+    return nearest;
+}
+
+// How long one sleep in the system is at most, in nanoseconds: 1000
+// seconds. A longer wait sleeps again. The system does not take every
+// number that fits in 64 bits.
+#define LONGEST_SLEEP 1000000000000
+
+// The wait with `poll`.
+static int32_t wait_with_poll(int32_t fd, int32_t events, int64_t wait) {
+    int64_t start = steady_nanos();
+    int64_t end = wait < 0 ? 0 : time_after(start, wait);
+    struct pollfd set[2];
+    int count = 0;
+    // Where the pipe is in `set`, once it is there.
+    int woken = -1;
+    if (fd >= 0) set[count++] = (struct pollfd){fd, (short)events, 0};
+    // Without the pipe in the wait, look again soon. That is so for
+    // the first 10 milliseconds of a wait on a socket: most such waits
+    // are over by then, and the pipe beside the socket was measured to
+    // cost a server a tenth of its requests. A wait that lasts longer
+    // has the pipe from then on and is woken at once.
+    bool blind = stop_of_thread != NULL;
+    for (;;) {
+        if (blind && (fd < 0 || steady_nanos() - start >= 10000000)) {
+            int wake = task_wake();
+            if (wake >= 0) {
+                woken = count;
+                set[count++] = (struct pollfd){wake, POLLIN, 0};
+                blind = false;
+            } else if (fd < 0) {
+                // No pipe to be had: 20 milliseconds at a time.
+                start = INT64_MAX;
+            }
+        }
+        int64_t now = steady_nanos();
+        // After the pipe is known to the group, so that a request is
+        // seen here or wakes the wait below.
+        if (stop_of_thread != NULL && stop_asked(stop_of_thread, now)) return 2;
+        // A wait of no time still asks the system once.
+        int64_t left = wait < 0 ? -1 : end > now ? end - now : 0;
+        bool last = wait >= 0 && left == 0;
+        for (NxStop *stop = stop_of_thread; stop != NULL; stop = stop->parent) {
+            int64_t deadline = atomic_load(&stop->deadline);
+            if (deadline != 0 && (left < 0 || deadline - now < left)) left = deadline - now;
+        }
+        int64_t slice = fd >= 0 && start != INT64_MAX && now - start < 10000000 ? 10000000 - (now - start) : 20000000;
+        if (blind && (left < 0 || left > slice)) left = slice;
+        // A long wait is taken in parts; and rounded up, so that a
+        // short one is not a busy loop.
+        if (left > LONGEST_SLEEP) left = LONGEST_SLEEP;
+        int millis = left < 0 ? -1 : (int)((left + 999999) / 1000000);
+        int ready = poll(set, (nfds_t)count, millis);
+        if (ready < 0 && errno != EINTR) return -errno;
+        if (ready > 0 && fd >= 0 && set[0].revents != 0) return 0;
+        if (ready > 0 && woken >= 0 && set[woken].revents != 0) {
+            // Empty it, or every wait from now on would end at once.
+            char bytes[64];
+            while (read(set[woken].fd, bytes, sizeof bytes) > 0) {
+            }
+        }
+        if (last) return stop_of_thread != NULL && stop_asked(stop_of_thread, steady_nanos()) ? 2 : 1;
+    }
+}
+
+// How long from `now` until the wait is to look again: the caller's
+// time, or the time at which the task is to stop if that is sooner.
+// -1 for no end.
+static int64_t wait_left(int64_t wait, int64_t end, int64_t now) {
+    int64_t left = wait < 0 ? -1 : end > now ? end - now : 0;
+    for (NxStop *stop = stop_of_thread; stop != NULL; stop = stop->parent) {
+        int64_t deadline = atomic_load(&stop->deadline);
+        if (deadline != 0 && (left < 0 || deadline - now < left)) left = deadline > now ? deadline - now : 0;
+    }
+    return left;
+}
+
+// Waits until `fd` is ready for `events` (as `poll` names them: POLLIN
+// or POLLOUT), for at most `wait` nanoseconds; below zero waits without
+// end. `fd` below zero waits for the time alone. Returns 0 when ready,
+// 1 when the time is over, 2 when the task of this thread was asked to
+// stop, or an error number negated.
+int32_t nxrt_wait_fd(int32_t fd, int32_t events, int64_t wait) {
+#ifdef NX_KQUEUE
+    int queue = queue_of_thread();
+    if (queue < 0) return wait_with_poll(fd, events, wait);
+    int64_t end = wait < 0 ? 0 : time_after(steady_nanos(), wait);
+    int16_t filter = (events & POLLOUT) ? EVFILT_WRITE : EVFILT_READ;
+    // Told of once and then out of the set by itself. Given at every
+    // call: adding what is there changes nothing.
+    struct kevent change;
+    EV_SET(&change, fd, filter, EV_ADD | EV_ONESHOT, 0, 0, NULL);
+    int32_t result;
+    for (;;) {
+        int64_t now = steady_nanos();
+        if (stop_of_thread != NULL && stop_asked(stop_of_thread, now)) {
+            result = 2;
+            break;
+        }
+        int64_t left = wait_left(wait, end, now);
+        // A wait of no time still asks the system once.
+        bool last = wait >= 0 && end <= now;
+        if (left > LONGEST_SLEEP) left = LONGEST_SLEEP;
+        struct timespec time = {(time_t)(left / 1000000000), (long)(left % 1000000000)};
+        struct kevent event;
+        int count = kevent(queue, &change, fd >= 0 ? 1 : 0, &event, 1, left < 0 ? NULL : &time);
+        if (count < 0) {
+            if (errno == EINTR) continue;
+            return -errno;
+        }
+        if (count > 0 && fd >= 0 && (int32_t)event.ident == fd && event.filter == filter) {
+            // An error here is one of adding the socket to the set.
+            return (event.flags & EV_ERROR) && event.data != 0 ? -(int32_t)event.data : 0;
+        }
+        if (count > 0 && event.filter != EVFILT_USER) {
+            // Left from a wait that ended another way: out with it.
+            struct kevent old;
+            EV_SET(&old, event.ident, event.filter, EV_DELETE, 0, 0, NULL);
+            kevent(queue, &old, 1, NULL, 0, NULL);
+        }
+        if (count == 0 && last) {
+            result = stop_of_thread != NULL && stop_asked(stop_of_thread, steady_nanos()) ? 2 : 1;
+            break;
+        }
+    }
+    if (fd >= 0) {
+        // The socket is not waited for any more.
+        EV_SET(&change, fd, filter, EV_DELETE, 0, 0, NULL);
+        kevent(queue, &change, 1, NULL, 0, NULL);
+    }
+    return result;
+#else
+    return wait_with_poll(fd, events, wait);
+#endif
 }

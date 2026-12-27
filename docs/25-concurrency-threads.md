@@ -1,10 +1,10 @@
-# 25 — Concurrency, first stage: threads
+# 25 — Concurrency: threads, stopping, and connections without a thread
 
-Status: built. This is the design of milestone M4 of `24-production-plan.md` as far as it went, what was checked, and what is left. `05-concurrency.md` is the proposal it started from.
+Status: built in three stages. This is the design of milestone M4 of `24-production-plan.md` as far as it went, what was checked, and what is left. `05-concurrency.md` is the proposal it started from.
 
 ## 1. What this stage is, and what it is not
 
-The second half of the thesis in `00-positioning.md` is that the ownership rules which make memory safe also keep threads from racing, without a second set of rules. This stage tests that claim with the simplest thing that can test it: threads of the system, and the smallest set of types that a server needs on them.
+The second half of the thesis in `00-positioning.md` is that the ownership rules which make memory safe also keep threads from racing, without a second set of rules. The first stage (sections 1 to 5) tests that claim with the simplest thing that can test it: threads of the system, and the smallest set of types that a server needs on them.
 
 Built:
 
@@ -12,7 +12,7 @@ Built:
 - a mutex that owns what it guards, an atomic number, a channel;
 - the HTTP server, the rate limit, and the connection pool of the SQLite driver are NEXUS on these, where each had a part in C before.
 
-Not built, and the plan named them for M4: a scheduler with non-blocking I/O (`kqueue`, `epoll`), cancellation and deadlines that reach into `std/net`, and a borrow that crosses into a scope of tasks. Section 8 says why each waits.
+The second stage (sections 6 and 7) added what stops a task and what keeps a quiet connection from holding a thread. The third (sections 3 and 7) added `task.each`, which lends the elements of a list to several threads, and keeps a connection that reads or sends slowly from costing a thread or much of a processor.
 
 **How it started.** `24-production-plan.md` says M4 should not start before Go developers have tried the tutorial and the owner has confirmed the target user and the thesis. Neither had happened. The owner ordered M4 to start, and it did. The risk that section 3 of the plan names is still there: if the borrow rules have to change, this stage is redone with them.
 
@@ -48,19 +48,37 @@ To change a value that several threads hold, the value goes into a `sync.Mutex`,
 
 `Group` has a `Drop` that waits until its count of running tasks is zero. So structure comes from ownership and needs no syntax of its own: the tasks of a group have ended when the block that holds the group ends, on every path out, a `?` included. A task takes itself off the count after its state has ended, so a group that has waited finds every file, connection, and `Shared` of its tasks released.
 
-A task is `Bound<fn()>`: no arguments, no result. A result goes back on a channel or is left in a mutex. A generic `spawn` that gives back a `Task<T>` to join was not written, because it needs a generic function as a value, which the language does not have (section 8).
+What runs is a `Bound<fn()>`: no arguments, no result. Three functions are built on it in NEXUS, with no `unsafe` of their own:
 
-A failed `assert` in a task stops the program, as it does anywhere. Nothing can stop a task from outside.
+- `start_with(group, value, work)` moves `value` into the task, which owns it. The state of a bound function is only read, so the value goes in a list behind a mutex and the task takes it out.
+- `spawn(group, value, work)` gives a `Task<R>`, and `join` waits for the result of `work`.
+- `map(items, tasks, state, work)` calls `work(&state, item)` for every item of a list on up to `tasks` threads and gives the results in order. The items are moved into the calls; `state` is what all of them read.
+
+A fourth was added in the third stage:
+
+- `each(&mut items, tasks, state, work)` is `map` for a list that stays where it is: `work(&state, &mut item)` is called for every element, on up to `tasks` threads, and may change it. The list is borrowed, not moved, which `start` and `map` cannot do.
+
+```nexus
+let mut prices: List<i64> = list_new()
+// ...
+task.each(&mut prices, 8, rate, raise)   // `prices` is the caller's again here
+```
+
+The first three needed one change to the language: **a generic function is a value where its type arguments are known**, from the function type that is wanted there (`let work: fn(i64) -> i64 = same`), from the parameters that the arguments before it decide (`sync.when(&mutex, has_one, 0, pop_one)`), or from the state given to `bind`. Before, it could not be passed at all, and `Channel<T>` did by hand what `when_within` does. It does not any more, and the hand-written `unsafe` blocks of `send`, `receive`, and `close` are gone.
+
+A failed `assert` in a task stops the program, as it does anywhere.
 
 ## 4. What is unsafe, and why it is right
 
-Three additions to the compiler, all refused outside `unsafe`:
+Five additions to the compiler, all refused outside `unsafe`, and the last two outside `std` as well:
 
 | Addition | What it does | Used by |
 |---|---|---|
-| `mut_of(&place)` | As an argument for a `&mut` parameter: a `&mut` borrow of a place that the function only holds a `&` borrow of. The writer vouches that nothing else uses the value meanwhile | `std/sync`, seven places, each between the lock and the release |
+| `mut_of(&place)` | As an argument for a `&mut` parameter: a `&mut` borrow of a place that the function only holds a `&` borrow of. The writer vouches that nothing else uses the value meanwhile | `std/sync`, three places (`with`, `when`, `when_within`), each between the lock and the release |
 | `bound_into_ptr(bound)` | Moves a bound function into an address. Safe by itself; taking it back is not | `std/task`, to hand a task to its thread |
 | `ptr_into_bound(address)` | Takes that owner back, once | `std/task`, on the new thread |
+| `list_data(&mut list)` | The address of the elements of a list of any type | `std/task`, in `each` |
+| `list_lend(address, index, &work)` | Calls a function with a `&mut` borrow of the element at that index | `std/task`, in `each` |
 
 `sync.with` is the whole of the argument for `mut_of`:
 
@@ -73,7 +91,16 @@ pub fn with<T, A, R>(mutex: &Mutex<T>, with: A, work: fn(&mut T, A) -> R) -> R {
 }
 ```
 
-Between the two calls this thread is the only one inside, so the `&mut` borrow is the only borrow of the value. `work` is a plain function, so it has no state to keep the borrow in; a borrow cannot be stored or sent; and `R` cannot be a borrow of the value that outlives the call. If any of these three turns out false, the mutex is unsound, and that is what the review in section 6 attacked first.
+Between the two calls this thread is the only one inside, so the `&mut` borrow is the only borrow of the value. `work` is a plain function, so it has no state to keep the borrow in; a borrow cannot be stored or sent; and `R` cannot be a borrow of the value that outlives the call. If any of these three turns out false, the mutex is unsound, and that is what the review in section 8 attacked first.
+
+**`each`.** The second stage left this out, because a form that turned an address into a borrow would have put the proof on every writer of an `unsafe` block. The form that was built keeps the proof in one place: the two functions can be called from `std` only, and `each` is their one caller. What it rests on:
+
+- `each` holds the `&mut` borrow of the list for the whole call, so the checker lets nothing else reach the list meanwhile;
+- it does not return before every call has: it waits for its group, a wait that a request to stop does not end, and the group would wait again as it is dropped;
+- an index is taken under a mutex, so two calls never have the same element;
+- `work` is a plain function, which has nowhere to keep the borrow, and `state` is only read.
+
+Trying to get at the list by another way is refused or harmless: moving it into `state` is an error, borrowing an element of it across the call is an error, and another owner of a `Shared` that holds it sees a copy, since the write makes the borrowed one unique first. Three programs in `tests/errors` and `std` tests under both sanitizers hold this.
 
 **Private fields.** One thing was missing for this to hold: every field of a struct could be read from any module, so `mutex.value` read the value with the lock not held. A field can now be declared `private name: T`, and then only the module of the struct names it: reading, writing, borrowing, and making the struct with a literal are refused elsewhere. The functions that the language writes for every type (`equal`, `hash`, `compare`, `to_string` and so `print`, `clone`, and the copy that a write through a `Shared` makes) read every field, so they are refused for a type that holds a struct with a private field. `Mutex.value`, `Atomic.cell`, `Channel.line`, `Group.running`, and `Pool.idle` are private, and so is every field that holds something of the system: the number of a file, a socket, or a listener, the handle of a database connection, and the handle of a cursor. A second owner of one of those could be written out as a literal before, in safe code.
 
@@ -90,7 +117,50 @@ The lock is a `pthread` mutex that reports a thread taking it twice, and the pro
 
 The plan's test for M4 was: "the HTTP server has no thread in C, a connection pool is written in safe NEXUS, and the review finds no accepted race." The first two hold with one qualification each: the thread is started by 46 lines of C in `task.c` that know nothing of HTTP, and the pool has no `unsafe` of its own beyond the calls of SQLite that it had.
 
-## 6. How it was checked
+## 6. Asking a task to stop
+
+A task is asked to stop, never made to. Ending a thread from outside would leave its values unended and its locks held, so nothing does it. Instead every group has a flag, and every wait that can answer "nothing" looks at it:
+
+| The wait | What it answers when the task was asked to stop |
+|---|---|
+| a read or a write of a connection, `connect` | an error for which `net.stopped` is true |
+| `accept`, and the loop of `serve` | an error; the loop ends |
+| `sync.receive`, `receive_within`, `when_within` | nothing, unless what was waited for is there |
+| `sync.send` to a full channel | false |
+| `time.sleep` | returns early |
+| `sync.when`, `task.wait`, `task.join`, the end of a group | they wait on: none has a way to say that the thing did not happen |
+
+So a task leaves by the ways out it already has, and `Drop` runs as always. `stop(&group)` and `stop_after(&group, time)` reach the tasks of the group and of every group made inside those tasks. The flag is never cleared. A request to stop is therefore as strong as the loop that looks at it: a task that computes without waiting goes on until it asks `task.stopped()`.
+
+**How a wait hears it.** Each thread that waits on a socket in a task has a queue of its own (`kqueue` on macOS, with a user event that `stop` triggers) or a pipe of its own (elsewhere, joined to the `poll` after the first 10 milliseconds of a wait). A wait on a condition of `std/sync` is cut into slices of 20 milliseconds instead, which is the bound on how late it notices. `stop_after` wakes the waiting tasks too: a task that already sleeps has to learn the new time.
+
+The first design gave a group one pipe that all its tasks polled. The benchmark fell from 145,000 requests a second on kept connections to 128,000; with a pipe for each task it was 132,000, and with the pipe joined only after 10 milliseconds 142,000.
+
+## 7. Connections that wait without a thread
+
+`net.serve` gives a connection a thread for as long as it is open. `net.serve_turns` gives it one only while there is work for it. The server keeps for each connection a value of its own, and the handler is called for a turn with both, and with where the turn runs.
+
+- **`On.Loop`** is the thread that accepts and watches all the sockets, in one `kqueue` or `epoll` set. A turn there follows bytes that came, room to write, or a time of the connection. It reads what is there or writes what fits, never waits, and runs nothing of the program.
+- **`On.Thread`** is a task of its own. A new connection gets one at once, and a turn on the loop asks for one (`Turn.Thread`) when there is work.
+
+A turn says what is to become of the connection: `Wait`, `WaitUntil(time)`, `WaitToWrite(time)`, `Thread`, or `Close`. One that waits is put into a table behind a mutex and its socket into the set, for one event. Ten times a second the loop closes those that waited longer than the time allowed, and gives a turn to those whose own time has come.
+
+`std/net/http` is built on it, and its turn is one function for both places. A connection that sends nothing for `park_after` (5 milliseconds) after an answer is set aside. A request that has come in part is set aside at once, with the head that was read, how far the chunks have been taken, and the time by which the rest must be here. The loop reads what arrives for such a request, once for each arrival, and gives it a thread only when it is whole, for the handler; or when 4,096 bytes came with more behind them, so that a large upload is not the loop's work. An answer that the socket does not take is kept with the connection and sent as room appears, under `write_time`; the handler's thread waits for room `park_after` at a time first. So a client that sends or reads slowly holds no thread, and a byte now and then does not begin its time again.
+
+This is not a scheduler of green threads. A handler that waits, for a database or another server, holds its thread while it does. What is taken away is the cost of the connections that say nothing, or say or take it slowly.
+
+**What the first shape cost, and what changed.** In the second stage the loop did nothing but start a task for every arrival, and a thread wrote its answer until the client had taken it. Measured on an Apple M4 Max, one run each:
+
+| | Second stage | Third stage | A thread for every connection |
+|---|---:|---:|---:|
+| CPU in 5 seconds, 1,000 clients sending 1 byte ten times a second | 6.6 s | 0.31 s | 0.73 s, 1,001 threads |
+| Threads with 200 clients that do not read a 900 KB answer | 201 | 1 | 201 |
+
+**A send that did not return.** macOS follows `MSG_DONTWAIT` in `recv` and not in `send`. A `send` on a blocking socket stayed in the system until the other side read, so `write_time` and `write_within` had no effect there, in every version of `std/net` before this one: a client that asked for a large answer and did not read it held a thread of the server for good. Every socket of a connection is non-blocking now. It was found when the loop, which was to write without waiting, waited.
+
+**What the measurement found.** With 10,000 idle connections parked, requests from 16 other connections fell from 145,000 a second to 67,000, although the idle ones had no thread. `sample` showed the time in `poll`, `recvfrom`, and `send`: on macOS, `poll` costs more for every socket that the process holds, even those it is not asked about. With a `kqueue` for each thread the server answers 147,103 requests a second with no idle connection and 144,255 beside 10,000, with one thread while they are idle (Apple M4 Max). On Linux a task waits with `poll` on its own socket and its pipe, and the parked connections are in `epoll`; nothing was measured there. `benchmarks/idle.py` writes the numbers for the three languages to `benchmarks/results/idle.md`.
+
+## 8. How it was checked
 
 **Tests.** `std/sync_test.nx` (8) and `std/task_test.nx` (5): eight tasks adding to one value through a mutex, four senders and three receivers on a channel with room for two, `when` woken by another task, a group that waits at its end, tasks that start tasks. Every test file of `std` (128 tests) and of the two packages (13 and 23) runs under the address sanitizer with the leak check and under the thread sanitizer, without a report. `examples/service`, built with each sanitizer and asked by 16 clients that read and write, gives none either. 19 programs in `tests/errors` hold the misuses that the compiler refuses.
 
@@ -113,9 +183,54 @@ Found and not fixed:
 - **A program with no `unsafe` block can still bring C code.** An `extern "mine.c" fn ...` that is never called needs no `unsafe`, and its file is compiled and linked, constructors included. The claim is for a program with no `unsafe` and no `extern`; `nexus get` reports both for a package.
 - **`strerror`** is called by `std/fs` and `std/net` and is not required to be safe between threads. 200,000 calls from two threads gave no wrong message on macOS; another C library may differ.
 - **A C library that reads the environment by itself**, as the lookup of a name may, does not take the lock of `os.c`.
-- **Not run:** this stage on Linux (CI runs the suite there at the next push), and `nexus test` with tests that leave tasks running.
+- **Not run at the first stage:** Linux (see the end of this section), and `nexus test` with tests that leave tasks running.
 
-## 7. Kill criterion
+**The second stage.** `std/task_test.nx` has 17 tests and `std/sync_test.nx` 8; the 144 tests that `std` had then and the 13 and 23 of the packages run under both sanitizers without a report, as does `examples/service` under load. Five mechanisms were broken one at a time (the wake on a stop, the stop check of a condition wait, the second watch of a parked connection, the helper threads of `map`, the wake for a new stop time), and a test failed or hung each time. The waits with `poll`, which Linux uses, were run on macOS with `kqueue` switched off; the `epoll` set of the parked connections ran on Linux later (end of this section).
+
+A second agent was asked to break what the stage added. The stress of parked connections held: 40 clients, random pauses around parking and expiry, no report and no wrong answer. It found these, which are fixed and have tests:
+
+| Finding | Cause |
+|---|---|
+| A stop time set while a task slept already was missed: a sleep of a minute ran the whole minute | `stop_after` stored the time and woke nobody |
+| `park_after = 0` kept a thread with every quiet connection, and `idle_time` no longer closed them | 0 means "no end" to `read_within` |
+| `idle_time = 0`, which was no limit, closed every waiting connection within a second | the new look at who has waited took 0 as no time |
+| A sleep of the longest `i64` returned at once in a task | the end of the wait overflowed |
+| `task.spawn` or `task.map` with work that returns nothing crashed the compiler | a type parameter that stood for nothing was given a place to be kept. It is an error at the call now |
+| `let f: Bound<fn(i64) -> i64> = bound(same)` was refused | `bound` did not read the written type |
+
+Reading the code for the fix of the first found one more: with `poll`, a wait of more than 2,000 seconds asked for 23 days.
+
+Fixed after the review, and each with tests:
+
+- `Option.Some(f())` and `Box { value: f() }`, where `f` returns nothing, crashed the compiler, as before this stage. They are errors now.
+- A request that had come in part held its thread until the rest came. It waits without one now (section 7); three tests, each of which fails with its part taken out.
+- A test that hung had to be ended from outside, which left its process behind. `nexus test` ends it itself (`--timeout`).
+
+**On Linux.** The stage was run on Linux arm64 (kernel 7.0 in Docker, clang 19): the whole suite passed, and then the 147 tests of `std` and the 13 and 23 of the packages ran under the address and the thread sanitizer. The thread sanitizer found one more fault, which macOS had not shown: a turn put its connection into the table, let go of the lock, and then asked for the socket to be watched. In between, another thread could close the socket, and the number could already be a new connection's. Both are done inside the lock now, and 15 runs of the HTTP tests gave no report where the first run had. x86-64 was not run here, since the emulation crashed the Rust compiler; CI runs it at the next push.
+
+**A third review** was given the resumable reader. About 2,350 ways of splitting requests gave no different answer and no way to read another request than the one sent; 60 clients that reset and closed at random gave no report from the sanitizers. It found:
+
+| Finding | Cause | What was done |
+|---|---|---|
+| `head_time = 0` or `body_time = 0`, which were no limit, answered 408 to a request in two parts | the time was added to now | 0 or less is no limit again; a very long time no longer overflows, in `net.read_within` either |
+| Lines after the last chunk had no total limit: one connection took the server to 1.1 GB in a second. The committed server did the same | each line was limited, not their number | 8 KiB of trailers (431), and framing held to 16 KiB and 8 bytes for each byte of body (413) |
+| `nexus test --timeout` waited as long as a program that the test had started | that program holds the output pipes open | the runner takes what is there after a second |
+| Slow clients cost several times the CPU | a thread for every arrival | not fixed, see section 7 |
+
+With these fixes in, Linux arm64 was run again: the suite passed, the 149 tests of `std` and the 13 and 23 of the packages gave no report under either sanitizer, and neither did 10 more runs of the HTTP tests under the thread sanitizer.
+
+**The third stage.** `std/net/http_test.nx` has 23 tests, `std/net_test.nx` 9, `std/task_test.nx` 21; the 160 tests of `std` and the 13 and 23 of the packages run under both sanitizers without a report. Each new mechanism was broken and a test failed: the socket left blocking, the handler run on the loop, writers closed by a stop, requests waiting for a thread closed by a stop, the chunk reader run twice, the set watching the wrong direction, and both checks of the time for an answer. One test failed now and then on a busy machine because its answer of 4 MB fit into the buffers of a connection after all; it sends 16 MB now.
+
+A review of the loop ran about 500 random pipelines with slow reads and half-closes, and 200 clients that did not read, without a sanitizer report. It found:
+
+| Finding | Cause | What was done |
+|---|---|---|
+| After `stop`, requests already sent were not answered, and an answer on its way could be cut off | a connection that waited for its thread looked like one with nothing to do | marked, and left by `stop`; a test |
+| Pieces of exactly 4,096 bytes cost a thread each | a full read was taken to mean that more was behind it | the loop looks first |
+
+It was run on Linux arm64 as the second stage was: the suite passed, the 160 tests of `std` and the 13 and 23 of the packages ran under both sanitizers without a report, and so did 10 more runs each of the HTTP, net, and task tests under the thread sanitizer. x86-64 was not run here.
+
+## 9. Kill criterion
 
 The plan asked for one. For this stage:
 
@@ -123,14 +238,13 @@ The plan asked for one. For this stage:
 
 A hole that is closed by making a runtime function stop writing through a shared borrow, or by a private field, does not trigger it: that is the rule of section 2 being enforced. A hole that needs the type system to tell types apart does.
 
-A second, softer criterion: if a server written this way is slower than the one with threads in C by more than the run-to-run difference, the abstraction costs too much. Measured after the move (Apple M4 Max, medians of 5): the HTTP server answers 145,268 requests a second on kept connections, against 144,994 before; the service reads a row 127,831 times a second, against 124,025. Both are inside the run-to-run difference.
+A second, softer criterion: if a server written this way is slower than the one with threads in C by more than the run-to-run difference, the abstraction costs too much. Measured after the move (Apple M4 Max, medians of 5): the HTTP server answers 145,268 requests a second on kept connections, against 144,994 before; the service reads a row 127,831 times a second, against 124,025. Both are inside the run-to-run difference. After the second stage: 146,576 and 128,199. After the third: 147,103 and 126,673.
 
-## 8. What is left, and why it waits
+## 10. What is left, and why it waits
 
-- **A scheduler with non-blocking I/O.** A task is a thread, about 12 microseconds to start and wait for, and a server holds one for every connection. That is what Go and Rust's `std` server of the benchmark do too, and the numbers above are with it. Ten thousand idle connections want `kqueue` and `epoll` and tasks that are not threads, and that changes what a wait is in `std/net`. It is its own stage.
-- **Cancellation and deadlines.** A task ends when its function returns. A wait can have a time (`receive_within`, `when_within`, `read_within`), and that is all. Stopping a task from outside needs every wait to know about it, which belongs with the scheduler.
-- **A borrow that crosses into a scope.** `task.start` takes owned state. Two tasks that each work on a half of one list, which is borrowed and not moved, cannot be written. It needs the checker to know that a group ends before a borrow does, and it is the first place where the rule of section 2 would have to grow.
-- **A generic function as a value.** `with` takes `work: fn(&mut T, A) -> R`, and a function with type parameters cannot be passed there, so `Channel<T>` does by hand what `when` does, and there is no `spawn<T>` that returns a `Task<T>`, and no `start_with` that moves a value into a task (the state of a bound function is only read; a value that must be owned by the task goes through a channel, or crosses as a number, as a connection does in `net.serve`).
+- **More than one element for each borrower.** `each` lends elements one by one. Two tasks that each work on a half of one list, as two slices, still cannot be written: there are no slices, and `start` takes owned values. A borrow held by any task of a group, as `std::thread::scope` of Rust allows, needs the checker to know that a group ends before a borrow does.
+- **Tasks that are not threads.** A handler that waits holds its thread. Ending that needs a task that can be put down and taken up again in the middle of a function, which changes how the compiler builds every function that waits.
+- **A wait that says it was stopped.** `sync.when` and `task.join` wait on. A `when` that returns an `Option` would end them, and is `when_within` with a long time today.
 - **Closures.** `work` gets what it needs from outside as one argument, moved in. Three values need a struct. This is the cost of having no closures, and it is paid at every `with`.
 - **Deadlock.** Two mutexes taken in two orders wait for ever, and nothing checks it. Go and Rust do not either.
 - **A panic in a task ends the program**, and no destructor runs. This was true before threads.

@@ -9,6 +9,9 @@
 #include <time.h>
 
 void nxrt_panic(const char *message, int32_t line);
+int32_t nxrt_stoppable(void);
+int32_t nxrt_stopped(void);
+int64_t nxrt_stop_left(void);
 
 struct lock {
     pthread_mutex_t mutex;
@@ -62,30 +65,54 @@ void nxsync_release(void *handle) {
     pthread_mutex_unlock(&lock->mutex);
 }
 
+static int64_t clock_nanos(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+}
+
 // Called with the lock held: lets go of it, waits for a release by
 // another thread, and holds the lock again when it returns. `until` is
 // a time of `nxsync_clock` after which it gives up, or below zero for
 // no end. False if it gave up.
-int32_t nxsync_wait(void *handle, int64_t until) {
+//
+// With `stoppable`, a wait in a task also gives up when the task is
+// asked to stop. Nothing wakes a thread that waits here for that, so
+// such a wait looks again every 20 milliseconds, or at the time the
+// task is to stop if that is sooner.
+int32_t nxsync_wait(void *handle, int64_t until, int32_t stoppable) {
     struct lock *lock = handle;
-    int code;
+    int code = 0;
+    int watch = stoppable && nxrt_stoppable();
+    if (watch && nxrt_stopped()) return 0;
     lock->waiting++;
-    if (until < 0) {
+    if (!watch && until < 0) {
         code = pthread_cond_wait(&lock->changed, &lock->mutex);
     } else {
-        struct timespec end = {until / 1000000000, until % 1000000000};
-        code = pthread_cond_timedwait(&lock->changed, &lock->mutex, &end);
+        int64_t end = until;
+        if (watch) {
+            int64_t now = clock_nanos();
+            int64_t slice = 20000000;
+            int64_t left = nxrt_stop_left();
+            if (left >= 0 && left < slice) slice = left;
+            if (end < 0 || end - now > slice) {
+                // Not the end of the caller's time: it is told that
+                // something may have changed, and looks.
+                end = now + slice;
+                code = -1;
+            }
+        }
+        struct timespec at = {end / 1000000000, end % 1000000000};
+        int waited = pthread_cond_timedwait(&lock->changed, &lock->mutex, &at);
+        if (code == 0) code = waited;
+        else code = nxrt_stopped() ? ETIMEDOUT : 0;
     }
     lock->waiting--;
     return code == 0;
 }
 
 // The clock that `nxsync_wait` measures against, in nanoseconds.
-int64_t nxsync_clock(void) {
-    struct timespec now;
-    clock_gettime(CLOCK_REALTIME, &now);
-    return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
-}
+int64_t nxsync_clock(void) { return clock_nanos(); }
 
 void *nxsync_atomic_new(int64_t value) {
     _Atomic int64_t *cell = malloc(sizeof *cell);

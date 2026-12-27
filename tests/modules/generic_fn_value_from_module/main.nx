@@ -1,0 +1,14 @@
+import pick
+
+fn apply(work: fn(i64) -> i64, value: i64) -> i64 {
+    work(value)
+}
+
+fn main() {
+    let two: i64 = 2
+    print(apply(pick.same, two))
+    let plain: fn(i64) -> i64 = same
+    print(plain(two))
+}
+// expect: 2
+// expect: 2

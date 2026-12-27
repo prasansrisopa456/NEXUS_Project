@@ -5,7 +5,8 @@
 
 The three servers answer `GET /hello?name=NEXUS` with the same text.
 The one in NEXUS uses the HTTP of its standard library and the one in
-Rust is written on sockets, both with a thread for every connection; the one in Go uses the HTTP of its library,
+Rust is written on sockets, with a thread for every connection; the one in
+NEXUS holds a thread for a connection only while it has a request; the one in Go uses the HTTP of its library,
 with a goroutine for every connection. `benchmarks/http/load` asks from
 16 connections at once, on the same machine, so the numbers say as much
 about the system as about the servers.

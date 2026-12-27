@@ -1,0 +1,12 @@
+trait Named {
+    fn name(self: &Self) -> String
+}
+
+fn title<T: Named>(value: &T) -> String {
+    value.name()
+}
+
+fn main() {
+    let work: fn(&i64) -> String = title
+}
+// error: does not implement trait `Named`

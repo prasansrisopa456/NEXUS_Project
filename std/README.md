@@ -557,7 +557,7 @@ true
 
 ## `std/time`
 
-A point in time is seconds since the start of 1970 as an `i64`, which `unix()` gives for now. A length of time is nanoseconds as an `i64`, written with `time.SECOND`, `MILLISECOND`, `MICROSECOND`, `MINUTE`, and `HOUR`. `steady()` reads a clock that only goes forward, for measuring; `sleep(length)` waits.
+A point in time is seconds since the start of 1970 as an `i64`, which `unix()` gives for now. A length of time is nanoseconds as an `i64`, written with `time.SECOND`, `MILLISECOND`, `MICROSECOND`, `MINUTE`, and `HOUR`. `steady()` reads a clock that only goes forward, for measuring; `sleep(length)` waits; in a task that was asked to stop (`task.stop`) it returns at once.
 
 Dates are in UTC. `rfc3339(unix)` and `parse_rfc3339(text)` are the form JSON and logs use, and the text may carry an offset; `http_date(unix)` and `parse_http_date(text)` are the form of the `Date` and `Expires` headers. `date(unix)` gives the parts of a date, and `of_date(date)` the point in time, or nothing for a date the calendar does not have. There are no time zones by name.
 
@@ -647,6 +647,8 @@ Values that threads share and change. A NEXUS value has one owner and a `&` borr
 | `into_value(mutex)` | the value, from a mutex that has no other owner |
 | `atomic(number)`, `load`, `store`, `add`, `swap_if` | an `i64` that threads change without a lock |
 | `channel(room)`, `send`, `receive`, `receive_within`, `close` | a queue between threads that holds at most `room` values |
+
+In a task that was asked to stop (`task.stop`), `when_within`, `receive`, and `receive_within` give nothing instead of waiting longer, and `send` to a full channel gives false, within 20 milliseconds. `when` waits on, since it has no way to say that it did not run `work`.
 
 The value of a `Mutex` is a private field: no code outside `std/sync` can name it, so the only way to it is `with` and its kin, which hold the lock. `work` is a plain function and gets what it needs from outside as `argument`, moved in. It cannot hand out a borrow of the value, since a borrow cannot be stored or returned past the call.
 
@@ -755,12 +757,83 @@ Work on other threads. A task is a function with state, made with `bind`, that r
 |---|---|
 | `group()` | a `Group` with no tasks |
 | `start(&group, work)` | runs `work`, a `Bound<fn()>`, on a new thread; false if the system gave no thread |
+| `start_with(&group, value, work)` | runs `work(value)` on a new thread; the task owns `value` and can change and end it |
+| `spawn(&group, value, work)` | the same for a `work` that returns a result (one that returns nothing goes to `start_with`); a `Task<R>`, or nothing if the system gave no thread |
+| `join(task)` | waits for the task and gives its result |
+| `map(items, tasks, state, work)` | calls `work(&state, item)` for each item of a list on up to `tasks` threads, the calling one among them, and gives the results in the order of the items |
+| `each(&mut items, tasks, state, work)` | the same for a list that is borrowed and not moved: calls `work(&state, &mut item)` for each element, which it can change where it is |
 | `wait(&group)` | waits until every task of the group is done |
 | `running(&group)` | how many tasks of the group are running now |
+| `stop(&group)` | asks the tasks of the group, and the tasks they started, to stop |
+| `stop_after(&group, wait)` | the same, `wait` nanoseconds from now |
+| `stop_asked(&group)`, `stopped()` | whether the group, or the task that calls, was asked to stop |
+
+```nexus
+import "std/task"
+import "std/time"
+
+// What every call reads. Each value of the list is moved into one call.
+struct Scale {
+    by: i64,
+}
+
+fn scaled(scale: &Scale, value: i64) -> i64 {
+    value * scale.by
+}
+
+fn raise(scale: &Scale, price: &mut i64) {
+    price *= scale.by
+}
+
+// Waits an hour, unless the task is asked to stop.
+fn patient(unused: i32) -> bool {
+    time.sleep(time.HOUR)
+    task.stopped()
+}
+
+fn main() {
+    let mut numbers: List<i64> = list_new()
+    for number in 1..6 {
+        list_push(&mut numbers, number as i64)
+    }
+    let results = task.map(numbers, 4, Scale { by: 10 }, scaled)
+    for result in &results {
+        print(result)
+    }
+
+    // The list stays the caller's, with its elements changed.
+    let mut prices: List<i64> = list_new()
+    list_push(&mut prices, 3)
+    list_push(&mut prices, 4)
+    task.each(&mut prices, 2, Scale { by: 100 }, raise)
+    print(prices[0] + prices[1])
+
+    let group = task.group()
+    match task.spawn(&group, 0, patient) {
+        Option.Some(waiting) => {
+            task.stop_after(&group, 10 * time.MILLISECOND)
+            print(task.join(waiting))
+        },
+        Option.None => print("no thread"),
+    }
+}
+```
+
+```text
+10
+20
+30
+40
+50
+700
+true
+```
+
+A task is asked to stop, never made to. `stop` sets a flag that every wait which can answer "nothing" observes: a read or a write of `std/net` fails with an error for which `net.stopped` is true, `accept` gives an error, `sync.receive` gives nothing, `time.sleep` returns at once. The task then leaves by its ordinary ways out, so its files and connections are closed as always. A task that works long without waiting asks `task.stopped()` now and then. The flag cannot be cleared: a task started in the group after `stop` is asked from its start.
 
 What a task can reach is what was moved into its state, and that state is only read. A borrow cannot be put into the state of a bound function, so a task never holds a borrow of a value that belongs to another thread. What tasks change together goes through `std/sync`, as in the two examples above.
 
-A task is a thread of the system: starting one and waiting for it takes about 12 microseconds on an Apple M4 Max, against 8 nanoseconds for a `with` on a mutex that nobody else wants and 1 for `add` on an atomic. A server with a thread for every connection is what `std/net` builds on it. A failed `assert`, or any other stop, in a task stops the whole program. There is no way to stop a task from outside: it ends when its function returns, so a task that waits must wait with a time (`receive_within`, `when_within`, `read_within`) or for something that is sure to come, such as the close of a channel.
+A task is a thread of the system: starting one and waiting for it takes about 12 microseconds on an Apple M4 Max, against 8 nanoseconds for a `with` on a mutex that nobody else wants and 1 for `add` on an atomic. A server in `std/net` holds a thread for a connection only while it has a request. A failed `assert`, or any other stop, in a task stops the whole program. A task ends only when its function returns; `stop` is what tells it to.
 
 ## `std/database/sql`
 
@@ -801,6 +874,15 @@ There is no driver chosen at run time: traits have static dispatch, so a functio
 Reading and writing wait without end unless a time is set: `read_within(conn, length)` gives all reads from now on that long together, after which a read fails with an error for which `timed_out(error)` is true. A server sets these, or a client that says nothing holds a thread for ever.
 
 `lookup(name)` gives the addresses of a name. `udp(host, port)`, `send_to`, and `receive` are for packets. `serve(listener, handler, most)` is what a server is built on: a thread for every connection, with a limit on how many are open. `handler` is a `Bound<fn(Conn)>`, and every thread is an owner of it: its state is only read, and what the connections change together is a `sync.Mutex` or a `sync.Atomic` in that state. The loop that accepts and the threads are NEXUS on `std/task`; `stop()` makes `serve` return once the open connections have ended.
+
+`write_part(conn, bytes, from, wait)` writes what the connection takes of `bytes` from `from` on, after waiting at most `wait` nanoseconds for it to take any, and says how many that was. With a `wait` of 0 it never waits.
+
+`serve_turns(listener, turn, fresh, most, idle)` is the same as `serve` for connections that are often quiet or slow: a connection holds a thread only while there is work for it. `turn` is a `Bound<fn(&mut Conn, &mut S, On) -> Turn>`, called with what the server keeps for the connection, an `S` that the function `fresh` made when the connection came, and with where the turn runs:
+
+- `On.Loop`: on the thread that watches all the sockets, when bytes have come, there is room to write, or a time of the connection has come. It must not wait and must not run anything that could, because nothing else is served meanwhile. It reads what is there or writes what fits.
+- `On.Thread`: on a thread of its own, which a new connection gets at once and another gets when a turn on the loop returns `Turn.Thread`.
+
+What the turn returns says what becomes of the connection: `Turn.Wait` lets it wait without a thread until it has something to read, for at most `idle` nanoseconds (0 or less: without end); `Turn.WaitUntil(time)` for something that must come by a time of `time.steady`, at which it gets a turn even if nothing came; `Turn.WaitToWrite(time)` until it takes more bytes, or until that time; `Turn.Thread`, from the loop, gives it a thread; `Turn.Close` closes it. `open_connections()` counts the connections that are open and `busy_connections()` those that have a thread now. When `serve_turns` is stopped, the connections that wait to read are closed, one with half a request among them; the turns that run finish, and those that wait to write are served until their time.
 
 ```nexus
 import "std/net"
@@ -929,7 +1011,7 @@ To serve, give the handler to `run` with a listener and the limits of the server
         Result.Err(error) => print(&error.message),
     }
 
-`run` returns when a handler has called `net.stop()` and the open connections have ended. `limits()` gives 8 KiB for the headers of a request, 1 MiB for its body, 10 seconds for the headers to come, 30 for the body, 60 for a connection with no request on it, 30 to write an answer, and 1024 connections at once; each is a field that can be set. A request that breaks one gets 431, 413, or 408, and the connection is closed. `examples/http/server.nx` is a whole server, and `examples/service` one with tokens.
+`run` returns when a handler has called `net.stop()` and the open connections have ended. A connection that sends nothing for 5 milliseconds after an answer is set aside without a thread until it sends again (`park_after`), so many quiet connections cost memory and no threads. A request that has come in part waits the same way, and so does an answer that the client does not take at once, so a client that sends or reads slowly holds no thread either. The thread that watches the sockets reads such requests and writes such answers itself, and a thread is taken only when a request is whole, for its handler. The time for the headers and for the body of a request, and for the writing of an answer, is counted from their start, and 0 or less is no limit. A body in chunks may have 8 KiB of lines after its last chunk, and framing of 16 KiB and 8 bytes for each byte of the body. `limits()` gives 8 KiB for the headers of a request, 1 MiB for its body, 10 seconds for the headers to come, 30 for the body, 60 for a connection with no request on it, 30 to write an answer, and 1024 connections at once; each is a field that can be set. A request that breaks one gets 431, 413, or 408, and the connection is closed. `examples/http/server.nx` is a whole server, and `examples/service` one with tokens.
 
 The server reads bodies with a length or in chunks, answers `Expect: 100-continue`, keeps connections open, and takes requests that were sent before the answer to the one before. A request with both a length and chunks, with two lengths that differ, or with a line end that is not `\r\n` is refused: these are how one reader is made to see another request than the next. What a handler puts into a header cannot start a second header.
 
@@ -1015,4 +1097,4 @@ Three things a reader may look for are not here. An answer for a handler that fa
 
 ## What is not here
 
-The plan in `docs/24-production-plan.md` has the order of what comes next: a scheduler with non-blocking I/O and cancellation, TLS, databases across a network, HTTP/2. Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to stop a task from outside, no result that a task hands back by itself (it sends it on a channel or leaves it in a mutex), and no way to start another program.
+The plan in `docs/24-production-plan.md` has the order of what comes next: TLS, databases across a network, HTTP/2. Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, and no way to start another program.

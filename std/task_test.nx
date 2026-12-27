@@ -103,3 +103,432 @@ fn test_a_task_has_room_for_deep_calls() {
     }
     assert(sync.load(&*reached) == 60000)
 }
+
+// ---- asking tasks to stop ----
+
+// What a task that waits found: 1 for each wait that ended because the
+// task was asked to stop.
+struct Waiting {
+    ended: Shared<sync.Atomic>,
+    line: Shared<sync.Channel<i32>>,
+    full: Shared<sync.Channel<i32>>,
+    count: Shared<sync.Mutex<i64>>,
+}
+
+fn sleeping(state: &Waiting) {
+    time.sleep(30 * time.SECOND)
+    if task.stopped() {
+        sync.add(&*state.ended, 1)
+    }
+}
+
+fn receiving(state: &Waiting) {
+    match sync.receive(&*state.line) {
+        Option.Some(_) => {},
+        Option.None => sync.add(&*state.ended, 1),
+    }
+}
+
+fn sending(state: &Waiting) {
+    if !sync.send(&*state.full, 2) {
+        sync.add(&*state.ended, 1)
+    }
+}
+
+fn never(count: &i64) -> bool {
+    count < 0
+}
+
+fn zero(count: &mut i64, unused: i32) -> i64 {
+    0
+}
+
+fn waiting_for_a_value(state: &Waiting) {
+    match sync.when_within(&*state.count, never, 30 * time.SECOND, 0, zero) {
+        Option.Some(_) => {},
+        Option.None => sync.add(&*state.ended, 1),
+    }
+}
+
+// Works without a wait, and asks now and then.
+fn busy(state: &Waiting) {
+    let mut rounds: i64 = 0
+    while !task.stopped() {
+        rounds += 1
+    }
+    assert(rounds > 0)
+    sync.add(&*state.ended, 1)
+}
+
+fn waiting() -> Waiting {
+    let full: Shared<sync.Channel<i32>> = shared_new(sync.channel(1))
+    assert(sync.send(&*full, 1))
+    Waiting { ended: shared_new(sync.atomic(0)), line: shared_new(sync.channel(1)), full: full, count: shared_new(sync.mutex(0)) }
+}
+
+fn again(state: &Waiting) -> Waiting {
+    Waiting { ended: clone(&state.ended), line: clone(&state.line), full: clone(&state.full), count: clone(&state.count) }
+}
+
+fn test_a_stop_ends_every_wait() {
+    assert(!task.stopped())
+    let state = waiting()
+    let before = time.steady()
+    {
+        let group = task.group()
+        assert(task.start(&group, bind(again(&state), sleeping)))
+        assert(task.start(&group, bind(again(&state), receiving)))
+        assert(task.start(&group, bind(again(&state), sending)))
+        assert(task.start(&group, bind(again(&state), waiting_for_a_value)))
+        assert(task.start(&group, bind(again(&state), busy)))
+        time.sleep(50 * time.MILLISECOND)
+        assert(task.running(&group) == 5 && !task.stop_asked(&group))
+        task.stop(&group)
+        assert(task.stop_asked(&group))
+        // The end of the group waits for the five.
+    }
+    assert(sync.load(&*state.ended) == 5)
+    assert(time.steady() - before < 5 * time.SECOND)
+    // The one who asked is not a task and was not asked.
+    assert(!task.stopped())
+}
+
+fn test_a_stop_after_a_time() {
+    let state = waiting()
+    let before = time.steady()
+    {
+        let group = task.group()
+        task.stop_after(&group, 80 * time.MILLISECOND)
+        assert(task.start(&group, bind(again(&state), sleeping)))
+        assert(task.start(&group, bind(again(&state), receiving)))
+        assert(task.start(&group, bind(again(&state), waiting_for_a_value)))
+        // A later time does not take the earlier one away.
+        task.stop_after(&group, 30 * time.SECOND)
+        assert(!task.stop_asked(&group))
+    }
+    let took = time.steady() - before
+    assert(sync.load(&*state.ended) == 3)
+    assert(took >= 80 * time.MILLISECOND && took < 5 * time.SECOND)
+}
+
+// A task with a group of its own, whose tasks wait.
+fn outer_waiting(state: &Waiting) {
+    let group = task.group()
+    assert(task.start(&group, bind(again(state), sleeping)))
+    assert(task.start(&group, bind(again(state), receiving)))
+    time.sleep(30 * time.SECOND)
+    if task.stopped() {
+        sync.add(&*state.ended, 1)
+    }
+}
+
+fn test_a_stop_reaches_the_tasks_of_tasks() {
+    let state = waiting()
+    let before = time.steady()
+    {
+        let group = task.group()
+        assert(task.start(&group, bind(again(&state), outer_waiting)))
+        time.sleep(50 * time.MILLISECOND)
+        task.stop(&group)
+    }
+    assert(sync.load(&*state.ended) == 3)
+    assert(time.steady() - before < 5 * time.SECOND)
+}
+
+fn test_a_task_started_after_the_stop_is_asked_from_its_start() {
+    let state = waiting()
+    let group = task.group()
+    task.stop(&group)
+    assert(task.start(&group, bind(again(&state), sleeping)))
+    assert(task.start(&group, bind(again(&state), receiving)))
+    task.wait(&group)
+    assert(sync.load(&*state.ended) == 2)
+    // What is there is still given: a stop ends waits, not work.
+    assert(sync.send(&*state.line, 7))
+    assert(task.start(&group, bind(again(&state), receiving)))
+    task.wait(&group)
+    assert(sync.load(&*state.ended) == 2)
+}
+
+struct Parcel {
+    words: List<String>,
+    total: Shared<sync.Atomic>,
+}
+
+// The task owns what it was given, and can change it and end it.
+fn unpack(parcel: Parcel) {
+    let mut parcel = parcel
+    while list_len(&parcel.words) > 0 {
+        let word = list_pop(&mut parcel.words)
+        sync.add(&*parcel.total, string_len(&word) as i64)
+    }
+}
+
+fn test_start_with_gives_a_task_a_value_of_its_own() {
+    let total = shared_new(sync.atomic(0))
+    {
+        let group = task.group()
+        for _ in 0..4 {
+            let mut words: List<String> = list_new()
+            list_push(&mut words, string_from("one"))
+            list_push(&mut words, string_from("three"))
+            assert(task.start_with(&group, Parcel { words: words, total: clone(&total) }, unpack))
+        }
+    }
+    assert(sync.load(&*total) == 32)
+    assert(shared_count(&total) == 1)
+}
+
+fn doubled(text: String) -> String {
+    let mut text = text
+    let again = clone(&text)
+    string_append(&mut text, &again)
+    text
+}
+
+fn slowly_seven(unused: i32) -> i32 {
+    time.sleep(20 * time.MILLISECOND)
+    7
+}
+
+fn test_join_gives_what_the_task_returned() {
+    let group = task.group()
+    match task.spawn(&group, string_from("ab"), doubled) {
+        Option.Some(made) => assert(equal(&task.join(made), &string_from("abab"))),
+        Option.None => assert(false),
+    }
+    match task.spawn(&group, 0, slowly_seven) {
+        Option.Some(made) => assert(task.join(made) == 7),
+        Option.None => assert(false),
+    }
+}
+
+// A result that nobody joins is ended with the rest.
+fn test_a_task_that_nobody_joins() {
+    let group = task.group()
+    let made = task.spawn(&group, string_from("left"), doubled)
+    task.wait(&group)
+}
+
+struct Shop {
+    prefix: String,
+    seen: sync.Atomic,
+}
+
+fn label(shop: &Shop, number: i32) -> String {
+    // The first values take longest, so the results are done out of order.
+    if number < 4 {
+        time.sleep((4 - number) as i64 * 5 * time.MILLISECOND)
+    }
+    sync.add(&shop.seen, 1)
+    let mut text = clone(&shop.prefix)
+    let digits = to_string(&number)
+    string_append(&mut text, &digits)
+    text
+}
+
+fn numbers(count: i32) -> List<i32> {
+    let mut list: List<i32> = list_new()
+    for number in 0..count {
+        list_push(&mut list, number)
+    }
+    list
+}
+
+fn test_map_gives_the_results_in_the_order_of_the_values() {
+    for tasks in 0..6 {
+        let labels = task.map(numbers(40), tasks, Shop { prefix: string_from("#"), seen: sync.atomic(0) }, label)
+        assert(list_len(&labels) == 40)
+        for number in 0..40 {
+            let mut wanted = string_from("#")
+            let digits = to_string(&number)
+            string_append(&mut wanted, &digits)
+            assert(equal(&labels[number], &wanted))
+        }
+    }
+    let none = task.map(numbers(0), 4, Shop { prefix: string_from("#"), seen: sync.atomic(0) }, label)
+    assert(list_len(&none) == 0)
+}
+
+struct Gate {
+    inside: sync.Atomic,
+}
+
+// Ends only when three calls are inside at once, so `map` with three
+// threads ends and with fewer it would not.
+fn meet(gate: &Gate, value: i32) -> i32 {
+    sync.add(&gate.inside, 1)
+    while sync.load(&gate.inside) < 3 {
+        time.sleep(time.MILLISECOND)
+    }
+    value * 10
+}
+
+fn test_map_works_on_as_many_values_at_once_as_it_was_told() {
+    let results = task.map(numbers(3), 3, Gate { inside: sync.atomic(0) }, meet)
+    assert(results[0] == 0 && results[1] == 10 && results[2] == 20)
+}
+
+fn nap(unused: &i32, value: i32) -> bool {
+    time.sleep(10 * time.SECOND)
+    task.stopped()
+}
+
+fn nap_all(seen: Shared<sync.Atomic>) {
+    let results = task.map(numbers(6), 3, 0, nap)
+    for stopped in &results {
+        if stopped {
+            sync.add(&*seen, 1)
+        }
+    }
+}
+
+fn test_a_stop_reaches_the_threads_of_map() {
+    let seen = shared_new(sync.atomic(0))
+    let began = time.steady()
+    {
+        let group = task.group()
+        assert(task.start_with(&group, clone(&seen), nap_all))
+        task.stop_after(&group, 30 * time.MILLISECOND)
+    }
+    assert(sync.load(&*seen) == 6)
+    assert(time.steady() - began < 2 * time.SECOND)
+}
+
+fn slept_long(unused: i32) -> bool {
+    time.sleep(time.HOUR)
+    task.stopped()
+}
+
+// The time is set while the task sleeps already: the sleep has to hear
+// of it.
+fn test_a_stop_time_set_while_a_task_sleeps() {
+    let began = time.steady()
+    let group = task.group()
+    match task.spawn(&group, 0, slept_long) {
+        Option.Some(waiting) => {
+            time.sleep(50 * time.MILLISECOND)
+            task.stop_after(&group, 50 * time.MILLISECOND)
+            assert(task.join(waiting))
+        },
+        Option.None => assert(false),
+    }
+    assert(time.steady() - began < 2 * time.SECOND)
+}
+
+fn slept_longest(unused: i32) -> bool {
+    time.sleep(9223372036854775807)
+    task.stopped()
+}
+
+// The longest time there is does not wrap around into no time.
+fn test_the_longest_sleep_and_the_latest_stop_time() {
+    let group = task.group()
+    task.stop_after(&group, 9223372036854775807)
+    match task.spawn(&group, 0, slept_longest) {
+        Option.Some(waiting) => {
+            time.sleep(50 * time.MILLISECOND)
+            assert(task.running(&group) == 1)
+            task.stop(&group)
+            assert(task.join(waiting))
+        },
+        Option.None => assert(false),
+    }
+}
+
+// ---- each ----
+
+struct Person {
+    name: String,
+    visits: i32,
+}
+
+fn visit(word: &String, person: &mut Person) {
+    string_push_str(&mut person.name, "-")
+    string_append(&mut person.name, word)
+    person.visits += 1
+}
+
+fn people(count: i32) -> List<Person> {
+    let mut list: List<Person> = list_new()
+    for i in 0..count {
+        list_push(&mut list, Person { name: to_string(&i), visits: 0 })
+    }
+    list
+}
+
+fn test_each_changes_every_element_where_it_is() {
+    // Fewer threads than one, one, several, and more than elements.
+    for tasks in 0..6 {
+        let mut list = people(40)
+        task.each(&mut list, if tasks == 5 { 100 } else { tasks }, string_from("x"), visit)
+        for i in 0..40 {
+            let mut wanted = to_string(&i)
+            string_push_str(&mut wanted, "-x")
+            assert(equal(&list[i].name, &wanted) && list[i].visits == 1)
+        }
+    }
+    let mut none = people(0)
+    task.each(&mut none, 4, string_from("x"), visit)
+    assert(list_len(&none) == 0)
+}
+
+fn wait_for_three(gate: &Gate, value: &mut i32) {
+    sync.add(&gate.inside, 1)
+    while sync.load(&gate.inside) < 3 {
+        time.sleep(time.MILLISECOND)
+    }
+    value += 100
+}
+
+fn test_each_works_on_as_many_elements_at_once_as_it_was_told() {
+    let mut list = numbers(3)
+    task.each(&mut list, 3, Gate { inside: sync.atomic(0) }, wait_for_three)
+    assert(list[0] == 100 && list[1] == 101 && list[2] == 102)
+}
+
+// An element may be given another value, and what it was is ended.
+fn replace(unused: &i32, names: &mut List<String>) {
+    let mut fresh: List<String> = list_new()
+    list_push(&mut fresh, string_from("new"))
+    exchange(names, fresh)
+}
+
+fn test_each_can_replace_an_element() {
+    let mut lists: List<List<String>> = list_new()
+    for _ in 0..100 {
+        let mut names: List<String> = list_new()
+        list_push(&mut names, string_from("old"))
+        list_push(&mut lists, names)
+    }
+    task.each(&mut lists, 4, 0, replace)
+    for names in &lists {
+        assert(list_len(names) == 1 && equal(&names[0], &string_from("new")))
+    }
+}
+
+// What `each` borrowed is the caller's again after it, also when each
+// call was made inside another `each`.
+fn double(unused: &i32, value: &mut i32) {
+    value *= 2
+}
+
+fn double_all(tasks: &i32, row: &mut List<i32>) {
+    let tasks: i32 = tasks
+    task.each(row, tasks, 0, double)
+}
+
+fn test_each_inside_each() {
+    let mut rows: List<List<i32>> = list_new()
+    for _ in 0..8 {
+        list_push(&mut rows, numbers(50))
+    }
+    task.each(&mut rows, 4, 4, double_all)
+    for row in &rows {
+        for i in 0..50 {
+            assert(row[i] == 2 * i)
+        }
+    }
+    list_push(&mut rows, numbers(1))
+    assert(list_len(&rows) == 9)
+}

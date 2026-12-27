@@ -23,6 +23,11 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/epoll.h>
+#else
+#include <sys/event.h>
+#endif
 
 static int32_t lookup_error(int code) {
     return code == EAI_SYSTEM ? -errno : -(10000 + (code < 0 ? -code : code));
@@ -47,6 +52,8 @@ int32_t nxnet_reason(int32_t code, char *into, int32_t room) {
 // The code of an operation that took longer than it was given.
 int32_t nxnet_timeout_code(void) { return ETIMEDOUT; }
 
+int32_t nxnet_stopped_code(void) { return ECANCELED; }
+
 // Writing to a connection that the other side closed is an error to
 // report, not a signal that ends the program.
 static void no_pipe_signal(void) { signal(SIGPIPE, SIG_IGN); }
@@ -57,24 +64,15 @@ static int64_t now_nanos(void) {
     return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
 }
 
+int32_t nxrt_wait_fd(int32_t fd, int32_t events, int64_t wait);
+
 // Waits until `fd` can be read (`events` POLLIN) or written (POLLOUT),
 // for at most `wait` nanoseconds; below zero waits without end.
-// Returns 0, or -ETIMEDOUT.
+// Returns 0, -ETIMEDOUT, or -ECANCELED if the task of this thread was
+// asked to stop, which the runtime's wait watches for.
 static int32_t wait_for(int fd, short events, int64_t wait) {
-    int64_t end = wait < 0 ? 0 : now_nanos() + wait;
-    for (;;) {
-        int millis = -1;
-        if (wait >= 0) {
-            int64_t left = end - now_nanos();
-            if (left <= 0) return -ETIMEDOUT;
-            // Rounded up, so that a short wait is not a busy loop.
-            millis = left > 2000000000000 ? 2000000000 : (int)((left + 999999) / 1000000);
-        }
-        struct pollfd one = {fd, events, 0};
-        int ready = poll(&one, 1, millis);
-        if (ready > 0) return 0;
-        if (ready < 0 && errno != EINTR) return -errno;
-    }
+    int32_t ready = nxrt_wait_fd(fd, events, wait);
+    return ready == 1 ? -ETIMEDOUT : ready == 2 ? -ECANCELED : ready;
 }
 
 static struct addrinfo *addresses(const char *host, int32_t port, int type, int flags, int32_t *error) {
@@ -137,6 +135,10 @@ static void prepare(int fd) {
     // Small writes go out at once: a server writes an answer whole.
     int on = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+    // Every wait is in `wait_for`, which has an end and can be stopped.
+    // `MSG_DONTWAIT` alone is not enough: macOS follows it in `recv`
+    // and not in `send`, which then stays until the other side reads.
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
 }
 
 int32_t nxnet_accept(int32_t listener, int64_t wait) {
@@ -179,7 +181,6 @@ int32_t nxnet_connect(const char *host, int32_t port, int64_t wait) {
             errno = ready < 0 ? -ready : failed;
         }
         if (code == 0) {
-            fcntl(fd, F_SETFL, flags);
             prepare(fd);
             freeaddrinfo(found);
             return fd;
@@ -224,6 +225,29 @@ int32_t nxnet_write(int32_t fd, const char *from, int32_t count, int64_t wait) {
         if (ready < 0) return ready;
     }
     return done;
+}
+
+// Writes what the socket takes of `count` bytes, after waiting at most
+// `wait` nanoseconds for it to take any: how many, or 0 if it took
+// none. With a `wait` of 0 it never waits.
+int32_t nxnet_write_some(int32_t fd, const char *from, int32_t count, int64_t wait) {
+    int64_t end = 0;
+    for (;;) {
+        ssize_t wrote = send(fd, from, (size_t)count, MSG_DONTWAIT);
+        if (wrote >= 0) return (int32_t)wrote;
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK) return -errno;
+        if (wait <= 0) return 0;
+        if (end == 0) {
+            int64_t now = now_nanos();
+            end = wait > INT64_MAX - now ? INT64_MAX : now + wait;
+        }
+        int64_t left = end - now_nanos();
+        if (left <= 0) return 0;
+        int32_t ready = wait_for(fd, POLLOUT, left);
+        if (ready == -ETIMEDOUT) return 0;
+        if (ready < 0) return ready;
+    }
 }
 
 // Says that nothing more will be written, so that the other side
@@ -319,6 +343,62 @@ int32_t nxnet_receive(int32_t fd, char *into, int32_t room, int64_t wait, char *
     }
 }
 
+// ---- many sockets watched by one thread ----
+//
+// `kqueue` on macOS and the BSDs, `epoll` on Linux: the system keeps a
+// set of sockets and says which of them can be read, or written, so a
+// connection that only waits costs no thread. Sockets can be added from
+// any thread while another waits.
+
+// A new set: its number, or an error.
+int32_t nxnet_poller_new(void) {
+#ifdef __linux__
+    int poller = epoll_create1(EPOLL_CLOEXEC);
+#else
+    int poller = kqueue();
+    if (poller >= 0) fcntl(poller, F_SETFD, FD_CLOEXEC);
+#endif
+    return poller < 0 ? -errno : poller;
+}
+
+// Watches `fd` for something to read, or with `writing` for room to
+// write in. With `once`, it is told of one time only and then has to be
+// added again; a socket that is closed leaves the set by itself.
+int32_t nxnet_poller_add(int32_t poller, int32_t fd, int32_t once, int32_t writing) {
+#ifdef __linux__
+    struct epoll_event event = {0};
+    event.events = (writing ? EPOLLOUT : EPOLLIN) | (once ? EPOLLONESHOT : 0);
+    event.data.fd = fd;
+    if (epoll_ctl(poller, EPOLL_CTL_ADD, fd, &event) == 0) return 0;
+    // Told of once already, it is still in the set, switched off.
+    if (errno == EEXIST && epoll_ctl(poller, EPOLL_CTL_MOD, fd, &event) == 0) return 0;
+    return -errno;
+#else
+    struct kevent change;
+    EV_SET(&change, fd, writing ? EVFILT_WRITE : EVFILT_READ, EV_ADD | (once ? EV_ONESHOT : 0), 0, 0, NULL);
+    return kevent(poller, &change, 1, NULL, 0, NULL) < 0 ? -errno : 0;
+#endif
+}
+
+// A socket of the set that is ready, after waiting at most `wait`
+// nanoseconds for one; -ETIMEDOUT if none was.
+int32_t nxnet_poller_next(int32_t poller, int64_t wait) {
+    for (;;) {
+#ifdef __linux__
+        struct epoll_event event;
+        int count = epoll_wait(poller, &event, 1, (int)((wait + 999999) / 1000000));
+        if (count > 0) return event.data.fd;
+#else
+        struct kevent event;
+        struct timespec time = {(time_t)(wait / 1000000000), (long)(wait % 1000000000)};
+        int count = kevent(poller, NULL, 0, &event, 1, &time);
+        if (count > 0) return (int32_t)event.ident;
+#endif
+        if (count == 0) return -ETIMEDOUT;
+        if (errno != EINTR) return -errno;
+    }
+}
+
 // ---- what `serve` keeps for the whole program ----
 
 // NEXUS has no values that live outside a function, so the request to
@@ -326,6 +406,12 @@ int32_t nxnet_receive(int32_t fd, char *into, int32_t room, int64_t wait, char *
 // that accepts and the threads are in `net.nx`.
 static atomic_bool stopping = false;
 static atomic_int threads = 0;
+// Of those, the ones that have a thread now, under `serve_turns`.
+static atomic_int busy = 0;
+
+void nxnet_busy(int32_t by) { atomic_fetch_add(&busy, by); }
+
+int32_t nxnet_busy_now(void) { return atomic_load(&busy); }
 
 int32_t nxnet_stopping(void) { return atomic_load(&stopping); }
 

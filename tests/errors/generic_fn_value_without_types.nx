@@ -1,0 +1,8 @@
+fn same<T>(value: T) -> T {
+    value
+}
+
+fn main() {
+    let work = same
+}
+// error: `same` has type parameters, and nothing here says which types they are

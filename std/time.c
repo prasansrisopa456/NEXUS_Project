@@ -21,8 +21,17 @@ int64_t nxtime_steady(void) {
 }
 
 // Waits for `nanos` nanoseconds, also when a signal comes in between.
+int32_t nxrt_stoppable(void);
+int32_t nxrt_wait_fd(int32_t fd, int32_t events, int64_t wait);
+
+// In a task, the wait is the runtime's, which ends early when the task
+// is asked to stop.
 void nxtime_sleep(int64_t nanos) {
     if (nanos <= 0) return;
+    if (nxrt_stoppable()) {
+        nxrt_wait_fd(-1, 0, nanos);
+        return;
+    }
     struct timespec left = {(time_t)(nanos / 1000000000), (long)(nanos % 1000000000)};
     while (nanosleep(&left, &left) < 0 && errno == EINTR) {
     }

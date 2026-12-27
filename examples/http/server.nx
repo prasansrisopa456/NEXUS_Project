@@ -5,7 +5,8 @@
 //
 // It listens on this machine only, on the port in the environment
 // variable `PORT` (8080 if it is not set; 0 lets the system pick one).
-// Every connection has a thread of its own.
+// A connection has a thread while its handler runs, and for a short
+// while after.
 //
 // `std/net/http` is HTTP, in NEXUS. `std/net` is sockets and threads,
 // over C.
@@ -116,7 +117,14 @@ fn main() -> i32 {
                 Option.Some(_) => http.route(&mut router, "POST", "/stop", bound(stop)),
                 Option.None => {},
             }
-            http.run(listener, http.handler(router), http.limits())
+            // The most connections open at once: 1024, or what
+            // `CONNECTIONS` says.
+            let mut limits = http.limits()
+            match string_to_int(&os.env_or("CONNECTIONS", "")) {
+                Option.Some(most) => limits.connections = most as i32,
+                Option.None => {},
+            }
+            http.run(listener, http.handler(router), limits)
             0
         }
         Result.Err(error) => {

@@ -27,7 +27,7 @@ The proposed 1.0 scope boundary (question 28) is the core language, compiler, ru
 7. Is the safe core affine/borrow-checked, region-based, or hybrid?
 8. Which objects can use managed memory?
 9. How do async tasks hold references across suspension?
-10. What are destructor and cancellation guarantees? (Destructors: answered for the bootstrap compiler in `04-memory-safety.md`, section 5. Cancellation and what a panic releases: open.)
+10. What are destructor and cancellation guarantees? (Destructors: answered for the bootstrap compiler in `04-memory-safety.md`, section 5. Cancellation: a task is asked to stop and leaves by its ordinary ways out, so its destructors run, `25-concurrency-threads.md`, section 6. What a panic releases: nothing, it ends the program.)
 
 ## Concurrency
 11. Are tasks scheduled on a work-stealing pool by default?

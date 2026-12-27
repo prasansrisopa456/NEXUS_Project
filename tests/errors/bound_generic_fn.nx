@@ -4,6 +4,6 @@ fn change(c: &mut Counter, x: i32) -> i32 { c.step = x; x }
 fn take(c: Counter, x: i32) -> i32 { x + c.step }
 fn double(x: i32) -> i32 { x * 2 }
 fn make() -> Bound<fn(i32) -> i32> { bound(double) }
-fn first<T>(x: &T, y: i32) -> i32 { y }
-fn main() { let f = bind(Counter { step: 1 }, first); print(f(3)) }
-// error: `first` has type parameters, so it is not one function; to have it as a value, write a function that calls it
+fn first<T, U>(x: &T, y: U) -> U { y }
+fn main() { let f = bind(Counter { step: 1 }, first) }
+// error: cannot infer the type parameter `U` of function `first`

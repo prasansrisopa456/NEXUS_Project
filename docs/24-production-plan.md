@@ -8,7 +8,7 @@ It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that 
 
 | There is | There is not |
 |---|---|
-| A compiler for macOS Apple Silicon and Linux x86-64, with ownership, borrows, arenas, generics, traits with static dispatch, `Option`/`Result`, `for`, C FFI, operators on bits, and a destructor (`Drop`) | Tasks that are not threads, non-blocking I/O, and a way to stop a task. Since M4's first stage there are threads owned by a group, a mutex that owns its value, an atomic number, and a channel (`std/task`, `std/sync`, `25-concurrency-threads.md`) |
+| A compiler for macOS Apple Silicon and Linux x86-64, with ownership, borrows, arenas, generics, traits with static dispatch, `Option`/`Result`, `for`, C FFI, operators on bits, and a destructor (`Drop`) | Tasks that are not threads. Since M4 there are threads owned by a group and asked to stop by it, a mutex that owns its value, an atomic number, a channel, and connections that wait without a thread (`std/task`, `std/sync`, `std/net`, `25-concurrency-threads.md`) |
 | Packages: `nexus.mod`, `nexus get`, `nexus.sum`, `nexus doc`, `nexus serve` | A package fetched from a real git host. `jwt` is in this repository, without a tag |
 | A standard library, `std/`, that a program imports without a `require`: encodings, JSON, a hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random bytes, `io`, `fs`, `os`, `time`, `log` | Bytes as a type, a common error type, a struct filled from JSON by its field names |
 | `std/net` and `std/net/http`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client | TLS, HTTP/2, HTTP/3, gzip, recovery from a handler that fails |
@@ -80,7 +80,7 @@ Done when: `nexus get` fetches `jwt` from a real git host, which has never been 
 
 ### M2 — Time, files, the network, and HTTP/1.1 as a package
 
-**Done**, but for four things: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers 134,400 requests a second with a JWT checked on each, 1.47 times the same service in Go (`benchmarks/results/service.md`). Not built: recovery from a failed handler (a `panic` ends the program), a limit on the time of a handler, gzip, and a response sent in parts. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
+**Done**, but for four things: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers about 133,000 requests a second with a JWT checked on each, 1.50 times the same service in Go (`benchmarks/results/service.md`). Not built: recovery from a failed handler (a `panic` ends the program), a limit on the time of a handler, gzip, and a response sent in parts. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -126,7 +126,9 @@ Size: large. It changes the compiler, the runtime, and `std/net`. It needs its o
 
 Done when: the HTTP server has no thread in C, a connection pool is written in safe NEXUS, and the review finds no accepted race.
 
-**First stage done: threads.** `std/task` and `std/sync` are there; the loop that accepts and the threads of `std/net` are NEXUS; the table of the rate limit and the pool of `packages/sqlite` are each a value in a `sync.Mutex`, and their C is gone. The language got `private` fields, without which a mutex could be read around its lock, and three `unsafe` built-ins. `25-concurrency-threads.md` has the design, the rule for what crosses threads (every value may, because no value can be written through a `&` borrow), the kill criterion, and the review. Of the list above, three items wait for a second stage: a scheduler with non-blocking I/O, cancellation and deadlines, and a borrow that crosses into a scope.
+**First stage done: threads.** `std/task` and `std/sync` are there; the loop that accepts and the threads of `std/net` are NEXUS; the table of the rate limit and the pool of `packages/sqlite` are each a value in a `sync.Mutex`, and their C is gone. The language got `private` fields, without which a mutex could be read around its lock, and three `unsafe` built-ins. `25-concurrency-threads.md` has the design, the rule for what crosses threads (every value may, because no value can be written through a `&` borrow), the kill criterion, and the review. 
+
+**Second stage done: stopping, and connections without a thread.** A task is asked to stop and every wait that can answer "nothing" observes it, deadlines included; `net.serve_turns` keeps a quiet connection in `kqueue` or `epoll` without a thread, and `std/net/http` is built on it. A generic function became a value where its type arguments are known, which gave `task.spawn`, `join`, `start_with`, and `map`. **Third stage done: lending, and slow clients.** `task.each` lends the elements of a borrowed list to several threads, and a client that sends or reads slowly costs no thread and little of a processor. Of the list above, what is left is a borrow held by any task of a scope; `each` covers the elements of a list. A scheduler of green threads is not built: a handler holds its thread while it runs.
 
 ### M5 — TLS, and the databases across a network
 

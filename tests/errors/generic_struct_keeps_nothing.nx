@@ -1,0 +1,11 @@
+struct Box<T> {
+    value: T,
+}
+
+fn nothing() {
+}
+
+fn main() {
+    let kept = Box { value: nothing() }
+}
+// error: `()` cannot be used as a type argument of `Box`

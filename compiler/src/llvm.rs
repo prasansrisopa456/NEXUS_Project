@@ -1377,6 +1377,44 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// A call of the function with state whose owner is in `slot`. The
+    /// block has the number of owners, the function, what destroys the
+    /// state, whether there is no state, and then the state.
+    fn call_bound(&mut self, slot: &str, operands: Vec<String>, returns: &Ty) -> Option<String> {
+        let (block, code_at, code, plain_at, plain, state, stateless) =
+            (self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp());
+        self.emit(format!("{block} = load ptr, ptr {slot}"));
+        self.emit(format!("{code_at} = getelementptr inbounds i8, ptr {block}, i64 8"));
+        self.emit(format!("{code} = load ptr, ptr {code_at}"));
+        self.emit(format!("{plain_at} = getelementptr inbounds i8, ptr {block}, i64 24"));
+        self.emit(format!("{plain} = load i64, ptr {plain_at}"));
+        self.emit(format!("{state} = getelementptr inbounds i8, ptr {block}, i64 32"));
+        self.emit(format!("{stateless} = icmp ne i64 {plain}, 0"));
+        let with_state: Vec<String> = std::iter::once(format!("ptr {state}")).chain(operands.iter().cloned()).collect();
+        let ret = if returns.has_value() { ll(returns) } else { "void".to_string() };
+        let out = if returns.has_value() { Some(self.slot(&ret)) } else { None };
+        let (without, with, done) = (self.fresh("plain"), self.fresh("state"), self.fresh("called"));
+        self.emit(format!("br i1 {stateless}, label %{without}, label %{with}"));
+        for (label, operands) in [(&without, &operands), (&with, &with_state)] {
+            writeln!(self.body, "{label}:").unwrap();
+            match &out {
+                Some(out) => {
+                    let value = self.tmp();
+                    self.emit(format!("{value} = call {ret} {code}({})", operands.join(", ")));
+                    self.emit(format!("store {ret} {value}, ptr {out}"));
+                }
+                None => self.emit(format!("call void {code}({})", operands.join(", "))),
+            }
+            self.emit(format!("br label %{done}"));
+        }
+        writeln!(self.body, "{done}:").unwrap();
+        out.map(|out| {
+            let value = self.tmp();
+            self.emit(format!("{value} = load {ret}, ptr {out}"));
+            value
+        })
+    }
+
     /// Emits a call and returns its result value, if it has one. `out` is
     /// the address that receives the `String` result of a runtime function.
     fn call(&mut self, f: &Function, name: &str, args: &[Operand], line: usize, out: Option<&str>) -> Option<String> {
@@ -1623,21 +1661,30 @@ impl<'a> Gen<'a> {
             self.emit(format!("{result} = call ptr @nxrt_bound_share(ptr {address})"));
             return Some(result);
         }
+        if name.starts_with("list_data<") {
+            let Some(Operand::Borrow(place, _)) = args.first() else { unreachable!("the list is borrowed") };
+            let (list, _) = self.place(f, place);
+            let result = self.tmp();
+            self.emit(format!("{result} = load ptr, ptr {list}"));
+            return Some(result);
+        }
+        if name.starts_with("list_lend<") {
+            // The element is lent where it is: the function gets the
+            // address that a borrow of it would be.
+            let (data, _) = self.operand(f, &args[0]);
+            let (index, _) = self.operand(f, &args[1]);
+            let Ty::Bound(function) = &sig.params[2] else { unreachable!("the work is a function with state") };
+            let Ty::Fn(params, _) = &**function else { unreachable!("the work is a function with state") };
+            let (wide, element) = (self.tmp(), self.tmp());
+            self.emit(format!("{wide} = sext i32 {index} to i64"));
+            self.emit(format!("{element} = getelementptr inbounds {}, ptr {data}, i64 {wide}", ll(&params[0].1)));
+            let Operand::Borrow(owner, _) = &args[2] else { unreachable!("a function with state is borrowed for the call") };
+            let (slot, _) = self.place(f, owner);
+            return self.call_bound(&slot, vec![format!("ptr {element}")], &Ty::Unit);
+        }
         if name.starts_with("call ") && matches!(sig.params[0], Ty::Bound(_)) {
-            // A call of a function with its state. The block has the
-            // number of owners, the function, what destroys the state,
-            // whether there is no state, and then the state.
             let Operand::Borrow(owner, _) = &args[0] else { unreachable!("a function with state is borrowed for the call") };
             let (slot, _) = self.place(f, owner);
-            let (block, code_at, code, plain_at, plain, state, stateless) =
-                (self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp());
-            self.emit(format!("{block} = load ptr, ptr {slot}"));
-            self.emit(format!("{code_at} = getelementptr inbounds i8, ptr {block}, i64 8"));
-            self.emit(format!("{code} = load ptr, ptr {code_at}"));
-            self.emit(format!("{plain_at} = getelementptr inbounds i8, ptr {block}, i64 24"));
-            self.emit(format!("{plain} = load i64, ptr {plain_at}"));
-            self.emit(format!("{state} = getelementptr inbounds i8, ptr {block}, i64 32"));
-            self.emit(format!("{stateless} = icmp ne i64 {plain}, 0"));
             let mut operands = Vec::new();
             for arg in &args[1..] {
                 if let Operand::Borrow(place, _) = arg {
@@ -1648,29 +1695,7 @@ impl<'a> Gen<'a> {
                     operands.push(format!("{} {value}", ll(&ty)));
                 }
             }
-            let with_state: Vec<String> = std::iter::once(format!("ptr {state}")).chain(operands.iter().cloned()).collect();
-            let ret = if sig.ret.has_value() { ll(&sig.ret) } else { "void".to_string() };
-            let out = if sig.ret.has_value() { Some(self.slot(&ret)) } else { None };
-            let (without, with, done) = (self.fresh("plain"), self.fresh("state"), self.fresh("called"));
-            self.emit(format!("br i1 {stateless}, label %{without}, label %{with}"));
-            for (label, operands) in [(&without, &operands), (&with, &with_state)] {
-                writeln!(self.body, "{label}:").unwrap();
-                match &out {
-                    Some(out) => {
-                        let value = self.tmp();
-                        self.emit(format!("{value} = call {ret} {code}({})", operands.join(", ")));
-                        self.emit(format!("store {ret} {value}, ptr {out}"));
-                    }
-                    None => self.emit(format!("call void {code}({})", operands.join(", "))),
-                }
-                self.emit(format!("br label %{done}"));
-            }
-            writeln!(self.body, "{done}:").unwrap();
-            return out.map(|out| {
-                let value = self.tmp();
-                self.emit(format!("{value} = load {ret}, ptr {out}"));
-                value
-            });
+            return self.call_bound(&slot, operands, &sig.ret);
         }
         if name.starts_with("call ") {
             // A call of a function value: the address comes first.

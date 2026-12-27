@@ -36,7 +36,9 @@ pub fn steady() -> i64 {
     unsafe { nxtime_steady() }
 }
 
-/// Waits for `length` nanoseconds.
+/// Waits for `length` nanoseconds. In a task that was asked to stop
+/// (`task.stop`) it returns at once, and a wait that is under way ends
+/// when the task is asked.
 pub fn sleep(length: i64) {
     unsafe { nxtime_sleep(length) }
 }

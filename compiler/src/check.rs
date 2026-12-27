@@ -177,6 +177,8 @@ struct Names {
     ambiguous: Vec<HashMap<String, (String, String)>>,
     /// The dotted name of each module.
     module_names: Vec<String>,
+    /// Per module: whether it is of the standard library.
+    standard: Vec<bool>,
     /// Per module: the short names it declares itself.
     own: Vec<HashSet<String>>,
 }
@@ -368,6 +370,7 @@ fn resolve_names(prog: &mut Program) -> Result<Names> {
         hidden: vec![HashSet::new(); count],
         ambiguous: vec![HashMap::new(); count],
         module_names: prog.modules.iter().map(|module| module.shown.clone()).collect(),
+        standard: prog.modules.iter().map(|module| module.standard).collect(),
         own: vec![HashSet::new(); count],
     };
 
@@ -539,7 +542,7 @@ pub const SHARED_FNS: [&str; 3] = ["shared_new", "shared_count", "shared_unique"
 
 /// True for a built-in generic function that has no body in NEXUS.
 pub fn is_builtin_generic(name: &str) -> bool {
-    SHARED_FNS.contains(&name) || PTR_FNS.contains(&name) || LIST_FNS.contains(&name) || ARENA_FNS.contains(&name) || VALUE_FNS.contains(&name) || EXPANDED_FNS.contains(&name)
+    SHARED_FNS.contains(&name) || PTR_FNS.contains(&name) || LIST_FNS.contains(&name) || ARENA_FNS.contains(&name) || VALUE_FNS.contains(&name) || EXPANDED_FNS.contains(&name) || LEND_FNS.contains(&name)
 }
 
 /// Built-in generic functions that work on a value of any type: `equal`
@@ -560,6 +563,14 @@ pub const VALUE_FNS: [&str; 6] = ["equal", "hash", "exchange", "compare", "clone
 /// called: `list_try_pop` is `list_pop` that gives `None` for an empty
 /// list, and `ok_or` turns an `Option` into a `Result`.
 pub const EXPANDED_FNS: [&str; 2] = ["list_try_pop", "ok_or"];
+
+/// Built-in generic functions that only the standard library can call,
+/// for `task.each`: `list_data` gives the address of the elements of a
+/// list of any type, and `list_lend` calls a function with a borrow of
+/// the element at an index from there. Who calls them has made sure
+/// that the list is borrowed meanwhile, and that no two calls at once
+/// have the same element.
+pub const LEND_FNS: [&str; 2] = ["list_data", "list_lend"];
 
 /// The call the compiler inserts before a call that borrows two elements
 /// of one list: it stops the program if the two indexes are the same.
@@ -619,6 +630,16 @@ fn list_fns() -> Vec<FnDecl> {
         decl("ptr_to", vec![param("value", element(), Mode::Shared)], Some(named("Ptr", Vec::new()))),
         decl("ptr_to_mut", vec![param("value", element(), Mode::Mut)], Some(named("Ptr", Vec::new()))),
         decl("list_ptr", vec![param("list", list(), Mode::Shared)], Some(named("Ptr", Vec::new()))),
+        decl("list_data", vec![param("list", list(), Mode::Mut)], Some(named("Ptr", Vec::new()))),
+        decl(
+            "list_lend",
+            vec![
+                param("data", named("Ptr", Vec::new()), Mode::Own),
+                param("index", int(), Mode::Own),
+                param("work", named("Bound", vec![TypeExpr::Fn(vec![(Mode::Mut, element())], None, span)]), Mode::Shared),
+            ],
+            None,
+        ),
         decl("shared_count", vec![param("shared", named("Shared", vec![element()]), Mode::Shared)], Some(int())),
         decl("shared_unique", vec![param("shared", named("Shared", vec![element()]), Mode::Mut)], None),
         decl("arena_new", vec![], Some(arena())),
@@ -961,6 +982,11 @@ impl Types {
 
     /// Returns the instance of a generic type for the given type arguments.
     fn instantiate(&mut self, name: &str, args: Vec<Ty>, span: Span) -> Result<Ty> {
+        // Written `()` is refused where it is written; this is the one
+        // that a call or a value decided.
+        if args.contains(&Ty::Unit) {
+            return err(span, format!("`()` cannot be used as a type argument of `{name}`: a function that returns nothing gives no value to keep"));
+        }
         let instance = instance_name(name, &args);
         let is_struct = self.kinds[name].0;
         let ty = if is_struct { Ty::Struct(instance.clone()) } else { Ty::Enum(instance.clone()) };
@@ -1035,6 +1061,18 @@ impl Types {
         }
         let decl = &self.generic_fns[name];
         let decl = decl.clone();
+        // A function that returns nothing gives no value, so a type
+        // parameter that stands for nothing may only be what a function
+        // returns.
+        for (param, arg) in decl.generics.iter().zip(&args) {
+            if *arg != Ty::Unit {
+                continue;
+            }
+            let held = decl.params.iter().any(|p| holds(&p.ty, param, false)) || decl.ret.as_ref().is_some_and(|ret| holds(ret, param, true));
+            if held {
+                return err(span, format!("function `{name}` would have to keep a value for `{param}`, and there is none: what is given for it returns nothing"));
+            }
+        }
         let env: Env = decl.generics.iter().cloned().zip(args.iter().cloned()).collect();
         let sig = self.decl_sig(&decl, &env)?;
         self.fns.insert(instance.clone(), sig);
@@ -1630,6 +1668,7 @@ fn check_fn(types: &mut Types, decl: &mut FnDecl, env: Env) -> Result<()> {
         env,
         bounds: decl.bounds.clone(),
         unsafe_depth: 0,
+        wanted_fn: None,
         module,
         scopes: vec![HashMap::new()],
         ret: sig.ret.clone(),
@@ -1965,6 +2004,10 @@ struct Checker<'a> {
     bounds: Vec<Bound>,
     /// How many `unsafe` blocks are open around the current expression.
     unsafe_depth: usize,
+    /// The types of the first parameters that a function named as a
+    /// value is wanted to have, where no whole type is expected: what
+    /// decides the type arguments of a generic function there.
+    wanted_fn: Option<Vec<Ty>>,
     /// The module that declares the function being checked.
     module: usize,
     /// Variable name -> (type, declared with `let mut`, how it was passed).
@@ -2425,14 +2468,55 @@ impl<'a> Checker<'a> {
 
     /// A name that is not a variable, used as a value: a constant, which
     /// is replaced by its value, or a function. `None` for another name.
-    fn named_value(&mut self, expr: &mut Expr, name: &str) -> Result<Option<Ty>> {
-        let full = self.types.names.full(self.module, name, expr.span, "name")?;
+    fn named_value(&mut self, expr: &mut Expr, name: &str, expected: Option<&Ty>) -> Result<Option<Ty>> {
+        let wanted = self.wanted_fn.take();
+        let mut full = self.types.names.full(self.module, name, expr.span, "name")?;
         if let Some((ty, value)) = self.types.consts.get(&full).cloned() {
             expr.kind = value.expr(&ty, self.types, expr.span).kind;
             return Ok(Some(ty));
         }
-        let no_value = |why: &str| err(expr.span, format!("`{full}` {why}; to have it as a value, write a function that calls it"));
-        if self.types.generic_fns.contains_key(&full) {
+        let (span, spelled) = (expr.span, full.clone());
+        let no_value = |why: &str| err(span, format!("`{spelled}` {why}; to have it as a value, write a function that calls it"));
+        if self.types.generic_fns.contains_key(&full) && !is_builtin_generic(&full) {
+            // A generic function is one function once its type arguments
+            // are known, and the type that the value is wanted to have
+            // says them: the whole type of a function, or the types of
+            // its first parameters.
+            let decl = self.types.generic_fns[&full].clone();
+            let (firsts, ret): (Vec<Ty>, Option<&Ty>) = match (expected, wanted) {
+                (Some(Ty::Fn(params, ret)), _) => (params.iter().map(|(_, ty)| ty.clone()).collect(), Some(&**ret)),
+                (_, Some(firsts)) => (firsts, None),
+                _ => {
+                    let message = format!("`{spelled}` has type parameters, and nothing here says which types they are; give the type of the function, as in `let work: fn(i64) -> i64 = {name}`");
+                    return err(span, message);
+                }
+            };
+            if firsts.len() > decl.params.len() {
+                return no_value("has fewer parameters than the function that is wanted here");
+            }
+            let mut bindings = Env::new();
+            for (param, actual) in decl.params.iter().zip(&firsts) {
+                self.bind(&param.ty, actual, &decl.generics, &mut bindings);
+            }
+            if let (Some(declared), Some(actual)) = (&decl.ret, ret) {
+                if actual.has_value() {
+                    self.bind(declared, actual, &decl.generics, &mut bindings);
+                }
+            }
+            let what = format!("function `{full}`");
+            let type_args = self.type_args(&what, &decl.generics, &bindings, expr.span)?;
+            for bound in &decl.bounds {
+                let Some(ty) = decl.generics.iter().position(|param| *param == bound.param).map(|index| &type_args[index]) else {
+                    continue;
+                };
+                if !self.implements(&bound.trait_name, ty) {
+                    let message =
+                        format!("type `{ty}` does not implement trait `{}`, which type parameter `{}` of {what} needs", bound.trait_name, bound.param);
+                    return err(expr.span, message);
+                }
+            }
+            full = self.types.instantiate_fn(&full, type_args, expr.span)?;
+        } else if self.types.generic_fns.contains_key(&full) {
             return no_value("has type parameters, so it is not one function");
         }
         if full == "print" || builtins(Ty::Unit, Ty::Unit).iter().any(|(builtin, _)| *builtin == full) {
@@ -2819,7 +2903,22 @@ impl<'a> Checker<'a> {
             let (ty, span) = self.check_arg(value, mode, Some(&param))?;
             self.unify(&param, &ty, span)
         } else {
-            let (mut ty, span) = self.check_arg(value, mode, None)?;
+            // A generic function given for a parameter such as
+            // `work: fn(&mut T, A) -> R`, with `T` and `A` known from
+            // the arguments before it: they decide which function it
+            // is, and its result decides `R`.
+            if let (TypeExpr::Fn(wanted, _, _), true) = (declared, self.names_generic_fn(value)) {
+                if wanted.iter().all(|(_, ty)| mentioned(ty, params).into_iter().all(|name| bindings.contains_key(name))) {
+                    let mut firsts = Vec::new();
+                    for (_, ty) in wanted {
+                        firsts.push(self.types.resolve(ty, bindings)?);
+                    }
+                    self.wanted_fn = Some(firsts);
+                }
+            }
+            let checked = self.check_arg(value, mode, None);
+            self.wanted_fn = None;
+            let (mut ty, span) = checked?;
             // `&shared` where the parameter is a borrow of another kind of
             // type, as in `list_len(&shared_list)`: the value is passed.
             if let (Ty::Shared(_), TypeExpr::Named(name, ..), ExprKind::Borrow { mutable: false, expr }) = (&ty, declared, &mut value.kind) {
@@ -2831,6 +2930,26 @@ impl<'a> Checker<'a> {
             self.bind(declared, &ty, params, bindings);
             later.push((declared.clone(), ty, span));
             Ok(())
+        }
+    }
+
+    /// True if the expression is the name of a generic function of the
+    /// program, which is a value only where its type arguments are
+    /// known.
+    fn names_generic_fn(&self, expr: &Expr) -> bool {
+        let name = match &expr.kind {
+            ExprKind::Ident(name) if self.lookup(name).is_none() => name.clone(),
+            ExprKind::Field(base, name) => match &base.kind {
+                ExprKind::Ident(module) if self.lookup(module).is_none() && self.types.names.is_qualifier(self.module, module) => {
+                    format!("{module}.{name}")
+                }
+                _ => return false,
+            },
+            _ => return false,
+        };
+        match self.types.names.full(self.module, &name, expr.span, "name") {
+            Ok(full) => self.types.generic_fns.contains_key(&full) && !is_builtin_generic(&full),
+            Err(_) => false,
         }
     }
 
@@ -2977,6 +3096,16 @@ impl<'a> Checker<'a> {
                         return err(callee.span, message);
                     }
                 }
+                if LEND_FNS.contains(&name.as_str()) {
+                    if !self.types.names.standard[self.module] {
+                        let message = format!("`{name}` is for the standard library only; `task.each` of `std/task` does this safely");
+                        return err(callee.span, message);
+                    }
+                    if self.unsafe_depth == 0 {
+                        let message = format!("`{name}` trusts that the list is borrowed meanwhile; call it inside `unsafe {{ ... }}`");
+                        return err(callee.span, message);
+                    }
+                }
                 if name == "fn_ptr" {
                     let target = self.callback(&args, span)?;
                     let mut arg = Expr::new(ExprKind::Str(target), span);
@@ -2992,7 +3121,40 @@ impl<'a> Checker<'a> {
                     let with_state = name == "bind";
                     self.arg_count(&what, if with_state { 2 } else { 1 }, args.len(), span)?;
                     let mut function = args.pop().unwrap();
-                    let function_ty = self.check_expr(&mut function, None)?;
+                    // For a generic function the state is looked at
+                    // first: its type says which function it is.
+                    let mut state_first = None;
+                    if with_state && self.names_generic_fn(&function) {
+                        let mut state = args.pop().unwrap();
+                        if matches!(state.kind, ExprKind::Borrow { .. }) {
+                            return err(state.span, "`bind` takes the state by value and keeps it; remove the `&`");
+                        }
+                        let state_ty = self.check_expr(&mut state, None)?;
+                        self.wanted_fn = Some(vec![state_ty.clone()]);
+                        state_first = Some((state, state_ty));
+                    }
+                    // Where the type of the result is written, as on a
+                    // `let`, it says the rest.
+                    let written = match expected {
+                        Some(Ty::Bound(inner)) if self.names_generic_fn(&function) => match &**inner {
+                            Ty::Fn(params, ret) => {
+                                let mut params = params.clone();
+                                match &state_first {
+                                    Some((_, state_ty)) => params.insert(0, (Mode::Shared, state_ty.clone())),
+                                    None => {}
+                                }
+                                Some(Ty::Fn(params, ret.clone()))
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if written.is_some() {
+                        self.wanted_fn = None;
+                    }
+                    let checked = self.check_expr(&mut function, written.as_ref());
+                    self.wanted_fn = None;
+                    let function_ty = checked?;
                     let Ty::Fn(params, ret) = &function_ty else {
                         return err(function.span, format!("`{name}` takes a function value, found `{function_ty}`"));
                     };
@@ -3003,12 +3165,21 @@ impl<'a> Checker<'a> {
                             );
                             return err(function.span, message);
                         };
-                        let mut state = args.pop().unwrap();
-                        if matches!(state.kind, ExprKind::Borrow { .. }) {
-                            return err(state.span, "`bind` takes the state by value and keeps it; remove the `&`");
-                        }
-                        let state_ty = self.check_expr(&mut state, Some(first))?;
-                        self.unify(first, &state_ty, state.span)?;
+                        let state = match state_first {
+                            Some((state, state_ty)) => {
+                                self.unify(first, &state_ty, state.span)?;
+                                state
+                            }
+                            None => {
+                                let mut state = args.pop().unwrap();
+                                if matches!(state.kind, ExprKind::Borrow { .. }) {
+                                    return err(state.span, "`bind` takes the state by value and keeps it; remove the `&`");
+                                }
+                                let state_ty = self.check_expr(&mut state, Some(first))?;
+                                self.unify(first, &state_ty, state.span)?;
+                                state
+                            }
+                        };
                         let rest = Ty::Fn(params[1..].to_vec(), ret.clone());
                         (format!("bind<{first}, {rest}>"), rest, Some((state, first.clone())))
                     } else {
@@ -3331,7 +3502,7 @@ impl<'a> Checker<'a> {
         if let ExprKind::Ident(module) = &base.kind {
             if self.lookup(module).is_none() && self.types.names.is_qualifier(self.module, module) {
                 let name = format!("{module}.{field}");
-                return match self.named_value(expr, &name)? {
+                return match self.named_value(expr, &name, expected)? {
                     Some(ty) => Ok(ty),
                     None => err(span, format!("`{name}` is not a constant or a function")),
                 };
@@ -3548,7 +3719,7 @@ impl<'a> Checker<'a> {
                     return Ok(ty.clone());
                 }
                 let name = name.clone();
-                if let Some(ty) = self.named_value(expr, &name)? {
+                if let Some(ty) = self.named_value(expr, &name, expected)? {
                     return Ok(ty);
                 }
                 let full = self.types.names.full(self.module, &name, span, "name")?;
@@ -4056,6 +4227,19 @@ impl<'a> Checker<'a> {
 }
 
 /// The type parameters that a written type names.
+/// True if the written type needs a value of the type parameter:
+/// anywhere but as what is returned, by the function itself or by a
+/// function type in it.
+fn holds(ty: &TypeExpr, param: &str, returned: bool) -> bool {
+    match ty {
+        TypeExpr::Named(name, args, _) => (name == param && !returned) || args.iter().any(|arg| holds(arg, param, false)),
+        TypeExpr::Fn(args, ret, _) => {
+            args.iter().any(|(_, arg)| holds(arg, param, false)) || ret.as_ref().is_some_and(|ret| holds(ret, param, true))
+        }
+        TypeExpr::Unit(_) => false,
+    }
+}
+
 fn mentioned<'a>(ty: &'a TypeExpr, params: &[String]) -> Vec<&'a String> {
     let mut names = Vec::new();
     match ty {

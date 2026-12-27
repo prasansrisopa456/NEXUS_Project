@@ -1,0 +1,7 @@
+fn main() -> i32 {
+    let mut numbers: List<i32> = list_new()
+    list_push(&mut numbers, 1)
+    let at = unsafe { list_data(&mut numbers) }
+    0
+}
+// error: `list_data` is for the standard library only

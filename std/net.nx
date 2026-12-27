@@ -11,11 +11,13 @@
 // they only read.
 
 import "std/io"
+import "std/sync"
 import "std/task"
 import "std/time"
 
 extern "net.c" "pthread" fn nxnet_reason(code: i32, into: Ptr, room: i32) -> i32
 extern "net.c" "pthread" fn nxnet_timeout_code() -> i32
+extern "net.c" "pthread" fn nxnet_stopped_code() -> i32
 extern "net.c" "pthread" fn nxnet_listen(host: Ptr, port: i32) -> i32
 extern "net.c" "pthread" fn nxnet_udp(host: Ptr, port: i32) -> i32
 extern "net.c" "pthread" fn nxnet_port(fd: i32) -> i32
@@ -23,13 +25,19 @@ extern "net.c" "pthread" fn nxnet_accept(listener: i32, wait: i64) -> i32
 extern "net.c" "pthread" fn nxnet_connect(host: Ptr, port: i32, wait: i64) -> i32
 extern "net.c" "pthread" fn nxnet_read(fd: i32, into: Ptr, room: i32, wait: i64) -> i32
 extern "net.c" "pthread" fn nxnet_write(fd: i32, from: Ptr, count: i32, wait: i64) -> i32
+extern "net.c" "pthread" fn nxnet_write_some(fd: i32, from: Ptr, count: i32, wait: i64) -> i32
 extern "net.c" "pthread" fn nxnet_end_writing(fd: i32) -> i32
 extern "net.c" "pthread" fn nxnet_close(fd: i32) -> i32
 extern "net.c" "pthread" fn nxnet_peer(fd: i32, into: Ptr, room: i32) -> i32
 extern "net.c" "pthread" fn nxnet_lookup(name: Ptr, into: Ptr, room: i32) -> i32
 extern "net.c" "pthread" fn nxnet_send_to(fd: i32, from: Ptr, count: i32, host: Ptr, port: i32) -> i32
 extern "net.c" "pthread" fn nxnet_receive(fd: i32, into: Ptr, room: i32, wait: i64, from: Ptr, from_room: i32) -> i32
+extern "net.c" "pthread" fn nxnet_poller_new() -> i32
+extern "net.c" "pthread" fn nxnet_poller_add(poller: i32, fd: i32, once: bool, writing: bool) -> i32
+extern "net.c" "pthread" fn nxnet_poller_next(poller: i32, wait: i64) -> i32
 extern "net.c" "pthread" fn nxnet_stopping() -> bool
+extern "net.c" "pthread" fn nxnet_busy(by: i32)
+extern "net.c" "pthread" fn nxnet_busy_now() -> i32
 extern "net.c" "pthread" fn nxnet_served()
 extern "net.c" "pthread" fn nxnet_count(by: i32)
 extern "net.c" "pthread" fn nxnet_stop()
@@ -50,6 +58,13 @@ fn failure(result: i32) -> io.Error {
 /// connecting ran out.
 pub fn timed_out(error: &io.Error) -> bool {
     error.code == unsafe { nxnet_timeout_code() }
+}
+
+/// True if a wait ended because the task that waited was asked to
+/// stop (`task.stop`, or the time of `task.stop_after`). Every wait of
+/// this module ends that way in such a task, at once and from then on.
+pub fn stopped(error: &io.Error) -> bool {
+    error.code == unsafe { nxnet_stopped_code() }
 }
 
 /// An address and a port.
@@ -148,12 +163,21 @@ pub fn connect(host: &String, port: i32, wait: i64) -> Result<Conn, io.Error> {
 /// nanoseconds, all reads together: a read after that fails with an
 /// error for which `timed_out` is true. 0 or less takes the end away.
 pub fn read_within(conn: &mut Conn, length: i64) {
-    conn.read_by = if length > 0 { time.steady() + length } else { 0 }
+    conn.read_by = if length > 0 { by_time(length) } else { 0 }
 }
 
 /// The same for writes.
 pub fn write_within(conn: &mut Conn, length: i64) {
-    conn.write_by = if length > 0 { time.steady() + length } else { 0 }
+    conn.write_by = if length > 0 { by_time(length) } else { 0 }
+}
+
+// The time `length` from now, or the last the clock can tell.
+fn by_time(length: i64) -> i64 {
+    let now = time.steady()
+    if length > 9223372036854775807 - now {
+        return 9223372036854775807
+    }
+    now + length
 }
 
 // How long is left until `by`: below zero for no end, and at least 0.
@@ -173,6 +197,20 @@ pub fn peer(conn: &Conn) -> Address {
         string_added(&mut text, length)
     }
     address_of(&text)
+}
+
+/// Writes what the connection takes now of `bytes` from `from` on, after
+/// waiting at most `wait` nanoseconds for it to take any, and says how
+/// many that was: 0 if the other side has made no room. With a `wait`
+/// of 0 or less it never waits, as a turn on `On.Loop` must not.
+/// `write_within` has no say here.
+pub fn write_part(conn: &mut Conn, bytes: &String, from: i32, wait: i64) -> Result<i32, io.Error> {
+    assert(from >= 0 && from <= string_len(bytes))
+    let count = unsafe { nxnet_write_some(conn.fd, ptr_offset(string_ptr(bytes), from as i64), string_len(bytes) - from, wait) }
+    if count < 0 {
+        return Result.Err(failure(count))
+    }
+    Result.Ok(count)
 }
 
 /// Says that nothing more will be written, so that the other side
@@ -337,7 +375,8 @@ fn hand(accepted: &Accepted) {
 /// every connection has ended.
 pub fn serve(listener: Listener, handler: Bound<fn(Conn)>, most: i32) {
     let group = task.group()
-    while !unsafe { nxnet_stopping() } {
+    // Also ends when the task that serves was asked to stop.
+    while !unsafe { nxnet_stopping() } && !task.stopped() {
         // A short wait, so that `stop` is seen with no client coming.
         let fd = unsafe { nxnet_accept(listener.fd, 50000000) }
         if fd < 0 {
@@ -359,12 +398,384 @@ pub fn serve(listener: Listener, handler: Bound<fn(Conn)>, most: i32) {
     unsafe { nxnet_served() }
 }
 
+// ---- a server whose idle connections hold no thread ----
+
+/// What a turn of `serve_turns` says about its connection.
+pub enum Turn {
+    /// Close it.
+    Close,
+    /// Let it wait, without a thread, until it has something to read.
+    Wait,
+    /// The same, for something that must come by a time of
+    /// `time.steady`: if the connection still waits then, it gets a turn
+    /// although nothing came.
+    WaitUntil(i64),
+    /// Let it wait, without a thread, until it takes more bytes: for
+    /// what `write_part` could not write. At the time given, of
+    /// `time.steady`, it gets a turn although it takes none.
+    WaitToWrite(i64),
+    /// From a turn on `On.Loop`: give it a turn on a thread of its own,
+    /// now. From a turn that has one, the same as `Wait`.
+    Thread,
+}
+
+/// Where a turn of `serve_turns` runs.
+pub enum On {
+    /// On the thread that watches the sockets, which serves no other
+    /// connection meanwhile. A turn here must not wait, and must run
+    /// nothing that could: it takes what has come or writes what there
+    /// is room for, and asks for a thread with `Turn.Thread` when there
+    /// is work to do.
+    Loop,
+    /// On a thread of its own.
+    Thread,
+}
+
+// A connection that waits: the connection, what its turns keep for it,
+// since when it waits, the time by which it is to have a turn, or 0,
+// whether it waits to write, and whether it is not waiting for its
+// client at all but for the thread that was started for it.
+struct Parked<S> {
+    conn: Conn,
+    kept: S,
+    since: i64,
+    until: i64,
+    writing: bool,
+    handed: bool,
+}
+
+// The set of sockets that the system watches.
+struct Poller {
+    fd: i32,
+}
+
+impl Drop for Poller {
+    fn drop(self: &mut Poller) {
+        if self.fd >= 0 {
+            unsafe { nxnet_close(self.fd) }
+        }
+    }
+}
+
+// What the loop of `serve_turns` and the tasks of its connections
+// share.
+struct Turns<S> {
+    // The connections that wait, by the number of their socket.
+    parked: sync.Mutex<List<Option<Parked<S>>>>,
+    poller: Poller,
+    turn: Bound<fn(&mut Conn, &mut S, On) -> Turn>,
+}
+
+// What the task of a connection gets: the number under which the
+// connection waits. The state of a task is only read, so the
+// connection itself is taken from the table by the task.
+struct Ready<S> {
+    fd: i32,
+    turns: Shared<Turns<S>>,
+}
+
+fn park<S>(parked: &mut List<Option<Parked<S>>>, waiting: Parked<S>) {
+    let at = waiting.conn.fd
+    while list_len(parked) <= at {
+        list_push(parked, Option.None)
+    }
+    parked[at] = Option.Some(waiting)
+}
+
+// A connection that goes to wait, and the set that is to watch it.
+struct Parking<S> {
+    waiting: Parked<S>,
+    poller: i32,
+}
+
+// Puts a connection into the table and has the system watch it, both
+// inside the lock of the table: whoever takes the connection out, to
+// give it a turn or to close it, comes after the watching. Outside the
+// lock, its socket could be closed, and the number given to a new
+// connection, before the watching was asked for.
+fn park_and_watch<S>(parked: &mut List<Option<Parked<S>>>, parking: Parking<S>) {
+    // The number it waits under, which is not the one it was taken
+    // from if `turn` put another connection in the place of this one.
+    let fd = parking.waiting.conn.fd
+    let writing = parking.waiting.writing
+    let poller = parking.poller
+    park(parked, parking.waiting)
+    unsafe { nxnet_poller_add(poller, fd, true, writing) }
+}
+
+fn unpark<S>(parked: &mut List<Option<Parked<S>>>, at: i32) -> Option<Parked<S>> {
+    if at >= list_len(parked) {
+        return Option.None
+    }
+    exchange(&mut parked[at], Option.None)
+}
+
+// What one look through the waiting connections goes by, and what it
+// finds.
+struct Look {
+    now: i64,
+    idle: i64,
+}
+
+struct Found {
+    // How many connections were closed.
+    ended: i32,
+    // Those whose time has come, to be given a turn.
+    due: List<i32>,
+}
+
+// Ends the connections that have waited longer than they may, and finds
+// those that are to have a turn now. A connection that waits for a
+// time of its own is not held to `idle`.
+fn look_through<S>(parked: &mut List<Option<Parked<S>>>, look: Look) -> Found {
+    let mut found = Found { ended: 0, due: list_new() }
+    for at in 0..list_len(parked) {
+        let slot = &parked[at]
+        // 1 to end it, 2 to give it a turn.
+        let what = match slot {
+            Option.Some(waiting) => if waiting.handed {
+                0
+            } else if waiting.until != 0 {
+                if look.now >= waiting.until { 2 } else { 0 }
+            } else if look.idle > 0 && waiting.since < look.now - look.idle {
+                1
+            } else {
+                0
+            },
+            Option.None => 0,
+        }
+        if what == 1 {
+            parked[at] = Option.None
+            found.ended += 1
+        } else if what == 2 {
+            let cell = &mut parked[at]
+            match cell {
+                Option.Some(waiting) => {
+                    waiting.until = 0
+                    waiting.since = look.now
+                },
+                Option.None => {},
+            }
+            list_push(&mut found.due, at)
+        }
+    }
+    found
+}
+
+// Ends the connections that wait: all of them, or with `spare_busy`
+// those that only wait for their client to say something. Those with an
+// answer to send, and those with work that waits for its thread, have
+// something to finish. Says how many it ended and how many it spared.
+fn end_waiting<S>(parked: &mut List<Option<Parked<S>>>, spare_busy: bool) -> Ended {
+    let mut ended = Ended { closed: 0, spared: 0 }
+    for at in 0..list_len(parked) {
+        let slot = &parked[at]
+        // 1 to end it, 2 to leave it.
+        let what = match slot {
+            Option.Some(waiting) => if spare_busy && (waiting.writing || waiting.handed) { 2 } else { 1 },
+            Option.None => 0,
+        }
+        if what == 1 {
+            parked[at] = Option.None
+            ended.closed += 1
+        } else if what == 2 {
+            ended.spared += 1
+        }
+    }
+    ended
+}
+
+struct Ended {
+    closed: i32,
+    spared: i32,
+}
+
+// Gives a connection a turn, here, and does what the turn says about it.
+// The number under which it now waits for a thread, or -1.
+fn give_turn<S>(turns: &Turns<S>, taken: Parked<S>, on: On) -> i32 {
+    let mut waiting = taken
+    let on_loop = match on {
+        On.Loop => true,
+        On.Thread => false,
+    }
+    let turn = &turns.turn
+    waiting.writing = false
+    waiting.handed = false
+    match turn(&mut waiting.conn, &mut waiting.kept, on) {
+        // The connection is closed with `waiting`, here.
+        Turn.Close => {
+            unsafe { nxnet_count(-1) }
+            return -1
+        },
+        Turn.Wait => waiting.until = 0,
+        Turn.WaitUntil(until) => waiting.until = until,
+        Turn.WaitToWrite(until) => {
+            waiting.until = until
+            waiting.writing = true
+        },
+        Turn.Thread => {
+            waiting.until = 0
+            if on_loop {
+                // Into the table for its thread to take, unwatched.
+                let fd = waiting.conn.fd
+                waiting.since = time.steady()
+                waiting.handed = true
+                sync.with(&turns.parked, waiting, park)
+                return fd
+            }
+        },
+    }
+    waiting.since = time.steady()
+    sync.with(&turns.parked, Parking { waiting: waiting, poller: turns.poller.fd }, park_and_watch)
+    -1
+}
+
+// The task of a connection that is to have a turn.
+fn take_turn<S>(ready: &Ready<S>) {
+    unsafe { nxnet_busy(1) }
+    let turns = &*ready.turns
+    match sync.with(&turns.parked, ready.fd, unpark) {
+        Option.Some(waiting) => {
+            give_turn(turns, waiting, On.Thread)
+        },
+        // Ended for being idle just as it became ready.
+        Option.None => {},
+    }
+    unsafe { nxnet_busy(-1) }
+}
+
+// Starts the task of a turn for the connection that waits at `fd`, or
+// closes the connection if there is no thread for it.
+fn start_turn<S>(group: &task.Group, turns: &Shared<Turns<S>>, fd: i32) {
+    if !task.start(group, bind(Ready { fd: fd, turns: clone(turns) }, take_turn)) {
+        match sync.with(&turns.parked, fd, unpark) {
+            Option.Some(_) => unsafe { nxnet_count(-1) },
+            Option.None => {},
+        }
+    }
+}
+
+// A first turn on the loop for a connection that the system, or the
+// clock, has named: most such turns end there, and cost no thread.
+fn look_at<S>(group: &task.Group, turns: &Shared<Turns<S>>, fd: i32) {
+    match sync.with(&turns.parked, fd, unpark) {
+        Option.Some(waiting) => {
+            let thread_for = give_turn(&*turns, waiting, On.Loop)
+            if thread_for >= 0 {
+                start_turn(group, turns, thread_for)
+            }
+        },
+        Option.None => {},
+    }
+}
+
+/// A server for connections that are quiet or slow most of the time,
+/// as those of HTTP are between requests: a connection has a thread
+/// only while there is work for it, and waits in a set that the system
+/// watches (`kqueue`, `epoll`) the rest of the time, so ten thousand
+/// idle connections cost ten thousand sockets and no threads.
+///
+/// `turn` is called with a connection, with what the server keeps for
+/// it, which `fresh` made when the connection came (the bytes that were
+/// read and not yet used, what is still to be sent), and with where it
+/// runs. It does what can be done, and says what is to become of the
+/// connection.
+///
+/// A turn on `On.Loop` comes first when something has arrived, when
+/// there is room to write, or when a time of the connection has come.
+/// It must not wait. It reads what is there or writes what fits, and
+/// returns `Turn.Thread` when there is work to do, so a client that
+/// sends or reads a little at a time costs no thread at all. A turn on
+/// `On.Thread`, which a new connection gets at once, may take as long
+/// as its work takes; one that waits for its client keeps the thread,
+/// so it should wait a short time and then return.
+///
+/// A connection that waits with `Turn.Wait` longer than `idle`
+/// nanoseconds is closed; 0 or less lets it wait without end. With
+/// `most` connections open, one more is closed at once.
+///
+/// Every thread is an owner of `turn`, and its state is only read.
+/// Returns when `stop` was called, or the task that serves was asked to
+/// stop. After `stop`, the connections that wait to read are closed,
+/// one with half a request among them; those in a turn finish it, and
+/// those that wait to write are served until their time.
+pub fn serve_turns<S>(listener: Listener, turn: Bound<fn(&mut Conn, &mut S, On) -> Turn>, fresh: fn() -> S, most: i32, idle: i64) {
+    let poller = unsafe { nxnet_poller_new() }
+    // Without a set of sockets from the system there is nothing to
+    // watch with. Not reached unless the program is out of sockets.
+    assert(poller >= 0)
+    let turns = shared_new(Turns { parked: sync.mutex(list_new()), poller: Poller { fd: poller }, turn: turn })
+    unsafe { nxnet_poller_add(poller, listener.fd, false, false) }
+    let group = task.group()
+    let mut looked = time.steady()
+    while !task.stopped() {
+        let stopping = unsafe { nxnet_stopping() }
+        if stopping {
+            // Counted before the table is looked through: with no task
+            // running, nothing more can come to wait.
+            let running = task.running(&group)
+            let ended = sync.with(&turns.parked, true, end_waiting)
+            unsafe { nxnet_count(-ended.closed) }
+            if running == 0 && ended.spared == 0 {
+                break
+            }
+        }
+        // A short wait, so that `stop` is seen with no client coming.
+        let fd = unsafe { nxnet_poller_next(poller, 50000000) }
+        if fd == listener.fd {
+            // Every connection that waits to be accepted.
+            loop {
+                let accepted = unsafe { nxnet_accept(listener.fd, 0) }
+                if accepted < 0 {
+                    break
+                }
+                if stopping || unsafe { nxnet_open() } >= most {
+                    unsafe { nxnet_close(accepted) }
+                    continue
+                }
+                unsafe { nxnet_count(1) }
+                // A new connection has its request on the way: it
+                // gets its first turn without waiting in the set.
+                sync.with(&turns.parked, Parked { conn: conn_of(accepted), kept: fresh(), since: time.steady(), until: 0, writing: false, handed: true }, park)
+                start_turn(&group, &turns, accepted)
+            }
+        } else if fd >= 0 {
+            look_at(&group, &turns, fd)
+        }
+        let now = time.steady()
+        if now - looked >= 100 * time.MILLISECOND {
+            looked = now
+            let found = sync.with(&turns.parked, Look { now: now, idle: idle }, look_through)
+            unsafe { nxnet_count(-found.ended) }
+            for due in &found.due {
+                look_at(&group, &turns, due)
+            }
+        }
+    }
+    // The connections that wait are closed; those in a turn finish it
+    // and may come to wait after that, so they are closed once more.
+    let before = sync.with(&turns.parked, false, end_waiting)
+    unsafe { nxnet_count(-before.closed) }
+    task.wait(&group)
+    let after = sync.with(&turns.parked, false, end_waiting)
+    unsafe {
+        nxnet_count(-after.closed)
+        nxnet_served()
+    }
+}
+
 /// Makes `serve` return, once the connections that are open have ended.
 pub fn stop() {
     unsafe { nxnet_stop() }
 }
 
-/// How many connections `serve` has open now.
+/// How many connections of `serve_turns` have a thread now: the rest
+/// of `open_connections` wait without one.
+pub fn busy_connections() -> i32 {
+    unsafe { nxnet_busy_now() }
+}
+
+/// How many connections `serve` or `serve_turns` has open now.
 pub fn open_connections() -> i32 {
     unsafe { nxnet_open() }
 }

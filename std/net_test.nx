@@ -374,3 +374,98 @@ fn test_packets() {
         },
     }
 }
+
+struct Reading {
+    port: i32,
+    found: Shared<sync.Atomic>,
+}
+
+// Connects and reads from a server that never writes. 1 if the read
+// ended because the task was asked to stop, 2 for any other end.
+fn reading(state: &Reading) {
+    let mut conn = connected(state.port)
+    let mut bytes = string_new()
+    match conn.read(&mut bytes, 100) {
+        Result.Ok(_) => sync.store(&*state.found, 2),
+        Result.Err(error) => sync.store(&*state.found, if net.stopped(&error) && !net.timed_out(&error) { 1 } else { 2 }),
+    }
+    // And every wait after it, at once.
+    match conn.read(&mut bytes, 100) {
+        Result.Ok(_) => sync.store(&*state.found, 2),
+        Result.Err(error) => assert(net.stopped(&error)),
+    }
+}
+
+fn test_a_stop_ends_a_read() {
+    let listener = listener()
+    let found = shared_new(sync.atomic(0))
+    let before = time.steady()
+    {
+        let group = task.group()
+        assert(task.start(&group, bind(Reading { port: net.port(&listener), found: clone(&found) }, reading)))
+        // The connection is taken and nothing is sent on it.
+        match net.accept(&listener, 5 * time.SECOND) {
+            Result.Ok(quiet) => {
+                time.sleep(50 * time.MILLISECOND)
+                task.stop(&group)
+                task.wait(&group)
+            },
+            Result.Err(_) => assert(false),
+        }
+    }
+    assert(sync.load(&*found) == 1)
+    assert(time.steady() - before < 5 * time.SECOND)
+}
+
+// A write to a client that reads nothing ends at its time, and what a
+// part of a write takes is counted. (macOS kept a `send` on a blocking
+// socket until the other side read, whatever the time said.)
+fn test_a_write_to_a_client_that_does_not_read_ends() {
+    let listener = listener()
+    let mut client = connected(net.port(&listener))
+    match net.accept(&listener, 5 * time.SECOND) {
+        Result.Err(_) => assert(false),
+        Result.Ok(conn) => {
+            let mut conn = conn
+            let mut bytes = string_new()
+            for _ in 0..16000000 {
+                string_push(&mut bytes, 'x')
+            }
+            // Without waiting: what there is room for, then nothing.
+            let mut sent = 0
+            loop {
+                match net.write_part(&mut conn, &bytes, sent, 0) {
+                    Result.Ok(count) => {
+                        if count == 0 {
+                            break
+                        }
+                        sent += count
+                    },
+                    Result.Err(_) => assert(false),
+                }
+            }
+            assert(sent > 0 && sent < 16000000)
+            // The system still moves bytes to the other side for a
+            // while, which makes room: until none comes in 100 ms.
+            loop {
+                let before = time.steady()
+                match net.write_part(&mut conn, &bytes, sent, 100 * time.MILLISECOND) {
+                    Result.Ok(count) => {
+                        if count == 0 {
+                            assert(time.steady() - before >= 80 * time.MILLISECOND)
+                            break
+                        }
+                        sent += count
+                    },
+                    Result.Err(_) => assert(false),
+                }
+            }
+            assert(sent < 16000000)
+            net.write_within(&mut conn, 100 * time.MILLISECOND)
+            match conn.write(&bytes) {
+                Result.Ok(_) => assert(false),
+                Result.Err(error) => assert(net.timed_out(&error)),
+            }
+        }
+    }
+}

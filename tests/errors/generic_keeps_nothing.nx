@@ -1,0 +1,11 @@
+fn keep<T>(value: T) -> T {
+    value
+}
+
+fn nothing() {
+}
+
+fn main() {
+    keep(nothing())
+}
+// error: function `keep` would have to keep a value for `T`, and there is none

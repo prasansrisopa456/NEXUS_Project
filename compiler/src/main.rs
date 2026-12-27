@@ -1,7 +1,10 @@
 //! Command-line driver for the NEXUS bootstrap compiler.
 
 use std::path::{Path, PathBuf};
-use std::process::{exit, Command};
+use std::io::Read;
+use std::process::{exit, Command, ExitStatus, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
 NEXUS bootstrap compiler 0.2-dev
@@ -9,7 +12,7 @@ NEXUS bootstrap compiler 0.2-dev
 Usage:
   nexus build [file.nx] [-o <output>]   compile to a native executable
   nexus run [file.nx]                   compile and run
-  nexus test [file.nx]                  run every function named `test_...`
+  nexus test [file.nx] [--timeout <s>]  run every function named `test_...`
   nexus check [file.nx]                 type-check only
   nexus emit-ir [file.nx]               print the NEXUS IR
   nexus emit-llvm [file.nx]             print the generated LLVM IR
@@ -28,6 +31,9 @@ nearest `nexus.mod` here or above, which names the main file.
 Options for programs that call C, after the file:
   -L <dir>    look for the libraries of `extern \"name\" fn` in <dir> too
   -I <dir>    look for the headers of `extern \"name.h\" fn` in <dir> too
+
+A test of `nexus test` that runs for longer than 10 minutes, or than the
+seconds after `--timeout`, is ended and counts as failed.
 ";
 
 /// What the command line says about building.
@@ -36,6 +42,8 @@ struct Options {
     output: Option<PathBuf>,
     library_dirs: Vec<String>,
     include_dirs: Vec<String>,
+    /// How long one test may run.
+    timeout: Option<Duration>,
 }
 
 /// Reads the options that follow the file name.
@@ -43,6 +51,15 @@ fn options(args: &[String]) -> Options {
     let mut options = Options::default();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
+        if arg == "--timeout" {
+            let seconds = rest.next().and_then(|value| value.parse::<u64>().ok()).filter(|seconds| *seconds > 0);
+            let Some(seconds) = seconds else {
+                eprintln!("error: `--timeout` needs a number of seconds above 0");
+                exit(2);
+            };
+            options.timeout = Some(Duration::from_secs(seconds));
+            continue;
+        }
         let (flag, joined) = match arg.get(..2) {
             Some(flag @ ("-o" | "-L" | "-I")) => (flag, &arg[2..]),
             _ => {
@@ -332,18 +349,21 @@ fn run_tests(output: &nexus::Output, options: &Options) {
     let count = output.tests.len();
     println!("running {count} test{}", if count == 1 { "" } else { "s" });
 
+    let limit = options.timeout.unwrap_or(Duration::from_secs(600));
     let mut failed = 0;
     for (index, name) in output.tests.iter().enumerate() {
-        let result = Command::new(&exe).arg(index.to_string()).output();
-        let passed = matches!(&result, Ok(run) if run.status.success());
+        let result = run_test(&exe, index, limit);
+        let passed = matches!(&result, Ok((Some(status), _)) if status.success());
         println!("test {name} ... {}", if passed { "ok" } else { "FAILED" });
         if !passed {
             failed += 1;
             match result {
-                Ok(run) => {
-                    let text = [run.stdout, run.stderr].concat();
+                Ok((status, text)) => {
                     for line in String::from_utf8_lossy(&text).lines() {
                         println!("    {line}");
+                    }
+                    if status.is_none() {
+                        println!("    ran for longer than {} seconds and was ended", limit.as_secs());
                     }
                 }
                 Err(error) => println!("    cannot run the test: {error}"),
@@ -353,6 +373,54 @@ fn run_tests(output: &nexus::Output, options: &Options) {
     let _ = std::fs::remove_file(&exe);
     println!("\ntest result: {} passed, {failed} failed", count - failed);
     exit(if failed == 0 { 0 } else { 1 });
+}
+
+/// Runs one test and gives what it printed, with what it ended with, or
+/// nothing for one that was ended for running longer than `limit`.
+fn run_test(exe: &Path, index: usize, limit: Duration) -> std::io::Result<(Option<ExitStatus>, Vec<u8>)> {
+    let mut child = Command::new(exe).arg(index.to_string()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    // Read while it runs: a pipe that is full would stop the test.
+    let (ended, ends) = mpsc::channel();
+    fn drain(pipe: Option<impl Read + Send + 'static>, ended: mpsc::Sender<()>) -> Arc<Mutex<Vec<u8>>> {
+        let text = Arc::new(Mutex::new(Vec::new()));
+        let into = text.clone();
+        std::thread::spawn(move || {
+            if let Some(mut pipe) = pipe {
+                let mut bytes = [0; 4096];
+                while let Ok(count @ 1..) = pipe.read(&mut bytes) {
+                    into.lock().unwrap().extend_from_slice(&bytes[..count]);
+                }
+            }
+            let _ = ended.send(());
+        });
+        text
+    }
+    let readers = [drain(child.stdout.take(), ended.clone()), drain(child.stderr.take(), ended)];
+    let began = Instant::now();
+    let mut pause = Duration::from_micros(200);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if began.elapsed() >= limit {
+            child.kill()?;
+            child.wait()?;
+            break None;
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(10));
+    };
+    // A program that the test started holds the pipes open for as long
+    // as it runs, which the test's end does not change: what is there
+    // after a moment is what is shown.
+    let until = Instant::now() + Duration::from_secs(1);
+    for _ in &readers {
+        if ends.recv_timeout(until.saturating_duration_since(Instant::now())).is_err() {
+            break;
+        }
+    }
+    let text = readers.map(|text| text.lock().unwrap().clone()).concat();
+    Ok((status, text))
 }
 
 fn temp_exe() -> PathBuf {

@@ -1,0 +1,91 @@
+// A generic function is a value where its type arguments are known: from
+// the type that is wanted, or from the state given to `bind`.
+trait Named {
+    fn name(self: &Self) -> String
+}
+
+struct Tag {
+    number: i64,
+}
+
+impl Named for Tag {
+    fn name(self: &Tag) -> String {
+        to_string(self.number)
+    }
+}
+
+fn same<T>(value: T) -> T {
+    value
+}
+
+fn length<T>(list: &List<T>) -> i32 {
+    list_len(list)
+}
+
+fn title<T: Named>(value: &T) -> String {
+    value.name()
+}
+
+fn apply(work: fn(i64) -> i64, value: i64) -> i64 {
+    work(value)
+}
+
+fn twice<T>(value: T, work: fn(T) -> T) -> T {
+    work(work(value))
+}
+
+fn call_with<A, R>(value: A, work: fn(A) -> R) -> R {
+    work(value)
+}
+
+fn worker<A, R>(state: &fn(A) -> R, value: A) -> R {
+    state(value)
+}
+
+fn double(n: i64) -> i64 {
+    n * 2
+}
+
+fn keep_second<S, T>(state: &S, value: T) -> T {
+    value
+}
+
+fn main() {
+    let two: i64 = 2
+    let plain: fn(i64) -> i64 = same
+    print(plain(two))
+    print(apply(same, two))
+    print(twice(two, same))
+    print(&call_with(string_from("moved"), same))
+
+    let mut numbers: List<i64> = list_new()
+    list_push(&mut numbers, 5)
+    let count: fn(&List<i64>) -> i32 = length
+    print(count(&numbers))
+
+    let tagged: fn(&Tag) -> String = title
+    print(&tagged(&Tag { number: 3 }))
+
+    let bound_worker = bind(double, worker)
+    print(bound_worker(21))
+
+    // The type written for the result says which function it is.
+    let alone: Bound<fn(i64) -> i64> = bound(same)
+    print(alone(two))
+    let kept: Bound<fn(String) -> String> = bind(double, keep_second)
+    print(&kept(string_from("kept")))
+
+    // What the state leaves open, a later call can decide.
+    let later = bind(double, keep_second)
+    print(&later(string_from("later")))
+}
+// expect: 2
+// expect: 2
+// expect: 2
+// expect: moved
+// expect: 1
+// expect: 3
+// expect: 42
+// expect: 2
+// expect: kept
+// expect: later

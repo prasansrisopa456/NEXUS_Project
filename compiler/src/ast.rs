@@ -164,6 +164,8 @@ pub struct Module {
     pub shown: String,
     /// The modules this one imports.
     pub imports: Vec<ImportRef>,
+    /// True for a module of the standard library.
+    pub standard: bool,
 }
 
 #[derive(Clone, Debug)]

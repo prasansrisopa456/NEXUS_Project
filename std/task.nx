@@ -11,32 +11,66 @@
 // cannot change it; what they change together goes through
 // `std/sync`: a `Mutex`, an `Atomic`, a `Channel`, shared with
 // `Shared`.
+//
+// A task is asked to stop, never made to. `stop(&group)` sets a flag
+// for the tasks of the group and for the tasks they started; from then
+// on every wait that can answer "nothing" does so at once: a read or a
+// write of `std/net` fails with an error for which `net.stopped` is
+// true, `sync.receive` gives nothing, `time.sleep` returns. The task
+// then leaves by its ordinary ways out, and its values end as always.
 
 import "std/sync"
 
 extern "task.c" "pthread" fn nxtask_start(entry: Ptr, context: Ptr) -> bool
+extern "task.c" "pthread" fn nxtask_stop_new() -> Ptr
+extern "task.c" "pthread" fn nxtask_stop_release(stop: Ptr)
+extern "task.c" "pthread" fn nxtask_stop_now(stop: Ptr)
+extern "task.c" "pthread" fn nxtask_stop_by(stop: Ptr, wait: i64)
+extern "task.c" "pthread" fn nxtask_stop_enter(stop: Ptr)
+extern "task.c" "pthread" fn nxtask_stop_asked(stop: Ptr) -> bool
+extern "task.c" "pthread" fn nxtask_stopped() -> bool
+
+// The request to stop, which the runtime keeps so that every wait can
+// see it.
+struct Stop {
+    handle: Ptr,
+}
+
+impl Drop for Stop {
+    fn drop(self: &mut Stop) {
+        unsafe { nxtask_stop_release(self.handle) }
+    }
+}
+
+// What a group and its tasks share.
+struct Core {
+    running: sync.Mutex<i32>,
+    stop: Stop,
+}
 
 /// The owner of tasks. When it ends, at the end of the block that
 /// holds it, it waits until every task it started is done.
 pub struct Group {
-    private running: Shared<sync.Mutex<i32>>,
+    private core: Shared<Core>,
 }
 
 impl Drop for Group {
     fn drop(self: &mut Group) {
-        sync.when(&*self.running, none_left, 0, nothing)
+        sync.when(&self.core.running, none_left, 0, nothing)
     }
 }
 
+/// A group with no tasks. Made inside a task, it is below that task:
+/// asking the task to stop asks the tasks of this group as well.
 pub fn group() -> Group {
-    Group { running: shared_new(sync.mutex(0)) }
+    Group { core: shared_new(Core { running: sync.mutex(0), stop: Stop { handle: unsafe { nxtask_stop_new() } } }) }
 }
 
-// What the thread of a task owns: the work, and the count of its
-// group to take itself off when the work is done.
+// What the thread of a task owns: the work, and what it shares with
+// its group.
 struct Job {
     work: Bound<fn()>,
-    running: Shared<sync.Mutex<i32>>,
+    core: Shared<Core>,
 }
 
 fn change(count: &mut i32, by: i32) -> i32 {
@@ -51,23 +85,27 @@ fn none_left(count: &i32) -> bool {
 fn nothing(count: &mut i32, unused: i32) {
 }
 
-fn run(job: &Job) -> Shared<sync.Mutex<i32>> {
+fn run(job: &Job) -> Shared<Core> {
+    // From here on the waits of this thread see the request to stop.
+    // The job owns the group's core, so the request outlives the work.
+    unsafe { nxtask_stop_enter(job.core.stop.handle) }
     let work = &job.work
     work()
-    clone(&job.running)
+    clone(&job.core)
 }
 
 // Where a new thread starts. `context` is the owner that `start` put
 // into an address, and it is taken back here, once.
 fn enter(context: Ptr) {
-    let running = {
-        let job: Bound<fn() -> Shared<sync.Mutex<i32>>> = unsafe { ptr_into_bound(context) }
+    let core = {
+        let job: Bound<fn() -> Shared<Core>> = unsafe { ptr_into_bound(context) }
         job()
     }
     // The job has ended here, and with it what the work owned. Only
     // then is the task off the count, so a group that has waited finds
     // everything its tasks held released.
-    sync.with(&*running, -1, change)
+    unsafe { nxtask_stop_enter(ptr_null()) }
+    sync.with(&core.running, -1, change)
 }
 
 /// Runs `work` on a new thread. False if the system gave no thread;
@@ -76,26 +114,290 @@ fn enter(context: Ptr) {
 /// A failed `assert`, or any other stop, in a task stops the whole
 /// program.
 pub fn start(group: &Group, work: Bound<fn()>) -> bool {
-    sync.with(&*group.running, 1, change)
-    let job = bind(Job { work: work, running: clone(&group.running) }, run)
+    sync.with(&group.core.running, 1, change)
+    let job = bind(Job { work: work, core: clone(&group.core) }, run)
     let context = unsafe { bound_into_ptr(job) }
     if unsafe { nxtask_start(fn_ptr(enter), context) } {
         return true
     }
     // No thread: take the owner back so the state is ended, and the
     // task off the count.
-    let unused: Bound<fn() -> Shared<sync.Mutex<i32>>> = unsafe { ptr_into_bound(context) }
-    sync.with(&*group.running, -1, change)
+    let unused: Bound<fn() -> Shared<Core>> = unsafe { ptr_into_bound(context) }
+    sync.with(&group.core.running, -1, change)
     false
+}
+
+// A value on its way to one task. It is in a list behind a lock
+// because the state of a bound function is only read, and this is
+// taken out of it.
+struct Given<S> {
+    value: sync.Mutex<List<S>>,
+    work: fn(S),
+}
+
+fn pop_one<T>(list: &mut List<T>, unused: i32) -> T {
+    list_pop(list)
+}
+
+fn push_one<T>(list: &mut List<T>, value: T) {
+    list_push(list, value)
+}
+
+fn has_one<T>(list: &List<T>) -> bool {
+    list_len(list) > 0
+}
+
+fn holding<T>(value: T) -> sync.Mutex<List<T>> {
+    let mut list: List<T> = list_new()
+    list_push(&mut list, value)
+    sync.mutex(list)
+}
+
+fn run_given<S>(given: &Given<S>) {
+    let value = sync.with(&given.value, 0, pop_one)
+    let work = given.work
+    work(value)
+}
+
+/// `start`, for work that owns what it is given: `work` is called on
+/// the new thread with `value`, which it can change and end. False if
+/// the system gave no thread; `value` is then ended.
+pub fn start_with<S>(group: &Group, value: S, work: fn(S)) -> bool {
+    start(group, bind(Given { value: holding(value), work: work }, run_given))
+}
+
+/// The result that a task started with `spawn` will have.
+pub struct Task<R> {
+    private result: Shared<sync.Mutex<List<R>>>,
+}
+
+struct Promise<S, R> {
+    value: sync.Mutex<List<S>>,
+    result: Shared<sync.Mutex<List<R>>>,
+    work: fn(S) -> R,
+}
+
+fn run_promise<S, R>(promise: &Promise<S, R>) {
+    let value = sync.with(&promise.value, 0, pop_one)
+    let work = promise.work
+    let result = work(value)
+    sync.with(&promise.result, result, push_one)
+}
+
+/// Calls `work` with `value` on a new thread and keeps what it
+/// returns for `join`. Nothing if the system gave no thread.
+pub fn spawn<S, R>(group: &Group, value: S, work: fn(S) -> R) -> Option<Task<R>> {
+    let none: List<R> = list_new()
+    let result = shared_new(sync.mutex(none))
+    let promise = Promise { value: holding(value), result: clone(&result), work: work }
+    if !start(group, bind(promise, run_promise)) {
+        return Option.None
+    }
+    Option.Some(Task { result: result })
+}
+
+/// Waits for the task and gives what its work returned. The wait does
+/// not end when the caller is asked to stop: the result is the point of
+/// it, and `stop` on the group is what makes the work end sooner.
+pub fn join<R>(task: Task<R>) -> R {
+    sync.when(&task.result, has_one, 0, pop_one)
+}
+
+// What the threads of one `map` share: the values not yet taken, the
+// last of which is the next, and a place for each result.
+struct Pile<T> {
+    waiting: List<T>,
+    taken: i32,
+}
+
+struct Mapping<T, S, R> {
+    pile: sync.Mutex<Pile<T>>,
+    results: sync.Mutex<List<Option<R>>>,
+    state: S,
+    work: fn(&S, T) -> R,
+}
+
+struct Piece<T> {
+    place: i32,
+    value: T,
+}
+
+fn next_piece<T>(pile: &mut Pile<T>, unused: i32) -> Option<Piece<T>> {
+    if list_len(&pile.waiting) == 0 {
+        return Option.None
+    }
+    let place = pile.taken
+    pile.taken += 1
+    Option.Some(Piece { place: place, value: list_pop(&mut pile.waiting) })
+}
+
+fn put_result<R>(results: &mut List<Option<R>>, piece: Piece<R>) {
+    let place = piece.place
+    results[place] = Option.Some(piece.value)
+}
+
+fn take_results<R>(results: &mut List<Option<R>>, unused: i32) -> List<Option<R>> {
+    let none: List<Option<R>> = list_new()
+    exchange(results, none)
+}
+
+fn work_through<T, S, R>(mapping: &Shared<Mapping<T, S, R>>) {
+    let work = mapping.work
+    loop {
+        match sync.with(&mapping.pile, 0, next_piece) {
+            Option.Some(piece) => {
+                let place = piece.place
+                let result = work(&mapping.state, piece.value)
+                sync.with(&mapping.results, Piece { place: place, value: result }, put_result)
+            },
+            Option.None => break,
+        }
+    }
+}
+
+/// Calls `work` with `state` and each value of `items`, on up to
+/// `tasks` threads at once, the calling one among them, and gives the
+/// results in the order of the values. It returns when all are done.
+/// `state` is what every call reads; a `work` that must change
+/// something shared finds a `sync.Mutex` or an `Atomic` in it.
+///
+/// Every value is worked on, also after a request to stop: the waits
+/// inside `work` then answer at once, and `work` decides what that
+/// means for its result.
+pub fn map<T, S, R>(items: List<T>, tasks: i32, state: S, work: fn(&S, T) -> R) -> List<R> {
+    let mut items = items
+    let count = list_len(&items)
+    let mut waiting: List<T> = list_new()
+    let mut places: List<Option<R>> = list_new()
+    while list_len(&items) > 0 {
+        list_push(&mut waiting, list_pop(&mut items))
+        list_push(&mut places, Option.None)
+    }
+    let mapping = shared_new(Mapping {
+        pile: sync.mutex(Pile { waiting: waiting, taken: 0 }),
+        results: sync.mutex(places),
+        state: state,
+        work: work,
+    })
+    {
+        let helpers = group()
+        let mut more = 1
+        while more < tasks && more < count {
+            // With no thread to be had, the threads that there are do
+            // the work.
+            start(&helpers, bind(clone(&mapping), work_through))
+            more += 1
+        }
+        work_through(&mapping)
+    }
+    let mut places = sync.with(&mapping.results, 0, take_results)
+    // Popped from the end, so turned around first.
+    let mut low = 0
+    let mut high = list_len(&places) - 1
+    while low < high {
+        list_swap(&mut places, low, high)
+        low += 1
+        high -= 1
+    }
+    let mut results: List<R> = list_new()
+    while list_len(&places) > 0 {
+        match list_pop(&mut places) {
+            Option.Some(result) => list_push(&mut results, result),
+            // Every place was filled before the helpers ended.
+            Option.None => {},
+        }
+    }
+    results
+}
+
+// What the threads of one `each` share: where the elements are, the
+// next one that nobody has, and the work with its state.
+struct Lending<T> {
+    elements: Ptr,
+    count: i32,
+    next: sync.Mutex<i32>,
+    work: Bound<fn(&mut T)>,
+}
+
+// The index of an element that is now the caller's alone, or -1.
+fn take_index(next: &mut i32, count: i32) -> i32 {
+    if next >= count {
+        return -1
+    }
+    let taken: i32 = next
+    next += 1
+    taken
+}
+
+fn lend_each<T>(lending: &Shared<Lending<T>>) {
+    loop {
+        let at = sync.with(&lending.next, lending.count, take_index)
+        if at < 0 {
+            break
+        }
+        // The list is borrowed until `each` returns, which is after
+        // this, and no other call has this index.
+        unsafe { list_lend(lending.elements, at, &lending.work) }
+    }
+}
+
+/// `map` for a list that stays where it is: calls `work` with `state`
+/// and each element of `items`, which it can change, on up to `tasks`
+/// threads at once, the calling one among them. The list is borrowed
+/// and not moved, and it returns when every call has.
+///
+/// Every element is worked on, also after a request to stop, as in
+/// `map`.
+pub fn each<T, S>(items: &mut List<T>, tasks: i32, state: S, work: fn(&S, &mut T)) {
+    let count = list_len(items)
+    let lending = shared_new(Lending { elements: unsafe { list_data(items) }, count: count, next: sync.mutex(0), work: bind(state, work) })
+    let helpers = group()
+    let mut more = 1
+    while more < tasks && more < count {
+        // With no thread to be had, the threads that there are do the
+        // work.
+        start(&helpers, bind(clone(&lending), lend_each))
+        more += 1
+    }
+    lend_each(&lending)
+    // The list is not the caller's again before every call has ended.
+    wait(&helpers)
 }
 
 /// Waits until every task of the group is done. The group can start
 /// tasks again after it.
 pub fn wait(group: &Group) {
-    sync.when(&*group.running, none_left, 0, nothing)
+    sync.when(&group.core.running, none_left, 0, nothing)
 }
 
 /// How many tasks of the group are running now.
 pub fn running(group: &Group) -> i32 {
-    sync.with(&*group.running, 0, change)
+    sync.with(&group.core.running, 0, change)
+}
+
+/// Asks the tasks of the group to stop, and the tasks that they
+/// started. It does not wait for them; `wait`, or the end of the
+/// group, does. It cannot be taken back: a task started in the group
+/// after it is asked from its start.
+pub fn stop(group: &Group) {
+    unsafe { nxtask_stop_now(group.core.stop.handle) }
+}
+
+/// Asks the tasks of the group to stop `wait` nanoseconds from now,
+/// unless an earlier time was set: a limit on how long the work of the
+/// group may take.
+pub fn stop_after(group: &Group, wait: i64) {
+    unsafe { nxtask_stop_by(group.core.stop.handle, wait) }
+}
+
+/// True if the tasks of the group were asked to stop, by `stop`, by
+/// the time of `stop_after`, or through a group above.
+pub fn stop_asked(group: &Group) -> bool {
+    unsafe { nxtask_stop_asked(group.core.stop.handle) }
+}
+
+/// True if the task that calls it was asked to stop. A task that works
+/// long without waiting asks this now and then. False outside a task.
+pub fn stopped() -> bool {
+    unsafe { nxtask_stopped() }
 }
