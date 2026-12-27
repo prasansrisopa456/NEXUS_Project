@@ -633,6 +633,43 @@ fn test_the_client_asks_the_server() {
     }
 }
 
+// A server that answers its one connection with a status line that
+// HTTP has no place for.
+fn answer_below_100(listener: &Shared<net.Listener>) {
+    match net.accept(&*listener, 5 * time.SECOND) {
+        Result.Err(_) => assert(false),
+        Result.Ok(conn) => {
+            let mut conn = conn
+            let mut asked = string_new()
+            match conn.read(&mut asked, 4096) {
+                Result.Ok(_) => {},
+                Result.Err(_) => assert(false),
+            }
+            match conn.write(&string_from("HTTP/1.1 000 Continue\r\nContent-Length: 0\r\n\r\n")) {
+                Result.Ok(_) => {},
+                Result.Err(_) => assert(false),
+            }
+        }
+    }
+}
+
+fn test_a_status_below_100_is_refused() {
+    match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Err(_) => assert(false),
+        Result.Ok(listener) => {
+            let port = net.port(&listener)
+            let hand: Shared<net.Listener> = shared_new(listener)
+            let group = task.group()
+            assert(task.start(&group, bind(hand, answer_below_100)))
+            match http.get(&http.client(), &address(port, "/")) {
+                Result.Ok(_) => assert(false),
+                Result.Err(error) => assert(is(&error.message, "the answer is not HTTP")),
+            }
+            task.wait(&group)
+        }
+    }
+}
+
 // Sends `bytes` over a connection of its own, says that no more
 // comes, and returns all that comes back.
 fn raw(port: i32, bytes: str) -> String {

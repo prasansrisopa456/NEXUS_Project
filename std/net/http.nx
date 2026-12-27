@@ -1485,6 +1485,10 @@ fn read_response(conn: &mut net.Conn, head_only: bool, most: i32) -> Result<Resp
             Option.Some(status) => status as i32,
             Option.None => return Result.Err(failed("the answer is not HTTP")),
         }
+        // There is no status below 100.
+        if status < 100 {
+            return Result.Err(failed("the answer is not HTTP"))
+        }
         let headers = match parse_headers(&buffer[..end], line + 2) {
             Result.Ok(headers) => headers,
             Result.Err(_) => return Result.Err(failed("the answer is not HTTP")),

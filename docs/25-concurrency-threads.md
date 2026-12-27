@@ -232,6 +232,8 @@ A review of the loop ran about 500 random pipelines with slow reads and half-clo
 
 It was run on Linux arm64 as the second stage was: the suite passed, the 160 tests of `std` and the 13 and 23 of the packages ran under both sanitizers without a report, and so did 10 more runs each of the HTTP, net, and task tests under the thread sanitizer. x86-64 was not run here.
 
+**What the sanitizers of these three stages saw** was the runtime, the C files of the libraries, and every allocation and release of memory, but not the reads, the writes, and the data of the code generated from NEXUS: the compiler did not mark its functions for them. It does since the ninth part of the plan (`20-v0.1-scope.md`), and all tests of `std` and of the packages then ran clean under the address and the thread sanitizer on macOS.
+
 ## 9. Kill criterion
 
 The plan asked for one. For this stage:

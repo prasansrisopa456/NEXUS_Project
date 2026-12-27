@@ -126,7 +126,8 @@ fn gone(reason: str) -> sql.Error {
 // A statement that the server has prepared.
 struct Prepared {
     text: String,
-    id: i32,
+    // Four bytes of the server, so up to what `i32` does not hold.
+    id: i64,
     params: i32,
 }
 
@@ -1038,10 +1039,10 @@ fn step(link: &mut Link, running: &mut Running, into: &mut List<sql.Value>) -> R
     Result.Ok(true)
 }
 
-fn close_statement(link: &mut Link, id: i32) -> Result<i32, sql.Error> {
+fn close_statement(link: &mut Link, id: i64) -> Result<i32, sql.Error> {
     let mut body = string_new()
     string_push(&mut body, 0x19)
-    put_int(&mut body, id as i64, 4)
+    put_int(&mut body, id, 4)
     // The server answers nothing.
     command(link, &body)
 }
@@ -1081,7 +1082,7 @@ fn prepare(link: &mut Link, text: &String) -> Result<bool, sql.Error> {
     }
     let mut reader = Reader { at: 0, bad: false }
     let first = take_int(&mut reader, &answer, 1)
-    let id = take_int(&mut reader, &answer, 4) as i32
+    let id = take_int(&mut reader, &answer, 4)
     let columns = take_int(&mut reader, &answer, 2)
     let params = take_int(&mut reader, &answer, 2) as i32
     if reader.bad || first != 0 {
@@ -1141,11 +1142,11 @@ fn is_null(value: &sql.Value) -> bool {
 }
 
 // `COM_STMT_EXECUTE` of a prepared statement with its parameters.
-fn execution(id: i32, with: &sql.Params) -> String {
+fn execution(id: i64, with: &sql.Params) -> String {
     let count = list_len(&with.values)
     let mut body = string_new()
     string_push(&mut body, 0x17)
-    put_int(&mut body, id as i64, 4)
+    put_int(&mut body, id, 4)
     // No cursor of the server, and one row of parameters.
     string_push(&mut body, 0)
     put_int(&mut body, 1, 4)

@@ -7,6 +7,7 @@
 
 import "github.com/prasansrisopa456/NEXUS_Project/packages/mysql"
 import "std/database/sql"
+import "std/encoding/hex"
 import "std/net"
 import "std/io"
 import "std/fs"
@@ -126,6 +127,64 @@ fn greeting(low: i32, high: i32) -> String {
     string_push(&mut packet, 0)
     string_append(&mut packet, &body)
     packet
+}
+
+// As `pretend`, and then hears the client out, which has more to say
+// than one message.
+fn hear_out(fake: Fake) {
+    match net.accept(&fake.listener, 5 * time.SECOND) {
+        Result.Ok(conn) => {
+            let mut conn = conn
+            net.read_within(&mut conn, time.SECOND)
+            match conn.write(&fake.answer) {
+                Result.Ok(_) => {},
+                Result.Err(_) => {},
+            }
+            let mut heard = string_new()
+            let mut open = true
+            while open {
+                match conn.read(&mut heard, 4096) {
+                    Result.Ok(count) => open = count > 0,
+                    Result.Err(_) => open = false,
+                }
+            }
+        },
+        Result.Err(_) => {},
+    }
+}
+
+fn add_hex(out: &mut String, digits: str) {
+    match hex.decode(&string_from(digits)) {
+        Option.Some(bytes) => string_append(out, &bytes),
+        Option.None => assert(false),
+    }
+}
+
+// The number of a statement is four bytes, and may be one that `i32`
+// does not hold. A driver that reads it as one stops the program, which
+// a fuzzer found.
+fn test_a_statement_with_a_large_number() {
+    let mut answer = greeting(0x8200, 0x0108)
+    // In; the statement is prepared, number 0xfffffffe, with no columns
+    // and no parameters; and running it changes nothing.
+    add_hex(&mut answer, "0700000200000002000000")
+    add_hex(&mut answer, "0c00000100feffffff00000000000000")
+    add_hex(&mut answer, "0700000100000002000000")
+    let listener = match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+    let mut config = mysql.config("127.0.0.1", "nexus", "secret", "nexus")
+    config.port = net.port(&listener)
+    config.wait = 5 * time.SECOND
+    mysql.without_tls(&mut config)
+    let group = task.group()
+    assert(task.start_with(&group, Fake { listener: listener, answer: answer }, hear_out))
+    let mut db = ok(mysql.connect(&config))
+    ok(db.execute("DO 1", &sql.params()))
 }
 
 fn test_servers_that_are_not_one() {

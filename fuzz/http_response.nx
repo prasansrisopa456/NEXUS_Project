@@ -1,0 +1,41 @@
+// What the client of `std/net/http` reads of an answer.
+
+import driver
+import peer
+import "std/net"
+import "std/net/http"
+import "std/time"
+
+fn one(listener: &Shared<net.Listener>, url: &String, input: String) {
+    let mut client = http.client()
+    client.wait = 2 * time.SECOND
+    client.most = 65536
+    let group = peer.answer(listener, input)
+    match http.get(&client, url) {
+        Result.Ok(response) => {
+            assert(response.status >= 100 && response.status <= 999)
+            assert(string_len(&response.body) <= client.most)
+            if driver.replaying() {
+                print(response.status)
+                print(&response.body)
+            }
+        },
+        Result.Err(error) => {
+            if driver.replaying() {
+                print(&error.message)
+            }
+        },
+    }
+}
+
+fn main() {
+    let listener = peer.listen()
+    let mut url = string_from("http://127.0.0.1:")
+    string_push_int(&mut url, net.port(&*listener) as i64)
+    loop {
+        match driver.next() {
+            Option.Some(input) => one(&listener, &url, input),
+            Option.None => break,
+        }
+    }
+}

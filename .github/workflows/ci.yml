@@ -24,7 +24,7 @@ jobs:
       # the first two headers already.
       - name: Install what the tests need
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang zlib1g-dev libsqlite3-dev libssl-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libclang-rt-dev zlib1g-dev libsqlite3-dev libssl-dev pkg-config
       - name: Install what the tests need
         if: runner.os == 'macOS'
         run: |
@@ -33,6 +33,18 @@ jobs:
           echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig" >> "$GITHUB_ENV"
       - name: Build and test
         run: cargo test
+      # What reads bytes from outside, for a short time: the inputs that
+      # failed once are among the first it is given.
+      - name: Fuzz
+        if: runner.os == 'Linux'
+        run: scripts/fuzz.sh 20
+      - name: Keep the input that failed
+        if: failure() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failures
+          path: target/fuzz/*/failure-*
+          if-no-files-found: ignore
       # The drivers of PostgreSQL and MySQL against the servers, and the
       # service while its database is restarted.
       - name: Test against the databases

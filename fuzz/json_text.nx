@@ -1,0 +1,37 @@
+// `std/encoding/json` on text from outside. What it takes, it writes so
+// that it takes it again, and writes the same.
+
+import driver
+import "std/encoding/json"
+
+fn one(input: &String) {
+    match json.parse(input) {
+        Result.Err(error) => {
+            if driver.replaying() {
+                print("refused")
+            }
+        },
+        Result.Ok(value) => {
+            let written = json.write(&value)
+            if driver.replaying() {
+                print(&written)
+            }
+            match json.parse(&written) {
+                Result.Ok(again) => {
+                    let second = json.write(&again)
+                    assert(string_eq(&written, &second))
+                },
+                Result.Err(error) => assert(false),
+            }
+        },
+    }
+}
+
+fn main() {
+    loop {
+        match driver.next() {
+            Option.Some(input) => one(&input),
+            Option.None => break,
+        }
+    }
+}

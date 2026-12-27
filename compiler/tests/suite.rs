@@ -174,6 +174,23 @@ fn nexus_in(dir: &Path, args: &[&str]) -> (String, i32) {
     (text, output.status.code().unwrap_or(-1))
 }
 
+/// A sanitizer asked for with `NEXUS_CLANG_FLAGS` checks the code that
+/// NEXUS generates, not only the runtime: a read past the end of a list
+/// by that code is reported. Needs the runtime of `AddressSanitizer`,
+/// which comes with `clang`.
+#[test]
+fn a_sanitizer_checks_the_generated_code() {
+    let scratch = std::env::temp_dir().join(format!("nexus-sanitizer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let program = "fn main() {\n    let mut all: List<i64> = list_new()\n    list_push(&mut all, 7)\n    let beyond: i64 = unsafe { ptr_get(ptr_offset(list_ptr(&all), 800 * 8)) }\n    print(beyond != 12345)\n}\n";
+    std::fs::write(scratch.join("past.nx"), program).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_nexus")).args(["run", "past.nx"]).current_dir(&scratch).env("NEXUS_CLANG_FLAGS", "-fsanitize=address").output().unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success() && said.contains("heap-buffer-overflow"), "the read was not reported: {said}");
+    std::fs::remove_dir_all(&scratch).unwrap();
+}
+
 /// The standard library is found beside the compiler, a program that
 /// is in no package imports from it, and its own tests pass.
 #[test]

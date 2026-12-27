@@ -1,0 +1,35 @@
+// What a fuzz target is written with. A target is a program that takes
+// inputs until there are no more, and gives each to the code it tests:
+//
+//     loop {
+//         match driver.next() {
+//             Option.Some(input) => one(&input),
+//             Option.None => break,
+//         }
+//     }
+//
+// A panic, a report of the sanitizer, and an input that takes more than
+// 10 seconds are failures. `driver.c` chooses the inputs.
+
+extern "driver.c" fn nxfuzz_next(into: Ptr, room: i32) -> i32
+extern "driver.c" fn nxfuzz_replaying() -> i32
+
+// The longest input.
+const MOST: i32 = 8192
+
+/// The next input, or nothing when the time is up.
+pub fn next() -> Option<String> {
+    let mut input = string_new()
+    let count = unsafe { nxfuzz_next(string_spare(&mut input, MOST), MOST) }
+    if count < 0 {
+        return Option.None
+    }
+    unsafe { string_added(&mut input, count) }
+    Option.Some(input)
+}
+
+/// Whether one input is run again to see what it does, so that a target
+/// may say what came of it.
+pub fn replaying() -> bool {
+    unsafe { nxfuzz_replaying() != 0 }
+}

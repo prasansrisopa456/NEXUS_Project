@@ -2323,7 +2323,7 @@ Three limits that the second stage recorded. The design and the measurements are
 | `pkey` and what is on it, `jwt/pk` | keys, signatures, tokens, and key sets made with the `openssl` command; test 1 of RFC 8032; HS256 made from the text of a public key, refused |
 | the drivers | PostgreSQL 17 and MySQL 8.4 over TLS, and servers that answer with what is not the protocol; connections that the server ended, idle and in use |
 | the service | 16 clients adding and reading notes while the database is restarted |
-| every test of `std` and of the packages | the address and undefined-behavior sanitizers and the leak check, on Linux arm64 with OpenSSL 3.0; the tests of the drivers against the servers from there too. The suite itself also on macOS with OpenSSL 4.1, in both modes of the cache, and the tests of TLS and of the drivers with OpenSSL 3.5 |
+| every test of `std` and of the packages | the address and undefined-behavior sanitizers and the leak check, on Linux arm64 with OpenSSL 3.0; the tests of the drivers against the servers from there too. The suite itself also on macOS with OpenSSL 4.1, in both modes of the cache, and the tests of TLS and of the drivers with OpenSSL 3.5. Since then: the address sanitizer of these runs did not check the code generated from NEXUS; see the ninth part |
 
 The last one is the "done when" of the plan. On an Apple M4 Max, PostgreSQL was away for 0.2 seconds and 48 requests got 503; MySQL was away for 3.6 to 3.8 seconds and about 2,000 did. No request went unanswered, none failed from two seconds after the database was back, every note answered with 201 was there, and the service held 16 connections of the 20 it may. It did the same built with the address and undefined-behavior sanitizers. With connections that failed returned to the pool on purpose, the test fails.
 
@@ -2334,9 +2334,38 @@ The last one is the "done when" of the plan. On an Apple M4 Max, PostgreSQL was 
 - **The pool recovers from a restart even without looking first.** A connection that the server closed fails at its first use and is not returned. Looking when it is taken saves that one request.
 - **A fault older than this stage, not fixed.** The runtime calls destructors through a pointer of another type than theirs, `void (*)(void *)`. `clang` 18 on Linux reports it as undefined behavior in `std/task` and in the middleware, with the code of the commit before M5 too. The sanitizer run above has that one check off (`-fno-sanitize=function`).
 - **Linux x86-64** was not run before the commit. Since then CI ran it at `01a3456` and passed, the tests against the two databases and the restarts among them.
-- **Not built:** statements kept prepared in `postgres`; rows of PostgreSQL types beyond numbers, `bool`, and `bytea` as anything but text; `COPY`; a client certificate from files; MySQL authentication by the public key of the server; a fuzzer; a review by anyone outside the project.
+- **Not built:** statements kept prepared in `postgres`; rows of PostgreSQL types beyond numbers, `bool`, and `bytea` as anything but text; `COPY`; a client certificate from files; MySQL authentication by the public key of the server; a fuzzer (the ninth part, since); a review by anyone outside the project.
 
 - Tests: 176 in `std/`, 17 in `packages/jwt`, 23 in `packages/sqlite`, 10 in `packages/postgres`, 13 in `packages/mysql`, and 35 examples in the six guides. The suite has 266, 553, and 71 programs, and 20 and 15 tests.
+
+
+### The production plan, ninth part: a fuzzer
+
+**Built.**
+
+- `scripts/fuzz.sh` and `fuzz/`: a fuzzer that keeps the inputs that reach new code, on the coverage counters and the address sanitizer of `clang`. It is its own, about 400 lines of C, because the `clang` of Apple has no libFuzzer. Six targets: JSON, HTTP requests, HTTP answers, JWT, and what a server of PostgreSQL or of MySQL sends to its driver.
+- An input that failed is kept in `fuzz/found/`, and every run begins with it.
+- CI runs each target for 20 seconds on Linux.
+- With `-fsanitize=` in `NEXUS_CLANG_FLAGS`, the compiler now marks its functions for the sanitizer.
+
+**What it showed.**
+
+- **The sanitizers had not checked the code generated from NEXUS.** `clang` instruments a function of IR only when the function carries an attribute, and the compiler gave none. The server stage said so (above: "the sanitizers see the runtime and the C layer"), and every later "under the sanitizers without a report" forgot it. Those runs did check the runtime, the C files, and every allocation and release. With the attribute, every test of `std` and of the packages and every program of `tests/run` ran under the address sanitizer and under the thread sanitizer with no report. (The undefined-behavior sanitizer does its checks when `clang` reads C, so it has never checked the generated code and still does not.) A test of the suite reads past a list and expects the report.
+- **Three faults in what reads a server**, each with a test that fails without the fix:
+
+| Fault | What a server had to send |
+|---|---|
+| `packages/mysql` stopped the program | a prepared statement whose number does not fit in `i32` |
+| `packages/postgres` stopped the program | an error whose code is a long number |
+| the client of `std/net/http` took it for an answer | a status below 100 |
+
+  The first two were in the drivers that the eighth part added.
+- Two more failures were faults of the targets themselves: they read a column that the result did not have.
+- **A fault older than this stage, not fixed.** A task takes itself off the count of its group before it releases its share of what the group holds, so `wait` can return, and a program that ends right then can fail the leak check with one block not released. With `NEXUS_LEAK_CHECK` set, two tests of `std/task` did so once each, in some hundreds of runs under the address sanitizer. A sleep after the count, in a copy of `std`, made 15 of its tests fail that way.
+
+**How far it goes.** Five minutes for each target on an Apple M4 Max, 4.4 million inputs in all, ended with no failure. That is a short time for a fuzzer, and a target reaches a part of what is linked into it, not all. The server side of `std/net/http` is run only as far as the functions that read a request, without a socket. SQLite, TLS, and the certificates are libraries in C that are not fuzzed here.
+
+- Tests: 177 in `std/`, 17 in `packages/jwt`, 23 in `packages/sqlite`, 11 in `packages/postgres`, 14 in `packages/mysql`, and 35 examples in the six guides. The suite has 266, 553, and 71 programs, and 20 and 16 tests.
 
 ---
 
@@ -2969,7 +2998,7 @@ Done when: the service of section 2 answers requests with JSON and checks a JWT,
 
 ### M3 — A database
 
-**Done.** `std/database/sql` and `packages/sqlite` are there, and `examples/service` stores its users and notes. A statement is a `str`, which a program cannot build, so the compiler keeps the rule of the "done when" below. The service, with the thread sanitizer and with the address sanitizer, takes reads and writes from 16 clients without a report. One thing is not as planned: SQLite did need a pool, kept in C behind a lock. `sqlite` is in this repository, like `jwt`. See "The production plan, fourth part" in `20-v0.1-scope.md`.
+**Done.** `std/database/sql` and `packages/sqlite` are there, and `examples/service` stores its users and notes. A statement is a `str`, which a program cannot build, so the compiler keeps the rule of the "done when" below. The service, with the thread sanitizer and with the address sanitizer, takes reads and writes from 16 clients without a report. (Since then: those runs checked the C code and the runtime, not the code generated from NEXUS. That was closed after M5, and the tests of `std` and of the packages ran clean with it checked; see "the ninth part" in `20-v0.1-scope.md`.) One thing is not as planned: SQLite did need a pool, kept in C behind a lock. `sqlite` is in this repository, like `jwt`. See "The production plan, fourth part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -3081,7 +3110,7 @@ In their own repositories, in the rough order that services ask for them:
 
 - Tests against published values or another implementation where one exists: hash vectors, RFC examples, `h2spec`, tokens and database traffic from the reference implementations.
 - Every test program runs under the address and undefined-behavior sanitizers and the leak check, as `tests/run` does.
-- Everything that reads bytes from outside (JSON, HTTP, the database protocols, JWT) has limits on size and depth and is run against malformed input, and against a fuzzer once one exists.
+- Everything that reads bytes from outside (JSON, HTTP, the database protocols, JWT) has limits on size and depth and is run against malformed input, and against the fuzzer of `fuzz/` (`scripts/fuzz.sh`).
 - `unsafe` only in the file that meets C. `nexus get` shows the user what remains.
 - Secrets are compared in constant time and are not written to logs.
 - A version is a tag `vX.Y.Z`. Before `v1.0.0` an interface may change; after it, it does not without a new major version.
@@ -3092,7 +3121,7 @@ In their own repositories, in the rough order that services ask for them:
 - `nexus get` against a real host, and `nexus serve` on a real machine (`deploy/README.md`): by M1.
 - Sums checked when building, not only when fetching; a choice of version when two packages need different ones: by M3, when programs have more than a few packages.
 - A formatter and a language server (Phase 5): before asking other people to write packages.
-- A fuzzer, and a way to run a package's tests under sanitizers with one command: by M2.
+- A fuzzer, and a way to run a package's tests under sanitizers with one command: by M2. Both came after M5: `scripts/fuzz.sh`, and `NEXUS_CLANG_FLAGS=-fsanitize=address nexus test`.
 - More platforms. Linux arm64 is where most services are heading, and Windows is not supported at all.
 
 ## 10. Size, honestly
@@ -3342,6 +3371,8 @@ A review of the loop ran about 500 random pipelines with slow reads and half-clo
 | Pieces of exactly 4,096 bytes cost a thread each | a full read was taken to mean that more was behind it | the loop looks first |
 
 It was run on Linux arm64 as the second stage was: the suite passed, the 160 tests of `std` and the 13 and 23 of the packages ran under both sanitizers without a report, and so did 10 more runs each of the HTTP, net, and task tests under the thread sanitizer. x86-64 was not run here.
+
+**What the sanitizers of these three stages saw** was the runtime, the C files of the libraries, and every allocation and release of memory, but not the reads, the writes, and the data of the code generated from NEXUS: the compiler did not mark its functions for them. It does since the ninth part of the plan (`20-v0.1-scope.md`), and all tests of `std` and of the packages then ran clean under the address and the thread sanitizer on macOS.
 
 ## 9. Kill criterion
 

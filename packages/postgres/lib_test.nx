@@ -118,6 +118,29 @@ fn asks(method: i32) -> String {
     bytes
 }
 
+// An `ErrorResponse` whose code is `state`.
+fn error_with(state: str) -> String {
+    let mut body = string_from("C")
+    string_push_str(&mut body, state)
+    string_push(&mut body, 0)
+    string_push(&mut body, 0)
+    let mut bytes = string_from("E")
+    for byte in 0..3 {
+        string_push(&mut bytes, 0)
+    }
+    string_push(&mut bytes, string_len(&body) + 4)
+    string_append(&mut bytes, &body)
+    bytes
+}
+
+// A SQLSTATE is five characters. A driver that takes any number in its
+// place for the code of an error stops the program on one that `i32`
+// does not hold.
+fn test_a_code_that_is_too_long() {
+    let said = against(error_with("99999999999"), false)
+    assert(contains(&said, "SQLSTATE 99999999999"))
+}
+
 fn test_servers_that_are_not_one() {
     let plain = against(string_from("N"), true)
     assert(contains(&plain, "no TLS"))

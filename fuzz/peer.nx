@@ -1,0 +1,58 @@
+// A server that says what it is given and nothing else, for the targets
+// that test what reads from a server. It says it all at once, ends its
+// side, and reads until the other side ends.
+
+import "std/net"
+import "std/task"
+import "std/time"
+
+struct Said {
+    listener: Shared<net.Listener>,
+    bytes: String,
+}
+
+fn say(said: Said) {
+    match net.accept(&*said.listener, 2 * time.SECOND) {
+        Result.Ok(conn) => {
+            let mut conn = conn
+            match conn.write(&said.bytes) {
+                Result.Ok(count) => {},
+                Result.Err(error) => {},
+            }
+            match net.end_writing(&mut conn) {
+                Result.Ok(done) => {},
+                Result.Err(error) => {},
+            }
+            net.read_within(&mut conn, time.SECOND)
+            let mut heard = string_new()
+            let mut open = true
+            while open {
+                match conn.read(&mut heard, 4096) {
+                    Result.Ok(count) => open = count > 0,
+                    Result.Err(error) => open = false,
+                }
+            }
+        },
+        Result.Err(error) => {},
+    }
+}
+
+/// A listener on this machine, at a port that is free.
+pub fn listen() -> Shared<net.Listener> {
+    match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Ok(listener) => shared_new(listener),
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+/// Makes the listener say `bytes` to the next connection. The group
+/// waits for it to be done when it ends.
+pub fn answer(listener: &Shared<net.Listener>, bytes: String) -> task.Group {
+    let group = task.group()
+    assert(task.start_with(&group, Said { listener: clone(listener), bytes: bytes }, say))
+    group
+}

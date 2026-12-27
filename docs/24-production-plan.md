@@ -100,7 +100,7 @@ Done when: the service of section 2 answers requests with JSON and checks a JWT,
 
 ### M3 — A database
 
-**Done.** `std/database/sql` and `packages/sqlite` are there, and `examples/service` stores its users and notes. A statement is a `str`, which a program cannot build, so the compiler keeps the rule of the "done when" below. The service, with the thread sanitizer and with the address sanitizer, takes reads and writes from 16 clients without a report. One thing is not as planned: SQLite did need a pool, kept in C behind a lock. `sqlite` is in this repository, like `jwt`. See "The production plan, fourth part" in `20-v0.1-scope.md`.
+**Done.** `std/database/sql` and `packages/sqlite` are there, and `examples/service` stores its users and notes. A statement is a `str`, which a program cannot build, so the compiler keeps the rule of the "done when" below. The service, with the thread sanitizer and with the address sanitizer, takes reads and writes from 16 clients without a report. (Since then: those runs checked the C code and the runtime, not the code generated from NEXUS. That was closed after M5, and the tests of `std` and of the packages ran clean with it checked; see "the ninth part" in `20-v0.1-scope.md`.) One thing is not as planned: SQLite did need a pool, kept in C behind a lock. `sqlite` is in this repository, like `jwt`. See "The production plan, fourth part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -212,7 +212,7 @@ In their own repositories, in the rough order that services ask for them:
 
 - Tests against published values or another implementation where one exists: hash vectors, RFC examples, `h2spec`, tokens and database traffic from the reference implementations.
 - Every test program runs under the address and undefined-behavior sanitizers and the leak check, as `tests/run` does.
-- Everything that reads bytes from outside (JSON, HTTP, the database protocols, JWT) has limits on size and depth and is run against malformed input, and against a fuzzer once one exists.
+- Everything that reads bytes from outside (JSON, HTTP, the database protocols, JWT) has limits on size and depth and is run against malformed input, and against the fuzzer of `fuzz/` (`scripts/fuzz.sh`).
 - `unsafe` only in the file that meets C. `nexus get` shows the user what remains.
 - Secrets are compared in constant time and are not written to logs.
 - A version is a tag `vX.Y.Z`. Before `v1.0.0` an interface may change; after it, it does not without a new major version.
@@ -223,7 +223,7 @@ In their own repositories, in the rough order that services ask for them:
 - `nexus get` against a real host, and `nexus serve` on a real machine (`deploy/README.md`): by M1.
 - Sums checked when building, not only when fetching; a choice of version when two packages need different ones: by M3, when programs have more than a few packages.
 - A formatter and a language server (Phase 5): before asking other people to write packages.
-- A fuzzer, and a way to run a package's tests under sanitizers with one command: by M2.
+- A fuzzer, and a way to run a package's tests under sanitizers with one command: by M2. Both came after M5: `scripts/fuzz.sh`, and `NEXUS_CLANG_FLAGS=-fsanitize=address nexus test`.
 - More platforms. Linux arm64 is where most services are heading, and Windows is not supported at all.
 
 ## 10. Size, honestly

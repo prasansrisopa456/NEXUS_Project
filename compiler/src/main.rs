@@ -457,6 +457,35 @@ fn extra_flags() -> Vec<String> {
     }
 }
 
+/// A sanitizer checks the functions of an LLVM file only if they carry
+/// its attribute, which clang adds when it compiles C and nothing adds
+/// to the generated code: without this, `-fsanitize=address` watches
+/// the runtime and the C files and not the program.
+fn for_sanitizers(unit: String, flags: &[String]) -> String {
+    let asked: Vec<&str> = flags.iter().filter_map(|flag| flag.strip_prefix("-fsanitize=")).flat_map(|list| list.split(',')).collect();
+    let attributes: String = [("address", " sanitize_address"), ("thread", " sanitize_thread"), ("memory", " sanitize_memory")]
+        .iter()
+        .filter(|(name, _)| asked.contains(name))
+        .map(|(_, attribute)| *attribute)
+        .collect();
+    if attributes.is_empty() {
+        return unit;
+    }
+    let mut marked = String::with_capacity(unit.len());
+    for line in unit.lines() {
+        match line.strip_suffix(" {") {
+            Some(signature) if line.starts_with("define ") => {
+                marked.push_str(signature);
+                marked.push_str(&attributes);
+                marked.push_str(" {");
+            }
+            _ => marked.push_str(line),
+        }
+        marked.push('\n');
+    }
+    marked
+}
+
 fn clang(args: &[&std::ffi::OsStr]) {
     clang_for(args, "clang rejected the generated code; this is a compiler bug");
 }
@@ -703,6 +732,8 @@ fn link(output: &nexus::Output, path: &Path, options: &Options) {
         }
         None => output.units.clone(),
     };
+    let flags = extra_flags();
+    let merged: Vec<String> = merged.into_iter().map(|unit| for_sanitizers(unit, &flags)).collect();
     let units: Vec<&str> = merged.iter().map(String::as_str).collect();
     let mut link_flags: Vec<String> = options.library_dirs.iter().map(|dir| format!("-L{dir}")).collect();
     link_flags.extend(output.link_args.iter().cloned());

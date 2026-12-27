@@ -304,8 +304,10 @@ fn server_error(body: &String) -> sql.Error {
     } else {
         sql.Kind.Other
     }
+    // A SQLSTATE is five characters; what a server sends in its place
+    // may be anything.
     let code = match string_to_int(&state) {
-        Option.Some(number) => number as i32,
+        Option.Some(number) => if string_len(&state) == 5 && number >= 0 { number as i32 } else { 0 },
         Option.None => 0,
     }
     string_push_str(&mut message, " (SQLSTATE ")

@@ -1,0 +1,117 @@
+// What `packages/mysql` reads of a server. With the first byte of the
+// input even, the server says the rest from the start; with it odd, it
+// has let the client in first, and the rest answers the statements.
+
+import driver
+import peer
+import "github.com/prasansrisopa456/NEXUS_Project/packages/mysql"
+import "std/database/sql"
+import "std/encoding/hex"
+import "std/net"
+import "std/time"
+
+// The bytes that `digits` writes in base 16.
+fn put(out: &mut String, digits: str) {
+    match hex.decode(&string_from(digits)) {
+        Option.Some(bytes) => string_append(out, &bytes),
+        Option.None => assert(false),
+    }
+}
+
+// A greeting of a server that asks for `mysql_native_password`, and
+// then that the client is in.
+fn let_in(out: &mut String) {
+    // Protocol 10, version 8.4.0, the number of the connection, and the
+    // first part of the nonce.
+    let mut body = string_new()
+    put(&mut body, "0a382e342e300001000000616263646566676800")
+    // The capabilities, the character set, and the status.
+    put(&mut body, "00822d020008011500000000000000000000")
+    // The rest of the nonce, and the way of proving the password.
+    string_push_str(&mut body, "ijklmnopqrst")
+    string_push(&mut body, 0)
+    string_push_str(&mut body, "mysql_native_password")
+    string_push(&mut body, 0)
+    string_push(out, string_len(&body))
+    put(out, "000000")
+    string_append(out, &body)
+    put(out, "0700000200000002000000")
+}
+
+fn said(rows: Result<sql.Rows, sql.Error>) {
+    match rows {
+        Result.Ok(rows) => {
+            // Every row has a value for every column, or this stops the
+            // program.
+            for row in 0..sql.count(&rows) {
+                for column in 0..list_len(&rows.columns) {
+                    sql.int_at(&rows, row, column)
+                    sql.real_at(&rows, row, column)
+                    match sql.text_at(&rows, row, column) {
+                        Option.Some(text) => assert(string_len(text) >= 0),
+                        Option.None => {},
+                    }
+                }
+            }
+            if driver.replaying() {
+                print(sql.count(&rows))
+                if sql.count(&rows) > 0 && list_len(&rows.columns) > 1 {
+                    match sql.text_at(&rows, 0, 1) {
+                        Option.Some(text) => print(text),
+                        Option.None => {},
+                    }
+                }
+            }
+        },
+        Result.Err(error) => {
+            if driver.replaying() {
+                print(&error.message)
+            }
+        },
+    }
+}
+
+fn talk(config: &mysql.Config) {
+    match mysql.connect(config) {
+        Result.Ok(db) => {
+            let mut db = db
+            let mut with = sql.params()
+            sql.int(&mut with, 1)
+            said(db.query("SELECT id, name FROM t WHERE id = ?", &with))
+            said(db.query("SELECT 1", &sql.params()))
+        },
+        Result.Err(error) => {
+            if driver.replaying() {
+                print(&error.message)
+            }
+        },
+    }
+}
+
+fn one(listener: &Shared<net.Listener>, config: &mysql.Config, input: &String) {
+    let length = string_len(input)
+    let mut bytes = string_new()
+    if length > 0 && string_byte(input, 0) % 2 != 0 {
+        let_in(&mut bytes)
+    }
+    if length > 0 {
+        string_append(&mut bytes, &input[1..length])
+    }
+    let group = peer.answer(listener, bytes)
+    talk(config)
+}
+
+fn main() {
+    let listener = peer.listen()
+    // Made once: the settings of TLS read the roots of the system.
+    let mut config = mysql.config("127.0.0.1", "nexus", "secret", "nexus")
+    config.port = net.port(&*listener)
+    config.wait = 2 * time.SECOND
+    mysql.without_tls(&mut config)
+    loop {
+        match driver.next() {
+            Option.Some(input) => one(&listener, &config, &input),
+            Option.None => break,
+        }
+    }
+}

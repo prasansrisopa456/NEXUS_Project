@@ -1,0 +1,66 @@
+// `packages/jwt` on tokens and key sets from outside. A signature from
+// outside is refused before anything else of a token is read, so the
+// input is also signed here: its first line as the header and the rest
+// as the claims.
+
+import driver
+import "github.com/prasansrisopa456/NEXUS_Project/packages/jwt"
+import "github.com/prasansrisopa456/NEXUS_Project/packages/jwt/pk"
+import "std/encoding/base64"
+import "std/crypto/hmac"
+
+fn check(token: &String, key: &String) {
+    match jwt.verify(token, key, &jwt.rules(jwt.Algorithm.HS256, 1900000000)) {
+        Result.Ok(claims) => {
+            if driver.replaying() {
+                print("accepted")
+            }
+        },
+        Result.Err(error) => {
+            if driver.replaying() {
+                print(jwt.describe(&error))
+            }
+        },
+    }
+}
+
+fn one(input: &String) {
+    let key = string_from("a key of the fuzzer, of 32 bytes")
+    check(input, &key)
+    jwt.key_id(input)
+
+    let length = string_len(input)
+    let mut line = 0
+    while line < length && string_byte(input, line) != '\n' {
+        line += 1
+    }
+    let header = string_slice(input, 0, line)
+    let claims = string_slice(input, if line < length { line + 1 } else { length }, length)
+    let mut token = base64.encode_url(&header)
+    string_push(&mut token, '.')
+    string_append(&mut token, &base64.encode_url(&claims))
+    let sum = hmac.sum_sha256(&key, &token)
+    string_push(&mut token, '.')
+    string_append(&mut token, &base64.encode_url(&sum))
+    check(&token, &key)
+
+    match pk.parse_set(input) {
+        Result.Ok(set) => {
+            assert(pk.size(&set) >= 0)
+            match pk.verify_with_set(&token, &set, &jwt.rules(jwt.Algorithm.RS256, 1900000000)) {
+                Result.Ok(found) => assert(false),
+                Result.Err(error) => {},
+            }
+        },
+        Result.Err(error) => {},
+    }
+}
+
+fn main() {
+    loop {
+        match driver.next() {
+            Option.Some(input) => one(&input),
+            Option.None => break,
+        }
+    }
+}

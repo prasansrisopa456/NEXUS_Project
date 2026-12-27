@@ -1,0 +1,76 @@
+// What `std/net/http` reads of a request, and of a URL, on bytes from
+// outside. A body in chunks must come out the same whether it arrives at
+// once or in two pieces.
+
+import driver
+import "std/net/http"
+
+const MOST_BODY: i32 = 4096
+
+fn at_once(buffer: &String, body: &mut String) -> i32 {
+    let mut chunks = http.chunks(0)
+    let state = http.take_chunks(&mut chunks, buffer, MOST_BODY)
+    string_append(body, &chunks.body)
+    state
+}
+
+fn in_two(buffer: &String, cut: i32, body: &mut String) -> i32 {
+    let mut chunks = http.chunks(0)
+    let first = string_slice(buffer, 0, cut)
+    let mut state = http.take_chunks(&mut chunks, &first, MOST_BODY)
+    if state == 0 {
+        state = http.take_chunks(&mut chunks, buffer, MOST_BODY)
+    }
+    string_append(body, &chunks.body)
+    state
+}
+
+fn one(input: &String) {
+    let length = string_len(input)
+    let end = http.head_end(input, 0)
+    if end > 0 {
+        let head = string_slice(input, 0, end)
+        match http.parse_head(&head) {
+            Result.Ok(request) => {
+                match http.body_length(&request, MOST_BODY) {
+                    Result.Ok(size) => assert(size >= -1 && size <= MOST_BODY),
+                    Result.Err(status) => assert(status >= 400),
+                }
+                http.keeps_open(&request)
+                match http.query_value(&request, "a") {
+                    Option.Some(value) => assert(string_len(&value) <= length),
+                    Option.None => {},
+                }
+                if driver.replaying() {
+                    print(&request.path)
+                }
+            },
+            Result.Err(status) => assert(status >= 400),
+        }
+        let rest = string_slice(input, end, length)
+        let mut whole = string_new()
+        let state = at_once(&rest, &mut whole)
+        assert(string_len(&whole) <= MOST_BODY)
+        if string_len(&rest) > 0 {
+            let cut = (string_byte(input, 0) & 255) % string_len(&rest)
+            let mut pieces = string_new()
+            assert(in_two(&rest, cut, &mut pieces) == state)
+            if state == 1 {
+                assert(string_eq(&whole, &pieces))
+            }
+        }
+    }
+    match http.parse_url(input) {
+        Option.Some(url) => assert(url.port > 0 && url.port < 65536),
+        Option.None => {},
+    }
+}
+
+fn main() {
+    loop {
+        match driver.next() {
+            Option.Some(input) => one(&input),
+            Option.None => break,
+        }
+    }
+}
