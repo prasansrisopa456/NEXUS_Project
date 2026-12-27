@@ -4,6 +4,7 @@
 #include <sched.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <time.h>
 
 void *nxrt_stop_new(void);
 void nxrt_stop_retain(void *stop);
@@ -29,42 +30,112 @@ int32_t nxtask_stopped(void) { return nxrt_stopped(); }
 // of that thread.
 void nxtask_yield(void) { sched_yield(); }
 
-struct start {
+// A thread that has done its task is kept for the next one: starting a
+// thread costs about twice what waking one does, and a server starts a
+// task for every connection that has work.
+//
+// A task never waits for a thread. One is taken from those kept, or
+// started if there is none, so a task that waits for another cannot be
+// kept from running by it.
+#define KEPT_MOST 64
+#define KEPT_SECONDS 1
+
+struct worker {
+    // NULL while the thread has nothing to do.
     void (*entry)(void *);
     void *context;
+    pthread_cond_t given;
+    struct worker *next;
 };
 
+// Those that wait, the last to come first, so that the ones that are not
+// needed are the ones that wait out their time.
+static pthread_mutex_t kept_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct worker *kept = NULL;
+static int kept_count = 0;
+
+// Called with the lock held. Returns false if the thread is to end: there
+// are enough kept, or no task came in its time.
+static int wait_for_task(struct worker *worker) {
+    if (kept_count >= KEPT_MOST) {
+        return 0;
+    }
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += KEPT_SECONDS;
+    worker->entry = NULL;
+    worker->next = kept;
+    kept = worker;
+    kept_count++;
+    while (worker->entry == NULL) {
+        if (pthread_cond_timedwait(&worker->given, &kept_lock, &until) != 0 && worker->entry == NULL) {
+            struct worker **at = &kept;
+            while (*at != worker) {
+                at = &(*at)->next;
+            }
+            *at = worker->next;
+            kept_count--;
+            return 0;
+        }
+    }
+    // Who gave the task has taken the thread from those that wait.
+    return 1;
+}
+
 static void *run(void *argument) {
-    struct start start = *(struct start *)argument;
-    free(argument);
-    start.entry(start.context);
+    struct worker *worker = argument;
+    int more = 1;
+    while (more) {
+        worker->entry(worker->context);
+        pthread_mutex_lock(&kept_lock);
+        more = wait_for_task(worker);
+        pthread_mutex_unlock(&kept_lock);
+    }
+    pthread_cond_destroy(&worker->given);
+    free(worker);
     return NULL;
 }
 
-// Calls `entry(context)` on a new thread that nobody waits for through
-// the system; `task.nx` counts the threads of a group itself. False if
-// the system gave no thread, and then `entry` is not called.
+// Calls `entry(context)` on a thread other than this one, that nobody
+// waits for through the system; `task.nx` counts the tasks of a group
+// itself. False if the system gave no thread, and then `entry` is not
+// called.
 int32_t nxtask_start(void (*entry)(void *), void *context) {
-    struct start *start = malloc(sizeof *start);
+    pthread_mutex_lock(&kept_lock);
+    struct worker *worker = kept;
+    if (worker != NULL) {
+        kept = worker->next;
+        kept_count--;
+        worker->entry = entry;
+        worker->context = context;
+        pthread_cond_signal(&worker->given);
+        pthread_mutex_unlock(&kept_lock);
+        return 1;
+    }
+    pthread_mutex_unlock(&kept_lock);
+
+    worker = malloc(sizeof *worker);
     pthread_t thread;
-    if (start == NULL) {
+    if (worker == NULL || pthread_cond_init(&worker->given, NULL) != 0) {
+        free(worker);
         return 0;
     }
-    *start = (struct start){entry, context};
+    worker->entry = entry;
+    worker->context = context;
     // As much stack as the first thread of a program usually has, so a
     // function that runs in `main` runs in a task. The system gives
     // the memory as it is used.
     pthread_attr_t how;
-    if (pthread_attr_init(&how) != 0) {
-        free(start);
-        return 0;
+    int code = pthread_attr_init(&how);
+    if (code == 0) {
+        pthread_attr_setstacksize(&how, 8u << 20);
+        pthread_attr_setdetachstate(&how, PTHREAD_CREATE_DETACHED);
+        code = pthread_create(&thread, &how, run, worker);
+        pthread_attr_destroy(&how);
     }
-    pthread_attr_setstacksize(&how, 8u << 20);
-    pthread_attr_setdetachstate(&how, PTHREAD_CREATE_DETACHED);
-    int code = pthread_create(&thread, &how, run, start);
-    pthread_attr_destroy(&how);
     if (code != 0) {
-        free(start);
+        pthread_cond_destroy(&worker->given);
+        free(worker);
         return 0;
     }
     return 1;

@@ -532,3 +532,65 @@ fn test_each_inside_each() {
     list_push(&mut rows, numbers(1))
     assert(list_len(&rows) == 9)
 }
+
+// A thread does one task after another. What the one before was asked
+// is not asked of the next.
+
+struct Seen {
+    wrong: Shared<sync.Atomic>,
+}
+
+fn look(state: &Seen) {
+    if task.stopped() {
+        sync.add(&*state.wrong, 1)
+    }
+    let before = time.steady()
+    time.sleep(10 * time.MILLISECOND)
+    if time.steady() - before < 10 * time.MILLISECOND {
+        sync.add(&*state.wrong, 1)
+    }
+}
+
+fn test_a_stop_does_not_stay_with_the_thread() {
+    let wrong = shared_new(sync.atomic(0))
+    for _ in 0..5 {
+        {
+            let stopped = task.group()
+            for _ in 0..8 {
+                assert(task.start(&stopped, bound(nothing)))
+            }
+            task.stop(&stopped)
+        }
+        let group = task.group()
+        for _ in 0..8 {
+            assert(task.start(&group, bind(Seen { wrong: clone(&wrong) }, look)))
+        }
+    }
+    assert(sync.load(&*wrong) == 0)
+}
+
+// Each waits for one that it starts, so none of the threads is free
+// until the last has run: a task must never wait for a thread.
+
+struct Link {
+    depth: i32,
+    reached: Shared<sync.Atomic>,
+}
+
+fn link(state: &Link) {
+    if state.depth == 0 {
+        sync.add(&*state.reached, 1)
+        return
+    }
+    let group = task.group()
+    assert(task.start(&group, bind(Link { depth: state.depth - 1, reached: clone(&state.reached) }, link)))
+}
+
+fn test_tasks_that_wait_for_one_another_all_run() {
+    let reached = shared_new(sync.atomic(0))
+    for _ in 0..3 {
+        let group = task.group()
+        assert(task.start(&group, bind(Link { depth: 100, reached: clone(&reached) }, link)))
+    }
+    assert(sync.load(&*reached) == 3)
+}

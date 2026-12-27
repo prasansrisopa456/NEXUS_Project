@@ -1,7 +1,8 @@
 // Work on other threads, owned by a group that waits for it.
 //
 // A task is a function with state, made with `bind`, that runs on a
-// thread of its own. Every task belongs to a `Group`, and the group
+// thread that runs no other task meanwhile. A thread that has done a
+// task is kept a short while for the next one. Every task belongs to a `Group`, and the group
 // waits for its tasks when it ends, so a task never outlives the
 // function that holds its group: there is no thread that somebody
 // forgot.
@@ -115,8 +116,9 @@ fn enter(context: Ptr) {
     sync.with(&core.running, -1, change)
 }
 
-/// Runs `work` on a new thread. False if the system gave no thread;
-/// `work` is then not called.
+/// Runs `work` on a thread of its own: one that is kept from a task
+/// before it, or a new one. False if the system gave no thread; `work`
+/// is then not called. It never waits for a thread.
 ///
 /// A failed `assert`, or any other stop, in a task stops the whole
 /// program.
