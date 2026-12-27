@@ -75,6 +75,9 @@ typedef struct NxBoundary {
 
 static _Thread_local NxBoundary *boundary;
 static _Thread_local struct _Unwind_Exception unwinding;
+// Whether a failure is on its way to the boundary: what a `Drop` that
+// runs on the way can ask.
+static _Thread_local bool failing;
 
 static void write_reason(char *out, size_t size, const char *message, int32_t line) {
     int32_t file = line / 1000000;
@@ -129,11 +132,16 @@ const char *nxrt_failure_reason(void) {
     return boundary != NULL ? boundary->reason : "";
 }
 
+int32_t nxrt_failing(void) {
+    return failing;
+}
+
 _Noreturn void nxrt_panic(const char *message, int32_t line) {
     if (boundary == NULL) {
         nxrt_die(message, line);
     }
     write_reason(boundary->reason, sizeof boundary->reason, message, line);
+    failing = true;
     memset(&unwinding, 0, sizeof unwinding);
     _Unwind_ForcedUnwind(&unwinding, stop_at_boundary, NULL);
     // The unwind returns only if it could not go on.
@@ -148,13 +156,19 @@ bool nxrt_attempt(void (*work)(void *), void *context, NxString *failure) {
     NxBoundary here;
     here.outer = boundary;
     here.frame = (uintptr_t)__builtin_frame_address(0);
+    // A boundary can be set by a `Drop` while a failure is on its way:
+    // what runs inside it has not failed.
+    const bool was_failing = failing;
+    failing = false;
     if (_setjmp(here.back) != 0) {
+        failing = was_failing;
         boundary = here.outer;
         nxrt_string_from_ptr(failure, here.reason, 0);
         return false;
     }
     boundary = &here;
     work(context);
+    failing = was_failing;
     boundary = here.outer;
     nxrt_string_from_ptr(failure, "", 0);
     return true;
@@ -1321,6 +1335,11 @@ static _Thread_local NxStop *stop_of_thread = NULL;
 // system gave none.
 static _Thread_local int wake_read = -1, wake_write = -1;
 
+// The time on the steady clock at which the waits of the call that
+// this thread runs give up, or 0 for none. It is the thread's and not
+// a group's: a limit on one call of a task, and gone when that ends.
+static _Thread_local int64_t limit_of_thread = 0;
+
 static int64_t steady_nanos(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -1334,6 +1353,8 @@ void *nxrt_stop_new(void) {
     if (stop == NULL) nxrt_die("out of memory", 0);
     atomic_init(&stop->refs, 1);
     pthread_mutex_init(&stop->mutex, NULL);
+    // A group made under a limit is inside it, like its tasks.
+    atomic_init(&stop->deadline, limit_of_thread);
     NxStop *parent = stop_of_thread;
     stop->parent = parent;
     if (parent != NULL) {
@@ -1431,6 +1452,29 @@ static bool stop_asked(NxStop *stop, int64_t now) {
         if (atomic_load(&stop->stopped) || (deadline != 0 && now >= deadline)) return true;
     }
     return false;
+}
+
+// True if what this thread runs is to give up its waits: its task was
+// asked to stop, or the call is over its limit.
+static bool here_asked(int64_t now) {
+    if (limit_of_thread != 0 && now >= limit_of_thread) return true;
+    return stop_of_thread != NULL && stop_asked(stop_of_thread, now);
+}
+
+// Limits the call that this thread runs from here on to `wait`
+// nanoseconds; 0 or less sets none. A limit that ends sooner stays.
+// Returns what `nxrt_limit_leave` puts back.
+int64_t nxrt_limit_enter(int64_t wait) {
+    int64_t before = limit_of_thread;
+    if (wait > 0) {
+        int64_t at = time_after(steady_nanos(), wait);
+        if (before == 0 || at < before) limit_of_thread = at;
+    }
+    return before;
+}
+
+void nxrt_limit_leave(int64_t before) {
+    limit_of_thread = before;
 }
 
 // Tells the group of this thread's task what wakes the task. False
@@ -1550,14 +1594,16 @@ int32_t nxrt_stop_asked(void *handle) {
     return stop_asked(handle, steady_nanos());
 }
 
-// True if the task that this thread runs was asked to stop.
+// True if the task that this thread runs was asked to stop, or the
+// call it runs is over its limit.
 int32_t nxrt_stopped(void) {
-    return stop_of_thread != NULL && stop_asked(stop_of_thread, steady_nanos());
+    return here_asked(steady_nanos());
 }
 
-// True if this thread runs a task, which can be asked to stop.
+// True if this thread runs a task, which can be asked to stop, or a
+// call with a limit.
 int32_t nxrt_stoppable(void) {
-    return stop_of_thread != NULL;
+    return stop_of_thread != NULL || limit_of_thread != 0;
 }
 
 // How long until the nearest time at which this thread's task is to
@@ -1565,6 +1611,7 @@ int32_t nxrt_stoppable(void) {
 int64_t nxrt_stop_left(void) {
     int64_t now = steady_nanos();
     int64_t nearest = -1;
+    if (limit_of_thread != 0) nearest = limit_of_thread > now ? limit_of_thread - now : 0;
     for (NxStop *stop = stop_of_thread; stop != NULL; stop = stop->parent) {
         int64_t deadline = atomic_load(&stop->deadline);
         if (deadline != 0) {
@@ -1579,6 +1626,20 @@ int64_t nxrt_stop_left(void) {
 // seconds. A longer wait sleeps again. The system does not take every
 // number that fits in 64 bits.
 #define LONGEST_SLEEP 1000000000000
+
+// How long from `now` until the wait is to look again: the caller's
+// time, or the time at which the task is to stop or the
+// call is over its limit, if that is sooner.
+// -1 for no end.
+static int64_t wait_left(int64_t wait, int64_t end, int64_t now) {
+    int64_t left = wait < 0 ? -1 : end > now ? end - now : 0;
+    if (limit_of_thread != 0 && (left < 0 || limit_of_thread - now < left)) left = limit_of_thread > now ? limit_of_thread - now : 0;
+    for (NxStop *stop = stop_of_thread; stop != NULL; stop = stop->parent) {
+        int64_t deadline = atomic_load(&stop->deadline);
+        if (deadline != 0 && (left < 0 || deadline - now < left)) left = deadline > now ? deadline - now : 0;
+    }
+    return left;
+}
 
 // The wait with `poll`.
 static int32_t wait_with_poll(int32_t fd, int32_t events, int64_t wait) {
@@ -1610,14 +1671,10 @@ static int32_t wait_with_poll(int32_t fd, int32_t events, int64_t wait) {
         int64_t now = steady_nanos();
         // After the pipe is known to the group, so that a request is
         // seen here or wakes the wait below.
-        if (stop_of_thread != NULL && stop_asked(stop_of_thread, now)) return 2;
+        if (here_asked(now)) return 2;
         // A wait of no time still asks the system once.
-        int64_t left = wait < 0 ? -1 : end > now ? end - now : 0;
-        bool last = wait >= 0 && left == 0;
-        for (NxStop *stop = stop_of_thread; stop != NULL; stop = stop->parent) {
-            int64_t deadline = atomic_load(&stop->deadline);
-            if (deadline != 0 && (left < 0 || deadline - now < left)) left = deadline - now;
-        }
+        bool last = wait >= 0 && end <= now;
+        int64_t left = wait_left(wait, end, now);
         int64_t slice = fd >= 0 && start != INT64_MAX && now - start < 10000000 ? 10000000 - (now - start) : 20000000;
         if (blind && (left < 0 || left > slice)) left = slice;
         // A long wait is taken in parts; and rounded up, so that a
@@ -1633,20 +1690,8 @@ static int32_t wait_with_poll(int32_t fd, int32_t events, int64_t wait) {
             while (read(set[woken].fd, bytes, sizeof bytes) > 0) {
             }
         }
-        if (last) return stop_of_thread != NULL && stop_asked(stop_of_thread, steady_nanos()) ? 2 : 1;
+        if (last) return here_asked(steady_nanos()) ? 2 : 1;
     }
-}
-
-// How long from `now` until the wait is to look again: the caller's
-// time, or the time at which the task is to stop if that is sooner.
-// -1 for no end.
-static int64_t wait_left(int64_t wait, int64_t end, int64_t now) {
-    int64_t left = wait < 0 ? -1 : end > now ? end - now : 0;
-    for (NxStop *stop = stop_of_thread; stop != NULL; stop = stop->parent) {
-        int64_t deadline = atomic_load(&stop->deadline);
-        if (deadline != 0 && (left < 0 || deadline - now < left)) left = deadline > now ? deadline - now : 0;
-    }
-    return left;
 }
 
 // Waits until `fd` is ready for `events` (as `poll` names them: POLLIN
@@ -1667,7 +1712,7 @@ int32_t nxrt_wait_fd(int32_t fd, int32_t events, int64_t wait) {
     int32_t result;
     for (;;) {
         int64_t now = steady_nanos();
-        if (stop_of_thread != NULL && stop_asked(stop_of_thread, now)) {
+        if (here_asked(now)) {
             result = 2;
             break;
         }
@@ -1693,7 +1738,7 @@ int32_t nxrt_wait_fd(int32_t fd, int32_t events, int64_t wait) {
             kevent(queue, &old, 1, NULL, 0, NULL);
         }
         if (count == 0 && last) {
-            result = stop_of_thread != NULL && stop_asked(stop_of_thread, steady_nanos()) ? 2 : 1;
+            result = here_asked(steady_nanos()) ? 2 : 1;
             break;
         }
     }

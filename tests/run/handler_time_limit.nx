@@ -1,0 +1,187 @@
+// `middleware.time_limit` limits the time of one call of a handler. At
+// the limit its waits give up: a sleep, a channel, a read, and those of
+// a task it started. The next request on the same thread has no limit,
+// also after a handler that failed under one, and of two limits the one
+// that ends first holds.
+//
+// expect: sleep 503
+// expect: free 200
+// expect: channel 503
+// expect: read 503
+// expect: task 503
+// expect: failed 500
+// expect: free 200
+// expect: outer 503
+// expect: inner 503
+// expect: none 200
+// expect: done
+
+import "std/net"
+import "std/net/http"
+import "std/net/http/middleware"
+import "std/sync"
+import "std/task"
+import "std/time"
+
+fn local() -> String {
+    string_from("127.0.0.1")
+}
+
+struct Peer {
+    // Listens and never sends a byte.
+    silent: i32,
+}
+
+fn answer(late: bool) -> http.Response {
+    if late {
+        return http.text(503, "late")
+    }
+    http.text(200, "whole")
+}
+
+fn sleeping(peer: &Peer, request: &mut http.Request) -> http.Response {
+    time.sleep(20 * time.SECOND)
+    answer(task.stopped())
+}
+
+// Longer than any limit below that has to have been taken away.
+fn free(peer: &Peer, request: &mut http.Request) -> http.Response {
+    time.sleep(300 * time.MILLISECOND)
+    answer(task.stopped())
+}
+
+fn channel(peer: &Peer, request: &mut http.Request) -> http.Response {
+    let empty: sync.Channel<i32> = sync.channel(1)
+    match sync.receive_within(&empty, 20 * time.SECOND) {
+        Option.Some(_) => answer(false),
+        Option.None => answer(task.stopped()),
+    }
+}
+
+fn reading(peer: &Peer, request: &mut http.Request) -> http.Response {
+    let mut conn = match net.connect(&local(), peer.silent, 5 * time.SECOND) {
+        Result.Ok(conn) => conn,
+        Result.Err(_) => return http.text(502, "no peer"),
+    }
+    let mut into = string_new()
+    match conn.read(&mut into, 100) {
+        Result.Ok(_) => answer(false),
+        Result.Err(error) => answer(net.stopped(&error)),
+    }
+}
+
+fn sleeper(wait: i64) -> bool {
+    time.sleep(wait)
+    task.stopped()
+}
+
+fn tasking(peer: &Peer, request: &mut http.Request) -> http.Response {
+    let group = task.group()
+    let late = match task.spawn(&group, 20 * time.SECOND, sleeper) {
+        Option.Some(started) => task.join(started),
+        Option.None => false,
+    }
+    answer(late)
+}
+
+fn failing(peer: &Peer, request: &mut http.Request) -> http.Response {
+    let empty: List<i32> = list_new()
+    http.text(empty[0], "never")
+}
+
+struct Serving {
+    listener: Shared<sync.Channel<net.Listener>>,
+    silent: i32,
+}
+
+fn serving(state: &Serving) {
+    let short = 100 * time.MILLISECOND
+    let long = 20 * time.SECOND
+    let silent = state.silent
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/sleep", middleware.time_limit(bind(Peer { silent: silent }, sleeping), short))
+    http.route(&mut router, "GET", "/free", bind(Peer { silent: silent }, free))
+    http.route(&mut router, "GET", "/channel", middleware.time_limit(bind(Peer { silent: silent }, channel), short))
+    http.route(&mut router, "GET", "/read", middleware.time_limit(bind(Peer { silent: silent }, reading), short))
+    http.route(&mut router, "GET", "/task", middleware.time_limit(bind(Peer { silent: silent }, tasking), short))
+    http.route(&mut router, "GET", "/failed", middleware.time_limit(bind(Peer { silent: silent }, failing), short))
+    http.route(&mut router, "GET", "/outer", middleware.time_limit(middleware.time_limit(bind(Peer { silent: silent }, sleeping), long), short))
+    http.route(&mut router, "GET", "/inner", middleware.time_limit(middleware.time_limit(bind(Peer { silent: silent }, sleeping), short), long))
+    http.route(&mut router, "GET", "/none", middleware.time_limit(bind(Peer { silent: silent }, free), 0))
+    match sync.receive(&*state.listener) {
+        Option.Some(listener) => http.run(listener, http.handler(router), http.limits()),
+        Option.None => assert(false),
+    }
+}
+
+fn listener() -> net.Listener {
+    match net.listen(&local(), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+// Asks on the one connection and prints the status. A call that was not
+// limited would take 20 seconds.
+fn ask(conn: &mut net.Conn, name: str) {
+    let began = time.steady()
+    let mut request = string_from("GET /")
+    string_push_str(&mut request, name)
+    string_push_str(&mut request, " HTTP/1.1\r\nHost: here\r\n\r\n")
+    match conn.write(&request) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    let mut answer = string_new()
+    loop {
+        match conn.read(&mut answer, 4096) {
+            Result.Ok(count) => assert(count > 0),
+            Result.Err(_) => assert(false),
+        }
+        let length = string_len(&answer)
+        if length > 4 && string_byte(&answer, length - 1) == '\n' && string_byte(&answer, length - 2) != '\r' {
+            break
+        }
+    }
+    assert(time.steady() - began < 10 * time.SECOND)
+    let mut line = string_from(name)
+    string_push(&mut line, ' ')
+    string_push_int(&mut line, ((string_byte(&answer, 9) - '0') * 100 + (string_byte(&answer, 10) - '0') * 10 + string_byte(&answer, 11) - '0') as i64)
+    print(&line)
+}
+
+fn main() {
+    let silent = listener()
+    let server_side = listener()
+    let port = net.port(&server_side)
+    let hand: Shared<sync.Channel<net.Listener>> = shared_new(sync.channel(1))
+    assert(sync.send(&*hand, server_side))
+    let server = task.group()
+    assert(task.start(&server, bind(Serving { listener: hand, silent: net.port(&silent) }, serving)))
+
+    {
+        let mut conn = match net.connect(&local(), port, 5 * time.SECOND) {
+            Result.Ok(conn) => conn,
+            Result.Err(_) => {
+                assert(false)
+                loop {}
+            },
+        }
+        ask(&mut conn, "sleep")
+        ask(&mut conn, "free")
+        ask(&mut conn, "channel")
+        ask(&mut conn, "read")
+        ask(&mut conn, "task")
+        ask(&mut conn, "failed")
+        ask(&mut conn, "free")
+        ask(&mut conn, "outer")
+        ask(&mut conn, "inner")
+        ask(&mut conn, "none")
+    }
+    net.stop()
+    task.wait(&server)
+    print("done")
+}

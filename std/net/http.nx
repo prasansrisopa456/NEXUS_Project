@@ -1283,7 +1283,9 @@ fn dispatch(router: &Router, request: &mut Request) -> Response {
         }
         if string_eq(&route.method, &request.method) || head && same_bytes(&route.method, "GET") {
             request.params = params
-            return route.handler(request)
+            // A boundary here as well, so that the 500 of a route that
+            // failed goes out through the middleware around the router.
+            return answer_to(&route.handler, request)
         }
         if string_len(&allowed) > 0 {
             string_push_str(&mut allowed, ", ")

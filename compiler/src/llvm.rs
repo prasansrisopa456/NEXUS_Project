@@ -1123,7 +1123,7 @@ struct Gen<'a> {
 /// Whether a call is one of the built-ins that run a function inside a
 /// boundary.
 fn catches(name: &str) -> bool {
-    name.starts_with("catch_call<") || name.starts_with("catch_call_with<")
+    ["catch_call<", "catch_call_with<", "catch_call_both<"].iter().any(|start| name.starts_with(start))
 }
 
 impl<'a> Gen<'a> {
@@ -1288,8 +1288,8 @@ impl<'a> Gen<'a> {
         self.emit(format!("resume {{ ptr, i32 }} {landed}"));
     }
 
-    /// The function that calls `work` for `catch_call` and
-    /// `catch_call_with`. `context` holds the addresses of `work`, of the
+    /// The function that calls `work` for `catch_call` and the others
+    /// of `TRY_FNS`. `context` holds the addresses of `work`, of the
     /// result, and of the `borrowed` arguments that `work` takes.
     fn trampoline(&mut self, returns: &Ty, borrowed: usize) -> String {
         let name = format!("@nxtry{borrowed}.{}", sym(&returns.to_string()));

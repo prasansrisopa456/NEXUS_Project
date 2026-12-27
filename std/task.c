@@ -15,6 +15,9 @@ void nxrt_stop_by(void *stop, int64_t wait);
 void nxrt_stop_enter(void *stop);
 int32_t nxrt_stop_asked(void *stop);
 int32_t nxrt_stopped(void);
+int64_t nxrt_limit_enter(int64_t wait);
+void nxrt_limit_leave(int64_t before);
+int32_t nxrt_failing(void);
 _Noreturn void nxrt_panic(const char *message, int32_t line);
 
 // The request to stop is in the runtime, where every wait can see it;
@@ -38,6 +41,12 @@ void nxtask_report(const char *what, const char *message) {
 // Fails the call that waited for a task that failed, with the reason of
 // that task, which already names its line.
 void nxtask_fail(const char *message) { nxrt_panic(message, 0); }
+
+int32_t nxtask_failing(void) { return nxrt_failing(); }
+
+// The limit on the time of one call, which the runtime keeps.
+int64_t nxtask_limit_enter(int64_t wait) { return nxrt_limit_enter(wait); }
+void nxtask_limit_leave(int64_t before) { nxrt_limit_leave(before); }
 
 // Lets another thread run, for a wait that is over in a few instructions
 // of that thread.

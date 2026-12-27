@@ -10,10 +10,8 @@
 // The first one named is the first to see a request and the last to
 // see its answer. Put `request_id` first, so that the log has the id.
 //
-// Not here, and why: a limit on the time a handler takes (nothing can
-// stop a handler from outside; the limits of the server are on reading
-// and writing), and gzip (no `compress/gzip` yet). A handler that fails
-// needs no middleware: the server answers 500.
+// Not here, and why: gzip (no `compress/gzip` yet). A handler that
+// fails needs no middleware: the server answers 500.
 
 import "std/net/http"
 import "std/log"
@@ -23,6 +21,8 @@ import "std/crypto/rand"
 import "std/crypto/sha256"
 import "std/encoding/hex"
 
+extern "../../task.c" "pthread" fn nxtask_limit_enter(wait: i64) -> i64
+extern "../../task.c" "pthread" fn nxtask_limit_leave(before: i64)
 
 // ---- the id of a request ----
 
@@ -242,6 +242,41 @@ fn sized(state: &Sized, request: &mut http.Request) -> http.Response {
 /// memory is `Limits.body` of the server.
 pub fn body_limit(next: Bound<fn(&mut http.Request) -> http.Response>, most: i32) -> Bound<fn(&mut http.Request) -> http.Response> {
     bind(Sized { next: next, most: most }, sized)
+}
+
+// ---- the time of a handler ----
+
+// The limit of one call. It is put back when this value ends, on a
+// failure of the handler too.
+struct Deadline {
+    before: i64,
+}
+
+impl Drop for Deadline {
+    fn drop(self: &mut Deadline) {
+        unsafe { nxtask_limit_leave(self.before) }
+    }
+}
+
+struct Timed {
+    next: Bound<fn(&mut http.Request) -> http.Response>,
+    most: i64,
+}
+
+fn timed(state: &Timed, request: &mut http.Request) -> http.Response {
+    let deadline = Deadline { before: unsafe { nxtask_limit_enter(state.most) } }
+    state.next(request)
+}
+
+/// Limits the time of the handlers after it to `most` nanoseconds; 0 or
+/// less is no limit, and of two limits the one that ends first holds.
+/// Nothing stops a handler from outside: at the limit its waits give up
+/// as those of a task that was asked to stop do (`task.stopped()` is
+/// true, a read of a connection fails, `time.sleep` returns), and the
+/// handler answers what it then answers. A handler that only computes
+/// goes on until it asks `task.stopped()`.
+pub fn time_limit(next: Bound<fn(&mut http.Request) -> http.Response>, most: i64) -> Bound<fn(&mut http.Request) -> http.Response> {
+    bind(Timed { next: next, most: most }, timed)
 }
 
 // ---- who sends the request ----

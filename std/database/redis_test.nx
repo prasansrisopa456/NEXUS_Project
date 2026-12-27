@@ -439,3 +439,46 @@ fn test_a_pool_serves_many_tasks_with_few_connections() {
     let mut db = ok(redis.take(&pool))
     ok(redis.ping(&mut db))
 }
+
+fn takes(pool: &redis.Pool) -> i32 {
+    match redis.take(pool) {
+        Result.Ok(_) => 1,
+        Result.Err(_) => 0,
+    }
+}
+
+// A pool of one: a place that was not given back would make the second
+// take wait and be refused, and not fail as the first did.
+fn test_a_connection_that_failed_to_open_gives_its_place_back() {
+    let mut config = plain(1)
+    string_push(&mut config.host, 0)
+    let pool = redis.pool(config, 1)
+    for i in 0..3 {
+        match task.attempt(&pool, takes) {
+            Result.Ok(_) => assert(false),
+            Result.Err(failure) => assert(string_byte(&failure.message, 0) == 't'),
+        }
+    }
+}
+
+// A time for the answer that cannot be added to was an overflow after
+// the command was sent, and the connection went back to its pool with
+// the answer still to come.
+fn test_the_longest_wait_still_takes_its_job() {
+    let listener = listener()
+    let mut config = plain(net.port(&*listener))
+    config.wait = 9223372036854775807
+    let group = task.group()
+    task.start_with(&group, Fake { listener: clone(&listener), answer: string_from("*2\r\n$4\r\njobs\r\n$3\r\nabc\r\n") }, pretend)
+    let mut client = ok(redis.connect(&config))
+    match redis.pop_front_wait(&mut client, &string_from("jobs"), 5) {
+        Result.Ok(job) => match job {
+            Option.Some(job) => assert(string_eq(&job, &string_from("abc"))),
+            Option.None => assert(false),
+        },
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+        },
+    }
+}

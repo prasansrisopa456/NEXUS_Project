@@ -1099,6 +1099,21 @@ pub fn same(pool: &Pool) -> Pool {
     Pool { shelf: clone(&pool.shelf), config: clone(&pool.config) }
 }
 
+// The place in the pool of a connection that is being opened. It is
+// given back unless one was made, also when the call failed.
+struct Place {
+    shelf: Shared<sync.Mutex<Shelf>>,
+    kept: bool,
+}
+
+impl Drop for Place {
+    fn drop(self: &mut Place) {
+        if !self.kept {
+            sync.with(&*self.shelf, 1, forget)
+        }
+    }
+}
+
 fn has_one(shelf: &Shelf) -> bool {
     list_len(&shelf.idle) > 0 || shelf.open < shelf.most
 }
@@ -1142,12 +1157,15 @@ pub fn take(pool: &Pool) -> Result<Database, sql.Error> {
                     }
                     return Result.Ok(Database { link: Option.Some(link), running: idle_running(), pool: Option.Some(clone(&pool.shelf)) })
                 },
-                Option.None => match open_link(&*pool.config) {
-                    Result.Ok(link) => return Result.Ok(Database { link: Option.Some(link), running: idle_running(), pool: Option.Some(clone(&pool.shelf)) }),
-                    Result.Err(error) => {
-                        sync.with(&*pool.shelf, 1, forget)
-                        return Result.Err(error)
-                    },
+                Option.None => {
+                    let mut place = Place { shelf: clone(&pool.shelf), kept: false }
+                    match open_link(&*pool.config) {
+                        Result.Ok(link) => {
+                            place.kept = true
+                            return Result.Ok(Database { link: Option.Some(link), running: idle_running(), pool: Option.Some(clone(&pool.shelf)) })
+                        },
+                        Result.Err(error) => return Result.Err(error),
+                    }
                 },
             },
         }

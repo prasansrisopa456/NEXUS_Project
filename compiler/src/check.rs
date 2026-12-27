@@ -580,7 +580,10 @@ pub const LEND_FNS: [&str; 2] = ["list_data", "list_lend"];
 /// `work(state, target)` that changes its second argument: `std/net` and
 /// `std/net/http` use it where what was changed is thrown away with the
 /// connection or the request when the call fails.
-pub const TRY_FNS: [&str; 2] = ["catch_call", "catch_call_with"];
+/// `catch_call_both(state, first, second, work, out)` is the same for a
+/// `work` that changes two things: `std/database/sql` reads all the rows
+/// of `each` inside one boundary with it.
+pub const TRY_FNS: [&str; 3] = ["catch_call", "catch_call_with", "catch_call_both"];
 
 /// The call the compiler inserts before a call that borrows two elements
 /// of one list: it stops the program if the two indexes are the same.
@@ -679,6 +682,28 @@ fn list_fns() -> Vec<FnDecl> {
                 Some(named("String", Vec::new())),
             )
         },
+        FnDecl {
+            generics: vec!["T".to_string(), "S".to_string(), "U".to_string(), "R".to_string()],
+            ..decl(
+                "catch_call_both",
+                vec![
+                    param("state", element(), Mode::Shared),
+                    param("first", named("S", Vec::new()), Mode::Mut),
+                    param("second", named("U", Vec::new()), Mode::Mut),
+                    param(
+                        "work",
+                        TypeExpr::Fn(
+                            vec![(Mode::Shared, element()), (Mode::Mut, named("S", Vec::new())), (Mode::Mut, named("U", Vec::new()))],
+                            Some(Box::new(named("R", Vec::new()))),
+                            span,
+                        ),
+                        Mode::Own,
+                    ),
+                    param("out", named("List", vec![named("R", Vec::new())]), Mode::Mut),
+                ],
+                Some(named("String", Vec::new())),
+            )
+        },
         decl("shared_count", vec![param("shared", named("Shared", vec![element()]), Mode::Shared)], Some(int())),
         decl("shared_unique", vec![param("shared", named("Shared", vec![element()]), Mode::Mut)], None),
         decl("arena_new", vec![], Some(arena())),
@@ -716,7 +741,9 @@ pub struct Checked {
 }
 
 /// Longest allowed instance name; stops instantiation that never ends.
-const MAX_INSTANCE_NAME: usize = 200;
+/// A name holds the paths of the packages of its types, so an instance
+/// that is right can be several hundred characters long.
+const MAX_INSTANCE_NAME: usize = 2000;
 
 fn instance_name(name: &str, args: &[Ty]) -> String {
     let args: Vec<String> = args.iter().map(|ty| ty.to_string()).collect();

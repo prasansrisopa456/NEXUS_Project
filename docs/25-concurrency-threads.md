@@ -136,6 +136,8 @@ A task is asked to stop, never made to. Ending a thread from outside would leave
 
 So a task leaves by the ways out it already has, and `Drop` runs as always. `stop(&group)` and `stop_after(&group, time)` reach the tasks of the group and of every group made inside those tasks. The flag is never cleared. A request to stop is therefore as strong as the loop that looks at it: a task that computes without waiting goes on until it asks `task.stopped()`.
 
+The same waits look at a second thing, a time that belongs to the thread and not to a group: the limit of one call, which `middleware.time_limit` sets around a handler and takes away when the call ends (`26-failure-isolation.md`, section 16). A group made under it has the time as its own.
+
 **How a wait hears it.** Each thread that waits on a socket in a task has a queue of its own (`kqueue` on macOS, with a user event that `stop` triggers) or a pipe of its own (elsewhere, joined to the `poll` after the first 10 milliseconds of a wait). A wait on a condition of `std/sync` is cut into slices of 20 milliseconds instead, which is the bound on how late it notices. `stop_after` wakes the waiting tasks too: a task that already sleeps has to learn the new time.
 
 The first design gave a group one pipe that all its tasks polled. The benchmark fell from 145,000 requests a second on kept connections to 128,000; with a pipe for each task it was 132,000, and with the pipe joined only after 10 milliseconds 142,000.

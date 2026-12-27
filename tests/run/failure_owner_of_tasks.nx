@@ -1,0 +1,48 @@
+// A call that fails while it owns tasks that wait for it: the group asks
+// them to stop, so the failure gets to its boundary. Before, the group
+// waited for tasks that waited for what the call would not do any more.
+//
+// expect: assertion failed
+// expect: done
+
+import "std/sync"
+import "std/task"
+
+fn worker(jobs: &sync.Channel<i32>) {
+    loop {
+        match sync.receive(jobs) {
+            Option.Some(_) => {},
+            Option.None => break,
+        }
+    }
+}
+
+fn produce(count: &i32) -> i32 {
+    let jobs: Shared<sync.Channel<i32>> = shared_new(sync.channel(4))
+    let workers = task.group()
+    assert(task.start(&workers, bind(clone(&jobs), receives)))
+    for i in 0..count {
+        assert(i < 3)
+        sync.send(&*jobs, i)
+    }
+    // A failure above skips this.
+    sync.close(&*jobs)
+    0
+}
+
+fn receives(jobs: &Shared<sync.Channel<i32>>) {
+    worker(&*jobs)
+}
+
+fn main() {
+    let count = 10
+    match task.attempt(&count, produce) {
+        Result.Ok(_) => print("no failure"),
+        Result.Err(failure) => {
+            if string_byte(&failure.message, 0) == 'a' {
+                print("assertion failed")
+            }
+        },
+    }
+    print("done")
+}

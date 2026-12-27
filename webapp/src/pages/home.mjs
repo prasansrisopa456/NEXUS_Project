@@ -109,7 +109,7 @@ ${timeChart(ctx, t)}
 <p><a href="${href(lang, 'status/')}">${t('Status and roadmap', 'สถานะและแผนงาน')}</a></p>
 </div>
 <ul class="plain-list">
-<li>${t('Nothing stops a handler that runs too long.', 'ยังไม่มีการจำกัดเวลาของ handler ที่รันนานเกินไป')}</li>
+<li>${t('Nothing stops a handler that only computes; a time limit ends its waits.', 'หยุด handler ที่คำนวณอย่างเดียวไม่ได้ การจำกัดเวลาทำได้แค่ให้เลิกรอ')}</li>
 <li>${t('A task is a system thread. There are no green threads.', 'task คือ thread ของระบบ ยังไม่มี green thread')}</li>
 <li>${t('No HTTP/2 or HTTP/3. Put a reverse proxy in front.', 'ยังไม่มี HTTP/2 และ HTTP/3 ต้องใช้ reverse proxy ช่วย')}</li>
 <li>${t('No language server, debugger support, or Windows build.', 'ยังไม่มี language server, การรองรับ debugger และรุ่น Windows')}</li>

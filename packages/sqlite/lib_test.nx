@@ -5,6 +5,8 @@
 import "github.com/prasansrisopa456/NEXUS_Project/packages/sqlite"
 import "std/database/sql"
 import "std/fs"
+import "std/sync"
+import "std/task"
 
 const PEOPLE: str = "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, score REAL, note TEXT, picture BLOB)"
 
@@ -771,4 +773,108 @@ fn test_more_statements_open_than_a_connection_keeps() {
     }
     assert(sqlite.kept(&db) == 32)
     assert(how_many(&mut db) == 3)
+}
+
+fn fails_on_a_row(seen: &mut i32, row: &sql.Rows) -> bool {
+    assert(false)
+    true
+}
+
+// A request that fails while it reads rows.
+fn reads_and_fails(pool: &sqlite.Pool) -> i32 {
+    let mut db = opened(sqlite.take(pool))
+    let mut seen = 0
+    match sql.each(&mut db, &sql.statement("SELECT name FROM people"), &sql.params(), &mut seen, fails_on_a_row) {
+        _ => {},
+    }
+    seen
+}
+
+// The same with a statement that was started by hand and never ended.
+fn starts_and_fails(pool: &sqlite.Pool) -> i32 {
+    let mut db = opened(sqlite.take(pool))
+    let none: List<i32> = list_new()
+    let mut row: List<sql.Value> = list_new()
+    match db.start(&sql.statement("SELECT name FROM people"), &sql.params()) {
+        Result.Ok(cursor) => {
+            match db.next(&cursor, &mut row) {
+                _ => {},
+            }
+            none[0]
+        },
+        Result.Err(_) => 0,
+    }
+}
+
+fn test_a_call_that_failed_on_rows_leaves_no_lock() {
+    let path = string_from("nexus_sqlite_test_rows.tmp")
+    file_with_people(&path)
+    let pool = sqlite.pool(&path, 1)
+    {
+        let mut db = opened(sqlite.take(&pool))
+        assert(code_of(add(&mut db, "ann")) == 0)
+    }
+    let mut other = opened(sqlite.open(&path))
+    sqlite.wait(&mut other, 0)
+    match task.attempt(&pool, reads_and_fails) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    assert(code_of(add(&mut other, "bob")) == 0)
+    match task.attempt(&pool, starts_and_fails) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    assert(code_of(add(&mut other, "cat")) == 0)
+    {
+        let mut db = opened(sqlite.take(&pool))
+        assert(how_many(&mut db) == 3)
+    }
+    assert(sqlite.drain(&pool) == 1)
+    fs.remove(&path)
+}
+
+fn adds_and_fails(unused: &i32, db: &mut sqlite.Database) -> Result<i64, sql.Error> {
+    match add(db, "ann") {
+        _ => {},
+    }
+    assert(false)
+    Result.Ok(0)
+}
+
+fn in_a_transaction(db: &mut sqlite.Database, unused: i32) -> i32 {
+    match sql.transaction(db, &bind(0, adds_and_fails)) {
+        _ => {},
+    }
+    0
+}
+
+fn in_a_lock(kept: &Shared<sync.Mutex<sqlite.Database>>) -> i32 {
+    sync.with(&*kept, 0, in_a_transaction)
+}
+
+fn nothing_to_repair(db: &mut sqlite.Database, unused: i32) -> i32 {
+    0
+}
+
+fn adds_bob(db: &mut sqlite.Database, unused: i32) -> i32 {
+    assert(code_of(add(db, "bob")) == 0)
+    0
+}
+
+// The connection stays in its mutex, so nothing but `transaction` can
+// undo what the failed work did.
+fn test_a_transaction_whose_work_failed_is_undone() {
+    let path = string_from("nexus_sqlite_test_failed.tmp")
+    file_with_people(&path)
+    let kept: Shared<sync.Mutex<sqlite.Database>> = shared_new(sync.mutex(opened(sqlite.open(&path))))
+    match task.attempt(&kept, in_a_lock) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    sync.repair(&*kept, 0, nothing_to_repair)
+    sync.with(&*kept, 0, adds_bob)
+    let mut other = opened(sqlite.open(&path))
+    assert(how_many(&mut other) == 1)
+    fs.remove(&path)
 }

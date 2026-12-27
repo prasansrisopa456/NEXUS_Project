@@ -192,6 +192,10 @@ struct Link {
     // In a transaction, subscribed, or changed in some other way that
     // the next user of a pool must not find.
     changed: bool,
+    // A command was sent and its reply has not been read whole, as when
+    // a call failed in between: the next reply on this connection is
+    // not that of the next command.
+    owed: bool,
     // Messages that came while a subscription was being answered, for
     // `receive`, the first one first.
     early: List<Message>,
@@ -222,6 +226,7 @@ fn send(link: &mut Link, args: &List<String>) -> Result<i32, Error> {
     }
     let out = encode(args)
     net.write_within(&mut link.conn, link.wait)
+    link.owed = true
     match link.conn.write(&out) {
         Result.Ok(_) => Result.Ok(0),
         Result.Err(error) => {
@@ -379,9 +384,12 @@ fn next_reply(link: &mut Link, wait: i64) -> Result<Reply, Trouble> {
 // unusable, since its reply would be taken for that of the next.
 fn answer(link: &mut Link, wait: i64) -> Result<Reply, Error> {
     match next_reply(link, wait) {
-        Result.Ok(reply) => match reply {
-            Reply.Failed(message) => Result.Err(Error { kind: Kind.Server, message: message }),
-            other => Result.Ok(other),
+        Result.Ok(reply) => {
+            link.owed = false
+            match reply {
+                Reply.Failed(message) => Result.Err(Error { kind: Kind.Server, message: message }),
+                other => Result.Ok(other),
+            }
         },
         Result.Err(trouble) => {
             link.broken = true
@@ -427,7 +435,7 @@ fn open_link(config: &Config) -> Result<Link, Error> {
             Result.Err(error) => return Result.Err(lost(&error)),
         }
     }
-    let mut link = Link { conn: conn, input: string_new(), at: 0, wait: config.wait, broken: false, changed: false, early: list_new() }
+    let mut link = Link { conn: conn, input: string_new(), at: 0, wait: config.wait, broken: false, changed: false, owed: false, early: list_new() }
     if string_len(&config.password) > 0 {
         let mut hello = args("AUTH")
         if string_len(&config.username) > 0 {
@@ -705,7 +713,9 @@ fn waited_pop(link: &mut Link, key: &String, seconds: i64) -> Result<Option<Stri
     send(link, &all)?
     // The server answers when its time is over, so the client waits
     // that long and the usual time on top.
-    let wait: i64 = if seconds == 0 { -1 as i64 } else { seconds * time.SECOND + link.wait }
+    // A time beyond what the clock can count is no end.
+    let most: i64 = 9223372036854775807
+    let wait: i64 = if seconds == 0 || link.wait < 0 || seconds > (most - link.wait) / time.SECOND { -1 as i64 } else { seconds * time.SECOND + link.wait }
     let mut items = as_list(answer(link, wait)?)?
     if list_len(&items) == 0 {
         return Result.Ok(Option.None)
@@ -908,6 +918,21 @@ pub fn same(pool: &Pool) -> Pool {
     Pool { shelf: clone(&pool.shelf), config: clone(&pool.config) }
 }
 
+// The place in the pool of a connection that is being opened. It is
+// given back unless one was made, also when the call failed.
+struct Place {
+    shelf: Shared<sync.Mutex<Shelf>>,
+    kept: bool,
+}
+
+impl Drop for Place {
+    fn drop(self: &mut Place) {
+        if !self.kept {
+            sync.with(&*self.shelf, 1, forget)
+        }
+    }
+}
+
 fn has_one(shelf: &Shelf) -> bool {
     list_len(&shelf.idle) > 0 || shelf.open < shelf.most
 }
@@ -948,12 +973,15 @@ pub fn take(pool: &Pool) -> Result<Client, Error> {
                     }
                     return Result.Ok(Client { link: Option.Some(link), pool: Option.Some(clone(&pool.shelf)) })
                 },
-                Option.None => match open_link(&*pool.config) {
-                    Result.Ok(link) => return Result.Ok(Client { link: Option.Some(link), pool: Option.Some(clone(&pool.shelf)) }),
-                    Result.Err(error) => {
-                        sync.with(&*pool.shelf, 1, forget)
-                        return Result.Err(error)
-                    },
+                Option.None => {
+                    let mut place = Place { shelf: clone(&pool.shelf), kept: false }
+                    match open_link(&*pool.config) {
+                        Result.Ok(link) => {
+                            place.kept = true
+                            return Result.Ok(Client { link: Option.Some(link), pool: Option.Some(clone(&pool.shelf)) })
+                        },
+                        Result.Err(error) => return Result.Err(error),
+                    }
                 },
             },
         }
@@ -984,7 +1012,7 @@ impl Drop for Client {
                 let pool = &self.pool
                 match pool {
                     Option.Some(shelf) => {
-                        if !link.broken && !link.changed {
+                        if !link.broken && !link.changed && !link.owed {
                             sync.with(&*shelf, link, keep)
                         } else {
                             sync.with(&*shelf, 1, forget)

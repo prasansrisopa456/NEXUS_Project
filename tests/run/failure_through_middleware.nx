@@ -1,0 +1,58 @@
+// The 500 of a route that failed goes out through the middleware around
+// the router, like an answer that the route gave itself.
+//
+// expect: 500 DENY
+// expect: done
+
+import "std/net"
+import "std/net/http"
+import "std/net/http/middleware"
+import "std/sync"
+import "std/task"
+
+fn failing(unused: &i32, request: &mut http.Request) -> http.Response {
+    let empty: List<i32> = list_new()
+    http.text(empty[0], "never")
+}
+
+fn serving(state: &Shared<sync.Channel<net.Listener>>) {
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/fails", bind(0, failing))
+    match sync.receive(&*state) {
+        Option.Some(listener) => http.run(listener, middleware.secure_headers(http.handler(router)), http.limits()),
+        Option.None => assert(false),
+    }
+}
+
+fn main() {
+    let listener = match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        },
+    }
+    let mut url = string_from("http://127.0.0.1:")
+    string_push_int(&mut url, net.port(&listener) as i64)
+    string_push_str(&mut url, "/fails")
+    let hand: Shared<sync.Channel<net.Listener>> = shared_new(sync.channel(1))
+    assert(sync.send(&*hand, listener))
+    let server = task.group()
+    assert(task.start(&server, bind(clone(&hand), serving)))
+    match http.get(&http.client(), &url) {
+        Result.Ok(response) => {
+            let mut line = string_new()
+            string_push_int(&mut line, response.status as i64)
+            string_push(&mut line, ' ')
+            match http.response_header(&response, "X-Frame-Options") {
+                Option.Some(value) => string_append(&mut line, value),
+                Option.None => string_push_str(&mut line, "no header"),
+            }
+            print(&line)
+        },
+        Result.Err(_) => assert(false),
+    }
+    net.stop()
+    task.wait(&server)
+    print("done")
+}

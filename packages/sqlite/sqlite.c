@@ -139,6 +139,9 @@ void nxsqlite_close(void *handle) {
     while (conn->count > 0) {
         forget(conn, conn->count - 1);
     }
+    while (conn->loose_count > 0) {
+        sqlite3_finalize(conn->loose[--conn->loose_count]);
+    }
     sqlite3_close_v2(conn->db);
     sqlite3_free(conn);
 }
@@ -315,9 +318,20 @@ int64_t nxsqlite_last_id(void *handle) {
 // ended must not become a part of the next user's work. The pool
 // itself is in `lib.nx`. SQLite allows a connection to move between
 // threads as long as two never use it at once and no statement of it
-// is open, and `lib.nx` finishes every statement before it returns.
+// is open. A call that failed between `start` and `end` leaves one
+// open, with the lock that it holds: it is closed here.
 int32_t nxsqlite_clean(void *handle) {
     struct conn *db = handle;
+    for (int i = 0; i < db->count; i++) {
+        if (db->kept[i].busy) {
+            sqlite3_reset(db->kept[i].statement);
+            sqlite3_clear_bindings(db->kept[i].statement);
+            db->kept[i].busy = 0;
+        }
+    }
+    while (db->loose_count > 0) {
+        sqlite3_finalize(db->loose[--db->loose_count]);
+    }
     int clean = sqlite3_get_autocommit(db->db) || sqlite3_exec(db->db, "ROLLBACK", NULL, NULL, NULL) == SQLITE_OK;
     sqlite3_busy_timeout(db->db, 5000);
     return clean;

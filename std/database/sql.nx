@@ -11,6 +11,8 @@
 // is a `Statement`: pieces of source text, put together in an order
 // the program chooses.
 
+extern "../task.c" "pthread" fn nxtask_fail(message: Ptr)
+
 /// One value of a row, or one parameter of a statement.
 pub enum Value {
     Null,
@@ -169,38 +171,52 @@ pub trait Connection {
     fn end(self: &mut Self, cursor: Cursor) -> Done
 }
 
-/// Runs a statement and gives each row to `row` as it is read, so that
-/// a statement with a million rows needs the memory of one. `row` gets
-/// `state`, which is the caller's to count or collect in, and a `Rows`
-/// that holds the one row, at position 0, for `int_at` and the others.
-/// It returns false to stop early. The result is how many rows `row`
-/// got.
-pub fn each<C: Connection, S>(on: &mut C, statement: &Statement, with: &Params, state: &mut S, row: fn(&mut S, &Rows) -> bool) -> Result<i64, Error> {
-    let cursor = on.start(statement, with)?
+// What reading the rows of `each` only reads.
+struct Reading<S> {
+    cursor: Cursor,
+    row: fn(&mut S, &Rows) -> bool,
+}
+
+// The rows of `each`, to the last one or to where `row` says to stop.
+// Returns how many `row` was given.
+fn read_each<C: Connection, S>(reading: &Reading<S>, on: &mut C, state: &mut S) -> Result<i64, Error> {
+    let row = reading.row
     let mut one = Rows { columns: list_new(), rows: list_new() }
     list_push(&mut one.rows, list_new())
     let mut count: i64 = 0
     loop {
-        let more = match on.next(&cursor, &mut one.rows[0]) {
-            Result.Ok(more) => more,
-            Result.Err(error) => {
-                on.end(cursor)
-                return Result.Err(error)
-            },
-        }
-        if !more {
+        if !on.next(&reading.cursor, &mut one.rows[0])? {
             break
         }
         if count == 0 {
-            one.columns = on.columns(&cursor)
+            one.columns = on.columns(&reading.cursor)
         }
         count += 1
         if !row(state, &one) {
             break
         }
     }
-    on.end(cursor)
     Result.Ok(count)
+}
+
+/// Runs a statement and gives each row to `row` as it is read, so that
+/// a statement with a million rows needs the memory of one. `row` gets
+/// `state`, which is the caller's to count or collect in, and a `Rows`
+/// that holds the one row, at position 0, for `int_at` and the others.
+/// It returns false to stop early. The result is how many rows `row`
+/// got. If `row` fails, the statement is ended and the failure goes on.
+pub fn each<C: Connection, S>(on: &mut C, statement: &Statement, with: &Params, state: &mut S, row: fn(&mut S, &Rows) -> bool) -> Result<i64, Error> {
+    let reading = Reading { cursor: on.start(statement, with)?, row: row }
+    // One boundary for all the rows: one for each would cost each. The
+    // statement is ended also when the reading of them failed, which
+    // gives up the lock that it holds.
+    let mut done: List<Result<i64, Error>> = list_new()
+    let why = catch_call_both(&reading, on, state, read_each, &mut done)
+    on.end(cursor(handle_of(&reading.cursor)))
+    if list_len(&done) == 0 {
+        unsafe { nxtask_fail(string_cstr(&why)) }
+    }
+    list_pop(&mut done)
 }
 
 /// `execute` for a `Statement`.
@@ -322,12 +338,25 @@ pub fn rollback<C: Connection>(on: &mut C) -> Result<Done, Error> {
     on.execute("ROLLBACK", &params())
 }
 
+fn call_work<C: Connection>(work: &Bound<fn(&mut C) -> Result<i64, Error>>, on: &mut C) -> Result<i64, Error> {
+    work(on)
+}
+
 /// Runs `work` in a transaction: kept if it returns `Ok`, undone if it
-/// returns `Err`, and that error is the result. `work` is made with
+/// returns `Err`, and that error is the result, and undone if it fails,
+/// and the failure goes on. `work` is made with
 /// `bind(state, function)`, so it can carry what it needs.
 pub fn transaction<C: Connection>(on: &mut C, work: &Bound<fn(&mut C) -> Result<i64, Error>>) -> Result<i64, Error> {
     begin(on)?
-    match work(on) {
+    let mut done: List<Result<i64, Error>> = list_new()
+    let why = catch_call_with(work, on, call_work, &mut done)
+    if list_len(&done) == 0 {
+        match rollback(on) {
+            _ => {},
+        }
+        unsafe { nxtask_fail(string_cstr(&why)) }
+    }
+    match list_pop(&mut done) {
         Result.Ok(result) => {
             commit(on)?
             Result.Ok(result)

@@ -1,6 +1,6 @@
 # 26 — A failure that does not end the program (M8)
 
-Status: written 2026-12-27; the owner has answered its two questions (section 7). Stages 1 to 7 are done (sections 9 to 15): `task.attempt` works, a mutex held by a call that failed is marked, a task that fails ends alone, the HTTP server answers 500 for a handler that failed, and `task.supervise` runs a failed task again. The review of stage 8 is not done. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
+Status: written 2026-12-27; the owner has answered its two questions (section 7). All eight stages are done (sections 9 to 17): `task.attempt` works, a mutex held by a call that failed is marked, a task that fails ends alone, the HTTP server answers 500 for a handler that failed, `task.supervise` runs a failed task again, and what the review of stage 8 found is fixed or written down. A handler can be given a limit on its time (section 16). It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
 
 ## 1. What happens today
 
@@ -61,7 +61,7 @@ A channel is left as it is. A receiver waits until the channel is closed or it i
 
 ## 4. A mutex that was held
 
-A failure inside `sync.with` leaves a value that may be half changed. The mutex is marked, and the next `with`, `when`, or `when_within` fails in turn, naming the first failure. To go on, the owner of the program calls a function that is given the value to repair, and the mark goes.
+A failure inside `sync.with` leaves a value that may be half changed. The mutex is marked, and the next `with`, `when`, or `when_within` fails in turn, naming the first failure. To go on, the owner of the program calls a function that is given the value to repair, and the mark goes. The mark does not stop a `Drop`: that of a value inside a marked mutex runs when the mutex ends, and sees the value as the failed call left it.
 
 The other choice is to say nothing and hand out the value. It keeps a server answering, and it hands a half-changed cache or account to the next request, which nobody is told of. Not proposed.
 
@@ -258,3 +258,45 @@ Not built: starting several tasks again together when one of them fails, and a s
 Checked by `tests/run/failure_supervised.nx`, with the leak check: work that succeeds at its fourth run, work that never does, a limit of none, failures spread out beyond the time the limit looks back, a stop, a mutex that the failed run held, and a group that stops its other tasks when one is given up. It ran 30 times each as built, under the address sanitizer, and under the thread sanitizer on macOS, with the same output every time.
 
 **The cost**, measured as in section 13 against the commit of stage 6, the server and the programs compiled by the same compiler with the two libraries: the largest change is +1.2% on macOS and +0.9% on Linux, and no path that was there before has changed. The tests pass on macOS arm64 and Linux arm64. The sanitizers report nothing on macOS and, on Linux, only the five programs of section 13.
+
+## 16. A limit on the time of a handler
+
+Done 2026-12-27. `middleware.time_limit(next, most)` of `std/net/http/middleware` limits one call. Section 2 does not let a task be ended from outside, so this does not end a handler: it makes the waits of the handler give up.
+
+- The runtime keeps for each thread the time at which the waits of the call it runs give up. Every wait that looks for a request to stop looks at it too (`25-concurrency-threads.md`, section 6), and a group made under it takes it as its own, so tasks that the handler starts see it.
+- The middleware sets the time in a value whose `Drop` puts back the one before, so it is taken away when the handler returns and when it fails, and of two limits the one that ends first holds.
+- The server sends what the handler answers. It does not answer 503 in its place: the handler may have changed something, and a client told otherwise would ask again.
+
+What it does not reach: a handler that computes without asking `task.stopped()`, `sync.when` and `task.join`, and C that waits on its own, as SQLite does for a lock. After the limit every wait of the handler gives up, those of its cleaning up too.
+
+Checked by `tests/run/handler_time_limit.nx`, with the leak check: a sleep, a channel, a read of a connection, a task started by the handler, a handler that fails under a limit, two limits in both orders, no limit, and requests after each on the same connection that are not limited. The test fails with the limit taken out. It ran 10 times each under the address and the thread sanitizer on macOS with no report, and in the suite on macOS arm64 and Linux arm64.
+
+## 17. Stage 8: the review
+
+Done 2026-12-27. Two reviewers that had not written the code, each another session of the model that did, tried to make a program leak, hang, or see a half-changed value. Nobody outside the project has reviewed it.
+
+**What held.** A copy of the compiler that can fail before every statement of NIR was run over the programs of `tests/run` and over tests of `std`, with 21,032 failures under the leak check and 12,929 under the address sanitizer: no leak and no report. The reviewer found no leak, double release, or use after free in the code generator, the runtime, `std/task`, or `std/sync`.
+
+**What was found, and fixed.** All but the last two were cases that section 3 did not list: a function that calls the program's code, or sends something, and has work left to do after it.
+
+| Found | What a program saw | Fix |
+|---|---|---|
+| a `row` of `sql.each` that failed left its statement open | SQLite locked against every other writer, also after the pool had ended | `each` ends the statement before the failure goes on; a pool closes what its last user left open |
+| work of `sql.transaction` that failed was not undone | a connection kept in a mutex and repaired wrote everything after into a transaction that was never committed | `transaction` rolls back before the failure goes on |
+| a failure between a Redis command and its answer (an overflow in `pop_front_wait` with a very long wait) | the next user of the pool got the answer to that command | a connection that owes an answer is not put back; the overflow is gone |
+| a failure while a pool opened a connection | the place in the pool was lost | the place is given back by a `Drop`, in the Redis, MySQL, and PostgreSQL pools |
+| a call that failed while it owned tasks that waited for it | the group waited for ever and the reason was never printed; a few such requests stopped the HTTP server | a group that ends because of a failure asks its tasks to stop |
+| the 500 of a failed handler did not pass the middleware | no line in the access log, and none of the headers | the router has a boundary of its own around each route |
+| `catch_call_with` in `sql.transaction` made a name of more than 200 characters | a program with a package of a long path did not compile | the limit that stops instantiation without end is 2,000 characters |
+
+**What is written down and not changed.**
+
+- A `Drop` inside a marked mutex sees the value half changed (section 4).
+- A task that waits with `sync.when` does not hear that its group asks it to stop, so a call that fails while it owns one still waits for ever. `receive`, `send`, and `when_within` hear it.
+- A value behind a `Shared` is ended after the `Drop` of the value that holds it has returned (the runtime releases one inside another by a queue, so that a long chain does not run out of stack). A `Drop` that waits for what such a value would do waits for ever. This is not about failures.
+
+**Not covered.** The fault injection ran on macOS arm64 only, without the tests that need a network. The handles that `std/crypto/tls` and `pkey` hold as a bare `Ptr` across a failure were not read. The mark of a Redis connection that owes an answer has no test: the overflow was the one way found to fail between a command and its answer.
+
+Each fix but that of the limit and the last mark has a test that fails without it: `tests/run/failure_owner_of_tasks.nx`, `failure_through_middleware.nx`, and tests in `packages/sqlite/lib_test.nx` and `std/database/redis_test.nx`. The fix of the MySQL and PostgreSQL pools is the same code as that of Redis and has no test of its own.
+
+**What the fixes cost (section 8).** The first fix of `sql.each` set a boundary around each row, and 20,000,000 rows read from SQLite in memory took 0.96 s where they had taken 0.51 s. With the list that each row allocated taken out of the loop it was 0.59 s against 0.48 s. `each` now sets one boundary around all the rows, through a built-in that only `std` can call, `catch_call_both`, which takes two things to change, the connection and the caller's state: 0.48 s against 0.48 s (medians of 20 runs on macOS). The six programs compile to the same code as before, but for the path of the file. The HTTP server with kept connections, which now has a boundary around each route, answered 0.4% more requests a second on macOS, within the 1% between two runs; this was not measured on Linux.

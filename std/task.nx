@@ -40,6 +40,7 @@ extern "task.c" "pthread" fn nxtask_stopped() -> bool
 extern "task.c" "pthread" fn nxtask_yield()
 extern "task.c" "pthread" fn nxtask_report(what: Ptr, message: Ptr)
 extern "task.c" "pthread" fn nxtask_fail(message: Ptr)
+extern "task.c" "pthread" fn nxtask_failing() -> bool
 
 // The request to stop, which the runtime keeps so that every wait can
 // see it.
@@ -74,6 +75,13 @@ pub struct Group {
 
 impl Drop for Group {
     fn drop(self: &mut Group) {
+        // A group that ends because its owner failed asks its tasks to
+        // stop. What the owner had still to do for them, such as to
+        // close a channel that they read, will not be done, and the
+        // failure must get to its boundary.
+        if unsafe { nxtask_failing() } {
+            unsafe { nxtask_stop_now(self.core.stop.handle) }
+        }
         sync.when(&self.core.tally, none_left, 0, nothing)
         // A task takes itself off the count, and only then lets go of
         // its share of `core`. The group is the last to let go, so
