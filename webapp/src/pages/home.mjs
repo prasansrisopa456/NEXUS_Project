@@ -1,0 +1,107 @@
+import { example, block, href, REPO } from '../ui.mjs';
+import { timeChart } from './benchmarks.mjs';
+
+const SAMPLES = [
+  ['ownership', 'Ownership', 'ความเป็นเจ้าของ'],
+  ['hello', 'Hello', 'สวัสดี'],
+  ['errors', 'Errors', 'ข้อผิดพลาด'],
+  ['arena', 'Arenas', 'Arena'],
+  ['tasks', 'Tasks', 'งานหลาย thread'],
+  ['moved', 'A refused program', 'โค้ดที่ไม่ผ่าน'],
+];
+
+const STAGES = [
+  ['Source', 'ซอร์สโค้ด', '.nx'],
+  ['Parse', 'อ่านไวยากรณ์', 'lexer, parser'],
+  ['Check', 'ตรวจชนิด', 'check.rs'],
+  ['NEXUS IR', 'NEXUS IR', 'lower.rs, verify.rs'],
+  ['Ownership', 'ตรวจความเป็นเจ้าของ', 'own.rs, borrow.rs'],
+  ['LLVM IR', 'LLVM IR', 'llvm.rs'],
+  ['Native', 'โปรแกรม native', 'clang -O2'],
+];
+
+export const pipeline = (t) => `<ol class="pipeline">${STAGES.map(([en, th, file], i) => `<li${i >= 1 && i <= 5 ? ' class="own"' : ''}><b>${t(en, th)}</b><small>${file}</small></li>`).join('')}</ol>`;
+
+export default (ctx) => [{
+  path: '',
+  section: '',
+  wide: true,
+  title: { en: 'NEXUS: memory safety without lifetimes and without a garbage collector', th: 'NEXUS: ปลอดภัยด้านหน่วยความจำ ไม่ต้องเขียน lifetime ไม่ใช้ garbage collector' },
+  body: (t, lang) => `
+<section class="hero">
+<div class="wrap">
+<div class="hero-text">
+<p class="eyebrow">${t('Experimental language, v0.3', 'ภาษาเชิงทดลอง รุ่น 0.3')}</p>
+<h1>${t('Memory safety without lifetime annotations and without a garbage collector.', 'ปลอดภัยด้าน<span class="nb">หน่วยความจำ</span> โดยไม่ต้องเขียน lifetime และไม่ใช้ garbage collector')}</h1>
+<p class="lead">${t('NEXUS compiles to native code. A value has one owner and is freed where that owner ends. The compiler checks every borrow, and you write no lifetimes.', 'NEXUS compile เป็นโปรแกรม native ค่าทุกค่ามีเจ้าของคนเดียว และถูกคืนหน่วยความจำเมื่อเจ้าของจบ compiler ตรวจการยืมทุกครั้งโดยที่คุณไม่ต้องเขียน lifetime เลย')}</p>
+<p class="actions"><a class="button primary" href="${href(lang, 'install/')}">${t('Install', 'ติดตั้ง')}</a><a class="button" href="${href(lang, 'learn/')}">${t('Take the tour', 'เริ่มทัวร์ภาษา')}</a></p>
+<p class="platforms">macOS Apple Silicon · Linux x86-64 · ${t('built from source', 'build จากซอร์ส')}</p>
+</div>
+<div class="hero-code tabs">
+<div role="tablist" aria-label="${t('Examples', 'ตัวอย่าง')}">${SAMPLES.map(([id, en, th], i) => `<button role="tab" type="button" id="tab-${id}" aria-controls="panel-${id}" aria-selected="${i === 0}">${t(en, th)}</button>`).join('')}</div>
+${SAMPLES.map(([id], i) => `<div role="tabpanel" id="panel-${id}" aria-labelledby="tab-${id}"${i ? ' hidden' : ''}>${example(ctx.web, t, id)}</div>`).join('')}
+</div>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap">
+<h2>${t('How it stays safe', 'ปลอดภัยได้อย่างไร')}</h2>
+<div class="rows">
+<article><span>01</span><h3>${t('One owner', 'เจ้าของคนเดียว')}</h3><p>${t('A value that owns memory has exactly one owner. Assigning, passing, and returning move it. It is freed where its owner ends, so you free nothing and no collector runs.', 'ค่าที่ถือหน่วยความจำมีเจ้าของได้คนเดียว การกำหนดค่า ส่งเข้าฟังก์ชัน หรือ return คือการย้ายเจ้าของ เมื่อเจ้าของจบ หน่วยความจำถูกคืนทันที คุณไม่ต้อง free เอง และไม่มี collector ทำงานเบื้องหลัง')}</p><a href="${href(lang, 'how-it-works/memory/')}#ownership">${t('Ownership', 'ความเป็นเจ้าของ')}</a></article>
+<article><span>02</span><h3>${t('Borrows that are not stored', 'การยืมที่เก็บไว้ไม่ได้')}</h3><p>${t('A borrow can be an argument, a local, or a result. It cannot be a field or a list element. Because of that one restriction the compiler needs no lifetime annotations.', 'การยืมใช้เป็น argument ตัวแปรในฟังก์ชัน หรือค่าที่ return ได้ แต่เก็บเป็น field หรือใส่ใน list ไม่ได้ ข้อจำกัดข้อเดียวนี้ทำให้ไม่ต้องเขียน lifetime')}</p><a href="${href(lang, 'how-it-works/memory/')}#borrows">${t('Borrows', 'การยืม')}</a></article>
+<article><span>03</span><h3>${t('Arenas and checked handles', 'Arena และ handle ที่ถูกตรวจ')}</h3><p>${t('Values that point at each other live in an arena and are named by handles. A handle whose value was removed is caught when it is used, and the program stops instead of reading other memory.', 'ค่าที่ต้องชี้หากันจะอยู่ใน arena และอ้างถึงด้วย handle ถ้าใช้ handle ของค่าที่ถูกลบแล้ว โปรแกรมจะหยุด แทนที่จะไปอ่านหน่วยความจำของค่าอื่น')}</p><a href="${href(lang, 'how-it-works/memory/')}#arenas">Arena</a></article>
+</div>
+</div>
+</section>
+
+<section class="band tint">
+<div class="wrap">
+<h2>${t('From source to a native program', 'จากซอร์สโค้ดสู่โปรแกรม native')}</h2>
+<p class="intro">${t('The compiler owns every step down to its own IR, where ownership is checked and the places where values are freed are decided. LLVM, through clang, only turns the result into machine code.', 'compiler ของ NEXUS ดูแลทุกขั้นจนถึง IR ของตัวเอง ซึ่งเป็นจุดที่ตรวจความเป็นเจ้าของและกำหนดว่าจะคืนหน่วยความจำตรงไหน ส่วน LLVM ผ่าน clang ทำหน้าที่แปลงผลลัพธ์เป็นรหัสเครื่องเท่านั้น')}</p>
+${pipeline(t)}
+<p><a href="${href(lang, 'how-it-works/')}">${t('Read how the system works', 'อ่านว่าระบบทำงานอย่างไร')}</a></p>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap split">
+<div>
+<h2>${t('Run time, beside Rust and Go', 'เวลาทำงาน เทียบกับ Rust และ Go')}</h2>
+<p>${t('Six small programs, the same algorithm in each language, median of 10 runs on an Apple M4 Max on 2026-12-26. Lower is better. They do not show how a large program behaves.', 'โปรแกรมเล็ก 6 ตัว ใช้อัลกอริทึมเดียวกันทุกภาษา ค่ามัธยฐานจาก 10 รอบบน Apple M4 Max เมื่อ 26 ธ.ค. 2026 ค่าน้อยกว่าดีกว่า ผลนี้ยังไม่บอกว่าโปรแกรมขนาดใหญ่จะเป็นอย่างไร')}</p>
+<p><a href="${href(lang, 'benchmarks/')}">${t('All results and how they were measured', 'ผลทั้งหมดและวิธีวัด')}</a></p>
+</div>
+${timeChart(ctx, t)}
+</div>
+</section>
+
+<section class="band tint">
+<div class="wrap split">
+<div>
+<h2>${t('Written for backend services', 'ออกแบบมาเพื่องาน backend')}</h2>
+<p>${t('The standard library has an HTTP/1.1 server and client, TLS, JSON, hashes and signatures, MySQL, Redis, and AWS. PostgreSQL, SQLite, and JWT are packages in the repository.', 'ไลบรารีมาตรฐานมี HTTP/1.1 ทั้ง server และ client, TLS, JSON, hash และลายเซ็นดิจิทัล, MySQL, Redis และ AWS ส่วน PostgreSQL, SQLite และ JWT เป็นแพ็กเกจใน repository')}</p>
+<ul class="links"><li><a href="${href(lang, 'std/')}">${t('Standard library', 'ไลบรารีมาตรฐาน')}</a></li><li><a href="${href(lang, 'packages/')}">${t('Packages', 'แพ็กเกจ')}</a></li></ul>
+</div>
+<div>${example(ctx.web, t, 'server', { output: false })}${block('nexus run server.nx\ncurl "http://127.0.0.1:8080/hello?name=NEXUS"\n# Hello, NEXUS', 'text')}</div>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap split">
+<div>
+<h2>${t('What is not there yet', 'สิ่งที่ยังไม่มี')}</h2>
+<p>${t('NEXUS is an experiment and not ready for production. Read this list before you decide to use it.', 'NEXUS ยังเป็นงานทดลอง ยังไม่พร้อมใช้ใน production ควรอ่านรายการนี้ก่อนตัดสินใจใช้')}</p>
+<p><a href="${href(lang, 'status/')}">${t('Status and roadmap', 'สถานะและแผนงาน')}</a></p>
+</div>
+<ul class="plain-list">
+<li>${t('A failed check in any task ends the whole program.', 'ถ้า task ใดตรวจไม่ผ่าน โปรแกรมหยุดทั้งตัว')}</li>
+<li>${t('A task is a system thread. There are no green threads.', 'task คือ thread ของระบบ ยังไม่มี green thread')}</li>
+<li>${t('No HTTP/2 or HTTP/3. Put a reverse proxy in front.', 'ยังไม่มี HTTP/2 และ HTTP/3 ต้องใช้ reverse proxy ช่วย')}</li>
+<li>${t('No language server, debugger support, or Windows build.', 'ยังไม่มี language server, การรองรับ debugger และรุ่น Windows')}</li>
+<li>${t('Nobody outside the project has reviewed the code.', 'ยังไม่มีคนนอกโครงการตรวจทานโค้ด')}</li>
+<li>${t('No license file is in the repository yet.', 'repository ยังไม่มีไฟล์ license')}</li>
+</ul>
+</div>
+</section>
+`,
+}];

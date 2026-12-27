@@ -1,0 +1,18 @@
+fn checked(n: i32) -> Result<i32, String> {
+    if n < 0 {
+        return Result.Err(string_from("negative"))
+    }
+    Result.Ok(n)
+}
+
+fn sum(a: i32, b: i32) -> Result<i32, String> {
+    // `?` returns the error to the caller.
+    Result.Ok(checked(a)? + checked(b)?)
+}
+
+fn main() {
+    match sum(2, -1) {
+        Result.Ok(n) => print(n),
+        Result.Err(message) => print(&message),
+    }
+}

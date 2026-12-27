@@ -1,0 +1,15 @@
+// Static files on Cloudflare Workers. There is no Worker code, so every
+// request is a static asset, which the free plan does not limit.
+{
+  "name": "nexus-lang",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "html_handling": "force-trailing-slash",
+    "not_found_handling": "404-page"
+  },
+  "routes": [
+    { "pattern": "nexus-lang.co", "custom_domain": true },
+    { "pattern": "www.nexus-lang.co", "custom_domain": true }
+  ]
+}

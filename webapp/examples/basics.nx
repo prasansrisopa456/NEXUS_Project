@@ -1,0 +1,32 @@
+struct User {
+    name: String,
+    age: i32,
+}
+
+enum Shape {
+    Circle(f64),
+    Square(f64),
+}
+
+fn area(shape: Shape) -> f64 {
+    match shape {
+        Shape.Circle(r) => 3.0 * r * r,
+        Shape.Square(side) => side * side,
+    }
+}
+
+fn main() {
+    let ann = User { name: string_from("Ann"), age: 31 }
+    print(&ann.name)
+    print(ann.age)
+
+    let mut total = 0
+    for i in 0..5 {
+        if i % 2 == 0 {
+            continue
+        }
+        total += i
+    }
+    print(total)
+    print(area(Shape.Square(3.0)))
+}

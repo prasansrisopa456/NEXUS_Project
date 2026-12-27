@@ -1,0 +1,12 @@
+struct Config {
+    name: String,
+    retries: i32,
+}
+
+fn main() {
+    let first = shared_new(Config { name: string_from("default"), retries: 3 })
+    let mut second = clone(&first)
+    second.retries = 5
+    print(first.retries)
+    print(second.retries)
+}

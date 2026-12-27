@@ -1,0 +1,19 @@
+import "std/sync"
+import "std/task"
+
+fn counting(visits: &Shared<sync.Atomic>) {
+    for _ in 0..1000 {
+        sync.add(&*visits, 1)
+    }
+}
+
+fn main() {
+    let visits: Shared<sync.Atomic> = shared_new(sync.atomic(0))
+    {
+        let group = task.group()
+        task.start(&group, bind(clone(&visits), counting))
+        task.start(&group, bind(clone(&visits), counting))
+        task.start(&group, bind(clone(&visits), counting))
+    }   // the end of the group waits for all three
+    print(sync.load(&*visits))
+}

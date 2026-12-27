@@ -1,0 +1,19 @@
+struct Task {
+    title: String,
+    needs: List<Handle<Task>>,
+}
+
+fn main() {
+    let mut tasks: Arena<Task> = arena_new()
+    let design = arena_add(&mut tasks, Task { title: string_from("design"), needs: list_new() })
+    let build = arena_add(&mut tasks, Task { title: string_from("build"), needs: list_new() })
+    list_push(&mut tasks[build].needs, design)
+
+    for need in &tasks[build].needs {
+        print(&tasks[need].title)
+    }
+
+    let gone = arena_remove(&mut tasks, design)
+    print(arena_has(&tasks, design))
+    print(&tasks[design].title)
+}

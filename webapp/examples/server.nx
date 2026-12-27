@@ -1,0 +1,22 @@
+import "std/net"
+import "std/net/http"
+
+fn hello(request: &mut http.Request) -> http.Response {
+    let mut body = string_from("Hello, ")
+    match http.query_value(request, "name") {
+        Option.Some(name) => string_append(&mut body, &name),
+        Option.None => string_push_str(&mut body, "world"),
+    }
+    http.respond(200, "text/plain; charset=utf-8", body)
+}
+
+fn main() {
+    match net.listen(&string_from("127.0.0.1"), 8080) {
+        Result.Ok(listener) => {
+            let mut router = http.router()
+            http.route(&mut router, "GET", "/hello", bound(hello))
+            http.run(listener, http.handler(router), http.limits())
+        }
+        Result.Err(error) => print(&error.message),
+    }
+}

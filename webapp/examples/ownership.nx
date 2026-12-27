@@ -1,0 +1,20 @@
+struct Account {
+    owner: String,
+    balance: i64,
+}
+
+// `&mut` lends the account for writing, `&` for reading.
+fn deposit(account: &mut Account, amount: i64) {
+    account.balance += amount
+}
+
+fn report(account: &Account) {
+    print(&account.owner)
+    print(account.balance)
+}
+
+fn main() {
+    let mut account = Account { owner: string_from("Ann"), balance: 100 }
+    deposit(&mut account, 50)
+    report(&account)
+}   // `account` and its `owner` are freed here

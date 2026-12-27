@@ -1,0 +1,30 @@
+trait Shape {
+    fn area(self: &Self) -> f64
+}
+
+struct Rect {
+    width: f64,
+    height: f64,
+}
+
+impl Shape for Rect {
+    fn area(self: &Rect) -> f64 {
+        self.width * self.height
+    }
+}
+
+// Generic over every type that has the trait. Dispatch is static.
+fn total<T: Shape>(shapes: &List<T>) -> f64 {
+    let mut sum = 0.0
+    for shape in &shapes {
+        sum = sum + shape.area()
+    }
+    sum
+}
+
+fn main() {
+    let mut rects = list_new()
+    list_push(&mut rects, Rect { width: 2.0, height: 5.0 })
+    list_push(&mut rects, Rect { width: 1.0, height: 3.0 })
+    print(total(&rects))
+}

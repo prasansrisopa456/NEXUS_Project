@@ -2,3 +2,10 @@
 
 # The database of `examples/service`, when it is run where it stands.
 /examples/service/service.db*
+
+# Secrets and what the website build makes. Never commit the Cloudflare token.
+/webapp/cloudflare-key.txt
+/webapp/dist/
+/webapp/.build/
+/webapp/node_modules/
+/webapp/.wrangler/

@@ -1,0 +1,12 @@
+fn shout(text: String) -> String {
+    let mut out = text
+    string_push(&mut out, '!')
+    out
+}
+
+fn main() {
+    let greeting = string_from("hello")
+    let loud = shout(greeting)
+    print(&loud)
+    print(&greeting)
+}
