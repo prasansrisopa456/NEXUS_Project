@@ -21,10 +21,13 @@
 //! name that `let` or a pattern gives to a place, which lowering has
 //! replaced by the place itself. Neither needs lifetime tracking. After this pass every value is destroyed
 //! exactly once on every path, with no run-time flags.
+//!
+//! It also records, for every statement, which values are held, so that
+//! a failure can drop them (`Cleanups` in `nir.rs`).
 
 use crate::ast::Ty;
 use crate::check::{Types, DISTINCT};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use crate::diag::{line_col, Diag, Span};
 use crate::nir::*;
 
@@ -34,6 +37,10 @@ pub fn analyze(module: &mut Module, types: &Types, src: &str) -> Vec<Diag> {
         let plan = Analysis::new(function, types, src).run();
         diags.extend(plan.diags);
         apply(function, plan.drop_rewrites, plan.edge_drops);
+        // On the rewritten function, whose drops and joins are the ones
+        // that run.
+        let cleanups = Analysis::new(function, types, src).cleanups();
+        function.cleanups = cleanups;
     }
     diags
 }
@@ -64,6 +71,38 @@ struct Slot {
     /// True for the slot that records whether the local as a whole was
     /// moved away. It guards the fields that own nothing.
     whole: bool,
+}
+
+/// Collects the sets of `Cleanups` while a block is walked.
+#[derive(Default)]
+struct Record {
+    cleanups: Cleanups,
+    /// The slots that are dropped, in the order they are dropped.
+    order: Vec<usize>,
+    /// The set that is a slot followed by a set.
+    sets: HashMap<(usize, usize), usize>,
+    /// The set asked for last, from its end: each slot, with the set
+    /// that begins at it. One statement seldom changes more than the
+    /// values at the front.
+    last: Vec<(usize, usize)>,
+}
+
+impl Record {
+    /// The set of these slots, which are in the order they are dropped.
+    fn set(&mut self, slots: &[usize], all: &[Slot]) -> usize {
+        let same = self.last.iter().zip(slots.iter().rev()).take_while(|((a, _), b)| a == *b).count();
+        self.last.truncate(same);
+        let mut set = self.last.last().map_or(0, |&(_, set)| set);
+        for &slot in slots.iter().rev().skip(same) {
+            let nodes = &mut self.cleanups.nodes;
+            set = *self.sets.entry((slot, set)).or_insert_with(|| {
+                nodes.push((all[slot].place.clone(), set));
+                nodes.len()
+            });
+            self.last.push((slot, set));
+        }
+        set
+    }
 }
 
 struct Analysis<'a> {
@@ -114,6 +153,13 @@ fn within(inner: &Place, outer: &Place) -> bool {
 /// True if the place is a local or reached through struct fields only.
 fn fields_only(place: &Place) -> bool {
     place.path.iter().all(|proj| matches!(proj, Proj::Field(_)))
+}
+
+/// The place up to the first step that is not a field: the value that a
+/// hole at `place` is in.
+fn whole_part(place: &Place) -> Place {
+    let path = place.path.iter().take_while(|proj| matches!(proj, Proj::Field(_))).cloned().collect();
+    Place { local: place.local, path }
 }
 
 fn add_slots(types: &Types, ty: &Ty, place: Place, name: String, slots: &mut Vec<Slot>) {
@@ -189,11 +235,10 @@ impl<'a> Analysis<'a> {
             })
     }
 
-    fn run(&self) -> Plan {
+    /// The state on entry to each block that can be reached.
+    fn entries(&self) -> Vec<Option<Vec<State>>> {
         let f = self.f;
-        let mut plan = Plan::default();
 
-        // Fixed point: the state on entry to each block.
         let entry: Vec<State> = self
             .slots
             .iter()
@@ -204,7 +249,7 @@ impl<'a> Analysis<'a> {
         let mut work = vec![0];
         while let Some(block) = work.pop() {
             let mut state = entries[block].clone().unwrap();
-            self.walk(block, &mut state, None);
+            self.walk(block, &mut state, None, None);
             for target in f.blocks[block].term.successors() {
                 let changed = match &mut entries[target] {
                     None => {
@@ -228,10 +273,18 @@ impl<'a> Analysis<'a> {
             }
         }
 
+        entries
+    }
+
+    fn run(&self) -> Plan {
+        let f = self.f;
+        let mut plan = Plan::default();
+        let entries = self.entries();
+
         // Report problems and plan the changes.
         for block in 0..f.blocks.len() {
             let Some(mut state) = entries[block].clone() else { continue };
-            self.walk(block, &mut state, Some(&mut plan));
+            self.walk(block, &mut state, Some(&mut plan), None);
             for target in f.blocks[block].term.successors() {
                 let Some(target_entry) = &entries[target] else { continue };
                 let places: Vec<Place> = (0..self.slots.len())
@@ -249,12 +302,53 @@ impl<'a> Analysis<'a> {
         plan
     }
 
+    fn cleanups(&self) -> Cleanups {
+        let mut order: Vec<usize> = (0..self.slots.len()).filter(|&s| !self.slots[s].whole).collect();
+        // The latest local first, as at the end of a scope. The fields
+        // of one local keep their order.
+        order.sort_by_key(|&s| std::cmp::Reverse(self.slots[s].place.local));
+        let mut record = Record { order, ..Record::default() };
+        for (block, entry) in self.entries().into_iter().enumerate() {
+            record.cleanups.stmts.push(Vec::new());
+            // A block that cannot be reached holds nothing.
+            let Some(mut state) = entry else {
+                let nothing = Held { before: 0, during: 0 };
+                record.cleanups.stmts[block] = vec![nothing; self.f.blocks[block].stmts.len()];
+                record.cleanups.terms.push(0);
+                continue;
+            };
+            self.walk(block, &mut state, None, Some(&mut record));
+        }
+        record.cleanups
+    }
+
+    /// The slots that are held, without those of a value that has a hole
+    /// in it: dropping such a value whole would drop the part that is
+    /// gone a second time.
+    fn held(&self, order: &[usize], state: &[State], holes: &[Place]) -> Vec<usize> {
+        order
+            .iter()
+            .copied()
+            .filter(|&s| matches!(state[s], State::Init) && !holes.iter().any(|hole| overlap(&self.slots[s].place, hole)))
+            .collect()
+    }
+
     /// Applies the effect of one block to `state`. With a plan, also
-    /// records errors and the drops that have to change.
-    fn walk(&self, block: BlockId, state: &mut [State], mut plan: Option<&mut Plan>) {
+    /// records errors and the drops that have to change. With a record,
+    /// also records what is held.
+    fn walk(&self, block: BlockId, state: &mut [State], mut plan: Option<&mut Plan>, mut record: Option<&mut Record>) {
         let data = &self.f.blocks[block];
+        // The values that a part was moved or dropped out of. A hole is
+        // closed in the block that makes it: an enum that is taken apart
+        // is marked as moved there, and a part that is dropped to be
+        // replaced is assigned there.
+        let mut holes: Vec<Place> = Vec::new();
         for (index, stmt) in data.stmts.iter().enumerate() {
             let span = stmt.span;
+            let before = record.as_ref().map(|r| self.held(&r.order, state, &holes));
+            // Set where the statement moves its operands before it is
+            // done, or destroys what it names.
+            let mut during = None;
             match &stmt.kind {
                 StmtKind::Assign(place, rvalue) => {
                     if let Rvalue::Tag(source) = rvalue {
@@ -265,43 +359,78 @@ impl<'a> Analysis<'a> {
                         self.check_aliasing(&operands, span, plan);
                     }
                     self.operands(&operands, span, state, &mut plan);
+                    self.open(&operands, &mut holes);
+                    during = record.as_ref().map(|r| self.held(&r.order, state, &holes));
                     self.store(place, span, state, &mut plan);
+                    holes.retain(|hole| *hole != whole_part(place));
                 }
                 StmtKind::Call(_, args) => {
                     if let Some(plan) = plan.as_deref_mut() {
                         self.check_aliasing(&args.iter().collect::<Vec<_>>(), span, plan);
                     }
-                    self.operands(&args.iter().collect::<Vec<_>>(), span, state, &mut plan);
+                    let args: Vec<&Operand> = args.iter().collect();
+                    self.operands(&args, span, state, &mut plan);
+                    self.open(&args, &mut holes);
+                    during = record.as_ref().map(|r| self.held(&r.order, state, &holes));
                 }
                 StmtKind::Print(operand) => self.operand(operand, span, state, &mut plan),
                 StmtKind::Drop(place) => {
+                    // What is being destroyed is destroyed by no one else.
+                    during = record.as_ref().map(|r| {
+                        let mut gone = holes.clone();
+                        gone.push(whole_part(place));
+                        self.held(&r.order, state, &gone)
+                    });
                     if !self.tracked(place.local) {
-                        continue;
-                    }
-                    if !fields_only(place) {
-                        // A payload value, dropped while its enum is taken apart,
-                        // or a list element that is about to be replaced.
+                        // Nothing to keep count of.
+                    } else if !fields_only(place) || self.inside_one_value(place) {
+                        // A payload value, dropped while its enum is taken
+                        // apart, or the old value of an element or a field
+                        // that is assigned to.
                         self.require(place, span, state, &mut plan);
-                        continue;
+                        holes.push(whole_part(place));
+                    } else {
+                        let parts: Vec<usize> = self.parts(place).collect();
+                        let held: Vec<usize> = parts.iter().copied().filter(|&slot| matches!(state[slot], State::Init)).collect();
+                        if let (true, Some(plan)) = (held.len() < parts.len(), plan.as_deref_mut()) {
+                            let places = held.iter().map(|&slot| self.slots[slot].place.clone()).collect();
+                            plan.drop_rewrites.push((block, index, places));
+                        }
+                        self.set(place, State::Gone(None), state);
+                        holes.retain(|hole| !within(hole, place));
                     }
-                    if self.inside_one_value(place) {
-                        // The old value of a field that is assigned to.
-                        self.require(place, span, state, &mut plan);
-                        continue;
-                    }
-                    let parts: Vec<usize> = self.parts(place).collect();
-                    let held: Vec<usize> = parts.iter().copied().filter(|&slot| matches!(state[slot], State::Init)).collect();
-                    if let (true, Some(plan)) = (held.len() < parts.len(), plan.as_deref_mut()) {
-                        let places = held.iter().map(|&slot| self.slots[slot].place.clone()).collect();
-                        plan.drop_rewrites.push((block, index, places));
-                    }
-                    self.set(place, State::Gone(None), state);
                 }
-                StmtKind::MarkMoved(place) => self.set(place, State::Gone(Some(span)), state),
+                StmtKind::MarkMoved(place) => {
+                    self.set(place, State::Gone(Some(span)), state);
+                    holes.retain(|hole| !within(hole, place));
+                }
             }
+            if let (Some(record), Some(before)) = (record.as_deref_mut(), before) {
+                // A statement that moves and destroys nothing holds the
+                // same while it runs.
+                let during = during.unwrap_or_else(|| before.clone());
+                let held = Held { before: record.set(&before, &self.slots), during: record.set(&during, &self.slots) };
+                record.cleanups.stmts[block].push(held);
+            }
+        }
+        debug_assert!(holes.is_empty(), "a value is left with a hole in `{}`", self.f.name);
+        if let Some(record) = record {
+            let set = record.set(&self.held(&record.order, state, &holes), &self.slots);
+            record.cleanups.terms.push(set);
         }
         if let Some(operand) = data.term.operand() {
             self.operand(operand, data.term_span, state, &mut plan);
+        }
+    }
+
+    /// Notes the values that the operands take a part out of.
+    fn open(&self, operands: &[&Operand], holes: &mut Vec<Place>) {
+        for operand in operands {
+            if let Operand::Move(place) = operand {
+                if !fields_only(place) && self.tracked(place.local) {
+                    holes.push(whole_part(place));
+                }
+            }
         }
     }
 
@@ -463,5 +592,254 @@ fn apply(f: &mut Function, mut drop_rewrites: Vec<(BlockId, usize, Vec<Place>)>,
             f.blocks.push(Block { stmts: drops.collect(), term: Terminator::Goto(to), term_span: span });
             f.blocks[from].term.retarget(|target| if target == to { between } else { target });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    /// The NIR of a program, after the ownership pass.
+    fn lowered(file: &str, src: &str, tests: bool) -> Module {
+        let crate::Sources { mut program, text, .. } = crate::load(file, src).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let checked = crate::check::check(&mut program, tests).unwrap_or_else(|e| panic!("{file}: {}", e[0].msg));
+        let (mut module, diags) = crate::lower::lower(&program, &checked.types, &text);
+        assert!(diags.is_empty(), "{file}: {}", diags[0].msg);
+        let diags = analyze(&mut module, &checked.types, &text);
+        assert!(diags.is_empty(), "{file}: {}", diags[0].msg);
+        assert_eq!(crate::verify::verify(&module, &checked.types), Vec::<String>::new(), "{file}");
+        module
+    }
+
+    /// The names of the values that the source names; the temporaries of
+    /// the compiler are written `_`.
+    fn names(function: &Function, set: usize) -> String {
+        let name = |place: &Place| {
+            let mut name = match function.locals[place.local].name.as_str() {
+                "" => "_".to_string(),
+                name => name.to_string(),
+            };
+            for proj in &place.path {
+                if let Proj::Field(index) = proj {
+                    name.push_str(&format!(".{index}"));
+                }
+            }
+            name
+        };
+        function.cleanups.places(set).map(name).collect::<Vec<_>>().join(" ")
+    }
+
+    /// For each call of `callee` in `caller`, what is held before it and
+    /// while it runs.
+    fn at(module: &Module, caller: &str, callee: &str) -> Vec<(String, String)> {
+        let function = module.functions.iter().find(|f| f.name == caller).unwrap();
+        let mut found = Vec::new();
+        for (block, held) in function.blocks.iter().zip(&function.cleanups.stmts) {
+            for (stmt, held) in block.stmts.iter().zip(held) {
+                let called = match &stmt.kind {
+                    StmtKind::Call(name, _) | StmtKind::Assign(_, Rvalue::Call(name, _)) => name,
+                    _ => continue,
+                };
+                if called == callee {
+                    found.push((names(function, held.before), names(function, held.during)));
+                }
+            }
+        }
+        assert!(!found.is_empty(), "no call of `{callee}` in `{caller}`");
+        found
+    }
+
+    fn pair(before: &str, during: &str) -> (String, String) {
+        (before.to_string(), during.to_string())
+    }
+
+    fn program(src: &str) -> Module {
+        lowered("test.nx", src, false)
+    }
+
+    const HELPERS: &str = "
+fn text() -> String { to_string(&1) }
+fn take(s: String) {}
+fn look(s: &String) {}
+fn stop() {}
+";
+
+    #[test]
+    fn a_held_value_is_listed_and_a_moved_one_is_not() {
+        let module = program(&format!("{HELPERS}
+fn main() {{
+    let first = text()
+    let second = text()
+    stop()
+    take(first)
+    stop()
+}}"));
+        assert_eq!(at(&module, "main", "stop"), [pair("second first", "second first"), pair("second", "second")]);
+        // The value is the callee's once the call runs.
+        assert_eq!(at(&module, "main", "take"), [pair("second first", "second")]);
+    }
+
+    #[test]
+    fn a_function_holds_the_parameters_that_it_owns() {
+        let module = program(&format!("{HELPERS}
+fn owns(mine: String, theirs: &String) {{ stop() }}
+fn main() {{ owns(text(), &text()) }}"));
+        assert_eq!(at(&module, "owns", "stop"), [pair("mine", "mine")]);
+    }
+
+    #[test]
+    fn a_value_moved_on_one_path_is_not_listed_where_the_paths_join() {
+        let module = program(&format!("{HELPERS}
+fn pick(yes: bool) {{
+    let kept = text()
+    let given = text()
+    if yes {{ take(given) }} else {{ stop() }}
+    look(&kept)
+}}
+fn main() {{ pick(true) }}"));
+        assert_eq!(at(&module, "pick", "stop"), [pair("given kept", "given kept")]);
+        assert_eq!(at(&module, "pick", "look"), [pair("kept", "kept")]);
+    }
+
+    #[test]
+    fn a_struct_lists_the_fields_that_are_still_there() {
+        let module = program(&format!("{HELPERS}
+struct Pair {{ a: String, n: i32, b: String }}
+struct Guard {{ name: String }}
+impl Drop for Guard {{ fn drop(self: &mut Guard) {{}} }}
+fn main() {{
+    let pair = Pair {{ a: text(), n: 1, b: text() }}
+    let guard = Guard {{ name: text() }}
+    stop()
+    take(pair.a)
+    stop()
+}}"));
+        assert_eq!(
+            at(&module, "main", "stop"),
+            [pair("guard pair.0 pair.2", "guard pair.0 pair.2"), pair("guard pair.2", "guard pair.2")],
+        );
+    }
+
+    #[test]
+    fn an_enum_that_is_taken_apart_is_not_listed_beside_its_parts() {
+        let module = program(&format!("{HELPERS}
+struct Loud {{ n: i32 }}
+impl Drop for Loud {{ fn drop(self: &mut Loud) {{ stop() }} }}
+enum Two {{ Both(String, Loud), Neither }}
+fn main() {{
+    let two = Two.Both(text(), Loud {{ n: 1 }})
+    match two {{
+        Two.Both(kept, _) => look(&kept),
+        Two.Neither => stop(),
+    }}
+    stop()
+}}"));
+        assert_eq!(at(&module, "main", "look"), [pair("kept", "kept")]);
+        // The part that the pattern does not name is destroyed, which can
+        // fail: the name it did give is held, and the enum is not.
+        let main = module.functions.iter().find(|f| f.name == "main").unwrap();
+        let mut seen = 0;
+        for (block, held) in main.blocks.iter().zip(&main.cleanups.stmts) {
+            for (stmt, held) in block.stmts.iter().zip(held) {
+                if matches!(&stmt.kind, StmtKind::Drop(place) if !place.path.is_empty()) {
+                    assert_eq!(names(main, held.during), "kept");
+                    seen += 1;
+                }
+            }
+        }
+        assert_eq!(seen, 1);
+    }
+
+    #[test]
+    fn a_list_is_not_dropped_while_an_element_of_it_is_replaced() {
+        let module = program(&format!("{HELPERS}
+fn main() {{
+    let mut list: List<String> = list_new()
+    list_push(&mut list, text())
+    list[0] = text()
+    stop()
+}}"));
+        let main = module.functions.iter().find(|f| f.name == "main").unwrap();
+        let mut seen = 0;
+        for (block, held) in main.blocks.iter().zip(&main.cleanups.stmts) {
+            for (stmt, held) in block.stmts.iter().zip(held) {
+                if matches!(&stmt.kind, StmtKind::Drop(place) if !place.path.is_empty()) {
+                    // The index is checked with the list and the new
+                    // value held, and the old value is destroyed with
+                    // only the new one held.
+                    assert_eq!(names(main, held.before), "_ list");
+                    assert_eq!(names(main, held.during), "_");
+                    seen += 1;
+                }
+            }
+        }
+        assert_eq!(seen, 1);
+        assert_eq!(at(&module, "main", "stop"), [pair("list", "list")]);
+    }
+
+    #[test]
+    fn a_value_of_a_loop_is_listed_only_inside_it() {
+        let module = program(&format!("{HELPERS}
+fn main() {{
+    let mut i = 0
+    while i < 2 {{
+        let inside = text()
+        look(&inside)
+        i = i + 1
+    }}
+    stop()
+}}"));
+        assert_eq!(at(&module, "main", "look"), [pair("inside", "inside")]);
+        assert_eq!(at(&module, "main", "stop"), [pair("", "")]);
+    }
+
+    fn sources(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "nx") {
+                found.push(path);
+            }
+        }
+    }
+
+    /// Where a function returns, the values that it has to drop are
+    /// dropped. So a set that is not empty there, but for the value that
+    /// is returned, is a value that is counted as held and is not. This
+    /// is checked on every test file and example of the repository, which
+    /// also runs the checks of `verify.rs` on their sets.
+    #[test]
+    fn nothing_is_held_where_a_function_returns() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut files = Vec::new();
+        for dir in ["std", "examples", "packages"] {
+            sources(&root.join(dir), &mut files);
+        }
+        let mut returns = 0;
+        for path in files {
+            let name = path.to_str().unwrap();
+            let src = std::fs::read_to_string(&path).unwrap();
+            let tests = src.lines().any(|line| line.starts_with("fn test_") || line.starts_with("pub fn test_"));
+            // A module without `main` is compiled by the file that imports it.
+            if !tests && !src.lines().any(|line| line.starts_with("fn main(") || line.starts_with("pub fn main(")) {
+                continue;
+            }
+            let module = lowered(name, &src, tests);
+            for f in &module.functions {
+                for (block, &set) in f.blocks.iter().zip(&f.cleanups.terms) {
+                    let Terminator::Return(value) = &block.term else { continue };
+                    let given = match value {
+                        Some(Operand::Move(place)) => Some(place),
+                        _ => None,
+                    };
+                    let left: Vec<&Place> = f.cleanups.places(set).filter(|place| given.is_none_or(|g| !overlap(place, g))).collect();
+                    assert!(left.is_empty(), "{name}: fn {} still holds {} where it returns", f.name, names(f, set));
+                    returns += 1;
+                }
+            }
+        }
+        assert!(returns > 1000, "only {returns} returns were looked at");
     }
 }

@@ -3545,7 +3545,7 @@ A second, softer criterion: if a server written this way is slower than the one 
 
 # 26 — A failure that does not end the program (M8)
 
-Status: written 2026-12-27; the owner has answered its two questions (section 7). Nothing of it is built into the compiler. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
+Status: written 2026-12-27; the owner has answered its two questions (section 7). Stages 1 and 2 are done (sections 9 and 10). No program behaves differently yet. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
 
 ## 1. What happens today
 
@@ -3642,3 +3642,38 @@ Proposed: unwinding by tables, if a prototype bears it out. The open points are 
 ## 8. Kill criterion
 
 The way chosen in stage 1 is given up if, on macOS or Linux, it makes any of the six programs or the HTTP server slower by more than 5% and by more than the difference between two runs. If both of the first two ways do, M8 goes back to the owner with what was measured: isolation is then bought with speed, or a supervisor restarts the whole process and that is what NEXUS offers.
+
+## 9. Stage 1: unwinding by tables is taken
+
+Measured 2026-12-27 with a throwaway rewrite of the LLVM IR of NEXUS functions, in a copy of the repository. **Unwinding:** a call that can fail became `invoke`, with a landing block that hands each owning slot of the function to an opaque C function. **Flag:** a thread-local flag is read after each call of a NEXUS function. The six programs, a seventh that is mostly calls, and the HTTP server, ten rounds in turns; the change in time against the same compiler without the rewrite, the median over the rounds:
+
+| Program | Unwinding, macOS | Unwinding, Linux | Flag, macOS | Flag, Linux |
+|---|---:|---:|---:|---:|
+| parse | +2.5% | +1.6% | +1.9% | +0.1% |
+| sort | +0.5% | +0.1% | +0.7% | +0.5% |
+| hashmap | -0.4% | -2.7% | +14.2% | +4.8% |
+| alloc | +0.5% | -1.9% | +0.1% | +0.2% |
+| graph | -0.3% | -0.8% | -1.1% | -1.7% |
+| churn | -0.4% | +1.5% | +0.5% | -1.5% |
+| calls | +2.0% | +0.5% | +14.6% | +12.3% |
+| HTTP server | +0.9% | +0.6% | +1.0% | +1.0% |
+
+macOS is Apple Silicon, Linux is arm64 in Docker. Runs of the same build differ by 2 to 24%, and one run of `parse` on Linux by 64%, so the small numbers say "no difference seen" and not a size. Unwinding is inside section 8; the flag is not. A flag that is returned in a register could cost less than one in thread-local storage; it was not measured, since the other way passes.
+
+**How the unwinding ends at a boundary** (the open point of section 5) was shown to work: the failure starts a forced unwind (`_Unwind_ForcedUnwind`), the landing blocks use the personality routine of C (`__gcc_personality_v0`), and the function that stops the unwind jumps back to the frame of the boundary. A program that failed three calls deep 10,000 times in a row came back each time, ran 40,000 cleanups, four for each failure, and went on, on macOS and on Linux, both arm64.
+
+What the prototype does not show: the landing blocks release nothing, so no leak check says anything yet; they name every owning slot and not what `own.rs` knows to be held; functions of the runtime that call back into NEXUS were not rewritten; the sanitizers were not run; x86-64 was not tried. The server came out 3% smaller with unwinding and 6% larger with the flag.
+
+## 10. Stage 2: what is held is written down
+
+Done 2026-12-27. After it has placed the drops, `own.rs` records for every statement what is held while its operands are worked out (an index, a handle, or arithmetic can fail there), and what is held while what it calls runs (a value moved into the call is the callee's). The sets are in `Cleanups` of `nir.rs`, in the order they are dropped. Sets with the same end share it: a set is one value and the set that follows it, so that stage 3 can make one landing block for each and jump from one to the next.
+
+A value that a part was taken or dropped out of is left out of the sets until it is whole again or gone, so that no part is dropped twice.
+
+Checked by tests on NIR in `own.rs`; by `verify.rs`, on every program that is compiled, which refuses a set that names a value twice or a thing with nothing to drop; and on every test file and example of the repository, where no function may still hold anything at a `return`. Compiling `examples/service` takes 213 ms instead of 207 without the `clang` step. A function with 10,000 values that own memory takes 2.1 s instead of 0.17, since each statement is compared with each value.
+
+Left for stage 3:
+
+- An assignment destroys the old value and then stores the new one. If the `Drop` of the old one fails while the value around it belongs to a caller, through `&mut`, the caller would destroy it a second time. Storing first and destroying after closes this.
+- The functions that destroy a list, an arena or a struct must go on with the rest when one `Drop` fails, or what is left leaks.
+- `arena_add` to a full arena (2^30 values) loses the value that it was given; it should end the program, as out of memory does.

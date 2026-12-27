@@ -44,6 +44,48 @@ pub struct Function {
     pub locals: Vec<Local>,
     /// Block 0 is the entry block.
     pub blocks: Vec<Block>,
+    /// Filled by `own.rs`; empty before it has run.
+    pub cleanups: Cleanups,
+}
+
+/// What a function holds at each point where it can fail, which is what
+/// has to be dropped if it does (`docs/26-failure-isolation.md`). A set
+/// lists no value twice, and none that is not held, the value of the
+/// latest local first.
+///
+/// A set is a number. 0 is the empty set, and set `n` is the value of
+/// `nodes[n - 1]` followed by the set that the node names. Sets with the
+/// same end share it, so that they take room, and later code, in
+/// proportion to the statements and not to the statements times the
+/// values.
+#[derive(Default)]
+pub struct Cleanups {
+    pub nodes: Vec<(Place, usize)>,
+    /// For each block, for each of its statements.
+    pub stmts: Vec<Vec<Held>>,
+    /// For each block, the set while the operand of its terminator is
+    /// worked out.
+    pub terms: Vec<usize>,
+}
+
+impl Cleanups {
+    /// The values of a set, in the order they are dropped.
+    pub fn places(&self, set: usize) -> impl Iterator<Item = &Place> {
+        let node = |set: usize| set.checked_sub(1).map(|n| &self.nodes[n]);
+        std::iter::successors(node(set), move |(_, rest)| node(*rest)).map(|(place, _)| place)
+    }
+}
+
+/// The sets of one statement.
+#[derive(Clone, Copy)]
+pub struct Held {
+    /// While places and operands are worked out, which checks indexes,
+    /// handles, parts and arithmetic. A value that the statement moves
+    /// is still here.
+    pub before: usize,
+    /// While what the statement calls runs. A value that was moved into
+    /// the call is the callee's, and is not here.
+    pub during: usize,
 }
 
 pub struct Block {

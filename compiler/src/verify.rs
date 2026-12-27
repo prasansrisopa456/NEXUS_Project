@@ -73,7 +73,48 @@ impl<'a> Verifier<'a> {
                 errors.push(format!("bb{b}, terminator: {problem}"));
             }
         }
+        errors.extend(self.cleanups().err());
         errors
+    }
+
+    /// No set of what is held names a value twice, or a thing that has
+    /// nothing to drop. Before `own.rs` there are none.
+    fn cleanups(&self) -> Check<()> {
+        let f = self.function;
+        let nodes = &f.cleanups.nodes;
+        for (n, (place, rest)) in nodes.iter().enumerate() {
+            let set = n + 1;
+            if !self.types.needs_drop(&f.place_ty(self.types, place)?) {
+                return Err(format!("cleanup {set}: `{place}` owns nothing"));
+            }
+            // A set only goes on to an earlier one, so it has an end.
+            if *rest > n {
+                return Err(format!("cleanup {set}: goes on to a later set"));
+            }
+            // Fields only, so two places are one value, or one part
+            // of another, when one path begins with the other.
+            let fields = place.path.iter().all(|proj| matches!(proj, Proj::Field(_)));
+            // A set goes from the latest local to the first, so the
+            // values of one local are next to one another.
+            let later = f.cleanups.places(*rest).next().is_some_and(|next| next.local > place.local);
+            let again = f.cleanups.places(*rest).take_while(|other| other.local == place.local).any(|other| {
+                other.path.iter().zip(&place.path).all(|(a, b)| a == b)
+            });
+            if !fields || later || again {
+                return Err(format!("cleanup {set}: `{place}` is not a value of its own"));
+            }
+        }
+        if f.cleanups.stmts.is_empty() {
+            return Ok(());
+        }
+        let shaped = f.cleanups.stmts.len() == f.blocks.len()
+            && f.cleanups.terms.len() == f.blocks.len()
+            && f.blocks.iter().zip(&f.cleanups.stmts).all(|(block, held)| block.stmts.len() == held.len());
+        let known = f.cleanups.stmts.iter().flatten().flat_map(|held| [held.before, held.during]);
+        match shaped && known.chain(f.cleanups.terms.iter().copied()).all(|set| set <= nodes.len()) {
+            true => Ok(()),
+            false => Err("the cleanups do not match the blocks".to_string()),
+        }
     }
 
     /// Type of a by-value operand.
@@ -347,7 +388,7 @@ mod tests {
     fn function(blocks: Vec<Block>) -> Module {
         let local = |name: &str, ty| Local { name: name.into(), ty, by_ref: false };
         let locals = vec![local("n", Ty::I32), local("", Ty::Bool), local("s", Ty::String)];
-        Module { functions: vec![Function { name: "f".into(), params: 1, ret: Ty::I32, ret_mode: Mode::Own, locals, blocks }] }
+        Module { functions: vec![Function { name: "f".into(), params: 1, ret: Ty::I32, ret_mode: Mode::Own, locals, blocks, cleanups: Default::default() }] }
     }
 
     fn block(stmts: Vec<StmtKind>, term: Terminator) -> Block {

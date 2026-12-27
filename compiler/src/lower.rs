@@ -205,6 +205,7 @@ impl<'a> Builder<'a> {
             ret_mode: self.ret_mode,
             locals: self.locals,
             blocks: prune(blocks),
+            cleanups: nir::Cleanups::default(),
         };
         (function, self.diags)
     }
