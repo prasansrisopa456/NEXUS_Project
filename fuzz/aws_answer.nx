@@ -1,0 +1,31 @@
+// What `std/aws` reads of an XML answer. The rest of an answer is HTTP
+// and JSON, which have targets of their own.
+
+import driver
+import "std/aws"
+
+fn one(input: &String) {
+    let all = aws.xml_elements(input, "Key")
+    for element in &all {
+        assert(string_len(element) <= string_len(input))
+    }
+    match aws.xml_text(input, "Key") {
+        Option.Some(text) => {
+            // An entity is never longer than what writes it.
+            assert(string_len(&text) <= string_len(input))
+            if driver.replaying() {
+                print(&text)
+            }
+        },
+        Option.None => {},
+    }
+}
+
+fn main() {
+    loop {
+        match driver.next() {
+            Option.Some(input) => one(&input),
+            Option.None => break,
+        }
+    }
+}

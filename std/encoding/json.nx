@@ -65,6 +65,17 @@ pub fn at(value: &Value, name: str) -> Option<&Value> {
     }
 }
 
+/// The same, to change the member or take it out with `exchange`.
+pub fn at_mut(value: &mut Value, name: str) -> Option<&mut Value> {
+    match value {
+        Value.Object(members) => match map.get_mut(members, &string_from(name)) {
+            Option.Some(found) => return Option.Some(found),
+            Option.None => return Option.None,
+        },
+        _ => return Option.None,
+    }
+}
+
 /// An object without members, to `set` members in.
 pub fn object() -> Value {
     Value.Object(map.new())

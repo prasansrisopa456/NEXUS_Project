@@ -1,0 +1,61 @@
+// What `std/database/redis` reads of a server: the input is all that the
+// server says to the commands.
+
+import driver
+import peer
+import "std/database/redis"
+import "std/net"
+import "std/time"
+
+fn said<T>(result: Result<T, redis.Error>) {
+    match result {
+        Result.Ok(_) => {
+            if driver.replaying() {
+                print("read")
+            }
+        },
+        Result.Err(error) => {
+            if driver.replaying() {
+                print(&error.message)
+            }
+        },
+    }
+}
+
+fn talk(config: &redis.Config) {
+    match redis.connect(config) {
+        Result.Ok(client) => {
+            let mut client = client
+            let key = string_from("k")
+            said(redis.get(&mut client, &key))
+            said(redis.increment(&mut client, &key, 1))
+            said(redis.range(&mut client, &key, 0, -1))
+            said(redis.hash_all(&mut client, &key))
+            said(redis.command(&mut client, &redis.args("EXEC")))
+            said(redis.receive(&mut client, time.SECOND))
+        },
+        Result.Err(error) => {
+            if driver.replaying() {
+                print(&error.message)
+            }
+        },
+    }
+}
+
+fn one(listener: &Shared<net.Listener>, config: &redis.Config, input: &String) {
+    let group = peer.answer(listener, string_clone(input))
+    talk(config)
+}
+
+fn main() {
+    let listener = peer.listen()
+    let mut config = redis.config("127.0.0.1", net.port(&*listener))
+    config.wait = 2 * time.SECOND
+    redis.without_tls(&mut config)
+    loop {
+        match driver.next() {
+            Option.Some(input) => one(&listener, &config, &input),
+            Option.None => break,
+        }
+    }
+}

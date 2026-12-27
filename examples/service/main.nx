@@ -19,7 +19,7 @@
 import "github.com/prasansrisopa456/NEXUS_Project/packages/jwt"
 import store
 import "github.com/prasansrisopa456/NEXUS_Project/packages/postgres"
-import "github.com/prasansrisopa456/NEXUS_Project/packages/mysql"
+import "std/database/mysql"
 import "std/database/sql"
 import "std/net/http"
 import "std/net/http/middleware"

@@ -1,0 +1,104 @@
+// SES (version 2): sending email.
+//
+//     let mut mail = ses.email(&string_from("shop@example.com"), &string_from("Your order"))
+//     ses.to(&mut mail, &string_from("ann@example.com"))
+//     ses.body_text(&mut mail, &string_from("It is on its way."))
+//     ses.send(&config, &mail)?
+
+import "std/aws"
+import "std/encoding/json"
+
+pub struct Email {
+    from: String,
+    subject: String,
+    to: List<String>,
+    cc: List<String>,
+    bcc: List<String>,
+    reply_to: List<String>,
+    /// One of the two, or both; empty for none.
+    text: String,
+    html: String,
+}
+
+pub fn email(from: &String, subject: &String) -> Email {
+    Email { from: string_clone(from), subject: string_clone(subject), to: list_new(), cc: list_new(), bcc: list_new(), reply_to: list_new(), text: string_new(), html: string_new() }
+}
+
+pub fn to(mail: &mut Email, address: &String) {
+    list_push(&mut mail.to, string_clone(address))
+}
+
+pub fn cc(mail: &mut Email, address: &String) {
+    list_push(&mut mail.cc, string_clone(address))
+}
+
+pub fn bcc(mail: &mut Email, address: &String) {
+    list_push(&mut mail.bcc, string_clone(address))
+}
+
+pub fn reply_to(mail: &mut Email, address: &String) {
+    list_push(&mut mail.reply_to, string_clone(address))
+}
+
+pub fn body_text(mail: &mut Email, text: &String) {
+    mail.text = string_clone(text)
+}
+
+pub fn body_html(mail: &mut Email, html: &String) {
+    mail.html = string_clone(html)
+}
+
+fn addresses(all: &List<String>) -> json.Value {
+    let mut items: List<json.Value> = list_new()
+    for one in &all {
+        list_push(&mut items, json.Value.Text(string_clone(one)))
+    }
+    json.Value.Array(items)
+}
+
+// `{"Data": text, "Charset": "UTF-8"}`
+fn content(text: &String) -> json.Value {
+    let mut value = json.object()
+    json.set(&mut value, "Data", json.Value.Text(string_clone(text)))
+    json.set(&mut value, "Charset", json.text("UTF-8"))
+    value
+}
+
+/// Sends the email and gives the id of the message.
+pub fn send(config: &aws.Config, mail: &Email) -> Result<String, aws.Error> {
+    let mut destination = json.object()
+    json.set(&mut destination, "ToAddresses", addresses(&mail.to))
+    json.set(&mut destination, "CcAddresses", addresses(&mail.cc))
+    json.set(&mut destination, "BccAddresses", addresses(&mail.bcc))
+    let mut body = json.object()
+    if string_len(&mail.text) > 0 {
+        json.set(&mut body, "Text", content(&mail.text))
+    }
+    if string_len(&mail.html) > 0 {
+        json.set(&mut body, "Html", content(&mail.html))
+    }
+    let mut simple = json.object()
+    json.set(&mut simple, "Subject", content(&mail.subject))
+    json.set(&mut simple, "Body", body)
+    let mut what = json.object()
+    json.set(&mut what, "Simple", simple)
+    let mut input = json.object()
+    json.set(&mut input, "FromEmailAddress", json.Value.Text(string_clone(&mail.from)))
+    json.set(&mut input, "Destination", destination)
+    json.set(&mut input, "ReplyToAddresses", addresses(&mail.reply_to))
+    json.set(&mut input, "Content", what)
+
+    let mut request = aws.request("ses")
+    request.host = string_from("email")
+    request.path = string_from("/v2/email/outbound-emails")
+    aws.add_header(&mut request, "content-type", "application/json")
+    request.body = json.write(&input)
+    let answer = aws.send(config, &request)?
+    match json.parse(&answer.body) {
+        Result.Ok(value) => match json.text_at(&value, "MessageId") {
+            Option.Some(id) => Result.Ok(id),
+            Option.None => Result.Err(aws.failure("Protocol", "the answer has no id of the message")),
+        },
+        Result.Err(_) => Result.Err(aws.failure("Protocol", "the answer is not JSON")),
+    }
+}

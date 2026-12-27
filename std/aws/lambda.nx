@@ -1,0 +1,42 @@
+// Lambda: running a function.
+//
+//     let answer = lambda.invoke(&config, &string_from("resize"), &payload)?
+//     lambda.invoke_later(&config, &string_from("resize"), &payload)?
+//
+// A function can run for 15 minutes; `invoke` waits for at most the
+// `wait` of the settings, 30 seconds unless it is set.
+
+import "std/aws"
+import "std/net/http"
+
+fn invocation(name: &String, payload: &String) -> aws.Request {
+    let mut request = aws.request("lambda")
+    let mut path = string_from("/2015-03-31/functions/")
+    string_append(&mut path, &aws.encode(name, false))
+    string_push_str(&mut path, "/invocations")
+    request.path = path
+    aws.add_header(&mut request, "content-type", "application/json")
+    request.body = string_clone(payload)
+    request
+}
+
+/// Runs a function, by its name or ARN, with a JSON payload, and gives
+/// what it returns. A function that fails is an error with the code
+/// `FunctionError` and what the function said as the message.
+pub fn invoke(config: &aws.Config, name: &String, payload: &String) -> Result<String, aws.Error> {
+    let answer = aws.send(config, &invocation(name, payload))?
+    match http.response_header(&answer, "X-Amz-Function-Error") {
+        Option.Some(_) => Result.Err(aws.Error { status: answer.status, code: string_from("FunctionError"), message: string_clone(&answer.body) }),
+        Option.None => Result.Ok(string_clone(&answer.body)),
+    }
+}
+
+/// Puts a payload in line for a function and does not wait for it to
+/// run. Lambda tries a failed run again, so the function may run more
+/// than once.
+pub fn invoke_later(config: &aws.Config, name: &String, payload: &String) -> Result<bool, aws.Error> {
+    let mut request = invocation(name, payload)
+    aws.add_header(&mut request, "x-amz-invocation-type", "Event")
+    aws.send(config, &request)?
+    Result.Ok(true)
+}

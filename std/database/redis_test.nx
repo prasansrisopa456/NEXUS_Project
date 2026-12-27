@@ -1,0 +1,441 @@
+// The client against a Redis server, and against servers of the test
+// that are not one.
+//
+// The tests with a server run when `NEXUS_TEST_REDIS_PORT` is set, and
+// otherwise do nothing and pass. `scripts/test-databases.sh` sets it,
+// with a server in a container that takes only TLS and asks for a
+// password.
+
+import "std/database/redis"
+import "std/collections/map"
+import "std/net"
+import "std/io"
+import "std/fs"
+import "std/os"
+import "std/task"
+import "std/time"
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+fn ok<T>(result: Result<T, redis.Error>) -> T {
+    match result {
+        Result.Ok(value) => value,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn failure<T>(result: Result<T, redis.Error>) -> redis.Error {
+    match result {
+        Result.Ok(_) => {
+            assert(false)
+            loop {}
+        },
+        Result.Err(error) => error,
+    }
+}
+
+fn text(value: Option<String>) -> String {
+    match value {
+        Option.Some(value) => value,
+        Option.None => string_from("(nothing)"),
+    }
+}
+
+fn lost(error: &redis.Error) -> bool {
+    match error.kind {
+        redis.Kind.Lost => true,
+        _ => false,
+    }
+}
+
+fn refused(error: &redis.Error) -> bool {
+    match error.kind {
+        redis.Kind.Server => true,
+        _ => false,
+    }
+}
+
+// ---- without a server ----
+
+struct Fake {
+    listener: Shared<net.Listener>,
+    answer: String,
+}
+
+// Takes one connection, waits for the command, and answers it with
+// bytes that were decided before.
+fn pretend(fake: Fake) {
+    match net.accept(&*fake.listener, 5 * time.SECOND) {
+        Result.Ok(conn) => {
+            let mut conn = conn
+            net.read_within(&mut conn, time.SECOND)
+            let mut heard = string_new()
+            match conn.read(&mut heard, 4096) {
+                Result.Ok(_) => {},
+                Result.Err(_) => {},
+            }
+            match conn.write(&fake.answer) {
+                Result.Ok(_) => {},
+                Result.Err(_) => {},
+            }
+        },
+        Result.Err(_) => {},
+    }
+}
+
+fn listener() -> Shared<net.Listener> {
+    match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Ok(listener) => shared_new(listener),
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+fn plain(port: i32) -> redis.Config {
+    let mut config = redis.config("127.0.0.1", port)
+    config.wait = 2 * time.SECOND
+    redis.without_tls(&mut config)
+    config
+}
+
+// The result of `GET k` against a server that answers `bytes`.
+fn reply_to_get(bytes: str) -> Result<Option<String>, redis.Error> {
+    let listener = listener()
+    let config = plain(net.port(&*listener))
+    let group = task.group()
+    task.start_with(&group, Fake { listener: clone(&listener), answer: string_from(bytes) }, pretend)
+    let mut client = ok(redis.connect(&config))
+    redis.get(&mut client, &string_from("k"))
+}
+
+fn test_a_reply_is_read() {
+    assert(is(&text(ok(reply_to_get("$5\r\nhello\r\n"))), "hello"))
+    assert(is(&text(ok(reply_to_get("$0\r\n\r\n"))), ""))
+    assert(is(&text(ok(reply_to_get("$4\r\na\r\nb\r\n"))), "a\r\nb"))
+    assert(is(&text(ok(reply_to_get("$-1\r\n"))), "(nothing)"))
+}
+
+fn test_a_refusal_is_an_error_of_the_server() {
+    let error = failure(reply_to_get("-WRONGTYPE not a string\r\n"))
+    assert(refused(&error))
+    assert(is(&error.message, "WRONGTYPE not a string"))
+}
+
+fn test_what_is_not_redis_is_refused() {
+    failure(reply_to_get("HTTP/1.1 200 OK\r\n"))
+    failure(reply_to_get("\r\n"))
+    failure(reply_to_get(":five\r\n"))
+    failure(reply_to_get("$999999999999\r\n"))
+    failure(reply_to_get("$-7\r\n"))
+    failure(reply_to_get("$3\r\nabcdef\r\n"))
+    failure(reply_to_get("*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n:1\r\n"))
+    // The server leaves in the middle of a reply.
+    assert(lost(&failure(reply_to_get("$10\r\nabc"))))
+    assert(lost(&failure(reply_to_get(""))))
+}
+
+fn test_a_server_that_is_not_there_is_lost() {
+    let port = {
+        let listener = listener()
+        net.port(&*listener)
+    }
+    assert(lost(&failure(redis.connect(&plain(port)))))
+}
+
+fn test_settings_from_the_environment() {
+    let values: str = "REDIS_HOST=cache.internal\nREDIS_PORT=6380\nREDIS_USERNAME=app\nREDIS_PASSWORD=s3cret\nREDIS_DB=2\nREDIS_TLS=off\n"
+    match os.parse_env(&string_from(values)) {
+        Result.Ok(variables) => {
+            for variable in &variables {
+                os.set_env(&variable.name, &variable.value)
+            }
+        },
+        Result.Err(_) => assert(false),
+    }
+    let config = ok(redis.from_env())
+    assert(is(&config.host, "cache.internal"))
+    assert(config.port == 6380)
+    assert(is(&config.username, "app"))
+    assert(is(&config.password, "s3cret"))
+    assert(config.database == 2)
+
+    os.set_env(&string_from("REDIS_PORT"), &string_from("70000"))
+    failure(redis.from_env())
+    os.set_env(&string_from("REDIS_PORT"), &string_from("6379"))
+    os.set_env(&string_from("REDIS_TLS"), &string_from("yes"))
+    failure(redis.from_env())
+    os.set_env(&string_from("REDIS_TLS"), &string_from("on"))
+}
+
+// ---- with a server ----
+
+fn server() -> Option<redis.Config> {
+    let port = match os.env("NEXUS_TEST_REDIS_PORT") {
+        Option.Some(port) => port,
+        Option.None => return Option.None,
+    }
+    let port = match string_to_int(&port) {
+        Option.Some(port) => port as i32,
+        Option.None => return Option.None,
+    }
+    let mut config = redis.config("127.0.0.1", port)
+    config.password = os.env_or("NEXUS_TEST_DB_PASSWORD", "")
+    config.wait = 5 * time.SECOND
+    match fs.read_file(&os.env_or("NEXUS_TEST_DB_CA", "")) {
+        Result.Ok(pem) => {
+            ok(redis.trust(&mut config, &pem))
+        },
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+        },
+    }
+    Option.Some(config)
+}
+
+fn name(of: str) -> String {
+    let mut key = string_from("nexus-test:")
+    string_push_str(&mut key, of)
+    key
+}
+
+fn test_strings_and_keys() {
+    let config = match server() {
+        Option.Some(config) => config,
+        Option.None => return,
+    }
+    let mut db = ok(redis.connect(&config))
+    ok(redis.ping(&mut db))
+    let key = name("string")
+    ok(redis.delete(&mut db, &key))
+    assert(is(&text(ok(redis.get(&mut db, &key))), "(nothing)"))
+
+    // Bytes of any kind, a zero and an end of line among them.
+    let mut value = string_from("a b\r\n*1\r\n")
+    string_push(&mut value, 0)
+    string_push(&mut value, 255)
+    ok(redis.set(&mut db, &key, &value))
+    assert(string_eq(&text(ok(redis.get(&mut db, &key))), &value))
+    assert(ok(redis.exists(&mut db, &key)))
+    assert(ok(redis.time_to_live(&mut db, &key)) == -1)
+    assert(ok(redis.expire(&mut db, &key, 100)))
+    assert(ok(redis.time_to_live(&mut db, &key)) > 90)
+    assert(ok(redis.delete(&mut db, &key)))
+    assert(!ok(redis.delete(&mut db, &key)))
+    assert(ok(redis.time_to_live(&mut db, &key)) == -2)
+
+    ok(redis.set_for(&mut db, &key, &string_from("short"), 100))
+    assert(ok(redis.time_to_live(&mut db, &key)) > 90)
+    assert(!ok(redis.set_if_absent(&mut db, &key, &string_from("other"), 10)))
+    ok(redis.delete(&mut db, &key))
+    assert(ok(redis.set_if_absent(&mut db, &key, &string_from("mine"), 10)))
+
+    // A value of a megabyte comes in many reads.
+    let mut long = string_new()
+    for i in 0..1048576 {
+        string_push(&mut long, i % 251)
+    }
+    ok(redis.set(&mut db, &key, &long))
+    assert(string_eq(&text(ok(redis.get(&mut db, &key))), &long))
+    ok(redis.delete(&mut db, &key))
+
+    let counter = name("counter")
+    ok(redis.delete(&mut db, &counter))
+    assert(ok(redis.increment(&mut db, &counter, 5)) == 5)
+    assert(ok(redis.increment(&mut db, &counter, -2)) == 3)
+    ok(redis.delete(&mut db, &counter))
+}
+
+fn test_hashes_lists_and_sets() {
+    let config = match server() {
+        Option.Some(config) => config,
+        Option.None => return,
+    }
+    let mut db = ok(redis.connect(&config))
+    let hash = name("hash")
+    ok(redis.delete(&mut db, &hash))
+    assert(ok(redis.hash_set(&mut db, &hash, &string_from("name"), &string_from("Ann"))))
+    assert(!ok(redis.hash_set(&mut db, &hash, &string_from("name"), &string_from("Bob"))))
+    ok(redis.hash_set(&mut db, &hash, &string_from("age"), &string_from("30")))
+    assert(is(&text(ok(redis.hash_get(&mut db, &hash, &string_from("name")))), "Bob"))
+    let fields = ok(redis.hash_all(&mut db, &hash))
+    assert(map.len(&fields) == 2)
+    match map.get(&fields, &string_from("age")) {
+        Option.Some(age) => assert(is(age, "30")),
+        Option.None => assert(false),
+    }
+    assert(ok(redis.hash_delete(&mut db, &hash, &string_from("age"))))
+    // A command for another kind of value is refused and the
+    // connection goes on.
+    assert(refused(&failure(redis.get(&mut db, &hash))))
+    assert(redis.usable(&db))
+    ok(redis.delete(&mut db, &hash))
+
+    let list = name("list")
+    ok(redis.delete(&mut db, &list))
+    ok(redis.push_back(&mut db, &list, &string_from("b")))
+    ok(redis.push_back(&mut db, &list, &string_from("c")))
+    assert(ok(redis.push_front(&mut db, &list, &string_from("a"))) == 3)
+    let all = ok(redis.range(&mut db, &list, 0, -1))
+    assert(list_len(&all) == 3 && is(&all[0], "a") && is(&all[2], "c"))
+    assert(is(&text(ok(redis.pop_front(&mut db, &list))), "a"))
+    assert(is(&text(ok(redis.pop_back(&mut db, &list))), "c"))
+    assert(is(&text(ok(redis.pop_front_wait(&mut db, &list, 1))), "b"))
+    assert(is(&text(ok(redis.pop_front_wait(&mut db, &list, 1))), "(nothing)"))
+    assert(redis.usable(&db))
+
+    let set = name("set")
+    ok(redis.delete(&mut db, &set))
+    assert(ok(redis.set_add(&mut db, &set, &string_from("x"))))
+    assert(!ok(redis.set_add(&mut db, &set, &string_from("x"))))
+    assert(ok(redis.set_has(&mut db, &set, &string_from("x"))))
+    assert(list_len(&ok(redis.set_members(&mut db, &set))) == 1)
+    assert(ok(redis.set_remove(&mut db, &set, &string_from("x"))))
+    ok(redis.delete(&mut db, &set))
+}
+
+fn test_a_transaction_and_a_command_of_its_own() {
+    let config = match server() {
+        Option.Some(config) => config,
+        Option.None => return,
+    }
+    let mut db = ok(redis.connect(&config))
+    let key = name("multi")
+    ok(redis.set(&mut db, &key, &string_from("text")))
+    ok(redis.command(&mut db, &redis.args("MULTI")))
+    let mut add = redis.args("LPUSH")
+    redis.arg(&mut add, &key)
+    redis.arg(&mut add, &string_from("v"))
+    ok(redis.command(&mut db, &add))
+    ok(redis.command(&mut db, &redis.args("PING")))
+    // One command of the two failed, and that one says so.
+    match ok(redis.command(&mut db, &redis.args("EXEC"))) {
+        redis.Reply.Array(items) => {
+            assert(list_len(&items) == 2)
+            match items[0] {
+                redis.Reply.Failed(_) => {},
+                _ => assert(false),
+            }
+        },
+        _ => assert(false),
+    }
+    ok(redis.delete(&mut db, &key))
+}
+
+fn test_messages() {
+    let config = match server() {
+        Option.Some(config) => config,
+        Option.None => return,
+    }
+    let mut listening = ok(redis.connect(&config))
+    let mut saying = ok(redis.connect(&config))
+    let channel = name("channel")
+    ok(redis.subscribe(&mut listening, &channel))
+    // Nothing yet, and the connection still works after the wait.
+    match ok(redis.receive(&mut listening, 50 * time.MILLISECOND)) {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+    assert(ok(redis.publish(&mut saying, &channel, &string_from("hello"))) == 1)
+    ok(redis.publish(&mut saying, &channel, &string_from("again")))
+    match ok(redis.receive(&mut listening, 5 * time.SECOND)) {
+        Option.Some(message) => assert(is(&message.body, "hello") && string_eq(&message.channel, &channel)),
+        Option.None => assert(false),
+    }
+    match ok(redis.receive(&mut listening, 5 * time.SECOND)) {
+        Option.Some(message) => assert(is(&message.body, "again")),
+        Option.None => assert(false),
+    }
+}
+
+// A message that waits while another channel is subscribed to is not
+// taken for the answer of the server, and is not lost.
+fn test_a_message_is_kept_across_another_subscription() {
+    let config = match server() {
+        Option.Some(config) => config,
+        Option.None => return,
+    }
+    let mut listening = ok(redis.connect(&config))
+    let mut saying = ok(redis.connect(&config))
+    let first = name("first")
+    let second = name("second")
+    ok(redis.subscribe(&mut listening, &first))
+    assert(ok(redis.publish(&mut saying, &first, &string_from("early"))) == 1)
+    time.sleep(50 * time.MILLISECOND)
+    ok(redis.subscribe(&mut listening, &second))
+    ok(redis.publish(&mut saying, &second, &string_from("late")))
+    match ok(redis.receive(&mut listening, 5 * time.SECOND)) {
+        Option.Some(message) => assert(is(&message.body, "early") && string_eq(&message.channel, &first)),
+        Option.None => assert(false),
+    }
+    match ok(redis.receive(&mut listening, 5 * time.SECOND)) {
+        Option.Some(message) => assert(is(&message.body, "late")),
+        Option.None => assert(false),
+    }
+}
+
+fn test_a_wrong_password_is_refused() {
+    let config = match server() {
+        Option.Some(config) => config,
+        Option.None => return,
+    }
+    let mut config = config
+    config.password = string_from("not it")
+    assert(refused(&failure(redis.connect(&config))))
+}
+
+struct Work {
+    pool: redis.Pool,
+    key: String,
+}
+
+fn add_many(work: Work) {
+    for _ in 0..50 {
+        let mut db = ok(redis.take(&work.pool))
+        ok(redis.increment(&mut db, &work.key, 1))
+    }
+}
+
+fn test_a_pool_serves_many_tasks_with_few_connections() {
+    let config = match server() {
+        Option.Some(config) => config,
+        Option.None => return,
+    }
+    let pool = redis.pool(config, 3)
+    let key = name("pool")
+    {
+        let mut db = ok(redis.take(&pool))
+        ok(redis.delete(&mut db, &key))
+    }
+    {
+        let group = task.group()
+        for _ in 0..8 {
+            assert(task.start_with(&group, Work { pool: redis.same(&pool), key: string_clone(&key) }, add_many))
+        }
+    }
+    {
+        let mut db = ok(redis.take(&pool))
+        assert(is(&text(ok(redis.get(&mut db, &key))), "400"))
+        ok(redis.delete(&mut db, &key))
+    }
+    let open = redis.drain_pool(&pool)
+    assert(open >= 1 && open <= 3)
+
+    // A connection that was changed is not handed out again.
+    {
+        let mut db = ok(redis.take(&pool))
+        ok(redis.command(&mut db, &redis.args("MULTI")))
+    }
+    assert(redis.drain_pool(&pool) == 0)
+    let mut db = ok(redis.take(&pool))
+    ok(redis.ping(&mut db))
+}

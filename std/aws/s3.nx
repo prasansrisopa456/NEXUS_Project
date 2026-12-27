@@ -1,0 +1,187 @@
+// S3: objects in buckets.
+//
+//     s3.put(&config, &bucket, &key, &bytes, "image/png")?
+//     let bytes = s3.get(&config, &bucket, &key)?
+//     let link = s3.presign_get(&config, &bucket, &key, 900)?
+//
+// One request puts or gets a whole object, which is held in memory: an
+// object is at most the `most` of the settings on the way in (64 MiB).
+// There is no upload in parts.
+
+import "std/aws"
+import "std/net/http"
+import "std/time"
+
+// A bucket is the first part of the host on AWS, and of the path with
+// an endpoint of one's own, or if its name has a dot, which the
+// certificate of AWS does not cover.
+struct Place {
+    host: String,
+    // The encoded path of the bucket: empty, or `/bucket`.
+    prefix: String,
+}
+
+fn place(config: &aws.Config, bucket: &String) -> Result<Place, aws.Error> {
+    if string_len(bucket) == 0 {
+        return Result.Err(aws.failure("Config", "a bucket has a name"))
+    }
+    let mut dotted = false
+    for i in 0..string_len(bucket) {
+        let byte = string_byte(bucket, i)
+        if !(byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9' || byte == '-' || byte == '.' || byte == '_') {
+            return Result.Err(aws.failure("Config", "the name of a bucket has letters, digits, `-`, `.`, and `_`"))
+        }
+        if byte == '.' {
+            dotted = true
+        }
+    }
+    if string_len(&config.endpoint) > 0 || dotted {
+        let mut prefix = string_from("/")
+        string_append(&mut prefix, bucket)
+        return Result.Ok(Place { host: string_from("s3"), prefix: prefix })
+    }
+    let mut host = string_clone(bucket)
+    string_push_str(&mut host, ".s3")
+    Result.Ok(Place { host: host, prefix: string_new() })
+}
+
+fn path_of(place: &Place, key: &String) -> Result<String, aws.Error> {
+    if string_len(key) == 0 {
+        return Result.Err(aws.failure("Config", "a key has at least one byte"))
+    }
+    let mut path = string_clone(&place.prefix)
+    string_push(&mut path, '/')
+    string_append(&mut path, &aws.encode(key, true))
+    Result.Ok(path)
+}
+
+fn object(config: &aws.Config, method: str, bucket: &String, key: &String) -> Result<aws.Request, aws.Error> {
+    let place = place(config, bucket)?
+    let mut request = aws.request("s3")
+    request.method = method
+    request.path = path_of(&place, key)?
+    request.host = string_clone(&place.host)
+    Result.Ok(request)
+}
+
+/// Stores an object, in place of the one with that key.
+pub fn put(config: &aws.Config, bucket: &String, key: &String, bytes: &String, content_type: str) -> Result<bool, aws.Error> {
+    let mut request = object(config, "PUT", bucket, key)?
+    aws.add_header(&mut request, "content-type", content_type)
+    request.body = string_clone(bytes)
+    aws.send(config, &request)?
+    Result.Ok(true)
+}
+
+/// The bytes of an object. One that is not there is an error with the
+/// code `NoSuchKey`.
+pub fn get(config: &aws.Config, bucket: &String, key: &String) -> Result<String, aws.Error> {
+    let answer = aws.send(config, &object(config, "GET", bucket, key)?)?
+    Result.Ok(string_clone(&answer.body))
+}
+
+/// The number of bytes of an object, or nothing if there is none.
+pub fn size(config: &aws.Config, bucket: &String, key: &String) -> Result<Option<i64>, aws.Error> {
+    match aws.send(config, &object(config, "HEAD", bucket, key)?) {
+        Result.Ok(answer) => match http.response_header(&answer, "Content-Length") {
+            Option.Some(length) => Result.Ok(string_to_int(length)),
+            Option.None => Result.Err(aws.failure("Protocol", "the answer has no length")),
+        },
+        Result.Err(error) => {
+            if error.status == 404 {
+                Result.Ok(Option.None)
+            } else {
+                Result.Err(error)
+            }
+        },
+    }
+}
+
+/// Removes an object. Removing one that is not there is no error.
+pub fn delete(config: &aws.Config, bucket: &String, key: &String) -> Result<bool, aws.Error> {
+    aws.send(config, &object(config, "DELETE", bucket, key)?)?
+    Result.Ok(true)
+}
+
+pub struct Object {
+    key: String,
+    size: i64,
+    /// `2026-12-27T10:00:00.000Z`
+    modified: String,
+}
+
+/// A page of a listing.
+pub struct Listing {
+    objects: List<Object>,
+    /// What `list` takes as `after` for the next page; empty for none.
+    next: String,
+}
+
+/// The objects whose keys start with `prefix`, at most 1000 a call, in
+/// the order of their keys. Start with an empty `after` and pass the
+/// `next` of each page until it is empty.
+pub fn list(config: &aws.Config, bucket: &String, prefix: &String, after: &String) -> Result<Listing, aws.Error> {
+    let place = place(config, bucket)?
+    let mut request = aws.request("s3")
+    request.method = "GET"
+    request.host = string_clone(&place.host)
+    if string_len(&place.prefix) > 0 {
+        request.path = string_clone(&place.prefix)
+    }
+    aws.param(&mut request.query, "list-type", &string_from("2"))
+    if string_len(prefix) > 0 {
+        aws.param(&mut request.query, "prefix", prefix)
+    }
+    if string_len(after) > 0 {
+        aws.param(&mut request.query, "continuation-token", after)
+    }
+    let answer = aws.send(config, &request)?
+    let mut objects: List<Object> = list_new()
+    let entries = aws.xml_elements(&answer.body, "Contents")
+    for entry in &entries {
+        let key = match aws.xml_text(entry, "Key") {
+            Option.Some(key) => key,
+            Option.None => return Result.Err(aws.failure("Protocol", "an object of the listing has no key")),
+        }
+        let mut size: i64 = 0
+        match aws.xml_text(entry, "Size") {
+            Option.Some(text) => match string_to_int(&text) {
+                Option.Some(number) => size = number,
+                Option.None => {},
+            },
+            Option.None => {},
+        }
+        let mut modified = string_new()
+        match aws.xml_text(entry, "LastModified") {
+            Option.Some(text) => modified = text,
+            Option.None => {},
+        }
+        list_push(&mut objects, Object { key: key, size: size, modified: modified })
+    }
+    let mut next = string_new()
+    match aws.xml_text(&answer.body, "NextContinuationToken") {
+        Option.Some(token) => next = token,
+        Option.None => {},
+    }
+    Result.Ok(Listing { objects: objects, next: next })
+}
+
+fn presign(config: &aws.Config, method: str, bucket: &String, key: &String, seconds: i64) -> Result<String, aws.Error> {
+    let place = place(config, bucket)?
+    let path = path_of(&place, key)?
+    let with = aws.credentials(config)?
+    aws.presigned_url(&with, &config.region, "s3", method, &aws.base_url(config, &place.host), &path, seconds, time.unix())
+}
+
+/// A URL with which anyone can download the object for `seconds`, at
+/// most 7 days. With keys that last for a time, as those of a role, it
+/// stops when they do.
+pub fn presign_get(config: &aws.Config, bucket: &String, key: &String, seconds: i64) -> Result<String, aws.Error> {
+    presign(config, "GET", bucket, key, seconds)
+}
+
+/// The same to upload an object with a `PUT`, so that a browser sends a
+/// file to S3 and not through the server.
+pub fn presign_put(config: &aws.Config, bucket: &String, key: &String, seconds: i64) -> Result<String, aws.Error> {
+    presign(config, "PUT", bucket, key, seconds)
+}

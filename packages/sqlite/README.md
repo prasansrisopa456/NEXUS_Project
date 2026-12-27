@@ -277,7 +277,7 @@ In `examples/service`, 16 clients read a row 128,000 times a second through a po
 - A statement that the program holds prepared, as a value. The connection does that by itself: it keeps the last 32 statements it ran, by their text, and a statement that is run again is not read by SQLite again. `sqlite.kept(&db)` says how many it keeps. A connection can have 64 statements open at once, the 32 it keeps and 32 more; one more is refused with the code `MISUSE`. A small query takes 0.54 microseconds this way and 1.32 without, on an Apple M4 Max.
 - Names for parameters (`:name`), and functions or collations defined by the program.
 - A copy of SQLite of its own. It uses the one of the system, whose version and options differ from one system to another.
-- Other databases. PostgreSQL and MySQL are `packages/postgres` and `packages/mysql`, with the same interface of `std/database/sql`.
+- Other databases. PostgreSQL and MySQL are `packages/postgres` and `std/database/mysql`, with the same interface of `std/database/sql`.
 
 ## Tests
 

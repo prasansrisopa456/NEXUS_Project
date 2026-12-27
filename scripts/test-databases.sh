@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# The tests that need a database server: those of `packages/postgres`
-# and `packages/mysql`, and the service of `examples/service` while its
-# database is restarted (`service-restart.py`), against PostgreSQL and
-# MySQL in containers that take only TLS from the network, with
-# certificates made here and thrown away after. Needs Docker, the
-# `openssl` command, and Python.
+# The tests that need a database server: those of `packages/postgres`,
+# `std/database/mysql`, and `std/database/redis`, and the service of
+# `examples/service` while its database is restarted
+# (`service-restart.py`), against PostgreSQL, MySQL, and Redis in
+# containers that take only TLS from the network, with certificates made
+# here and thrown away after. Needs Docker, the `openssl` command, and
+# Python.
 #
 #   scripts/test-databases.sh            start, test everything, remove
 #   scripts/test-databases.sh start      start and print how to reach them
-#   scripts/test-databases.sh test       the tests of the packages
+#   scripts/test-databases.sh test       the tests of the drivers
 #   scripts/test-databases.sh service    the service across a restart
 #   scripts/test-databases.sh stop       remove the containers
 #
@@ -22,13 +23,15 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 work="$root/target/test-databases"
 pg=nexus-test-postgres
 my=nexus-test-mysql
+rd=nexus-test-redis
 pg_port=${NEXUS_PG_PORT:-55432}
 my_port=${NEXUS_MYSQL_PORT:-53306}
+rd_port=${NEXUS_REDIS_PORT:-56379}
 # Passwords of databases that exist only while the tests run.
 password=nexus-test-only
 
 stop() {
-    docker rm -f "$pg" "$my" >/dev/null 2>&1 || true
+    docker rm -f "$pg" "$my" "$rd" >/dev/null 2>&1 || true
 }
 
 certificates() {
@@ -60,6 +63,9 @@ start() {
         -v "$work/certs:/certs:ro" --entrypoint bash mysql:8.4 -c \
         'install -d -o mysql -m 700 /ssl && install -o mysql -m 600 /certs/server.key /ssl/ && install -o mysql -m 644 /certs/server.pem /certs/ca.pem /ssl/ &&
          exec docker-entrypoint.sh mysqld --ssl-ca=/ssl/ca.pem --ssl-cert=/ssl/server.pem --ssl-key=/ssl/server.key --require-secure-transport=ON --mysql-native-password=ON' >/dev/null
+    docker run -d --name "$rd" -p "127.0.0.1:$rd_port:6379" -v "$work/certs:/certs:ro" redis:7-alpine \
+        redis-server --port 0 --tls-port 6379 --tls-cert-file /certs/server.pem --tls-key-file /certs/server.key \
+        --tls-ca-cert-file /certs/ca.pem --tls-auth-clients no --requirepass "$password" >/dev/null
     wait_ready
 }
 
@@ -69,7 +75,8 @@ start() {
 wait_ready() {
     for _ in $(seq 1 180); do
         if docker exec "$pg" pg_isready -q -h 127.0.0.1 -U nexus 2>/dev/null &&
-            docker exec "$my" mysqladmin ping -h 127.0.0.1 -P 3306 --protocol=tcp -u nexus -p"$password" --silent >/dev/null 2>&1; then
+            docker exec "$my" mysqladmin ping -h 127.0.0.1 -P 3306 --protocol=tcp -u nexus -p"$password" --silent >/dev/null 2>&1 &&
+            docker exec "$rd" redis-cli --tls --cacert /certs/ca.pem -a "$password" --no-auth-warning ping >/dev/null 2>&1; then
             return
         fi
         sleep 1
@@ -77,6 +84,7 @@ wait_ready() {
     echo "the databases did not start" >&2
     docker logs --tail 30 "$pg" >&2
     docker logs --tail 30 "$my" >&2
+    docker logs --tail 30 "$rd" >&2
     exit 1
 }
 
@@ -85,6 +93,7 @@ settings() {
     export NEXUS_TEST_DB_PASSWORD="$password"
     export NEXUS_TEST_POSTGRES_PORT="$pg_port"
     export NEXUS_TEST_MYSQL_PORT="$my_port"
+    export NEXUS_TEST_REDIS_PORT="$rd_port"
 }
 
 compiler() {
@@ -99,9 +108,11 @@ run_tests() {
     compiler
     settings
     local failed=0
-    for package in postgres mysql; do
-        echo "== packages/$package"
-        (cd "$root/packages/$package" && NEXUS_LEAK_CHECK=1 "$nexus" test lib_test.nx) || failed=1
+    echo "== packages/postgres"
+    (cd "$root/packages/postgres" && NEXUS_LEAK_CHECK=1 "$nexus" test lib_test.nx) || failed=1
+    for driver in mysql redis; do
+        echo "== std/database/$driver"
+        (cd "$root/std/database" && NEXUS_STD="$root/std" NEXUS_LEAK_CHECK=1 "$nexus" test "${driver}_test.nx") || failed=1
     done
     return $failed
 }
@@ -118,7 +129,7 @@ case "${1:-run}" in
     start)
         start
         settings
-        echo "export NEXUS_TEST_DB_CA='$NEXUS_TEST_DB_CA' NEXUS_TEST_DB_PASSWORD=$password NEXUS_TEST_POSTGRES_PORT=$pg_port NEXUS_TEST_MYSQL_PORT=$my_port"
+        echo "export NEXUS_TEST_DB_CA='$NEXUS_TEST_DB_CA' NEXUS_TEST_DB_PASSWORD=$password NEXUS_TEST_POSTGRES_PORT=$pg_port NEXUS_TEST_MYSQL_PORT=$my_port NEXUS_TEST_REDIS_PORT=$rd_port"
         ;;
     stop) stop ;;
     test) run_tests ;;

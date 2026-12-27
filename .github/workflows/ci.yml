@@ -45,8 +45,12 @@ jobs:
           name: fuzz-failures
           path: target/fuzz/*/failure-*
           if-no-files-found: ignore
-      # The drivers of PostgreSQL and MySQL against the servers, and the
-      # service while its database is restarted.
+      # `std/aws` against moto, a stand-in for AWS in a container.
+      - name: Test against the stand-in for AWS
+        if: runner.os == 'Linux'
+        run: scripts/test-aws.sh
+      # The drivers of PostgreSQL, MySQL, and Redis against the servers,
+      # and the service while its database is restarted.
       - name: Test against the databases
         if: runner.os == 'Linux'
         run: scripts/test-databases.sh

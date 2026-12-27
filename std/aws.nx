@@ -1,0 +1,899 @@
+// Amazon Web Services: the settings, the credentials, and the signing
+// of requests (Signature Version 4) that every service asks for. The
+// services are modules of their own: `std/aws/s3`, `sqs`, `sns`,
+// `ses`, `dynamodb`, `secretsmanager`, `ssm`, and `lambda`. A service
+// that has none is asked with `send`.
+//
+//     let config = aws.from_env()?
+//     s3.put(&config, &bucket, &key, &bytes, "text/plain")?
+//
+// A `Config` is made once and read by any number of threads.
+//
+// The credentials are those of the environment, or else those that
+// ECS, EKS Pod Identity, or an EC2 instance role give to the program,
+// which are fetched when they are first needed and again before they
+// run out. Not read: `~/.aws/credentials` and the web identity of EKS
+// (IRSA).
+
+import "std/net"
+import "std/net/http"
+import "std/net/https"
+import "std/io"
+import "std/os"
+import "std/fs"
+import "std/sync"
+import "std/time"
+import "std/crypto/tls"
+import "std/crypto/sha256"
+import "std/crypto/hmac"
+import "std/encoding/hex"
+import "std/encoding/json"
+
+/// Why a request failed.
+pub struct Error {
+    /// The status of the answer, or 0 if there was none.
+    status: i32,
+    /// The code of AWS, such as `NoSuchKey` or `ThrottlingException`,
+    /// or `Network`, `Credentials`, or `Config` for what failed before
+    /// an answer.
+    code: String,
+    message: String,
+}
+
+/// An error that did not come from a service.
+pub fn failure(code: str, message: str) -> Error {
+    Error { status: 0, code: string_from(code), message: string_from(message) }
+}
+
+fn network(error: &io.Error) -> Error {
+    Error { status: 0, code: string_from("Network"), message: string_clone(&error.message) }
+}
+
+/// Whether the code of the error is this one.
+pub fn is(error: &Error, code: str) -> bool {
+    string_eq(&error.code, &string_from(code))
+}
+
+/// Whether the same request may work later: the network failed, the
+/// service failed, or it was asked too often. Whether it is safe to
+/// send again is for the caller: a message can have been sent although
+/// no answer came.
+pub fn retryable(error: &Error) -> bool {
+    error.status >= 500 || error.status == 429 || is(error, "Network") || is(error, "ThrottlingException") || is(error, "Throttling") || is(error, "SlowDown") || is(error, "ProvisionedThroughputExceededException") || is(error, "RequestLimitExceeded") || is(error, "TooManyRequestsException")
+}
+
+/// The keys that sign a request.
+pub struct Credentials {
+    access_key: String,
+    secret_key: String,
+    /// For keys that last for a time; empty otherwise.
+    token: String,
+}
+
+// Where the credentials come from.
+enum Source {
+    Fixed,
+    // A URL of ECS or EKS, and what to send as `Authorization`, or the
+    // file to read it from.
+    Container(String, String, String),
+    // The address of the metadata of an EC2 instance.
+    Instance(String),
+}
+
+struct Keys {
+    have: Credentials,
+    // When they run out, in seconds since 1970; 0 before the first.
+    expires: i64,
+    from: Source,
+}
+
+pub struct Config {
+    region: String,
+    /// Empty for AWS itself. Otherwise where every service is asked,
+    /// such as `http://127.0.0.1:4566` for a stand-in on this machine.
+    endpoint: String,
+    /// The time for connecting, and again for sending and for reading,
+    /// in nanoseconds.
+    wait: i64,
+    /// The most bytes of an answer.
+    most: i32,
+    private keys: Shared<sync.Mutex<Keys>>,
+    private tls: Shared<tls.Config>,
+}
+
+fn with_source(region: String, have: Credentials, from: Source) -> Config {
+    Config { region: region, endpoint: string_new(), wait: 30 * time.SECOND, most: 64 * 1024 * 1024, keys: shared_new(sync.mutex(Keys { have: have, expires: 0, from: from })), tls: shared_new(tls.client()) }
+}
+
+/// Settings with keys that are given. Keys belong in the environment or
+/// a `.env` file, not in the source: see `from_env`.
+pub fn config(region: &String, access_key: &String, secret_key: &String) -> Config {
+    with_source(string_clone(region), Credentials { access_key: string_clone(access_key), secret_key: string_clone(secret_key), token: string_new() }, Source.Fixed)
+}
+
+/// Also trusts the certificates of `pem`, for an endpoint whose
+/// certificate the system does not know.
+pub fn trust(config: &mut Config, pem: &String) -> Result<i32, Error> {
+    let mut settings = tls.client()
+    match tls.add_root(&mut settings, pem) {
+        Result.Ok(count) => {
+            config.tls = shared_new(settings)
+            Result.Ok(count)
+        },
+        Result.Err(error) => Result.Err(failure("Config", "the text holds no certificate")),
+    }
+}
+
+fn starts_with(text: &String, start: str) -> bool {
+    if string_len(text) < str_len(start) {
+        return false
+    }
+    for i in 0..str_len(start) {
+        if string_byte(text, i) != str_byte(start, i) {
+            return false
+        }
+    }
+    true
+}
+
+// The credentials of a container are asked over plain HTTP only of the
+// addresses that ECS and EKS use and of this machine, so that a setting
+// cannot send the token elsewhere in the clear.
+fn safe_for_token(url: &String) -> bool {
+    match http.parse_url(url) {
+        Option.Some(url) => {
+            if url.secure {
+                return true
+            }
+            let host = &url.host
+            string_eq(host, &string_from("169.254.170.2")) || string_eq(host, &string_from("169.254.170.23")) || string_eq(host, &string_from("fd00:ec2::23")) || string_eq(host, &string_from("127.0.0.1")) || string_eq(host, &string_from("::1")) || string_eq(host, &string_from("localhost"))
+        },
+        Option.None => false,
+    }
+}
+
+/// Settings from the environment, with the names that the tools of AWS
+/// use, which `os.load_env` can fill from a `.env` file: `AWS_REGION`
+/// or `AWS_DEFAULT_REGION`, `AWS_ACCESS_KEY_ID`,
+/// `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, and `AWS_ENDPOINT_URL`
+/// for a stand-in. Without keys there, the credentials are those of the
+/// container (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` or `_FULL_URI`)
+/// or of the role of the EC2 instance.
+pub fn from_env() -> Result<Config, Error> {
+    let region = os.env_or("AWS_REGION", "")
+    let region = if string_len(&region) > 0 { region } else { os.env_or("AWS_DEFAULT_REGION", "") }
+    if string_len(&region) == 0 {
+        return Result.Err(failure("Config", "AWS_REGION is not set"))
+    }
+    let access = os.env_or("AWS_ACCESS_KEY_ID", "")
+    let secret = os.env_or("AWS_SECRET_ACCESS_KEY", "")
+    let mut from = Source.Fixed
+    let none = Credentials { access_key: string_new(), secret_key: string_new(), token: string_new() }
+    let mut have = none
+    if string_len(&access) > 0 || string_len(&secret) > 0 {
+        if string_len(&access) == 0 || string_len(&secret) == 0 {
+            return Result.Err(failure("Config", "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are set together"))
+        }
+        have = Credentials { access_key: access, secret_key: secret, token: os.env_or("AWS_SESSION_TOKEN", "") }
+    } else {
+        let full = os.env_or("AWS_CONTAINER_CREDENTIALS_FULL_URI", "")
+        let relative = os.env_or("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "")
+        let token = os.env_or("AWS_CONTAINER_AUTHORIZATION_TOKEN", "")
+        let token_file = os.env_or("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", "")
+        if string_len(&relative) > 0 {
+            let mut url = string_from("http://169.254.170.2")
+            string_append(&mut url, &relative)
+            from = Source.Container(url, token, token_file)
+        } else if string_len(&full) > 0 {
+            if !safe_for_token(&full) {
+                return Result.Err(failure("Config", "AWS_CONTAINER_CREDENTIALS_FULL_URI is not HTTPS or an address of the machine"))
+            }
+            from = Source.Container(full, token, token_file)
+        } else if !string_eq(&os.env_or("AWS_EC2_METADATA_DISABLED", "false"), &string_from("true")) {
+            from = Source.Instance(os.env_or("AWS_EC2_METADATA_SERVICE_ENDPOINT", "http://169.254.169.254"))
+        } else {
+            return Result.Err(failure("Credentials", "there are no credentials in the environment"))
+        }
+    }
+    let mut settings = with_source(region, have, from)
+    settings.endpoint = os.env_or("AWS_ENDPOINT_URL", "")
+    Result.Ok(settings)
+}
+
+// ---- credentials that are fetched ----
+
+fn header(name: str, value: &String) -> http.Header {
+    http.Header { name: string_from(name), value: string_clone(value) }
+}
+
+// An answer of 200 from a metadata address, which is on the machine or
+// beside it, so it is waited for only a short time.
+fn ask(method: str, url: &String, headers: &List<http.Header>) -> Result<String, Error> {
+    let mut client = http.client()
+    client.wait = 2 * time.SECOND
+    client.most = 64 * 1024
+    let answer = match https.fetch(&client, method, url, headers, &string_new()) {
+        Result.Ok(answer) => answer,
+        Result.Err(error) => return Result.Err(failure("Credentials", "the address of the credentials cannot be reached: not on EC2 or ECS, and no keys in the environment")),
+    }
+    if answer.status != 200 {
+        return Result.Err(Error { status: answer.status, code: string_from("Credentials"), message: string_from("the credentials were refused") })
+    }
+    Result.Ok(string_clone(&answer.body))
+}
+
+fn parse_keys(body: &String, keys: &mut Keys) -> Result<i32, Error> {
+    let bad = "the answer with the credentials cannot be read"
+    let value = match json.parse(body) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(failure("Credentials", bad)),
+    }
+    let access = match json.text_at(&value, "AccessKeyId") {
+        Option.Some(access) => access,
+        Option.None => return Result.Err(failure("Credentials", bad)),
+    }
+    let secret = match json.text_at(&value, "SecretAccessKey") {
+        Option.Some(secret) => secret,
+        Option.None => return Result.Err(failure("Credentials", bad)),
+    }
+    let token = match json.text_at(&value, "Token") {
+        Option.Some(token) => token,
+        Option.None => string_new(),
+    }
+    let expires = match json.text_at(&value, "Expiration") {
+        Option.Some(text) => match time.parse_rfc3339(&text) {
+            Option.Some(unix) => unix,
+            Option.None => return Result.Err(failure("Credentials", bad)),
+        },
+        Option.None => time.unix() + 3600,
+    }
+    keys.have = Credentials { access_key: access, secret_key: secret, token: token }
+    keys.expires = expires
+    Result.Ok(0)
+}
+
+fn fetch_container(url: &String, token: &String, token_file: &String) -> Result<String, Error> {
+    let mut headers: List<http.Header> = list_new()
+    if string_len(token_file) > 0 {
+        // Read each time: the file is written anew as the token changes.
+        match fs.read_file(token_file) {
+            Result.Ok(text) => list_push(&mut headers, header("Authorization", &text)),
+            Result.Err(_) => return Result.Err(failure("Credentials", "the file of the token cannot be read")),
+        }
+    } else if string_len(token) > 0 {
+        list_push(&mut headers, header("Authorization", token))
+    }
+    ask("GET", url, &headers)
+}
+
+// IMDSv2: a token first, then the name of the role, then its keys.
+fn fetch_instance(base: &String) -> Result<String, Error> {
+    let mut url = string_clone(base)
+    string_push_str(&mut url, "/latest/api/token")
+    let mut headers: List<http.Header> = list_new()
+    list_push(&mut headers, header("X-aws-ec2-metadata-token-ttl-seconds", &string_from("21600")))
+    let token = ask("PUT", &url, &headers)?
+    let mut headers: List<http.Header> = list_new()
+    list_push(&mut headers, header("X-aws-ec2-metadata-token", &token))
+    let mut url = string_clone(base)
+    string_push_str(&mut url, "/latest/meta-data/iam/security-credentials/")
+    let role = ask("GET", &url, &headers)?
+    // The first line, if there are several.
+    let mut end = 0
+    while end < string_len(&role) && string_byte(&role, end) > ' ' {
+        end += 1
+    }
+    string_append(&mut url, &role[0..end])
+    ask("GET", &url, &headers)
+}
+
+// Refreshed five minutes before they run out. While one task fetches
+// them, the others that need them wait, and then use the same.
+fn current(keys: &mut Keys, now: i64) -> Result<Credentials, Error> {
+    let stale = keys.expires - now < 300
+    if stale {
+        let body = match keys.from {
+            Source.Fixed => Option.None,
+            Source.Container(url, token, token_file) => Option.Some(fetch_container(&url, &token, &token_file)),
+            Source.Instance(base) => Option.Some(fetch_instance(&base)),
+        }
+        match body {
+            Option.Some(fetched) => {
+                let mut failed: Option<Error> = Option.None
+                match fetched {
+                    Result.Ok(text) => match parse_keys(&text, keys) {
+                        Result.Ok(_) => {},
+                        Result.Err(error) => failed = Option.Some(error),
+                    },
+                    Result.Err(error) => failed = Option.Some(error),
+                }
+                match failed {
+                    Option.Some(error) => {
+                        // Those that are there still work until they
+                        // run out.
+                        if keys.expires <= now {
+                            return Result.Err(error)
+                        }
+                    },
+                    Option.None => {},
+                }
+            },
+            Option.None => {},
+        }
+    }
+    Result.Ok(Credentials { access_key: string_clone(&keys.have.access_key), secret_key: string_clone(&keys.have.secret_key), token: string_clone(&keys.have.token) })
+}
+
+/// The credentials that a request signed now would use, fetched or
+/// refreshed if they must be.
+pub fn credentials(config: &Config) -> Result<Credentials, Error> {
+    sync.with(&*config.keys, time.unix(), current)
+}
+
+// ---- signing ----
+
+/// A name and a value of a query or of a form, not yet encoded.
+pub struct Param {
+    name: String,
+    value: String,
+}
+
+pub fn param(all: &mut List<Param>, name: str, value: &String) {
+    list_push(all, Param { name: string_from(name), value: string_clone(value) })
+}
+
+const HEX: str = "0123456789ABCDEF"
+
+/// The text with every byte that is not a letter, a digit, `-`, `.`,
+/// `_`, or `~` written as `%XX`, which is how AWS signs it. With
+/// `keep_slash`, `/` stays as it is, as in a path.
+pub fn encode(text: &String, keep_slash: bool) -> String {
+    let mut out = string_new()
+    for i in 0..string_len(text) {
+        let byte = string_byte(text, i)
+        if byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9' || byte == '-' || byte == '.' || byte == '_' || byte == '~' || keep_slash && byte == '/' {
+            string_push(&mut out, byte)
+        } else {
+            string_push(&mut out, '%')
+            string_push(&mut out, str_byte(HEX, byte >> 4))
+            string_push(&mut out, str_byte(HEX, byte & 15))
+        }
+    }
+    out
+}
+
+// Whether `a` comes before `b`, byte by byte.
+fn before(a: &String, b: &String) -> bool {
+    let shorter = if string_len(a) < string_len(b) { string_len(a) } else { string_len(b) }
+    for i in 0..shorter {
+        if string_byte(a, i) != string_byte(b, i) {
+            return string_byte(a, i) < string_byte(b, i)
+        }
+    }
+    string_len(a) < string_len(b)
+}
+
+// The indexes of `keys` in their order, and for equal keys in that of
+// `values`. A request has few, so they are sorted by insertion.
+fn order(keys: &List<String>, values: &List<String>) -> List<i32> {
+    let mut at: List<i32> = list_new()
+    for i in 0..list_len(keys) {
+        list_push(&mut at, i)
+        let mut j = i
+        while j > 0 {
+            let left = at[j - 1]
+            let first = before(&keys[i], &keys[left]) || string_eq(&keys[i], &keys[left]) && before(&values[i], &values[left])
+            if !first {
+                break
+            }
+            at[j] = left
+            j -= 1
+        }
+        at[j] = i
+    }
+    at
+}
+
+/// The query of a URL, encoded and in the order that is signed.
+pub fn query_string(params: &List<Param>) -> String {
+    let mut names: List<String> = list_new()
+    let mut values: List<String> = list_new()
+    for param in &params {
+        list_push(&mut names, encode(&param.name, false))
+        list_push(&mut values, encode(&param.value, false))
+    }
+    let sorted = order(&names, &values)
+    let mut out = string_new()
+    for i in &sorted {
+        if string_len(&out) > 0 {
+            string_push(&mut out, '&')
+        }
+        string_append(&mut out, &names[i])
+        string_push(&mut out, '=')
+        string_append(&mut out, &values[i])
+    }
+    out
+}
+
+fn lower(text: &String) -> String {
+    let mut out = string_new()
+    for i in 0..string_len(text) {
+        let byte = string_byte(text, i)
+        string_push(&mut out, if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte })
+    }
+    out
+}
+
+// A header value as it is signed: no space at the ends, and one where
+// there are several.
+fn trimmed(text: &String) -> String {
+    let mut out = string_new()
+    let mut space = false
+    for i in 0..string_len(text) {
+        let byte = string_byte(text, i)
+        if byte == ' ' || byte == '\t' {
+            space = string_len(&out) > 0
+        } else {
+            if space {
+                string_push(&mut out, ' ')
+                space = false
+            }
+            string_push(&mut out, byte)
+        }
+    }
+    out
+}
+
+/// `20150830T123600Z`, as requests carry the time.
+pub fn stamp(unix: i64) -> String {
+    let full = time.rfc3339(unix)
+    let mut out = string_new()
+    for i in 0..string_len(&full) {
+        let byte = string_byte(&full, i)
+        if byte != '-' && byte != ':' {
+            string_push(&mut out, byte)
+        }
+    }
+    out
+}
+
+// `20150830/us-east-1/s3/aws4_request`
+fn scope(date: &String, region: &String, service: str) -> String {
+    let mut out = string_slice(date, 0, 8)
+    string_push(&mut out, '/')
+    string_append(&mut out, region)
+    string_push(&mut out, '/')
+    string_push_str(&mut out, service)
+    string_push_str(&mut out, "/aws4_request")
+    out
+}
+
+fn signature(secret: &String, date: &String, region: &String, service: str, canonical: &String) -> String {
+    let mut to_sign = string_from("AWS4-HMAC-SHA256\n")
+    string_append(&mut to_sign, date)
+    string_push(&mut to_sign, '\n')
+    string_append(&mut to_sign, &scope(date, region, service))
+    string_push(&mut to_sign, '\n')
+    string_append(&mut to_sign, &hex.encode(&sha256.sum(canonical)))
+    let mut first = string_from("AWS4")
+    string_append(&mut first, secret)
+    let day = hmac.sum_sha256(&first, &string_slice(date, 0, 8))
+    let in_region = hmac.sum_sha256(&day, region)
+    let for_service = hmac.sum_sha256(&in_region, &string_from(service))
+    let key = hmac.sum_sha256(&for_service, &string_from("aws4_request"))
+    hex.encode(&hmac.sum_sha256(&key, &to_sign))
+}
+
+// The request as both sides write it before they sum it. `headers` must
+// hold `host`. Gives the text, and the names of the signed headers.
+fn canonical(method: str, path: &String, query: &String, headers: &List<http.Header>, payload: &String, names_out: &mut String) -> String {
+    let mut names: List<String> = list_new()
+    let mut values: List<String> = list_new()
+    for header in &headers {
+        list_push(&mut names, lower(&header.name))
+        list_push(&mut values, trimmed(&header.value))
+    }
+    let sorted = order(&names, &values)
+    let mut out = string_from(method)
+    string_push(&mut out, '\n')
+    string_append(&mut out, path)
+    string_push(&mut out, '\n')
+    string_append(&mut out, query)
+    string_push(&mut out, '\n')
+    for i in &sorted {
+        string_append(&mut out, &names[i])
+        string_push(&mut out, ':')
+        string_append(&mut out, &values[i])
+        string_push(&mut out, '\n')
+        if string_len(names_out) > 0 {
+            string_push(names_out, ';')
+        }
+        string_append(names_out, &names[i])
+    }
+    string_push(&mut out, '\n')
+    string_append(&mut out, names_out)
+    string_push(&mut out, '\n')
+    string_append(&mut out, payload)
+    out
+}
+
+/// The `Authorization` header of a request. `path` is the path as it is
+/// signed, `query` what `query_string` gives, `headers` every header to
+/// sign, with `host` and `x-amz-date` among them, `payload` the SHA-256
+/// of the body in base 16, and `date` what `stamp` gives.
+pub fn authorization(with: &Credentials, region: &String, service: str, method: str, path: &String, query: &String, headers: &List<http.Header>, payload: &String, date: &String) -> String {
+    let mut signed = string_new()
+    let text = canonical(method, path, query, headers, payload, &mut signed)
+    let mut out = string_from("AWS4-HMAC-SHA256 Credential=")
+    string_append(&mut out, &with.access_key)
+    string_push(&mut out, '/')
+    string_append(&mut out, &scope(date, region, service))
+    string_push_str(&mut out, ", SignedHeaders=")
+    string_append(&mut out, &signed)
+    string_push_str(&mut out, ", Signature=")
+    string_append(&mut out, &signature(&with.secret_key, date, region, service, &text))
+    out
+}
+
+/// A URL that lets whoever has it make one request without keys, until
+/// `seconds` from `unix` (at most 7 days). `base` is the scheme, host,
+/// and port, such as `https://bucket.s3.us-east-1.amazonaws.com`, and
+/// `path` the encoded path.
+pub fn presigned_url(with: &Credentials, region: &String, service: str, method: str, base: &String, path: &String, seconds: i64, unix: i64) -> Result<String, Error> {
+    if seconds < 1 || seconds > 604800 {
+        return Result.Err(failure("Config", "a signed URL lasts from 1 second to 7 days"))
+    }
+    let url = match http.parse_url(base) {
+        Option.Some(url) => url,
+        Option.None => return Result.Err(failure("Config", "the endpoint is not a URL")),
+    }
+    let date = stamp(unix)
+    let mut credential = string_clone(&with.access_key)
+    string_push(&mut credential, '/')
+    string_append(&mut credential, &scope(&date, region, service))
+    let mut length = string_new()
+    string_push_int(&mut length, seconds)
+    let mut params: List<Param> = list_new()
+    param(&mut params, "X-Amz-Algorithm", &string_from("AWS4-HMAC-SHA256"))
+    param(&mut params, "X-Amz-Credential", &credential)
+    param(&mut params, "X-Amz-Date", &date)
+    param(&mut params, "X-Amz-Expires", &length)
+    if string_len(&with.token) > 0 {
+        param(&mut params, "X-Amz-Security-Token", &with.token)
+    }
+    param(&mut params, "X-Amz-SignedHeaders", &string_from("host"))
+    let query = query_string(&params)
+    let mut headers: List<http.Header> = list_new()
+    list_push(&mut headers, header("host", &host_of(&url)))
+    let mut signed = string_new()
+    let text = canonical(method, path, &query, &headers, &string_from("UNSIGNED-PAYLOAD"), &mut signed)
+    let mut out = string_clone(base)
+    string_append(&mut out, path)
+    string_push(&mut out, '?')
+    string_append(&mut out, &query)
+    string_push_str(&mut out, "&X-Amz-Signature=")
+    string_append(&mut out, &signature(&with.secret_key, &date, region, service, &text))
+    Result.Ok(out)
+}
+
+// The host as `std/net/http` sends it: with the port only if it is not
+// the one of the scheme.
+fn host_of(url: &http.Url) -> String {
+    let mut host = string_clone(&url.host)
+    if url.port != (if url.secure { 443 } else { 80 }) {
+        string_push(&mut host, ':')
+        string_push_int(&mut host, url.port as i64)
+    }
+    host
+}
+
+// ---- requests ----
+
+/// A request to a service, not yet signed.
+pub struct Request {
+    /// The name that is signed, such as `sqs` or `ses`.
+    service: str,
+    /// What comes before `.region.amazonaws.com`, such as `email`.
+    host: String,
+    method: str,
+    /// The path as it is sent, encoded: `/` for most services.
+    path: String,
+    query: List<Param>,
+    headers: List<http.Header>,
+    body: String,
+}
+
+/// A `POST /` to a service whose host has the name of the service.
+pub fn request(service: str) -> Request {
+    Request { service: service, host: string_from(service), method: "POST", path: string_from("/"), query: list_new(), headers: list_new(), body: string_new() }
+}
+
+pub fn add_header(request: &mut Request, name: str, value: str) {
+    list_push(&mut request.headers, http.Header { name: string_from(name), value: string_from(value) })
+}
+
+/// Where a service is asked: the endpoint of the settings, or
+/// `https://{host}.{region}.amazonaws.com`, without a path.
+pub fn base_url(config: &Config, host: &String) -> String {
+    if string_len(&config.endpoint) > 0 {
+        let mut base = string_clone(&config.endpoint)
+        let length = string_len(&base)
+        if length > 0 && string_byte(&base, length - 1) == '/' {
+            base = string_slice(&base, 0, length - 1)
+        }
+        return base
+    }
+    let mut base = string_from("https://")
+    string_append(&mut base, host)
+    string_push(&mut base, '.')
+    string_append(&mut base, &config.region)
+    string_push_str(&mut base, ".amazonaws.com")
+    base
+}
+
+fn unescape_xml(text: &String) -> String {
+    let mut out = string_new()
+    let length = string_len(text)
+    let mut at = 0
+    while at < length {
+        let byte = string_byte(text, at)
+        if byte == '&' {
+            let mut end = at + 1
+            while end < length && end - at < 12 && string_byte(text, end) != ';' {
+                end += 1
+            }
+            if end < length && string_byte(text, end) == ';' {
+                let name = string_slice(text, at + 1, end)
+                let code = if string_eq(&name, &string_from("amp")) { '&' as i32 } else if string_eq(&name, &string_from("lt")) { '<' as i32 } else if string_eq(&name, &string_from("gt")) { '>' as i32 } else if string_eq(&name, &string_from("quot")) { '"' as i32 } else if string_eq(&name, &string_from("apos")) { '\'' as i32 } else { number_of(&name) }
+                if code >= 0 {
+                    push_utf8(&mut out, code)
+                    at = end + 1
+                    continue
+                }
+            }
+        }
+        string_push(&mut out, byte)
+        at += 1
+    }
+    out
+}
+
+// The code of `#10` or `#x1F600`, or -1.
+fn number_of(name: &String) -> i32 {
+    let length = string_len(name)
+    if length < 2 || string_byte(name, 0) != '#' {
+        return -1
+    }
+    let base = if string_byte(name, 1) == 'x' { 16 } else { 10 }
+    let mut at = if base == 16 { 2 } else { 1 }
+    if at >= length {
+        return -1
+    }
+    let mut code = 0
+    while at < length {
+        let byte = string_byte(name, at)
+        let digit = if byte >= '0' && byte <= '9' { byte - '0' } else if base == 16 && byte >= 'a' && byte <= 'f' { byte - 'a' + 10 } else if base == 16 && byte >= 'A' && byte <= 'F' { byte - 'A' + 10 } else { -1 }
+        if digit < 0 {
+            return -1
+        }
+        code = code * base + digit
+        if code > 0x10ffff {
+            return -1
+        }
+        at += 1
+    }
+    code
+}
+
+fn push_utf8(out: &mut String, code: i32) {
+    if code < 0x80 {
+        string_push(out, code)
+    } else if code < 0x800 {
+        string_push(out, 0xc0 | code >> 6)
+        string_push(out, 0x80 | code & 63)
+    } else if code < 0x10000 {
+        string_push(out, 0xe0 | code >> 12)
+        string_push(out, 0x80 | code >> 6 & 63)
+        string_push(out, 0x80 | code & 63)
+    } else {
+        string_push(out, 0xf0 | code >> 18)
+        string_push(out, 0x80 | code >> 12 & 63)
+        string_push(out, 0x80 | code >> 6 & 63)
+        string_push(out, 0x80 | code & 63)
+    }
+}
+
+// Where `part` starts in `text` at or after `from`, or -1.
+fn find(text: &String, part: &String, from: i32) -> i32 {
+    let length = string_len(part)
+    for start in from..string_len(text) - length + 1 {
+        let mut same = true
+        for i in 0..length {
+            if string_byte(text, start + i) != string_byte(part, i) {
+                same = false
+                break
+            }
+        }
+        if same {
+            return start
+        }
+    }
+    -1
+}
+
+/// What is inside each element `<tag>` of an XML answer, in order, as
+/// it is written there: an element inside has its own tags. This is for
+/// the answers of AWS, which have no attributes on the elements that
+/// hold values and no element inside one of the same name.
+pub fn xml_elements(xml: &String, tag: str) -> List<String> {
+    let mut open = string_from("<")
+    string_push_str(&mut open, tag)
+    string_push(&mut open, '>')
+    let mut close = string_from("</")
+    string_push_str(&mut close, tag)
+    string_push(&mut close, '>')
+    let mut all: List<String> = list_new()
+    let mut at = 0
+    loop {
+        let start = find(xml, &open, at)
+        if start < 0 {
+            break
+        }
+        let inside = start + string_len(&open)
+        let end = find(xml, &close, inside)
+        if end < 0 {
+            break
+        }
+        list_push(&mut all, string_slice(xml, inside, end))
+        at = end + string_len(&close)
+    }
+    all
+}
+
+/// The text of the first element `<tag>`, with `&amp;` and its like
+/// put back.
+pub fn xml_text(xml: &String, tag: str) -> Option<String> {
+    let all = xml_elements(xml, tag)
+    if list_len(&all) == 0 {
+        return Option.None
+    }
+    Option.Some(unescape_xml(&all[0]))
+}
+
+// The part of `com.amazonaws.sqs#QueueDoesNotExist:more` that names it.
+fn short_code(text: &String) -> String {
+    let mut start = 0
+    let mut end = string_len(text)
+    for i in 0..string_len(text) {
+        let byte = string_byte(text, i)
+        if byte == '#' {
+            start = i + 1
+        } else if byte == ':' {
+            end = i
+            break
+        }
+    }
+    if start > end {
+        start = 0
+    }
+    string_slice(text, start, end)
+}
+
+// What a refusal says. The services write it in three ways: JSON with
+// `__type`, a header with JSON, and XML.
+fn refusal(answer: &http.Response) -> Error {
+    let mut code = string_new()
+    let mut message = string_new()
+    match http.response_header(answer, "x-amzn-errortype") {
+        Option.Some(found) => code = short_code(found),
+        Option.None => {},
+    }
+    if string_len(&answer.body) > 0 && string_byte(&answer.body, 0) == '<' {
+        match xml_text(&answer.body, "Code") {
+            Option.Some(found) => code = found,
+            Option.None => {},
+        }
+        match xml_text(&answer.body, "Message") {
+            Option.Some(found) => message = found,
+            Option.None => {},
+        }
+    } else if string_len(&answer.body) > 0 {
+        match json.parse(&answer.body) {
+            Result.Ok(value) => {
+                match json.text_at(&value, "__type") {
+                    Option.Some(found) => code = short_code(&found),
+                    Option.None => {},
+                }
+                match json.text_at(&value, "message") {
+                    Option.Some(found) => message = found,
+                    Option.None => match json.text_at(&value, "Message") {
+                        Option.Some(found) => message = found,
+                        Option.None => {},
+                    },
+                }
+            },
+            Result.Err(_) => {},
+        }
+    }
+    if string_len(&code) == 0 {
+        // The answer to `HEAD` has no body.
+        code = string_from(http.reason(answer.status))
+    }
+    Error { status: answer.status, code: code, message: message }
+}
+
+/// Signs a request, sends it over a connection of its own, and gives
+/// the answer. An answer that is not from 200 to 299 is an error. This
+/// is what the modules of the services are made of, and how a service
+/// without one is asked.
+pub fn send(config: &Config, request: &Request) -> Result<http.Response, Error> {
+    let with = credentials(config)?
+    let base = base_url(config, &request.host)
+    let url = match http.parse_url(&base) {
+        Option.Some(url) => url,
+        Option.None => return Result.Err(failure("Config", "the endpoint is not a URL")),
+    }
+    let query = query_string(&request.query)
+    let date = stamp(time.unix())
+    let payload = hex.encode(&sha256.sum(&request.body))
+
+    let mut headers: List<http.Header> = list_new()
+    for one in &request.headers {
+        list_push(&mut headers, http.Header { name: string_clone(&one.name), value: string_clone(&one.value) })
+    }
+    list_push(&mut headers, header("x-amz-date", &date))
+    if string_len(&with.token) > 0 {
+        list_push(&mut headers, header("x-amz-security-token", &with.token))
+    }
+    // S3 signs the path as it is sent and asks for the sum of the body
+    // in a header; the others sign the path encoded once more.
+    let s3 = string_eq(&string_from(request.service), &string_from("s3"))
+    if s3 {
+        list_push(&mut headers, header("x-amz-content-sha256", &payload))
+    }
+    let signed_path = if s3 { string_clone(&request.path) } else { encode(&request.path, true) }
+    list_push(&mut headers, header("host", &host_of(&url)))
+    let signature = authorization(&with, &config.region, request.service, request.method, &signed_path, &query, &headers, &payload, &date)
+    list_push(&mut headers, header("Authorization", &signature))
+
+    let mut full = string_clone(&base)
+    string_append(&mut full, &request.path)
+    if string_len(&query) > 0 {
+        string_push(&mut full, '?')
+        string_append(&mut full, &query)
+    }
+    let mut client = http.client()
+    client.wait = config.wait
+    client.most = config.most
+    match https.fetch_with(&*config.tls, &client, request.method, &full, &headers, &request.body) {
+        Result.Ok(answer) => {
+            if answer.status >= 200 && answer.status < 300 {
+                Result.Ok(answer)
+            } else {
+                Result.Err(refusal(&answer))
+            }
+        },
+        Result.Err(error) => Result.Err(network(&error)),
+    }
+}
+
+/// A service that speaks JSON with the operation in `X-Amz-Target`, as
+/// DynamoDB, SQS, Secrets Manager, and SSM do: for
+/// `AmazonSQS.SendMessage`, `prefix` is `AmazonSQS` and `operation`
+/// `SendMessage`. `version` is `1.0` or `1.1`.
+pub fn json_call(config: &Config, service: str, prefix: str, operation: str, version: str, input: &json.Value) -> Result<json.Value, Error> {
+    let mut call = request(service)
+    let mut kind = string_from("application/x-amz-json-")
+    string_push_str(&mut kind, version)
+    list_push(&mut call.headers, header("content-type", &kind))
+    let mut target = string_from(prefix)
+    string_push(&mut target, '.')
+    string_push_str(&mut target, operation)
+    list_push(&mut call.headers, header("x-amz-target", &target))
+    call.body = json.write(input)
+    let answer = send(config, &call)?
+    match json.parse(&answer.body) {
+        Result.Ok(value) => Result.Ok(value),
+        Result.Err(_) => Result.Err(failure("Protocol", "the answer is not JSON")),
+    }
+}

@@ -1,0 +1,573 @@
+// The signing against the examples that AWS publishes, and each service
+// against a server of the test, which says what it was sent. The
+// services against a stand-in that checks signatures are in
+// `aws/live_test.nx`.
+
+import "std/aws"
+import "std/aws/s3"
+import "std/aws/sqs"
+import "std/aws/sns"
+import "std/aws/ses"
+import "std/aws/dynamodb"
+import "std/aws/secretsmanager"
+import "std/aws/ssm"
+import "std/aws/lambda"
+import "std/net"
+import "std/net/http"
+import "std/io"
+import "std/os"
+import "std/task"
+import "std/time"
+import "std/encoding/json"
+import "std/encoding/hex"
+import "std/crypto/sha256"
+
+const EMPTY: str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+fn contains(text: &String, part: str) -> bool {
+    let wanted = string_from(part)
+    for start in 0..string_len(text) - string_len(&wanted) + 1 {
+        if string_eq(&string_slice(text, start, start + string_len(&wanted)), &wanted) {
+            return true
+        }
+    }
+    false
+}
+
+fn says(text: &String, part: str) {
+    if !contains(text, part) {
+        print(part)
+        print("is not in")
+        print(text)
+        assert(false)
+    }
+}
+
+fn ok<T>(result: Result<T, aws.Error>) -> T {
+    match result {
+        Result.Ok(value) => value,
+        Result.Err(error) => {
+            print(&error.code)
+            print(&error.message)
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn failure<T>(result: Result<T, aws.Error>) -> aws.Error {
+    match result {
+        Result.Ok(_) => {
+            assert(false)
+            loop {}
+        },
+        Result.Err(error) => error,
+    }
+}
+
+// ---- signing ----
+
+fn keys(access: str, secret: str) -> aws.Credentials {
+    aws.Credentials { access_key: string_from(access), secret_key: string_from(secret), token: string_new() }
+}
+
+fn header(name: str, value: str) -> http.Header {
+    http.Header { name: string_from(name), value: string_from(value) }
+}
+
+fn signed(with: &aws.Credentials, service: str, path: str, query: str, headers: &List<http.Header>, date: str) -> String {
+    aws.authorization(with, &string_from("us-east-1"), service, "GET", &string_from(path), &string_from(query), headers, &string_from(EMPTY), &string_from(date))
+}
+
+fn test_the_vanilla_example_of_the_test_suite_of_aws() {
+    let with = keys("AKIDEXAMPLE", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY")
+    let mut headers: List<http.Header> = list_new()
+    list_push(&mut headers, header("X-Amz-Date", "20150830T123600Z"))
+    list_push(&mut headers, header("Host", "example.amazonaws.com"))
+    let made = signed(&with, "service", "/", "", &headers, "20150830T123600Z")
+    assert(is(&made, "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"))
+}
+
+fn test_the_example_of_the_guide_of_aws_with_a_query() {
+    let with = keys("AKIDEXAMPLE", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY")
+    let mut params: List<aws.Param> = list_new()
+    aws.param(&mut params, "Version", &string_from("2010-05-08"))
+    aws.param(&mut params, "Action", &string_from("ListUsers"))
+    let query = aws.query_string(&params)
+    assert(is(&query, "Action=ListUsers&Version=2010-05-08"))
+    let mut headers: List<http.Header> = list_new()
+    list_push(&mut headers, header("content-type", "application/x-www-form-urlencoded; charset=utf-8"))
+    list_push(&mut headers, header("host", "iam.amazonaws.com"))
+    list_push(&mut headers, header("x-amz-date", "20150830T123600Z"))
+    let made = signed(&with, "iam", "/", "Action=ListUsers&Version=2010-05-08", &headers, "20150830T123600Z")
+    says(&made, "Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7")
+}
+
+fn test_the_example_of_s3_with_a_header() {
+    let with = keys("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+    let mut headers: List<http.Header> = list_new()
+    list_push(&mut headers, header("host", "examplebucket.s3.amazonaws.com"))
+    list_push(&mut headers, header("range", "bytes=0-9"))
+    list_push(&mut headers, header("x-amz-content-sha256", EMPTY))
+    list_push(&mut headers, header("x-amz-date", "20130524T000000Z"))
+    let made = signed(&with, "s3", "/test.txt", "", &headers, "20130524T000000Z")
+    says(&made, "SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")
+}
+
+fn test_the_example_of_s3_with_a_signed_url() {
+    let with = keys("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+    // 2013-05-24T00:00:00Z
+    let url = ok(aws.presigned_url(&with, &string_from("us-east-1"), "s3", "GET", &string_from("https://examplebucket.s3.amazonaws.com"), &string_from("/test.txt"), 86400, 1369353600))
+    assert(is(&url, "https://examplebucket.s3.amazonaws.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"))
+    failure(aws.presigned_url(&with, &string_from("us-east-1"), "s3", "GET", &string_from("https://x"), &string_from("/a"), 604801, 0))
+}
+
+fn test_encoding_and_times() {
+    assert(is(&aws.encode(&string_from("a b/c+d=e~f.ก"), false), "a%20b%2Fc%2Bd%3De~f.%E0%B8%81"))
+    assert(is(&aws.encode(&string_from("a b/c"), true), "a%20b/c"))
+    assert(is(&aws.stamp(1369353600), "20130524T000000Z"))
+}
+
+fn test_the_elements_of_xml() {
+    let xml = string_from("<R><C><Key>a&amp;b &#x3C;&#62; &#3585;</Key></C><C><Key>second</Key></C><T></T></R>")
+    let all = aws.xml_elements(&xml, "Key")
+    assert(list_len(&all) == 2 && is(&all[1], "second"))
+    match aws.xml_text(&xml, "Key") {
+        Option.Some(key) => assert(is(&key, "a&b <> ก")),
+        Option.None => assert(false),
+    }
+    match aws.xml_text(&xml, "T") {
+        Option.Some(text) => assert(is(&text, "")),
+        Option.None => assert(false),
+    }
+    match aws.xml_text(&xml, "Missing") {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+    assert(list_len(&aws.xml_elements(&string_from("<Key>no end"), "Key")) == 0)
+}
+
+// The signature that the request sent should have, for the path as it
+// is to be signed: made again from what was heard.
+fn check_signature(request: &String, service: str, signed_path: str) {
+    let end = http.head_end(request, 0)
+    assert(end > 0)
+    match http.parse_head(&string_slice(request, 0, end)) {
+        Result.Ok(head) => {
+            let mut headers: List<http.Header> = list_new()
+            let mut date = string_new()
+            let mut sent = string_new()
+            let mut payload = string_new()
+            let names: str = "content-type host x-amz-content-sha256 x-amz-date "
+            let mut name = string_new()
+            for i in 0..str_len(names) {
+                if str_byte(names, i) != ' ' {
+                    string_push(&mut name, str_byte(names, i))
+                    continue
+                }
+                for header in &head.headers {
+                    if !string_eq(&header.name, &name) && !(is(&name, "host") && is(&header.name, "Host")) {
+                        continue
+                    }
+                    list_push(&mut headers, http.Header { name: string_clone(&name), value: string_clone(&header.value) })
+                    if is(&name, "x-amz-date") {
+                        date = string_clone(&header.value)
+                    }
+                    if is(&name, "x-amz-content-sha256") {
+                        payload = string_clone(&header.value)
+                    }
+                }
+                name = string_new()
+            }
+            for header in &head.headers {
+                if is(&header.name, "Authorization") {
+                    sent = string_clone(&header.value)
+                }
+            }
+            if string_len(&payload) == 0 {
+                payload = hex.encode(&sha256.sum(&string_slice(request, end, string_len(request))))
+            }
+            let with = keys("AKIDEXAMPLE", "a-secret")
+            let made = aws.authorization(&with, &string_from("ap-southeast-1"), service, "PUT", &string_from(signed_path), &string_new(), &headers, &payload, &date)
+            let again = aws.authorization(&with, &string_from("ap-southeast-1"), service, "POST", &string_from(signed_path), &string_new(), &headers, &payload, &date)
+            assert(string_eq(&sent, &made) || string_eq(&sent, &again))
+        },
+        Result.Err(_) => assert(false),
+    }
+}
+
+// ---- a server of the test ----
+
+struct Fake {
+    listener: Shared<net.Listener>,
+    answers: List<String>,
+}
+
+// Takes one connection for each answer, and gives what each sent.
+fn pretend(fake: Fake) -> List<String> {
+    let mut heard: List<String> = list_new()
+    for answer in &fake.answers {
+        match net.accept(&*fake.listener, 5 * time.SECOND) {
+            Result.Ok(conn) => {
+                let mut conn = conn
+                net.read_within(&mut conn, 2 * time.SECOND)
+                let mut request = string_new()
+                loop {
+                    let end = http.head_end(&request, 0)
+                    if end >= 0 && string_len(&request) >= end + length_in(&request) {
+                        break
+                    }
+                    match conn.read(&mut request, 65536) {
+                        Result.Ok(count) => if count == 0 {
+                            break
+                        },
+                        Result.Err(_) => break,
+                    }
+                }
+                list_push(&mut heard, request)
+                match conn.write(answer) {
+                    Result.Ok(_) => {},
+                    Result.Err(_) => {},
+                }
+            },
+            Result.Err(_) => break,
+        }
+    }
+    heard
+}
+
+fn length_in(request: &String) -> i32 {
+    let name = string_from("Content-Length: ")
+    for start in 0..string_len(request) - string_len(&name) + 1 {
+        if string_eq(&string_slice(request, start, start + string_len(&name)), &name) {
+            let mut at = start + string_len(&name)
+            let mut length = 0
+            while at < string_len(request) && string_byte(request, at) >= '0' && string_byte(request, at) <= '9' {
+                length = length * 10 + string_byte(request, at) - '0'
+                at += 1
+            }
+            return length
+        }
+    }
+    0
+}
+
+fn answer(status: str, headers: str, body: str) -> String {
+    let mut out = string_from("HTTP/1.1 ")
+    string_push_str(&mut out, status)
+    string_push_str(&mut out, "\r\nConnection: close\r\nContent-Length: ")
+    string_push_int(&mut out, str_len(body) as i64)
+    string_push_str(&mut out, "\r\n")
+    string_push_str(&mut out, headers)
+    string_push_str(&mut out, "\r\n")
+    string_push_str(&mut out, body)
+    out
+}
+
+struct Stage {
+    listener: Shared<net.Listener>,
+    config: aws.Config,
+}
+
+fn stage() -> Stage {
+    let listener = match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Ok(listener) => shared_new(listener),
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        },
+    }
+    let mut config = aws.config(&string_from("ap-southeast-1"), &string_from("AKIDEXAMPLE"), &string_from("a-secret"))
+    let mut endpoint = string_from("http://127.0.0.1:")
+    string_push_int(&mut endpoint, net.port(&*listener) as i64)
+    config.endpoint = endpoint
+    config.wait = 3 * time.SECOND
+    Stage { listener: listener, config: config }
+}
+
+fn play(stage: &Stage, group: &task.Group, answers: List<String>) -> task.Task<List<String>> {
+    match task.spawn(group, Fake { listener: clone(&stage.listener), answers: answers }, pretend) {
+        Option.Some(running) => running,
+        Option.None => {
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+fn one(first: String) -> List<String> {
+    let mut all: List<String> = list_new()
+    list_push(&mut all, first)
+    all
+}
+
+fn test_s3_asks_and_reads() {
+    let stage = stage()
+    let group = task.group()
+    let mut answers = one(answer("200 OK", "", ""))
+    list_push(&mut answers, answer("200 OK", "", "hello"))
+    list_push(&mut answers, answer("200 OK", "", "<ListBucketResult><Contents><Key>a/1 &amp; 2</Key><LastModified>2026-12-27T00:00:00.000Z</LastModified><Size>5</Size></Contents><NextContinuationToken>more==</NextContinuationToken></ListBucketResult>"))
+    list_push(&mut answers, answer("404 Not Found", "", "<Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>"))
+    list_push(&mut answers, answer("404 Not Found", "", ""))
+    let server = play(&stage, &group, answers)
+    let config = &stage.config
+    let bucket = string_from("shop")
+    ok(s3.put(config, &bucket, &string_from("photos/a b+1.png"), &string_from("hello"), "image/png"))
+    assert(is(&ok(s3.get(config, &bucket, &string_from("k"))), "hello"))
+    let page = ok(s3.list(config, &bucket, &string_from("a/"), &string_from("from==")))
+    assert(list_len(&page.objects) == 1)
+    assert(is(&page.objects[0].key, "a/1 & 2"))
+    assert(page.objects[0].size == 5)
+    assert(is(&page.next, "more=="))
+    let missing = failure(s3.get(config, &bucket, &string_from("gone")))
+    assert(missing.status == 404 && aws.is(&missing, "NoSuchKey") && !aws.retryable(&missing))
+    match ok(s3.size(config, &bucket, &string_from("gone"))) {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+    let heard = task.join(server)
+    assert(list_len(&heard) == 5)
+    says(&heard[0], "PUT /shop/photos/a%20b%2B1.png HTTP/1.1\r\n")
+    // S3 signs the path as it is sent.
+    check_signature(&heard[0], "s3", "/shop/photos/a%20b%2B1.png")
+    says(&heard[0], "content-type: image/png\r\n")
+    says(&heard[0], "x-amz-content-sha256: 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\r\n")
+    says(&heard[0], "Authorization: AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/")
+    says(&heard[0], "/ap-southeast-1/s3/aws4_request, SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date, Signature=")
+    says(&heard[0], "\r\n\r\nhello")
+    says(&heard[2], "GET /shop?continuation-token=from%3D%3D&list-type=2&prefix=a%2F HTTP/1.1\r\n")
+}
+
+fn test_a_bucket_of_aws_is_in_the_host() {
+    let config = aws.config(&string_from("ap-southeast-1"), &string_from("AKIDEXAMPLE"), &string_from("a-secret"))
+    let link = ok(s3.presign_get(&config, &string_from("shop"), &string_from("a.txt"), 60))
+    says(&link, "https://shop.s3.ap-southeast-1.amazonaws.com/a.txt?X-Amz-Algorithm=")
+    // A dot in the name is not covered by the certificate.
+    let link = ok(s3.presign_put(&config, &string_from("shop.example.com"), &string_from("a.txt"), 60))
+    says(&link, "https://s3.ap-southeast-1.amazonaws.com/shop.example.com/a.txt?")
+    failure(s3.presign_get(&config, &string_from("shop/other"), &string_from("a"), 60))
+    failure(s3.presign_get(&config, &string_from("shop"), &string_new(), 60))
+}
+
+fn test_queues_topics_and_mail() {
+    let stage = stage()
+    let group = task.group()
+    let mut answers = one(answer("200 OK", "", "{\"QueueUrl\":\"http://q/1/jobs\"}"))
+    list_push(&mut answers, answer("200 OK", "", "{\"MessageId\":\"m-1\"}"))
+    list_push(&mut answers, answer("200 OK", "", "{\"Messages\":[{\"MessageId\":\"m-1\",\"Body\":\"work\",\"ReceiptHandle\":\"r-1\"}]}"))
+    list_push(&mut answers, answer("200 OK", "", "{}"))
+    list_push(&mut answers, answer("200 OK", "", "<PublishResponse><PublishResult><MessageId>n-1</MessageId></PublishResult></PublishResponse>"))
+    list_push(&mut answers, answer("200 OK", "", "{\"MessageId\":\"e-1\"}"))
+    list_push(&mut answers, answer("400 Bad Request", "", "{\"__type\":\"com.amazonaws.sqs#QueueDoesNotExist\",\"message\":\"no such queue\"}"))
+    let server = play(&stage, &group, answers)
+    let config = &stage.config
+    let queue = ok(sqs.queue_url(config, &string_from("jobs")))
+    assert(is(&queue, "http://q/1/jobs"))
+    assert(is(&ok(sqs.send(config, &queue, &string_from("work"))), "m-1"))
+    let messages = ok(sqs.receive(config, &queue, 10, 1))
+    assert(list_len(&messages) == 1 && is(&messages[0].body, "work") && is(&messages[0].receipt, "r-1"))
+    ok(sqs.delete(config, &queue, &messages[0].receipt))
+    assert(is(&ok(sns.publish(config, &string_from("arn:aws:sns:ap-southeast-1:1:news"), &string_from("a b&c"))), "n-1"))
+    let mut mail = ses.email(&string_from("shop@example.com"), &string_from("Order"))
+    ses.to(&mut mail, &string_from("ann@example.com"))
+    ses.body_text(&mut mail, &string_from("On its way."))
+    assert(is(&ok(ses.send(config, &mail)), "e-1"))
+    let missing = failure(sqs.queue_url(config, &string_from("none")))
+    assert(aws.is(&missing, "QueueDoesNotExist") && is(&missing.message, "no such queue"))
+    let heard = task.join(server)
+    assert(list_len(&heard) == 7)
+    says(&heard[0], "POST / HTTP/1.1\r\n")
+    says(&heard[0], "x-amz-target: AmazonSQS.GetQueueUrl\r\n")
+    says(&heard[0], "content-type: application/x-amz-json-1.0\r\n")
+    says(&heard[1], "{\"QueueUrl\":\"http://q/1/jobs\",\"MessageBody\":\"work\"}")
+    says(&heard[4], "Action=Publish&Message=a%20b%26c&TopicArn=arn%3Aaws%3Asns%3Aap-southeast-1%3A1%3Anews&Version=2010-03-31")
+    says(&heard[5], "POST /v2/email/outbound-emails HTTP/1.1\r\n")
+    says(&heard[5], "/ap-southeast-1/ses/aws4_request")
+    says(&heard[5], "\"ToAddresses\":[\"ann@example.com\"]")
+}
+
+fn test_tables_secrets_and_functions() {
+    let stage = stage()
+    let group = task.group()
+    let mut answers = one(answer("200 OK", "", "{}"))
+    list_push(&mut answers, answer("200 OK", "", "{\"Item\":{\"id\":{\"S\":\"u1\"},\"age\":{\"N\":\"9007199254740993\"},\"on\":{\"BOOL\":true},\"raw\":{\"B\":\"AAE=\"}}}"))
+    list_push(&mut answers, answer("200 OK", "", "{}"))
+    list_push(&mut answers, answer("400 Bad Request", "", "{\"__type\":\"com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException\",\"message\":\"no\"}"))
+    list_push(&mut answers, answer("200 OK", "", "{\"Items\":[{\"id\":{\"S\":\"u1\"}}],\"LastEvaluatedKey\":{\"id\":{\"S\":\"u1\"}}}"))
+    list_push(&mut answers, answer("200 OK", "", "{\"SecretString\":\"s3cret\"}"))
+    list_push(&mut answers, answer("200 OK", "", "{\"Parameter\":{\"Value\":\"https://api\"}}"))
+    list_push(&mut answers, answer("200 OK", "", "{\"width\":100}"))
+    list_push(&mut answers, answer("200 OK", "X-Amz-Function-Error: Unhandled\r\n", "{\"errorMessage\":\"boom\"}"))
+    list_push(&mut answers, answer("202 Accepted", "", ""))
+    list_push(&mut answers, answer("404 Not Found", "x-amzn-ErrorType: ResourceNotFoundException:http://x/\r\n", "{\"Message\":\"Function not found\"}"))
+    list_push(&mut answers, answer("503 Service Unavailable", "", "busy"))
+    let server = play(&stage, &group, answers)
+    let config = &stage.config
+    let table = string_from("users")
+
+    let mut item = dynamodb.item()
+    dynamodb.text(&mut item, "id", &string_from("u1"))
+    dynamodb.number(&mut item, "age", 9007199254740993)
+    ok(dynamodb.put(config, &table, item))
+    let mut key = dynamodb.item()
+    dynamodb.text(&mut key, "id", &string_from("u1"))
+    match ok(dynamodb.get(config, &table, key)) {
+        Option.Some(found) => {
+            match dynamodb.number_at(&found, "age") {
+                Option.Some(age) => assert(age == 9007199254740993),
+                Option.None => assert(false),
+            }
+            match dynamodb.flag_at(&found, "on") {
+                Option.Some(on) => assert(on),
+                Option.None => assert(false),
+            }
+            match dynamodb.bytes_at(&found, "raw") {
+                Option.Some(raw) => assert(string_len(&raw) == 2 && string_byte(&raw, 1) == 1),
+                Option.None => assert(false),
+            }
+            match dynamodb.text_at(&found, "age") {
+                Option.Some(_) => assert(false),
+                Option.None => {},
+            }
+        },
+        Option.None => assert(false),
+    }
+    match ok(dynamodb.get(config, &table, dynamodb.item())) {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+    assert(!ok(dynamodb.put_new(config, &table, dynamodb.item(), &string_from("id"))))
+    let page = ok(dynamodb.query(config, &table, "id = :id", dynamodb.item(), json.Value.Null))
+    assert(list_len(&page.items) == 1)
+    assert(is(&json.write(&page.next), "{\"id\":{\"S\":\"u1\"}}"))
+
+    assert(is(&ok(secretsmanager.get(config, &string_from("prod/db"))), "s3cret"))
+    assert(is(&ok(ssm.get_parameter(config, &string_from("/shop/url"))), "https://api"))
+
+    let name = string_from("arn:aws:lambda:ap-southeast-1:1:function:resize")
+    assert(is(&ok(lambda.invoke(config, &name, &string_from("{}"))), "{\"width\":100}"))
+    let failed = failure(lambda.invoke(config, &name, &string_from("{}")))
+    assert(aws.is(&failed, "FunctionError") && contains(&failed.message, "boom"))
+    ok(lambda.invoke_later(config, &name, &string_from("{}")))
+    let missing = failure(lambda.invoke(config, &name, &string_from("{}")))
+    assert(aws.is(&missing, "ResourceNotFoundException") && is(&missing.message, "Function not found"))
+    let busy = failure(ssm.get_parameter(config, &string_from("x")))
+    assert(busy.status == 503 && aws.retryable(&busy))
+
+    let heard = task.join(server)
+    assert(list_len(&heard) == 12)
+    says(&heard[0], "x-amz-target: DynamoDB_20120810.PutItem\r\n")
+    says(&heard[0], "{\"TableName\":\"users\",\"Item\":{\"id\":{\"S\":\"u1\"},\"age\":{\"N\":\"9007199254740993\"}}}")
+    says(&heard[5], "x-amz-target: secretsmanager.GetSecretValue\r\n")
+    says(&heard[6], "x-amz-target: AmazonSSM.GetParameter\r\n")
+    says(&heard[7], "POST /2015-03-31/functions/arn%3Aaws%3Alambda%3Aap-southeast-1%3A1%3Afunction%3Aresize/invocations HTTP/1.1\r\n")
+    says(&heard[9], "x-amz-invocation-type: Event\r\n")
+    // The other services sign the path encoded once more.
+    check_signature(&heard[7], "lambda", "/2015-03-31/functions/arn%253Aaws%253Alambda%253Aap-southeast-1%253A1%253Afunction%253Aresize/invocations")
+}
+
+// ---- credentials ----
+
+fn set(name: str, value: &String) {
+    os.set_env(&string_from(name), value)
+}
+
+fn clear() {
+    let names: str = "AWS_REGION AWS_DEFAULT_REGION AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_ENDPOINT_URL AWS_CONTAINER_CREDENTIALS_FULL_URI AWS_CONTAINER_CREDENTIALS_RELATIVE_URI AWS_CONTAINER_AUTHORIZATION_TOKEN AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE AWS_EC2_METADATA_DISABLED AWS_EC2_METADATA_SERVICE_ENDPOINT "
+    let mut name = string_new()
+    for i in 0..str_len(names) {
+        if str_byte(names, i) == ' ' {
+            os.set_env(&name, &string_new())
+            name = string_new()
+        } else {
+            string_push(&mut name, str_byte(names, i))
+        }
+    }
+}
+
+fn keys_answer(access: str, expires: i64) -> String {
+    let mut body = string_from("{\"Code\":\"Success\",\"AccessKeyId\":\"")
+    string_push_str(&mut body, access)
+    string_push_str(&mut body, "\",\"SecretAccessKey\":\"s\",\"Token\":\"t\",\"Expiration\":\"")
+    string_append(&mut body, &time.rfc3339(expires))
+    string_push_str(&mut body, "\"}")
+    let mut out = string_from("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ")
+    string_push_int(&mut out, string_len(&body) as i64)
+    string_push_str(&mut out, "\r\n\r\n")
+    string_append(&mut out, &body)
+    out
+}
+
+// The environment is one for the whole program, so all that reads it is
+// in one test.
+fn test_settings_and_credentials_from_the_environment() {
+    clear()
+    failure(aws.from_env())
+    set("AWS_DEFAULT_REGION", &string_from("eu-west-1"))
+    set("AWS_ACCESS_KEY_ID", &string_from("AKID"))
+    failure(aws.from_env())
+    set("AWS_SECRET_ACCESS_KEY", &string_from("secret"))
+    set("AWS_SESSION_TOKEN", &string_from("session"))
+    set("AWS_ENDPOINT_URL", &string_from("http://127.0.0.1:4566/"))
+    let config = ok(aws.from_env())
+    assert(is(&config.region, "eu-west-1"))
+    assert(is(&aws.base_url(&config, &string_from("sqs")), "http://127.0.0.1:4566"))
+    let with = ok(aws.credentials(&config))
+    assert(is(&with.access_key, "AKID") && is(&with.token, "session"))
+
+    // The role of an EC2 instance: a token, the name, the keys.
+    clear()
+    set("AWS_REGION", &string_from("eu-west-1"))
+    let stage = stage()
+    set("AWS_EC2_METADATA_SERVICE_ENDPOINT", &stage.config.endpoint)
+    let group = task.group()
+    let mut answers = one(answer("200 OK", "", "imds-token"))
+    list_push(&mut answers, answer("200 OK", "", "app-role\n"))
+    list_push(&mut answers, keys_answer("FROM-ROLE", time.unix() + 3600))
+    let server = play(&stage, &group, answers)
+    let config = ok(aws.from_env())
+    let with = ok(aws.credentials(&config))
+    assert(is(&with.access_key, "FROM-ROLE") && is(&with.token, "t"))
+    // Kept until near their end: the server has no more answers.
+    let with = ok(aws.credentials(&config))
+    assert(is(&with.access_key, "FROM-ROLE"))
+    let heard = task.join(server)
+    assert(list_len(&heard) == 3)
+    says(&heard[0], "PUT /latest/api/token HTTP/1.1\r\n")
+    says(&heard[0], "X-aws-ec2-metadata-token-ttl-seconds: 21600\r\n")
+    says(&heard[1], "X-aws-ec2-metadata-token: imds-token\r\n")
+    says(&heard[2], "GET /latest/meta-data/iam/security-credentials/app-role HTTP/1.1\r\n")
+
+    // Of a container, with a token; near their end they are fetched
+    // again, and what is there is used while that fails.
+    clear()
+    set("AWS_REGION", &string_from("eu-west-1"))
+    let mut url = string_clone(&stage.config.endpoint)
+    string_push_str(&mut url, "/creds")
+    set("AWS_CONTAINER_CREDENTIALS_FULL_URI", &url)
+    set("AWS_CONTAINER_AUTHORIZATION_TOKEN", &string_from("pod-token"))
+    let mut answers = one(keys_answer("FIRST", time.unix() + 120))
+    list_push(&mut answers, keys_answer("SECOND", time.unix() + 200))
+    list_push(&mut answers, answer("500 Internal Server Error", "", ""))
+    let server = play(&stage, &group, answers)
+    let config = ok(aws.from_env())
+    assert(is(&ok(aws.credentials(&config)).access_key, "FIRST"))
+    assert(is(&ok(aws.credentials(&config)).access_key, "SECOND"))
+    assert(is(&ok(aws.credentials(&config)).access_key, "SECOND"))
+    let heard = task.join(server)
+    says(&heard[0], "GET /creds HTTP/1.1\r\n")
+    says(&heard[0], "Authorization: pod-token\r\n")
+
+    // A token is not sent in the clear to another machine.
+    set("AWS_CONTAINER_CREDENTIALS_FULL_URI", &string_from("http://example.com/creds"))
+    failure(aws.from_env())
+    clear()
+    set("AWS_REGION", &string_from("eu-west-1"))
+    set("AWS_EC2_METADATA_DISABLED", &string_from("true"))
+    failure(aws.from_env())
+}

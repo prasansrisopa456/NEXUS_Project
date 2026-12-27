@@ -1,10 +1,10 @@
-// What `packages/mysql` reads of a server. With the first byte of the
+// What `std/database/mysql` reads of a server. With the first byte of the
 // input even, the server says the rest from the start; with it odd, it
 // has let the client in first, and the rest answers the statements.
 
 import driver
 import peer
-import "github.com/prasansrisopa456/NEXUS_Project/packages/mysql"
+import "std/database/mysql"
 import "std/database/sql"
 import "std/encoding/hex"
 import "std/net"

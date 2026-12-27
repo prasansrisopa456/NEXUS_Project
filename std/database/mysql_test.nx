@@ -5,7 +5,7 @@
 // otherwise do nothing and pass. `scripts/test-databases.sh` sets
 // it, with a server in a container that takes only TLS.
 
-import "github.com/prasansrisopa456/NEXUS_Project/packages/mysql"
+import "std/database/mysql"
 import "std/database/sql"
 import "std/encoding/hex"
 import "std/net"
@@ -51,6 +51,31 @@ fn failure<T>(result: Result<T, sql.Error>) -> sql.Error {
 }
 
 // ---- without a server ----
+
+fn test_settings_from_the_environment() {
+    let values: str = "DB_HOST=db.internal\nDB_PORT=3307\nDB_USER=app\nDB_PASSWORD=s3cret\nDB_NAME=shop\nDB_TLS=off\n"
+    match os.parse_env(&string_from(values)) {
+        Result.Ok(variables) => {
+            for variable in &variables {
+                os.set_env(&variable.name, &variable.value)
+            }
+        },
+        Result.Err(_) => assert(false),
+    }
+    let config = ok(mysql.from_env())
+    assert(is(&config.host, "db.internal"))
+    assert(config.port == 3307)
+    assert(is(&config.user, "app"))
+    assert(is(&config.password, "s3cret"))
+    assert(is(&config.database, "shop"))
+    os.set_env(&string_from("DB_PORT"), &string_from("none"))
+    failure(mysql.from_env())
+    os.set_env(&string_from("DB_PORT"), &string_new())
+    assert(ok(mysql.from_env()).port == 3306)
+    os.set_env(&string_from("DB_TLS"), &string_from("yes"))
+    failure(mysql.from_env())
+    os.set_env(&string_from("DB_TLS"), &string_new())
+}
 
 struct Fake {
     listener: net.Listener,

@@ -1,0 +1,999 @@
+// Redis, and what speaks its protocol (Valkey, ElastiCache, KeyDB),
+// written in NEXUS over `std/net`: RESP2, over TLS unless that is
+// turned off, with a password or a user of the access lists.
+//
+//     let config = redis.from_env()?
+//     let pool = redis.pool(config, 20)
+//     let mut db = redis.take(&pool)?
+//     redis.set(&mut db, &key, &value)?
+//
+// A `Client` is one connection, for one thread. A server takes one
+// from a `Pool` for each request. Keys and values are bytes, as all
+// bytes in NEXUS are a `String`.
+
+import "std/net"
+import "std/io"
+import "std/os"
+import "std/fs"
+import "std/sync"
+import "std/time"
+import "std/crypto/tls"
+import "std/collections/map"
+
+// The longest reply that is taken from a server.
+const MOST_REPLY: i32 = 64 * 1024 * 1024
+// How deep arrays can be inside each other.
+const MOST_DEPTH: i32 = 32
+
+/// The kinds of failure a program handles differently.
+pub enum Kind {
+    /// The connection failed, or could not be made. It is not known
+    /// whether the command took effect.
+    Lost,
+    /// Every connection of the pool is in use.
+    Busy,
+    /// The server refused the command: `message` is what it said, such
+    /// as `WRONGTYPE ...` or `NOAUTH ...`.
+    Server,
+    /// A wrong setting, a wrong use, or an answer that is not Redis.
+    Other,
+}
+
+pub struct Error {
+    kind: Kind,
+    message: String,
+}
+
+/// What a server answers.
+pub enum Reply {
+    /// Nothing there.
+    Nil,
+    /// A word such as `OK` or `PONG`.
+    Status(String),
+    Int(i64),
+    Bytes(String),
+    Array(List<Reply>),
+    /// A failure inside an array, as `EXEC` gives for one command of a
+    /// transaction. A failure of the command itself is an `Error`.
+    Failed(String),
+}
+
+/// What came on a channel that was subscribed to.
+pub struct Message {
+    channel: String,
+    body: String,
+}
+
+/// Where a server is and who asks it.
+pub struct Config {
+    host: String,
+    port: i32,
+    /// Empty for the user `default`.
+    username: String,
+    /// Empty if the server asks for none.
+    password: String,
+    /// The number of the database, 0 at first.
+    database: i32,
+    /// The most time without an answer: for connecting, and then for
+    /// each read and write. In nanoseconds, as in `std/time`.
+    wait: i64,
+    private secure: bool,
+    private tls: Shared<tls.Config>,
+}
+
+/// Settings with TLS, the certificate of the server checked, no
+/// password, database 0, and 30 seconds of waiting. A server on the
+/// same machine usually has no TLS: see `without_tls`.
+pub fn config(host: str, port: i32) -> Config {
+    Config { host: string_from(host), port: port, username: string_new(), password: string_new(), database: 0, wait: 30 * time.SECOND, secure: true, tls: shared_new(tls.client()) }
+}
+
+/// Also trusts the certificates of `pem`, for a server whose
+/// certificate the system does not know.
+pub fn trust(config: &mut Config, pem: &String) -> Result<i32, Error> {
+    let mut settings = tls.client()
+    match tls.add_root(&mut settings, pem) {
+        Result.Ok(count) => {
+            config.tls = shared_new(settings)
+            Result.Ok(count)
+        },
+        Result.Err(error) => Result.Err(refused_as(&error.message)),
+    }
+}
+
+/// Uses these settings of TLS, for a client certificate, say.
+pub fn use_tls(config: &mut Config, settings: tls.Config) {
+    config.secure = true
+    config.tls = shared_new(settings)
+}
+
+/// No TLS: the password, the keys, and the values cross the network in
+/// the clear. For a server on the same machine or a private network.
+pub fn without_tls(config: &mut Config) {
+    config.secure = false
+}
+
+fn number_from_env(name: str, otherwise: i32, most: i32) -> Result<i32, Error> {
+    let text = os.env_or(name, "")
+    if string_len(&text) == 0 {
+        return Result.Ok(otherwise)
+    }
+    match string_to_int(&text) {
+        Option.Some(number) => {
+            if number >= 0 && number <= most as i64 {
+                return Result.Ok(number as i32)
+            }
+        },
+        Option.None => {},
+    }
+    let mut message = string_from(name)
+    string_push_str(&mut message, " is not a number that fits")
+    Result.Err(Error { kind: Kind.Other, message: message })
+}
+
+/// Settings from the environment, which `os.load_env` can fill from a
+/// `.env` file: `REDIS_HOST` (`127.0.0.1` if not set), `REDIS_PORT`
+/// (6379), `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_DB` (0),
+/// `REDIS_CA` (a PEM file of a root to trust), and `REDIS_TLS`, which
+/// turns TLS off when it is `off`.
+pub fn from_env() -> Result<Config, Error> {
+    let mut settings = config("", 0)
+    settings.host = os.env_or("REDIS_HOST", "127.0.0.1")
+    settings.port = number_from_env("REDIS_PORT", 6379, 65535)?
+    settings.username = os.env_or("REDIS_USERNAME", "")
+    settings.password = os.env_or("REDIS_PASSWORD", "")
+    settings.database = number_from_env("REDIS_DB", 0, 1000000)?
+    let secure = os.env_or("REDIS_TLS", "on")
+    if string_eq(&secure, &string_from("off")) {
+        without_tls(&mut settings)
+    } else if !string_eq(&secure, &string_from("on")) {
+        return Result.Err(refused("REDIS_TLS is `on` or `off`"))
+    }
+    let path = os.env_or("REDIS_CA", "")
+    if string_len(&path) > 0 {
+        match fs.read_file(&path) {
+            Result.Ok(pem) => {
+                trust(&mut settings, &pem)?
+            },
+            Result.Err(error) => return Result.Err(refused_as(&error.message)),
+        }
+    }
+    Result.Ok(settings)
+}
+
+fn refused(reason: str) -> Error {
+    Error { kind: Kind.Other, message: string_from(reason) }
+}
+
+fn refused_as(reason: &String) -> Error {
+    Error { kind: Kind.Other, message: string_clone(reason) }
+}
+
+fn lost(error: &io.Error) -> Error {
+    let mut message = string_from("the connection failed: ")
+    string_append(&mut message, &error.message)
+    Error { kind: Kind.Lost, message: message }
+}
+
+fn gone(reason: str) -> Error {
+    Error { kind: Kind.Lost, message: string_from(reason) }
+}
+
+// ---- the protocol ----
+
+// A connection and what has been read from it and not yet used.
+struct Link {
+    conn: net.Conn,
+    input: String,
+    at: i32,
+    wait: i64,
+    // Nothing more can be sent or read that makes sense.
+    broken: bool,
+    // In a transaction, subscribed, or changed in some other way that
+    // the next user of a pool must not find.
+    changed: bool,
+    // Messages that came while a subscription was being answered, for
+    // `receive`, the first one first.
+    early: List<Message>,
+}
+
+fn push_length(out: &mut String, mark: i32, length: i32) {
+    string_push(out, mark)
+    string_push_int(out, length as i64)
+    string_push_str(out, "\r\n")
+}
+
+// A command: an array of bulk strings, so a key or a value can hold
+// any bytes and is never read as part of the command.
+fn encode(args: &List<String>) -> String {
+    let mut out = string_new()
+    push_length(&mut out, '*', list_len(&args))
+    for arg in &args {
+        push_length(&mut out, '$', string_len(arg))
+        string_append(&mut out, arg)
+        string_push_str(&mut out, "\r\n")
+    }
+    out
+}
+
+fn send(link: &mut Link, args: &List<String>) -> Result<i32, Error> {
+    if link.broken {
+        return Result.Err(gone("the connection is broken"))
+    }
+    let out = encode(args)
+    net.write_within(&mut link.conn, link.wait)
+    match link.conn.write(&out) {
+        Result.Ok(_) => Result.Ok(0),
+        Result.Err(error) => {
+            link.broken = true
+            Result.Err(lost(&error))
+        },
+    }
+}
+
+fn broke(link: &mut Link) -> Error {
+    link.broken = true
+    refused("the server sent what does not follow the protocol")
+}
+
+// How a reply could not be read: nothing came in time, or it failed.
+enum Trouble {
+    Late,
+    Bad(Error),
+}
+
+// Reads more bytes, within the time that the connection has set.
+fn more(link: &mut Link) -> Result<i32, Trouble> {
+    if string_len(&link.input) > MOST_REPLY {
+        link.broken = true
+        return Result.Err(Trouble.Bad(refused("the reply is too long")))
+    }
+    match link.conn.read(&mut link.input, 16384) {
+        Result.Ok(count) => {
+            if count == 0 {
+                link.broken = true
+                return Result.Err(Trouble.Bad(gone("the server closed the connection")))
+            }
+            Result.Ok(count)
+        },
+        Result.Err(error) => {
+            if net.timed_out(&error) {
+                return Result.Err(Trouble.Late)
+            }
+            link.broken = true
+            Result.Err(Trouble.Bad(lost(&error)))
+        },
+    }
+}
+
+// The next line, without its end.
+fn read_line(link: &mut Link) -> Result<String, Trouble> {
+    let mut looked = link.at
+    loop {
+        while looked + 1 < string_len(&link.input) {
+            if string_byte(&link.input, looked) == '\r' && string_byte(&link.input, looked + 1) == '\n' {
+                let line = string_slice(&link.input, link.at, looked)
+                link.at = looked + 2
+                return Result.Ok(line)
+            }
+            looked += 1
+        }
+        more(link)?
+    }
+}
+
+fn length_of(link: &mut Link, line: &String) -> Result<i64, Trouble> {
+    match string_to_int(&line[1..string_len(line)]) {
+        Option.Some(length) => {
+            if length >= -1 && length <= MOST_REPLY as i64 {
+                return Result.Ok(length)
+            }
+        },
+        Option.None => {},
+    }
+    Result.Err(Trouble.Bad(broke(link)))
+}
+
+// The server answered something else than was asked for.
+fn broke_off(link: &mut Link) -> Error {
+    link.broken = true
+    refused("the server answered with another kind of reply")
+}
+
+fn read_reply(link: &mut Link, depth: i32) -> Result<Reply, Trouble> {
+    let line = read_line(link)?
+    if string_len(&line) == 0 {
+        return Result.Err(Trouble.Bad(broke(link)))
+    }
+    let mark = string_byte(&line, 0)
+    if mark == '+' {
+        return Result.Ok(Reply.Status(string_slice(&line, 1, string_len(&line))))
+    }
+    if mark == '-' {
+        return Result.Ok(Reply.Failed(string_slice(&line, 1, string_len(&line))))
+    }
+    if mark == ':' {
+        return match string_to_int(&line[1..string_len(&line)]) {
+            Option.Some(number) => Result.Ok(Reply.Int(number)),
+            Option.None => Result.Err(Trouble.Bad(broke(link))),
+        }
+    }
+    if mark == '$' {
+        let length = length_of(link, &line)?
+        if length < 0 {
+            return Result.Ok(Reply.Nil)
+        }
+        let length = length as i32
+        while string_len(&link.input) - link.at < length + 2 {
+            more(link)?
+        }
+        if string_byte(&link.input, link.at + length) != '\r' || string_byte(&link.input, link.at + length + 1) != '\n' {
+            return Result.Err(Trouble.Bad(broke(link)))
+        }
+        let bytes = string_slice(&link.input, link.at, link.at + length)
+        link.at += length + 2
+        return Result.Ok(Reply.Bytes(bytes))
+    }
+    if mark == '*' {
+        let count = length_of(link, &line)?
+        if count < 0 {
+            return Result.Ok(Reply.Nil)
+        }
+        if depth >= MOST_DEPTH {
+            return Result.Err(Trouble.Bad(broke(link)))
+        }
+        // The list grows as the elements come, not by what is claimed.
+        let mut items: List<Reply> = list_new()
+        for _ in 0..count as i32 {
+            list_push(&mut items, read_reply(link, depth + 1)?)
+        }
+        return Result.Ok(Reply.Array(items))
+    }
+    Result.Err(Trouble.Bad(broke(link)))
+}
+
+// The next reply, whole, within `wait`. `Late` leaves what has come,
+// so that it can be read again.
+fn next_reply(link: &mut Link, wait: i64) -> Result<Reply, Trouble> {
+    if link.broken {
+        return Result.Err(Trouble.Bad(gone("the connection is broken")))
+    }
+    // What was used goes, so that the buffer does not grow for ever.
+    if link.at > 0 {
+        let rest = string_slice(&link.input, link.at, string_len(&link.input))
+        link.input = rest
+        link.at = 0
+    }
+    net.read_within(&mut link.conn, wait)
+    match read_reply(link, 0) {
+        Result.Ok(reply) => Result.Ok(reply),
+        Result.Err(trouble) => {
+            link.at = 0
+            Result.Err(trouble)
+        },
+    }
+}
+
+// The reply to a command that was sent. A command that the server
+// refused is an error here; one that is late leaves the connection
+// unusable, since its reply would be taken for that of the next.
+fn answer(link: &mut Link, wait: i64) -> Result<Reply, Error> {
+    match next_reply(link, wait) {
+        Result.Ok(reply) => match reply {
+            Reply.Failed(message) => Result.Err(Error { kind: Kind.Server, message: message }),
+            other => Result.Ok(other),
+        },
+        Result.Err(trouble) => {
+            link.broken = true
+            match trouble {
+                Trouble.Late => Result.Err(gone("the server did not answer in time")),
+                Trouble.Bad(error) => Result.Err(error),
+            }
+        },
+    }
+}
+
+fn exchange_with(link: &mut Link, args: &List<String>) -> Result<Reply, Error> {
+    send(link, args)?
+    answer(link, link.wait)
+}
+
+/// The words of a command, starting with its name: add the others with
+/// `arg` and `arg_int`, and run it with `command`.
+pub fn args(name: str) -> List<String> {
+    let mut all: List<String> = list_new()
+    list_push(&mut all, string_from(name))
+    all
+}
+
+pub fn arg(all: &mut List<String>, value: &String) {
+    list_push(all, string_clone(value))
+}
+
+pub fn arg_int(all: &mut List<String>, value: i64) {
+    let mut digits = string_new()
+    string_push_int(&mut digits, value)
+    list_push(all, digits)
+}
+
+fn open_link(config: &Config) -> Result<Link, Error> {
+    let mut conn = match net.connect(&config.host, config.port, config.wait) {
+        Result.Ok(conn) => conn,
+        Result.Err(error) => return Result.Err(lost(&error)),
+    }
+    if config.secure {
+        match tls.connect(&mut conn, &config.host, &*config.tls, config.wait) {
+            Result.Ok(_) => {},
+            Result.Err(error) => return Result.Err(lost(&error)),
+        }
+    }
+    let mut link = Link { conn: conn, input: string_new(), at: 0, wait: config.wait, broken: false, changed: false, early: list_new() }
+    if string_len(&config.password) > 0 {
+        let mut hello = args("AUTH")
+        if string_len(&config.username) > 0 {
+            arg(&mut hello, &config.username)
+        }
+        arg(&mut hello, &config.password)
+        exchange_with(&mut link, &hello)?
+    }
+    if config.database != 0 {
+        let mut select = args("SELECT")
+        arg_int(&mut select, config.database as i64)
+        exchange_with(&mut link, &select)?
+    }
+    Result.Ok(link)
+}
+
+// ---- a connection ----
+
+/// A connection to a server. When its owner ends it is closed, or, if
+/// it came from a `Pool`, given back to it.
+pub struct Client {
+    private link: Option<Link>,
+    private pool: Option<Shared<sync.Mutex<Shelf>>>,
+}
+
+/// Connects, logs in, and chooses the database.
+pub fn connect(config: &Config) -> Result<Client, Error> {
+    let link = open_link(config)?
+    Result.Ok(Client { link: Option.Some(link), pool: Option.None })
+}
+
+/// Whether the connection can still be used. After a failure of the
+/// network it cannot, and every command fails.
+pub fn usable(client: &Client) -> bool {
+    let link = &client.link
+    match link {
+        Option.Some(link) => !link.broken,
+        Option.None => false,
+    }
+}
+
+// Whether a command leaves something on the connection that another
+// user of it must not find.
+fn changes_connection(name: &String) -> bool {
+    let mut upper = string_new()
+    for i in 0..string_len(name) {
+        let byte = string_byte(name, i)
+        string_push(&mut upper, if byte >= 'a' && byte <= 'z' { byte - 32 } else { byte })
+    }
+    let names: str = " AUTH HELLO SELECT MULTI WATCH SUBSCRIBE PSUBSCRIBE SSUBSCRIBE MONITOR CLIENT RESET READONLY ASKING "
+    let mut word = string_from(" ")
+    string_append(&mut word, &upper)
+    string_push(&mut word, ' ')
+    let length = string_len(&word)
+    for start in 0..str_len(names) - length + 1 {
+        let mut same = true
+        for i in 0..length {
+            if str_byte(names, start + i) != string_byte(&word, i) {
+                same = false
+                break
+            }
+        }
+        if same {
+            return true
+        }
+    }
+    false
+}
+
+/// Sends one command and gives the reply, for what has no function
+/// here: `args("ZADD")`, then `arg` for each word. A refusal of the
+/// server is an error. `SUBSCRIBE`, `MULTI`, `SELECT`, and the others
+/// that change the connection keep it out of the pool afterwards.
+pub fn command(client: &mut Client, all: &List<String>) -> Result<Reply, Error> {
+    let cell = &mut client.link
+    match cell {
+        Option.Some(link) => {
+            if list_len(&all) == 0 {
+                return Result.Err(refused("a command has at least its name"))
+            }
+            if changes_connection(&all[0]) {
+                link.changed = true
+            }
+            exchange_with(link, all)
+        },
+        Option.None => Result.Err(gone("the connection is closed")),
+    }
+}
+
+fn other_reply() -> Error {
+    refused("the server answered with another kind of reply")
+}
+
+fn as_int(reply: Reply) -> Result<i64, Error> {
+    match reply {
+        Reply.Int(number) => Result.Ok(number),
+        _ => Result.Err(other_reply()),
+    }
+}
+
+fn as_bytes(reply: Reply) -> Result<Option<String>, Error> {
+    match reply {
+        Reply.Bytes(bytes) => Result.Ok(Option.Some(bytes)),
+        Reply.Nil => Result.Ok(Option.None),
+        _ => Result.Err(other_reply()),
+    }
+}
+
+fn as_list(reply: Reply) -> Result<List<String>, Error> {
+    match reply {
+        Reply.Array(items) => {
+            let mut items = items
+            let mut all: List<String> = list_new()
+            for i in 0..list_len(&items) {
+                match exchange(&mut items[i], Reply.Nil) {
+                    Reply.Bytes(bytes) => list_push(&mut all, bytes),
+                    _ => return Result.Err(other_reply()),
+                }
+            }
+            Result.Ok(all)
+        },
+        Reply.Nil => Result.Ok(list_new()),
+        _ => Result.Err(other_reply()),
+    }
+}
+
+fn one_key(client: &mut Client, name: str, key: &String) -> Result<Reply, Error> {
+    let mut all = args(name)
+    arg(&mut all, key)
+    command(client, &all)
+}
+
+fn two_words(client: &mut Client, name: str, key: &String, value: &String) -> Result<Reply, Error> {
+    let mut all = args(name)
+    arg(&mut all, key)
+    arg(&mut all, value)
+    command(client, &all)
+}
+
+/// `PING`: whether the server answers.
+pub fn ping(client: &mut Client) -> Result<bool, Error> {
+    command(client, &args("PING"))?
+    Result.Ok(true)
+}
+
+// ---- strings and keys ----
+
+/// The value of a key, or nothing if it is not there.
+pub fn get(client: &mut Client, key: &String) -> Result<Option<String>, Error> {
+    as_bytes(one_key(client, "GET", key)?)
+}
+
+pub fn set(client: &mut Client, key: &String, value: &String) -> Result<bool, Error> {
+    two_words(client, "SET", key, value)?
+    Result.Ok(true)
+}
+
+/// Sets a key that goes away after `seconds`, as a cache does.
+pub fn set_for(client: &mut Client, key: &String, value: &String, seconds: i64) -> Result<bool, Error> {
+    let mut all = args("SET")
+    arg(&mut all, key)
+    arg(&mut all, value)
+    list_push(&mut all, string_from("EX"))
+    arg_int(&mut all, seconds)
+    command(client, &all)?
+    Result.Ok(true)
+}
+
+/// Sets a key only if it is not there, for `seconds`, and says whether
+/// it did. This is how a lock between programs is taken: give it a
+/// value that only its holder knows.
+pub fn set_if_absent(client: &mut Client, key: &String, value: &String, seconds: i64) -> Result<bool, Error> {
+    let mut all = args("SET")
+    arg(&mut all, key)
+    arg(&mut all, value)
+    list_push(&mut all, string_from("NX"))
+    list_push(&mut all, string_from("EX"))
+    arg_int(&mut all, seconds)
+    match command(client, &all)? {
+        Reply.Nil => Result.Ok(false),
+        _ => Result.Ok(true),
+    }
+}
+
+/// Removes a key, and says whether it was there.
+pub fn delete(client: &mut Client, key: &String) -> Result<bool, Error> {
+    Result.Ok(as_int(one_key(client, "DEL", key)?)? > 0)
+}
+
+pub fn exists(client: &mut Client, key: &String) -> Result<bool, Error> {
+    Result.Ok(as_int(one_key(client, "EXISTS", key)?)? > 0)
+}
+
+/// Makes a key go away after `seconds`. False if it is not there.
+pub fn expire(client: &mut Client, key: &String, seconds: i64) -> Result<bool, Error> {
+    let mut all = args("EXPIRE")
+    arg(&mut all, key)
+    arg_int(&mut all, seconds)
+    Result.Ok(as_int(command(client, &all)?)? == 1)
+}
+
+/// The seconds a key has left: -1 if it stays for ever, -2 if it is
+/// not there.
+pub fn time_to_live(client: &mut Client, key: &String) -> Result<i64, Error> {
+    as_int(one_key(client, "TTL", key)?)
+}
+
+/// Adds `by` to the number of a key, which is 0 if it is not there, and
+/// gives the new number. Two clients that add at once both count.
+pub fn increment(client: &mut Client, key: &String, by: i64) -> Result<i64, Error> {
+    let mut all = args("INCRBY")
+    arg(&mut all, key)
+    arg_int(&mut all, by)
+    as_int(command(client, &all)?)
+}
+
+// ---- hashes ----
+
+/// Sets a field of a hash, and says whether the field is new.
+pub fn hash_set(client: &mut Client, key: &String, field: &String, value: &String) -> Result<bool, Error> {
+    let mut all = args("HSET")
+    arg(&mut all, key)
+    arg(&mut all, field)
+    arg(&mut all, value)
+    Result.Ok(as_int(command(client, &all)?)? == 1)
+}
+
+pub fn hash_get(client: &mut Client, key: &String, field: &String) -> Result<Option<String>, Error> {
+    as_bytes(two_words(client, "HGET", key, field)?)
+}
+
+/// All fields of a hash with their values; empty if there is none.
+pub fn hash_all(client: &mut Client, key: &String) -> Result<Map<String, String>, Error> {
+    let mut items = as_list(one_key(client, "HGETALL", key)?)?
+    if list_len(&items) % 2 != 0 {
+        return Result.Err(other_reply())
+    }
+    let mut fields: Map<String, String> = map.new()
+    let mut i = 0
+    while i < list_len(&items) {
+        map.insert(&mut fields, string_clone(&items[i]), string_clone(&items[i + 1]))
+        i += 2
+    }
+    Result.Ok(fields)
+}
+
+pub fn hash_delete(client: &mut Client, key: &String, field: &String) -> Result<bool, Error> {
+    Result.Ok(as_int(two_words(client, "HDEL", key, field)?)? > 0)
+}
+
+// ---- lists ----
+
+/// Adds to the front of a list and gives its length.
+pub fn push_front(client: &mut Client, key: &String, value: &String) -> Result<i64, Error> {
+    as_int(two_words(client, "LPUSH", key, value)?)
+}
+
+/// Adds to the end of a list and gives its length.
+pub fn push_back(client: &mut Client, key: &String, value: &String) -> Result<i64, Error> {
+    as_int(two_words(client, "RPUSH", key, value)?)
+}
+
+pub fn pop_front(client: &mut Client, key: &String) -> Result<Option<String>, Error> {
+    as_bytes(one_key(client, "LPOP", key)?)
+}
+
+pub fn pop_back(client: &mut Client, key: &String) -> Result<Option<String>, Error> {
+    as_bytes(one_key(client, "RPOP", key)?)
+}
+
+fn waited_pop(link: &mut Link, key: &String, seconds: i64) -> Result<Option<String>, Error> {
+    let mut all = args("BLPOP")
+    arg(&mut all, key)
+    arg_int(&mut all, seconds)
+    send(link, &all)?
+    // The server answers when its time is over, so the client waits
+    // that long and the usual time on top.
+    let wait: i64 = if seconds == 0 { -1 as i64 } else { seconds * time.SECOND + link.wait }
+    let mut items = as_list(answer(link, wait)?)?
+    if list_len(&items) == 0 {
+        return Result.Ok(Option.None)
+    }
+    Result.Ok(Option.Some(list_pop(&mut items)))
+}
+
+/// Takes the first of a list, waiting up to `seconds` for one to come:
+/// how a worker takes the next job. 0 or less waits for ever.
+pub fn pop_front_wait(client: &mut Client, key: &String, seconds: i64) -> Result<Option<String>, Error> {
+    let seconds: i64 = if seconds < 0 { 0 as i64 } else { seconds }
+    let cell = &mut client.link
+    match cell {
+        Option.Some(link) => waited_pop(link, key, seconds),
+        Option.None => Result.Err(gone("the connection is closed")),
+    }
+}
+
+/// The elements from `first` to `last`, both included, counted from 0;
+/// a negative number counts from the end, so 0 and -1 are all.
+pub fn range(client: &mut Client, key: &String, first: i64, last: i64) -> Result<List<String>, Error> {
+    let mut all = args("LRANGE")
+    arg(&mut all, key)
+    arg_int(&mut all, first)
+    arg_int(&mut all, last)
+    as_list(command(client, &all)?)
+}
+
+// ---- sets ----
+
+/// Adds to a set, and says whether it was not in it.
+pub fn set_add(client: &mut Client, key: &String, member: &String) -> Result<bool, Error> {
+    Result.Ok(as_int(two_words(client, "SADD", key, member)?)? == 1)
+}
+
+pub fn set_remove(client: &mut Client, key: &String, member: &String) -> Result<bool, Error> {
+    Result.Ok(as_int(two_words(client, "SREM", key, member)?)? == 1)
+}
+
+pub fn set_has(client: &mut Client, key: &String, member: &String) -> Result<bool, Error> {
+    Result.Ok(as_int(two_words(client, "SISMEMBER", key, member)?)? == 1)
+}
+
+/// The members of a set, in no order to count on.
+pub fn set_members(client: &mut Client, key: &String) -> Result<List<String>, Error> {
+    as_list(one_key(client, "SMEMBERS", key)?)
+}
+
+// ---- messages ----
+
+/// Sends a message to those subscribed to a channel now, and says how
+/// many they are. A message is not kept for who comes later.
+pub fn publish(client: &mut Client, channel: &String, body: &String) -> Result<i64, Error> {
+    as_int(two_words(client, "PUBLISH", channel, body)?)
+}
+
+// A push of the server: the word `message`, the channel, and the body.
+// Anything else, such as the answer to a second `SUBSCRIBE`, is none.
+fn message_of(reply: Reply) -> Option<Message> {
+    match reply {
+        Reply.Array(items) => {
+            let mut items = items
+            if list_len(&items) != 3 {
+                return Option.None
+            }
+            let body = exchange(&mut items[2], Reply.Nil)
+            let channel = exchange(&mut items[1], Reply.Nil)
+            let kind = exchange(&mut items[0], Reply.Nil)
+            let word = match kind {
+                Reply.Bytes(bytes) => bytes,
+                _ => return Option.None,
+            }
+            if !string_eq(&word, &string_from("message")) {
+                return Option.None
+            }
+            match channel {
+                Reply.Bytes(channel) => match body {
+                    Reply.Bytes(body) => Option.Some(Message { channel: channel, body: body }),
+                    _ => Option.None,
+                },
+                _ => Option.None,
+            }
+        },
+        _ => Option.None,
+    }
+}
+
+// Whether the reply says that the channel is subscribed to.
+fn confirms(reply: &Reply, channel: &String) -> bool {
+    match reply {
+        Reply.Array(items) => {
+            if list_len(items) != 3 {
+                return false
+            }
+            let word = match items[0] {
+                Reply.Bytes(bytes) => string_eq(&bytes, &string_from("subscribe")),
+                _ => false,
+            }
+            match items[1] {
+                Reply.Bytes(bytes) => word && string_eq(&bytes, channel),
+                _ => false,
+            }
+        },
+        _ => false,
+    }
+}
+
+// The messages of channels subscribed to before can come ahead of the
+// answer, and are kept.
+fn subscribed(link: &mut Link, channel: &String) -> Result<bool, Error> {
+    link.changed = true
+    let mut all = args("SUBSCRIBE")
+    arg(&mut all, channel)
+    send(link, &all)?
+    loop {
+        let reply = answer(link, link.wait)?
+        if confirms(&reply, channel) {
+            return Result.Ok(true)
+        }
+        match message_of(reply) {
+            Option.Some(message) => list_push(&mut link.early, message),
+            Option.None => return Result.Err(broke_off(link)),
+        }
+    }
+}
+
+/// Subscribes a connection to a channel. After this, the connection is
+/// for `receive`, and it is not given back to a pool.
+pub fn subscribe(client: &mut Client, channel: &String) -> Result<bool, Error> {
+    let cell = &mut client.link
+    match cell {
+        Option.Some(link) => subscribed(link, channel),
+        Option.None => Result.Err(gone("the connection is closed")),
+    }
+}
+
+fn next_message(link: &mut Link, wait: i64) -> Result<Option<Message>, Error> {
+    if list_len(&link.early) > 0 {
+        return Result.Ok(Option.Some(list_remove(&mut link.early, 0)))
+    }
+    let until = time.steady() + wait
+    loop {
+        let mut left: i64 = wait
+        if wait >= 0 {
+            left = until - time.steady()
+            if left < 1 {
+                left = 1
+            }
+        }
+        match next_reply(link, left) {
+            Result.Ok(reply) => match message_of(reply) {
+                Option.Some(message) => return Result.Ok(Option.Some(message)),
+                Option.None => {},
+            },
+            Result.Err(trouble) => match trouble {
+                Trouble.Late => return Result.Ok(Option.None),
+                Trouble.Bad(error) => return Result.Err(error),
+            },
+        }
+    }
+}
+
+/// The next message of the channels that the connection subscribed to,
+/// waiting at most `wait` nanoseconds (below 0: for ever). Nothing if
+/// none came in time.
+pub fn receive(client: &mut Client, wait: i64) -> Result<Option<Message>, Error> {
+    let cell = &mut client.link
+    match cell {
+        Option.Some(link) => next_message(link, wait),
+        Option.None => Result.Err(gone("the connection is closed")),
+    }
+}
+
+// ---- a pool ----
+
+// The connections of a pool that wait for their next user, and how many
+// there are with those in use.
+struct Shelf {
+    idle: List<Link>,
+    open: i32,
+    most: i32,
+}
+
+/// Connections to one server, kept open between their users. A server
+/// has one pool, and each request takes a connection from it.
+pub struct Pool {
+    private shelf: Shared<sync.Mutex<Shelf>>,
+    private config: Shared<Config>,
+}
+
+/// A pool of at most `most` connections. None is made until one is
+/// taken.
+pub fn pool(config: Config, most: i32) -> Pool {
+    let most = if most < 1 { 1 } else { most }
+    Pool { shelf: shared_new(sync.mutex(Shelf { idle: list_new(), open: 0, most: most })), config: shared_new(config) }
+}
+
+/// The same pool, for another owner.
+pub fn same(pool: &Pool) -> Pool {
+    Pool { shelf: clone(&pool.shelf), config: clone(&pool.config) }
+}
+
+fn has_one(shelf: &Shelf) -> bool {
+    list_len(&shelf.idle) > 0 || shelf.open < shelf.most
+}
+
+// A connection that waits, or leave to make one.
+fn claim(shelf: &mut Shelf, unused: i32) -> Option<Link> {
+    if list_len(&shelf.idle) > 0 {
+        return Option.Some(list_pop(&mut shelf.idle))
+    }
+    shelf.open += 1
+    Option.None
+}
+
+fn keep(shelf: &mut Shelf, link: Link) {
+    list_push(&mut shelf.idle, link)
+}
+
+fn forget(shelf: &mut Shelf, count: i32) {
+    shelf.open -= count
+}
+
+/// A connection of the pool: one that waits, or a new one. It goes back
+/// when its owner ends, unless it is broken or was changed (see
+/// `command`). With every connection in use, this waits for one for at
+/// most the `wait` of the settings, and is then an error of kind
+/// `Busy`.
+pub fn take(pool: &Pool) -> Result<Client, Error> {
+    loop {
+        match sync.when_within(&*pool.shelf, has_one, pool.config.wait, 0, claim) {
+            Option.None => return Result.Err(Error { kind: Kind.Busy, message: string_from("every connection of the pool is in use") }),
+            Option.Some(waiting) => match waiting {
+                Option.Some(link) => {
+                    // The server closed it, or sent what was not asked
+                    // for: it is let go, and the next tried.
+                    if string_len(&link.input) > link.at || !net.quiet(&link.conn) {
+                        sync.with(&*pool.shelf, 1, forget)
+                        continue
+                    }
+                    return Result.Ok(Client { link: Option.Some(link), pool: Option.Some(clone(&pool.shelf)) })
+                },
+                Option.None => match open_link(&*pool.config) {
+                    Result.Ok(link) => return Result.Ok(Client { link: Option.Some(link), pool: Option.Some(clone(&pool.shelf)) }),
+                    Result.Err(error) => {
+                        sync.with(&*pool.shelf, 1, forget)
+                        return Result.Err(error)
+                    },
+                },
+            },
+        }
+    }
+}
+
+fn close_idle(shelf: &mut Shelf, unused: i32) -> i32 {
+    let mut closed = 0
+    while list_len(&shelf.idle) > 0 {
+        list_pop(&mut shelf.idle)
+        closed += 1
+    }
+    shelf.open -= closed
+    closed
+}
+
+/// Closes the connections that nobody uses, and says how many there
+/// were.
+pub fn drain_pool(pool: &Pool) -> i32 {
+    sync.with(&*pool.shelf, 0, close_idle)
+}
+
+impl Drop for Client {
+    fn drop(self: &mut Client) {
+        let taken = exchange(&mut self.link, Option.None)
+        match taken {
+            Option.Some(link) => {
+                let pool = &self.pool
+                match pool {
+                    Option.Some(shelf) => {
+                        if !link.broken && !link.changed {
+                            sync.with(&*shelf, link, keep)
+                        } else {
+                            sync.with(&*shelf, 1, forget)
+                        }
+                    },
+                    Option.None => {},
+                }
+            },
+            Option.None => {},
+        }
+    }
+}

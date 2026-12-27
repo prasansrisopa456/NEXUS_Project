@@ -1,0 +1,42 @@
+// SNS: a message to all who subscribed to a topic, or a text message to
+// a phone.
+//
+//     sns.publish(&config, &topic_arn, &body)?
+//     sns.send_sms(&config, &string_from("+66810000000"), &body)?
+
+import "std/aws"
+
+fn publish_with(config: &aws.Config, form: &List<aws.Param>) -> Result<String, aws.Error> {
+    let mut request = aws.request("sns")
+    aws.add_header(&mut request, "content-type", "application/x-www-form-urlencoded; charset=utf-8")
+    // A form is written as a query is.
+    request.body = aws.query_string(form)
+    let answer = aws.send(config, &request)?
+    match aws.xml_text(&answer.body, "MessageId") {
+        Option.Some(id) => Result.Ok(id),
+        Option.None => Result.Err(aws.failure("Protocol", "the answer has no id of the message")),
+    }
+}
+
+fn publishing() -> List<aws.Param> {
+    let mut form: List<aws.Param> = list_new()
+    aws.param(&mut form, "Action", &string_from("Publish"))
+    aws.param(&mut form, "Version", &string_from("2010-03-31"))
+    form
+}
+
+/// Sends a message to a topic and gives its id.
+pub fn publish(config: &aws.Config, topic_arn: &String, message: &String) -> Result<String, aws.Error> {
+    let mut form = publishing()
+    aws.param(&mut form, "TopicArn", topic_arn)
+    aws.param(&mut form, "Message", message)
+    publish_with(config, &form)
+}
+
+/// Sends a text message to a phone number such as `+66810000000`.
+pub fn send_sms(config: &aws.Config, phone: &String, message: &String) -> Result<String, aws.Error> {
+    let mut form = publishing()
+    aws.param(&mut form, "PhoneNumber", phone)
+    aws.param(&mut form, "Message", message)
+    publish_with(config, &form)
+}

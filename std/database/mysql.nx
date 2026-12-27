@@ -3,8 +3,7 @@
 // with `caching_sha2_password` or `mysql_native_password`, and
 // prepared statements.
 //
-//     let mut config = mysql.config("db.example.com", "app", "secret", "shop")
-//     mysql.trust(&mut config, &certificate_of_the_root)?
+//     let config = mysql.from_env()?
 //     let pool = mysql.pool(config, 20)
 //     let mut db = mysql.take(&pool)?
 //
@@ -17,6 +16,8 @@
 import "std/database/sql"
 import "std/net"
 import "std/io"
+import "std/os"
+import "std/fs"
 import "std/sync"
 import "std/time"
 import "std/crypto/tls"
@@ -104,6 +105,45 @@ pub fn use_tls(config: &mut Config, settings: tls.Config) {
 /// (`caching_sha2_password`), and the connection then fails.
 pub fn without_tls(config: &mut Config) {
     config.secure = false
+}
+
+/// Settings from the environment, which `os.load_env` can fill from a
+/// `.env` file: `DB_HOST` (`127.0.0.1` if not set), `DB_PORT` (3306),
+/// `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_CA` (a PEM file of a root to
+/// trust), and `DB_TLS`, which turns TLS off when it is `off`.
+pub fn from_env() -> Result<Config, sql.Error> {
+    let mut settings = config("", "", "", "")
+    settings.host = os.env_or("DB_HOST", "127.0.0.1")
+    settings.user = os.env_or("DB_USER", "")
+    settings.password = os.env_or("DB_PASSWORD", "")
+    settings.database = os.env_or("DB_NAME", "")
+    let port = os.env_or("DB_PORT", "")
+    if string_len(&port) > 0 {
+        let number = match string_to_int(&port) {
+            Option.Some(number) => number,
+            Option.None => 0,
+        }
+        if number <= 0 || number > 65535 {
+            return Result.Err(refused("DB_PORT is not a port"))
+        }
+        settings.port = number as i32
+    }
+    let secure = os.env_or("DB_TLS", "on")
+    if string_eq(&secure, &string_from("off")) {
+        without_tls(&mut settings)
+    } else if !string_eq(&secure, &string_from("on")) {
+        return Result.Err(refused("DB_TLS is `on` or `off`"))
+    }
+    let path = os.env_or("DB_CA", "")
+    if string_len(&path) > 0 {
+        match fs.read_file(&path) {
+            Result.Ok(pem) => {
+                trust(&mut settings, &pem)?
+            },
+            Result.Err(_) => return Result.Err(refused("the file of DB_CA cannot be read")),
+        }
+    }
+    Result.Ok(settings)
 }
 
 fn refused(reason: str) -> sql.Error {

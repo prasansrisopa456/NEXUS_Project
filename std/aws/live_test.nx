@@ -1,0 +1,241 @@
+// The services against moto, a stand-in for AWS. These run when
+// `NEXUS_TEST_AWS` is set, with the settings in the environment, and
+// otherwise do nothing and pass. `scripts/test-aws.sh` sets them and
+// makes what the tests use.
+//
+// It runs them twice. First with no check of signatures, so that every
+// service is asked everything. Then, with `NEXUS_TEST_AWS_SIGNED` set,
+// with the check on, and without what moto cannot check: it refuses a
+// key with `+`, a listing whose prefix has `/`, a signed URL, a form,
+// and DynamoDB also when the `aws` command asks. The signing itself is
+// compared with published sums in `../aws_test.nx`.
+
+import "std/aws"
+import "std/aws/s3"
+import "std/aws/sqs"
+import "std/aws/sns"
+import "std/aws/ses"
+import "std/aws/dynamodb"
+import "std/aws/secretsmanager"
+import "std/aws/ssm"
+import "std/net/http"
+import "std/net/https"
+import "std/os"
+import "std/encoding/json"
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+fn ok<T>(result: Result<T, aws.Error>) -> T {
+    match result {
+        Result.Ok(value) => value,
+        Result.Err(error) => {
+            print(error.status)
+            print(&error.code)
+            print(&error.message)
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn failure<T>(result: Result<T, aws.Error>) -> aws.Error {
+    match result {
+        Result.Ok(_) => {
+            assert(false)
+            loop {}
+        },
+        Result.Err(error) => error,
+    }
+}
+
+fn settings() -> Option<aws.Config> {
+    match os.env("NEXUS_TEST_AWS") {
+        Option.Some(_) => Option.Some(ok(aws.from_env())),
+        Option.None => Option.None,
+    }
+}
+
+fn signed() -> bool {
+    match os.env("NEXUS_TEST_AWS_SIGNED") {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+}
+
+// What a browser would do with a signed URL.
+fn call(method: str, url: &String, body: &String) -> http.Response {
+    match https.fetch(&http.client(), method, url, &list_new(), body) {
+        Result.Ok(answer) => answer,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+fn test_a_wrong_secret_is_refused() {
+    let config = match settings() {
+        Option.Some(config) => config,
+        Option.None => return,
+    }
+    if !signed() {
+        return
+    }
+    let access = os.env_or("AWS_ACCESS_KEY_ID", "")
+    let mut wrong = aws.config(&config.region, &access, &string_from("not the secret"))
+    wrong.endpoint = string_clone(&config.endpoint)
+    let error = failure(ssm.get_parameter(&wrong, &string_from("/nexus/test")))
+    assert(error.status == 403 || error.status == 400)
+    let error = failure(s3.get(&wrong, &string_from("nexus-test"), &string_from("x")))
+    assert(error.status == 403)
+}
+
+fn test_objects() {
+    let config = match settings() {
+        Option.Some(config) => config,
+        Option.None => return,
+    }
+    let bucket = string_from("nexus-test")
+    // A key with what a URL and a signature treat apart.
+    let key = if signed() { string_from("dir/a b.txt") } else { string_from("dir/a b+c&d=e?f#g ~ ก.txt") }
+    let mut bytes = string_new()
+    for i in 0..300000 {
+        string_push(&mut bytes, i % 256)
+    }
+    ok(s3.put(&config, &bucket, &key, &bytes, "application/octet-stream"))
+    assert(string_eq(&ok(s3.get(&config, &bucket, &key)), &bytes))
+    match ok(s3.size(&config, &bucket, &key)) {
+        Option.Some(size) => assert(size == 300000),
+        Option.None => assert(false),
+    }
+    ok(s3.put(&config, &bucket, &string_from("dir/empty"), &string_new(), "text/plain"))
+    let prefix = if signed() { string_new() } else { string_from("dir/") }
+    let page = ok(s3.list(&config, &bucket, &prefix, &string_new()))
+    assert(list_len(&page.objects) == 2)
+    assert(string_eq(&page.objects[0].key, &key))
+    assert(page.objects[0].size == 300000)
+    assert(string_len(&page.next) == 0)
+
+    if !signed() {
+        let link = ok(s3.presign_get(&config, &bucket, &key, 60))
+        let answer = call("GET", &link, &string_new())
+        assert(answer.status == 200 && string_eq(&answer.body, &bytes))
+        let upload = ok(s3.presign_put(&config, &bucket, &string_from("dir/sent"), 60))
+        assert(call("PUT", &upload, &string_from("from a browser")).status == 200)
+        assert(is(&ok(s3.get(&config, &bucket, &string_from("dir/sent"))), "from a browser"))
+    }
+
+    ok(s3.delete(&config, &bucket, &key))
+    ok(s3.delete(&config, &bucket, &string_from("dir/empty")))
+    ok(s3.delete(&config, &bucket, &string_from("dir/sent")))
+    let gone = failure(s3.get(&config, &bucket, &key))
+    assert(aws.is(&gone, "NoSuchKey"))
+    match ok(s3.size(&config, &bucket, &key)) {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+}
+
+fn test_a_queue() {
+    let config = match settings() {
+        Option.Some(config) => config,
+        Option.None => return,
+    }
+    let queue = ok(sqs.queue_url(&config, &string_from("nexus-test")))
+    let body = string_from("{\"job\": \"resize\", \"note\": \"ก & <x>\"}")
+    ok(sqs.send(&config, &queue, &body))
+    let messages = ok(sqs.receive(&config, &queue, 10, 1))
+    assert(list_len(&messages) == 1 && string_eq(&messages[0].body, &body))
+    ok(sqs.delete(&config, &queue, &messages[0].receipt))
+    failure(sqs.queue_url(&config, &string_from("not-there")))
+}
+
+fn test_a_topic_and_an_email() {
+    let config = match settings() {
+        Option.Some(config) => config,
+        Option.None => return,
+    }
+    if signed() {
+        return
+    }
+    let mut topic = string_from("arn:aws:sns:")
+    string_append(&mut topic, &config.region)
+    string_push_str(&mut topic, ":123456789012:nexus-test")
+    assert(string_len(&ok(sns.publish(&config, &topic, &string_from("a b&c=d+e ก")))) > 0)
+    assert(string_len(&ok(sns.send_sms(&config, &string_from("+66810000000"), &string_from("code 1234")))) > 0)
+
+    let mut mail = ses.email(&string_from("shop@example.com"), &string_from("Order ก"))
+    ses.to(&mut mail, &string_from("ann@example.com"))
+    ses.body_text(&mut mail, &string_from("On its way."))
+    ses.body_html(&mut mail, &string_from("<p>On its way.</p>"))
+    assert(string_len(&ok(ses.send(&config, &mail))) > 0)
+}
+
+fn test_a_table() {
+    let config = match settings() {
+        Option.Some(config) => config,
+        Option.None => return,
+    }
+    if signed() {
+        return
+    }
+    let table = string_from("nexus-test")
+    let id = string_from("user-1")
+    let mut item = dynamodb.item()
+    dynamodb.text(&mut item, "id", &id)
+    dynamodb.number(&mut item, "age", 30)
+    dynamodb.flag(&mut item, "active", true)
+    dynamodb.bytes(&mut item, "raw", &string_from("ab"))
+    ok(dynamodb.put(&config, &table, item))
+
+    let mut key = dynamodb.item()
+    dynamodb.text(&mut key, "id", &id)
+    match ok(dynamodb.get(&config, &table, key)) {
+        Option.Some(found) => {
+            match dynamodb.number_at(&found, "age") {
+                Option.Some(age) => assert(age == 30),
+                Option.None => assert(false),
+            }
+            match dynamodb.bytes_at(&found, "raw") {
+                Option.Some(raw) => assert(is(&raw, "ab")),
+                Option.None => assert(false),
+            }
+        },
+        Option.None => assert(false),
+    }
+
+    let mut again = dynamodb.item()
+    dynamodb.text(&mut again, "id", &id)
+    assert(!ok(dynamodb.put_new(&config, &table, again, &string_from("id"))))
+
+    let mut values = dynamodb.item()
+    dynamodb.text(&mut values, ":id", &id)
+    let page = ok(dynamodb.query(&config, &table, "id = :id", values, json.Value.Null))
+    assert(list_len(&page.items) == 1)
+
+    let mut key = dynamodb.item()
+    dynamodb.text(&mut key, "id", &id)
+    ok(dynamodb.delete(&config, &table, key))
+    let mut key = dynamodb.item()
+    dynamodb.text(&mut key, "id", &id)
+    match ok(dynamodb.get(&config, &table, key)) {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+}
+
+fn test_secrets_and_parameters() {
+    let config = match settings() {
+        Option.Some(config) => config,
+        Option.None => return,
+    }
+    assert(is(&ok(secretsmanager.get(&config, &string_from("nexus-test"))), "a secret"))
+    assert(is(&ok(ssm.get_parameter(&config, &string_from("/nexus/test"))), "a parameter"))
+    let gone = failure(secretsmanager.get(&config, &string_from("not-there")))
+    assert(aws.is(&gone, "ResourceNotFoundException"))
+    let gone = failure(ssm.get_parameter(&config, &string_from("/not/there")))
+    assert(aws.is(&gone, "ParameterNotFound"))
+}

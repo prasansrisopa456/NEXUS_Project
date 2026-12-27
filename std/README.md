@@ -22,7 +22,7 @@ Five things hold for the library:
 - **Bytes are a `String`.** A `String` holds any bytes, as a string does in Go; text is UTF-8 by convention. `string_byte` reads one byte and `string_push` adds one.
 - **What can fail returns an `Option` or a `Result`**, and `?` passes the failure on. Nothing here stops the program for bad input from outside. A function stops the program only for a mistake of the caller, and its comment says so.
 - **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `task`, and `sync`. Two of these have more: `sync` has the one place where a lock that is held is what makes a `&mut` borrow right, and `task` hands its work, and in `each` the elements of a list, to other threads by address. Everything else, HTTP and its middleware included, is NEXUS that the compiler checks.
-- **Only TLS and the public keys need a library that the system may not have**: OpenSSL 3.0 or later with its header and `pkg-config`. A program that imports neither `crypto/tls`, `crypto/pkey`, nor what is built on them (`net/https`, `rsa`, `ecdsa`, `ed25519`, `x509`) is built without it.
+- **Only TLS and the public keys need a library that the system may not have**: OpenSSL 3.0 or later with its header and `pkg-config`. A program that imports neither `crypto/tls`, `crypto/pkey`, nor what is built on them (`net/https`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) is built without it.
 - **What holds something of the system gives it back by itself.** A file, a connection, and a listener are closed when their owner ends, on every way out of a function. This is the `Drop` trait of the language, which a program can use for its own types (see `docs/20-v0.1-scope.md`).
 
 Every example on this page that has its output under it is run by the test suite. `nexus doc std/<file>.nx` prints every public name of a module with its comment.
@@ -51,6 +51,9 @@ Every example on this page that has its output under it is run by the test suite
 | [`std/sync`](#stdsync) | a mutex that owns what it guards, an atomic number, a channel |
 | [`std/task`](#stdtask) | work on other threads, owned by a group that waits for it |
 | [`std/database/sql`](#stddatabasesql) | statements, parameters, rows, and transactions, for any SQL database |
+| [`std/database/mysql`](#stddatabasemysql) | MySQL: TLS, a pool, prepared statements |
+| [`std/database/redis`](#stddatabaseredis) | Redis and Valkey: keys, hashes, lists, sets, messages, a pool |
+| [`std/aws`](#stdaws), and `aws/s3`, `sqs`, `sns`, `ses`, `dynamodb`, `secretsmanager`, `ssm`, `lambda` | Amazon Web Services |
 | [`std/net`](#stdnet) | TCP, UDP, and the addresses of a name |
 | [`std/net/http`](#stdnethttp) | an HTTP/1.1 server, a router, and a client |
 | [`std/net/https`](#stdnethttps) | that server and client over TLS |
@@ -893,7 +896,7 @@ A task is a thread of the system: starting one and waiting for it takes about 12
 
 ## `std/database/sql`
 
-What a program needs from a SQL database, whichever one it is. A driver gives a type with the trait `Connection`; `packages/sqlite`, `packages/postgres`, and `packages/mysql` are the ones there are, and their guides have examples.
+What a program needs from a SQL database, whichever one it is. A driver gives a type with the trait `Connection`; [`std/database/mysql`](#stddatabasemysql), `packages/sqlite`, and `packages/postgres` are the ones there are.
 
     let mut with = sql.params()
     sql.text(&mut with, &name)
@@ -922,6 +925,289 @@ What a program needs from a SQL database, whichever one it is. A driver gives a 
 A driver makes a `Cursor` with `sql.cursor(address)` and reads the address back with `sql.handle_of(&cursor)`. A cursor cannot be cloned, since `end` takes it; any address can be given to `sql.cursor`, so a driver checks that a cursor it is handed is one its connection started, as `packages/sqlite` does.
 
 There is no driver chosen at run time: traits have static dispatch, so a function that works on any database is generic, `fn save<C: sql.Connection>(db: &mut C, ...)`, and the program names its driver where it opens the connection.
+
+## `std/database/mysql`
+
+MySQL 8 as a driver of `std/database/sql`, its protocol written in NEXUS: TLS, a pool, and no `unsafe` in the module.
+
+### Connecting
+
+`mysql.from_env()` takes the settings from the environment, which `os.load_env` can fill from a `.env` file: `DB_HOST` (`127.0.0.1` if not set), `DB_PORT` (3306), `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_CA` (a PEM file of a root to trust), and `DB_TLS`, where `off` turns TLS off.
+
+    os.load_env(&string_from(".env"))
+    let pool = mysql.pool(mysql.from_env()?, 20)
+
+`mysql.config(host, user, password, database)` is for port 3306, with TLS, the certificate and the name of the server checked, and 30 seconds of waiting. The fields `port` and `wait` can be set. `mysql.trust(&mut config, &pem)` also takes a certificate that the system does not know. `mysql.use_tls(&mut config, settings)` takes settings of `std/crypto/tls` of your own, for a client certificate. `mysql.without_tls(&mut config)` sends everything in the clear, for a server on the same machine.
+
+The examples name a server that does not exist, so they run anywhere and show what a program sees then.
+
+```nexus
+import "std/database/mysql"
+import "std/database/sql"
+
+fn run() -> Result<i32, sql.Error> {
+    let config = mysql.config("db.invalid", "app", "a password", "shop")
+    let mut db = mysql.connect(&config)?
+    db.execute("CREATE TABLE IF NOT EXISTS people (id bigint AUTO_INCREMENT PRIMARY KEY, name text NOT NULL)", &sql.params())?
+
+    let mut with = sql.params()
+    sql.text(&mut with, &string_from("Ann"))
+    let done = db.execute("INSERT INTO people (name) VALUES (?)", &with)?
+    print(done.last_id)
+
+    let all = db.query("SELECT id, name FROM people ORDER BY id", &sql.params())?
+    for row in 0..sql.count(&all) {
+        match sql.text_at(&all, row, 1) {
+            Option.Some(name) => print(name),
+            Option.None => print("no name"),
+        }
+    }
+    Result.Ok(0)
+}
+
+fn main() {
+    match run() {
+        Result.Ok(_) => {},
+        Result.Err(error) => match error.kind {
+            sql.Kind.Lost => print("the database cannot be reached"),
+            _ => print(&error.message),
+        },
+    }
+}
+```
+
+```text
+the database cannot be reached
+```
+
+### A pool
+
+A server makes one pool and takes a connection from it for each request. The connection goes back when its owner ends. At most as many are made as the pool was told; a request that finds them all in use waits for one, up to `wait`. A connection the server has closed, as when the database was restarted, is noticed when it is taken, and another is made. One left in a transaction, or broken, is closed and not handed out again.
+
+```nexus
+import "std/database/mysql"
+import "std/database/sql"
+import "std/time"
+
+fn count_people(pool: &mysql.Pool) -> Result<i64, sql.Error> {
+    let mut db = mysql.take(pool)?
+    let rows = db.query("SELECT count(*) FROM people", &sql.params())?
+    match sql.int_at(&rows, 0, 0) {
+        Option.Some(count) => Result.Ok(count),
+        Option.None => Result.Ok(0),
+    }
+}
+
+fn main() {
+    let mut config = mysql.config("db.invalid", "app", "a password", "shop")
+    config.wait = 2 * time.SECOND
+    let pool = mysql.pool(config, 20)
+    match count_people(&pool) {
+        Result.Ok(count) => print(count),
+        Result.Err(error) => match error.kind {
+            sql.Kind.Busy => print("try again"),
+            sql.Kind.Lost => print("try again later"),
+            _ => print(&error.message),
+        },
+    }
+}
+```
+
+```text
+try again later
+```
+
+`mysql.same(&pool)` is the pool for another thread, `mysql.drain_pool(&pool)` closes the connections nobody uses, and `mysql.usable(&db)` says whether a connection can still be used.
+
+### Statements
+
+The parameters of a statement are `?`, sent apart from the text with the binary protocol, never put into it. A connection keeps the last 32 statements prepared, and `mysql.kept(&db)` says how many it has. `BEGIN` and the others that MySQL does not prepare are sent as text, and take no parameters. `last_id` is the key that `AUTO_INCREMENT` gave.
+
+| MySQL | Value |
+|---|---|
+| the whole numbers, `YEAR` | `Int`; a `BIGINT UNSIGNED` above what `i64` holds is `Text` |
+| `FLOAT`, `DOUBLE` | `Real` |
+| `BLOB`, `VARBINARY`, `BINARY`, `BIT`, `GEOMETRY` | `Blob` |
+| `DECIMAL`, text, dates and times | `Text` |
+
+`changed` counts the rows that are different after an `UPDATE`, not the rows that it found. A `CALL` that gives several results gives the first; the others are read and dropped. `LOAD DATA LOCAL` is not offered to the server, so a server cannot ask for a file of the client.
+
+### Errors
+
+A failure is a `sql.Error`. Its `code` is the number of MySQL, such as 1062, and `mysql.DRIVER` (-1) for a failure that the server did not report.
+
+| `sql.Kind` | When |
+|---|---|
+| `Constraint` | 1062, 1048, 1364, 1451, 1452, 3819: a rule of a table refused the change |
+| `Busy` | 1205, 1213, 3572: the statement lost to another; or every connection of the pool is in use |
+| `Lost` | the connection failed, or 1053, 1077, 1079: the server is stopping |
+| `Other` | a statement that is wrong, a password that is wrong, and the rest |
+
+After a `Lost` it is not known whether the statement took effect. A program runs again only what is safe to run twice.
+
+### Logging in
+
+`caching_sha2_password`, the default of MySQL 8, and `mysql_native_password`. The first time the server sees a user it asks `caching_sha2_password` for the password itself, which is sent only over TLS.
+
+Not here: authentication that asks for the public key of the server (`caching_sha2_password` without TLS), a client certificate from a file of `my.cnf`, `LOAD DATA LOCAL`, compression, and a connection over a Unix socket. A server older than MySQL 5.7 is refused, and one message is at most 256 MiB. A certificate that MySQL made for itself names no host and is not accepted, also with `trust`: give the server one with its name.
+
+## `std/database/redis`
+
+Redis, and what speaks its protocol (Valkey, ElastiCache), written in NEXUS with no `unsafe`: TLS, a password or a user of the access lists, and a pool.
+
+`redis.from_env()` takes `REDIS_HOST` (`127.0.0.1` if not set), `REDIS_PORT` (6379), `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_DB` (0), `REDIS_CA`, and `REDIS_TLS`. **TLS is on unless it is turned off**, with `REDIS_TLS=off` or `redis.without_tls(&mut config)`: a Redis on the same machine usually has none. `redis.config(host, port)` makes the settings in the source.
+
+The examples name a server that does not exist, so they run anywhere and show what a program sees then.
+
+```nexus
+import "std/database/redis"
+
+fn remember() -> Result<i64, redis.Error> {
+    let mut config = redis.config("cache.invalid", 6379)
+    redis.without_tls(&mut config)
+    let mut db = redis.connect(&config)?
+
+    let key = string_from("session:ann")
+    redis.set_for(&mut db, &key, &string_from("logged in"), 3600)?
+    match redis.get(&mut db, &key)? {
+        Option.Some(value) => print(&value),
+        Option.None => print("not there"),
+    }
+    redis.increment(&mut db, &string_from("visits"), 1)
+}
+
+fn main() {
+    match remember() {
+        Result.Ok(visits) => print(visits),
+        Result.Err(error) => match error.kind {
+            redis.Kind.Lost => print("the server cannot be reached"),
+            _ => print(&error.message),
+        },
+    }
+}
+```
+
+```text
+the server cannot be reached
+```
+
+A server makes one pool and takes a connection from it for each request, as with MySQL. A connection in a transaction, subscribed to a channel, or with another database chosen is closed when its owner ends and not handed to the next.
+
+```nexus
+import "std/database/redis"
+import "std/time"
+
+fn next_job(pool: &redis.Pool) -> Result<Option<String>, redis.Error> {
+    let mut db = redis.take(pool)?
+    // Waits up to 5 seconds for a job to come.
+    redis.pop_front_wait(&mut db, &string_from("jobs"), 5)
+}
+
+fn main() {
+    let mut config = redis.config("cache.invalid", 6379)
+    config.wait = 2 * time.SECOND
+    redis.without_tls(&mut config)
+    let pool = redis.pool(config, 20)
+    match next_job(&pool) {
+        Result.Ok(_) => print("a job, or none yet"),
+        Result.Err(_) => print("try again later"),
+    }
+}
+```
+
+```text
+try again later
+```
+
+| For | Functions |
+|---|---|
+| keys and strings | `get`, `set`, `set_for`, `set_if_absent` (a lock between programs), `delete`, `exists`, `expire`, `time_to_live`, `increment` |
+| hashes | `hash_set`, `hash_get`, `hash_all`, `hash_delete` |
+| lists and queues | `push_front`, `push_back`, `pop_front`, `pop_back`, `pop_front_wait`, `range` |
+| sets | `set_add`, `set_remove`, `set_has`, `set_members` |
+| messages | `publish`, `subscribe`, `receive` |
+| the rest | `command` with `args`, `arg`, `arg_int`, which gives a `Reply` |
+
+An `Error` has a `kind`: `Lost` (the connection failed; it is not known whether the command took effect), `Busy` (every connection of the pool is in use), `Server` (the server refused, as `WRONGTYPE`), or `Other`. A reply is at most 64 MiB. Not here: RESP3, pipelines, the cluster protocol, and Sentinel.
+
+## `std/aws`
+
+The services of AWS that programs use most, written in NEXUS on `std/net/https`: every request is signed (Signature Version 4) and no SDK is needed.
+
+| Module | Functions |
+|---|---|
+| `std/aws/s3` | `put`, `get`, `size`, `delete`, `list`, `presign_get`, `presign_put` |
+| `std/aws/sqs` | `queue_url`, `send`, `send_fifo`, `receive`, `delete` |
+| `std/aws/sns` | `publish` (to a topic), `send_sms` |
+| `std/aws/ses` | `email`, `to`, `cc`, `bcc`, `reply_to`, `body_text`, `body_html`, `send` |
+| `std/aws/dynamodb` | `item`, `text`, `number`, `flag`, `bytes`, `put`, `put_new`, `get`, `delete`, `query`, and `call` for any operation |
+| `std/aws/secretsmanager` | `get` |
+| `std/aws/ssm` | `get_parameter` |
+| `std/aws/lambda` | `invoke`, `invoke_later` |
+
+`aws.from_env()` takes the names that the tools of AWS use: `AWS_REGION` or `AWS_DEFAULT_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, and `AWS_ENDPOINT_URL` for a stand-in such as moto. Without keys there, the credentials are those of the ECS task, the EKS pod identity, or the role of the EC2 instance, fetched when first needed and again before they run out. `~/.aws/credentials` and the web identity of EKS (IRSA) are not read.
+
+    os.load_env(&string_from(".env"))
+    let config = aws.from_env()?
+    s3.put(&config, &bucket, &key, &bytes, "image/png")?
+    let link = s3.presign_get(&config, &bucket, &key, 900)?
+
+    let queue = sqs.queue_url(&config, &string_from("jobs"))?
+    sqs.send(&config, &queue, &body)?
+
+    let password = secretsmanager.get(&config, &string_from("prod/db"))?
+
+A failure is an `aws.Error` with the `status`, the `code` of AWS (such as `NoSuchKey`), and the message. `aws.retryable(&error)` says whether the same request may work later. Nothing is sent again by itself, since a message can have been sent although no answer came.
+
+```nexus
+import "std/aws"
+import "std/aws/s3"
+
+fn main() {
+    let mut config = aws.config(&string_from("ap-southeast-1"), &string_from("AKIDEXAMPLE"), &string_from("a-secret"))
+    // Where nothing answers.
+    config.endpoint = string_from("http://aws.invalid")
+    match s3.get(&config, &string_from("shop"), &string_from("menu.pdf")) {
+        Result.Ok(bytes) => print(string_len(&bytes)),
+        Result.Err(error) => {
+            print(&error.code)
+            print(aws.retryable(&error))
+        },
+    }
+}
+```
+
+```text
+Network
+true
+```
+
+An item of DynamoDB is a `json.Value` in the form that DynamoDB has:
+
+```nexus
+import "std/aws/dynamodb"
+import "std/encoding/json"
+
+fn main() {
+    let mut item = dynamodb.item()
+    dynamodb.text(&mut item, "id", &string_from("user-1"))
+    dynamodb.number(&mut item, "age", 30)
+    print(&json.write(&item))
+    match dynamodb.number_at(&item, "age") {
+        Option.Some(age) => print(age),
+        Option.None => print("no age"),
+    }
+}
+```
+
+```text
+{"id":{"S":"user-1"},"age":{"N":"30"}}
+30
+```
+
+A service that has no module is asked with `aws.send` or `aws.json_call`.
+
+**Limits.** A request is sent over a connection of its own, so each pays for a TLS handshake. An object of S3 is put and got whole, held in memory, at most 64 MiB on the way in unless `most` of the settings is raised; there is no upload in parts and no streaming. An endpoint of its own is used for every service. The signing has been compared with the published examples of AWS and with `botocore`, and the services with moto; **nothing has been run against AWS itself**.
 
 ## `std/net`
 

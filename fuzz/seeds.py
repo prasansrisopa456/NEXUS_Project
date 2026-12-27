@@ -189,6 +189,22 @@ def jwt_token():
     }
 
 
+def redis():
+    return {
+        "get": b"$5\r\nhello\r\n:2\r\n*2\r\n$1\r\na\r\n$1\r\nb\r\n*2\r\n$1\r\nf\r\n$1\r\nv\r\n",
+        "nil": b"$-1\r\n-ERR no\r\n*-1\r\n*0\r\n",
+        "nested": b"*2\r\n*1\r\n:1\r\n+OK\r\n",
+        "message": b"$-1\r\n:1\r\n*0\r\n*0\r\n*0\r\n*3\r\n$7\r\nmessage\r\n$1\r\nc\r\n$1\r\nm\r\n",
+    }
+
+
+def aws_xml():
+    return {
+        "list": b"<R><Contents><Key>a&amp;b</Key></Contents><Key>&#x1F600;&#65;&lt;</Key></R>",
+        "error": b"<Error><Code>NoSuchKey</Code><Key>k</Key></Error>",
+    }
+
+
 def words(*list_of):
     return ["".join(chr(b) if 32 <= b < 127 and b != 92 else "\\x%02x" % b for b in word.encode("latin-1")) for word in list_of]
 
@@ -206,6 +222,8 @@ TARGETS = {
                                         "R\x00\x00\x00", "SCRAM-SHA-256\x00", "\xff\xff\xff\xff", "\x7f\xff\xff\xff", "\x00\x00")),
     "mysql_server": (mysql, words("\xfe\x00\x00\x02\x00\x00\x00", "\x07\x00\x00\x01", "\xff\x15\x04#", "\xfb", "\xfc", "\xfd",
                                   "\xfe\xff\xff\xff\xff\xff\xff\xff\xff", "\xff\xff\xff", "caching_sha2_password\x00", "\x01\x04")),
+    "redis_server": (redis, words("$", "*", ":", "+", "-", "\r\n", "-1", "999999999999", "*1\r\n", "message")),
+    "aws_answer": (aws_xml, words("<Key>", "</Key>", "&amp;", "&#", "&#x", ";", "1114112", "10FFFF")),
 }
 
 

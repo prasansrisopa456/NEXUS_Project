@@ -1,0 +1,22 @@
+// Systems Manager Parameter Store: settings and secrets by name.
+//
+//     let url = ssm.get_parameter(&config, &string_from("/shop/prod/api-url"))?
+
+import "std/aws"
+import "std/encoding/json"
+
+/// The value of a parameter, a `SecureString` decrypted. Do not write a
+/// secret one to a log.
+pub fn get_parameter(config: &aws.Config, name: &String) -> Result<String, aws.Error> {
+    let mut input = json.object()
+    json.set(&mut input, "Name", json.Value.Text(string_clone(name)))
+    json.set(&mut input, "WithDecryption", json.Value.Bool(true))
+    let answer = aws.json_call(config, "ssm", "AmazonSSM", "GetParameter", "1.1", &input)?
+    match json.at(&answer, "Parameter") {
+        Option.Some(parameter) => match json.text_at(parameter, "Value") {
+            Option.Some(value) => Result.Ok(value),
+            Option.None => Result.Err(aws.failure("Protocol", "the parameter has no value")),
+        },
+        Option.None => Result.Err(aws.failure("Protocol", "the answer has no parameter")),
+    }
+}

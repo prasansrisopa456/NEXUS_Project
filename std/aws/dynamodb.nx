@@ -1,0 +1,191 @@
+// DynamoDB: items by their keys.
+//
+//     let mut item = dynamodb.item()
+//     dynamodb.text(&mut item, "id", &string_from("user-1"))
+//     dynamodb.number(&mut item, "age", 30)
+//     dynamodb.put(&config, &table, item)?
+//
+//     let mut key = dynamodb.item()
+//     dynamodb.text(&mut key, "id", &string_from("user-1"))
+//     match dynamodb.get(&config, &table, key)? {
+//         Option.Some(found) => ...dynamodb.text_at(&found, "id")...
+//         Option.None => ...
+//     }
+//
+// An item is a `json.Value` in the form of DynamoDB, `{"age": {"N":
+// "30"}}`, so a type that has no function here (a list, a map, a set)
+// is built with `std/encoding/json`, and `call` takes any operation.
+
+import "std/aws"
+import "std/encoding/json"
+import "std/encoding/base64"
+
+/// Any operation, such as `UpdateItem` or `Scan`, with its input as
+/// the reference of DynamoDB writes it.
+pub fn call(config: &aws.Config, operation: str, input: &json.Value) -> Result<json.Value, aws.Error> {
+    aws.json_call(config, "dynamodb", "DynamoDB_20120810", operation, "1.0", input)
+}
+
+/// An item with no attributes.
+pub fn item() -> json.Value {
+    json.object()
+}
+
+fn typed(kind: str, value: json.Value) -> json.Value {
+    let mut wrapped = json.object()
+    json.set(&mut wrapped, kind, value)
+    wrapped
+}
+
+pub fn text(item: &mut json.Value, name: str, value: &String) {
+    json.set(item, name, typed("S", json.Value.Text(string_clone(value))))
+}
+
+/// A number goes as its digits, so it is exact whatever its size.
+pub fn number(item: &mut json.Value, name: str, value: i64) {
+    let mut digits = string_new()
+    string_push_int(&mut digits, value)
+    json.set(item, name, typed("N", json.Value.Text(digits)))
+}
+
+pub fn flag(item: &mut json.Value, name: str, value: bool) {
+    json.set(item, name, typed("BOOL", json.Value.Bool(value)))
+}
+
+/// Bytes that are not text.
+pub fn bytes(item: &mut json.Value, name: str, value: &String) {
+    json.set(item, name, typed("B", json.Value.Text(base64.encode(value))))
+}
+
+// The text in the attribute `name`, if it is of the type `kind`.
+fn attribute(item: &json.Value, name: str, kind: str) -> Option<String> {
+    match json.at(item, name) {
+        Option.Some(found) => json.text_at(found, kind),
+        Option.None => Option.None,
+    }
+}
+
+pub fn text_at(item: &json.Value, name: str) -> Option<String> {
+    attribute(item, name, "S")
+}
+
+pub fn number_at(item: &json.Value, name: str) -> Option<i64> {
+    match attribute(item, name, "N") {
+        Option.Some(digits) => string_to_int(&digits),
+        Option.None => Option.None,
+    }
+}
+
+pub fn flag_at(item: &json.Value, name: str) -> Option<bool> {
+    match json.at(item, name) {
+        Option.Some(found) => match json.at(found, "BOOL") {
+            Option.Some(value) => match value {
+                json.Value.Bool(flag) => Option.Some(flag),
+                _ => Option.None,
+            },
+            Option.None => Option.None,
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn bytes_at(item: &json.Value, name: str) -> Option<String> {
+    match attribute(item, name, "B") {
+        Option.Some(text) => base64.decode(&text),
+        Option.None => Option.None,
+    }
+}
+
+fn on_table(table: &String) -> json.Value {
+    let mut input = json.object()
+    json.set(&mut input, "TableName", json.Value.Text(string_clone(table)))
+    input
+}
+
+/// Stores an item, in place of the one with its key.
+pub fn put(config: &aws.Config, table: &String, item: json.Value) -> Result<bool, aws.Error> {
+    let mut input = on_table(table)
+    json.set(&mut input, "Item", item)
+    call(config, "PutItem", &input)?
+    Result.Ok(true)
+}
+
+/// Stores an item only if no item has its key, whose name is `key`.
+/// False if one does.
+pub fn put_new(config: &aws.Config, table: &String, item: json.Value, key: &String) -> Result<bool, aws.Error> {
+    let mut input = on_table(table)
+    json.set(&mut input, "Item", item)
+    json.set(&mut input, "ConditionExpression", json.text("attribute_not_exists(#k)"))
+    let mut names = json.object()
+    json.set(&mut names, "#k", json.Value.Text(string_clone(key)))
+    json.set(&mut input, "ExpressionAttributeNames", names)
+    match call(config, "PutItem", &input) {
+        Result.Ok(_) => Result.Ok(true),
+        Result.Err(error) => {
+            if aws.is(&error, "ConditionalCheckFailedException") {
+                Result.Ok(false)
+            } else {
+                Result.Err(error)
+            }
+        },
+    }
+}
+
+/// The item with this key, or nothing.
+pub fn get(config: &aws.Config, table: &String, key: json.Value) -> Result<Option<json.Value>, aws.Error> {
+    let mut input = on_table(table)
+    json.set(&mut input, "Key", key)
+    let mut answer = call(config, "GetItem", &input)?
+    Result.Ok(member(&mut answer, "Item"))
+}
+
+/// Removes the item with this key. Removing none is no error.
+pub fn delete(config: &aws.Config, table: &String, key: json.Value) -> Result<bool, aws.Error> {
+    let mut input = on_table(table)
+    json.set(&mut input, "Key", key)
+    call(config, "DeleteItem", &input)?
+    Result.Ok(true)
+}
+
+// Takes a member out of an object.
+fn member(value: &mut json.Value, name: str) -> Option<json.Value> {
+    match json.at_mut(value, name) {
+        Option.Some(found) => Option.Some(exchange(found, json.Value.Null)),
+        Option.None => Option.None,
+    }
+}
+
+/// A page of a query.
+pub struct Page {
+    items: List<json.Value>,
+    /// What to pass as `after` for the next page; `Null` for none.
+    next: json.Value,
+}
+
+/// The items that a condition on the key takes, such as `pk = :user`,
+/// with `values` holding `:user` (made like an item). At most 1 MiB a
+/// page: pass `json.Value.Null` as `after` first, and then the `next`
+/// of each page until it is `Null`.
+pub fn query(config: &aws.Config, table: &String, condition: str, values: json.Value, after: json.Value) -> Result<Page, aws.Error> {
+    let mut input = on_table(table)
+    json.set(&mut input, "KeyConditionExpression", json.text(condition))
+    json.set(&mut input, "ExpressionAttributeValues", values)
+    match after {
+        json.Value.Null => {},
+        other => json.set(&mut input, "ExclusiveStartKey", other),
+    }
+    let mut answer = call(config, "Query", &input)?
+    let mut items: List<json.Value> = list_new()
+    match member(&mut answer, "Items") {
+        Option.Some(found) => match found {
+            json.Value.Array(all) => items = all,
+            _ => return Result.Err(aws.failure("Protocol", "the items are not a list")),
+        },
+        Option.None => {},
+    }
+    let next = match member(&mut answer, "LastEvaluatedKey") {
+        Option.Some(key) => key,
+        Option.None => json.Value.Null,
+    }
+    Result.Ok(Page { items: items, next: next })
+}

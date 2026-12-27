@@ -91,4 +91,4 @@ For every language feature:
 
 Every pull request should run formatting, linting, unit tests, compiler conformance tests, IR verification, runtime tests, and a representative benchmark smoke suite. Nightly CI should run fuzzing, stress tests, and broader platform matrices.
 
-Today a push to `master` and every pull request run `cargo test` on macOS Apple Silicon and Linux x86-64, and on Linux also the fuzzer for 20 seconds a target and the tests against PostgreSQL and MySQL. Formatting, linting, benchmarks, and a nightly run are not there; the benchmarks are started by hand.
+Today a push to `master` and every pull request run `cargo test` on macOS Apple Silicon and Linux x86-64, and on Linux also the fuzzer for 20 seconds a target, the tests of `std/aws` against a stand-in, and the tests against PostgreSQL, MySQL, and Redis. Formatting, linting, benchmarks, and a nightly run are not there; the benchmarks are started by hand.

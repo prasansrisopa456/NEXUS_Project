@@ -919,7 +919,7 @@ Built so far, in `std/` of this repository; `std/README.md` is the guide, with a
 | `encoding` | `std/encoding/hex`, `base64`, `json` |
 | `process` | `std/os`: arguments, environment, `.env` files, exit. No child processes |
 | `testing` | `nexus test` runs `fn test_...`; there is no module of assertions |
-| not in the list | `std/log`; `std/database/sql`, the interface of a SQL database, with drivers for SQLite, PostgreSQL, and MySQL in `packages/` |
+| not in the list | `std/log`; `std/database/sql`, the interface of a SQL database, with drivers for SQLite and PostgreSQL in `packages/`; `std/database/mysql`, `std/database/redis`, and `std/aws` |
 
 Not started: `string` beyond what the compiler has, `math`, `actor`, `reflect`.
 
@@ -1339,7 +1339,7 @@ For every language feature:
 
 Every pull request should run formatting, linting, unit tests, compiler conformance tests, IR verification, runtime tests, and a representative benchmark smoke suite. Nightly CI should run fuzzing, stress tests, and broader platform matrices.
 
-Today a push to `master` and every pull request run `cargo test` on macOS Apple Silicon and Linux x86-64, and on Linux also the fuzzer for 20 seconds a target and the tests against PostgreSQL and MySQL. Formatting, linting, benchmarks, and a nightly run are not there; the benchmarks are started by hand.
+Today a push to `master` and every pull request run `cargo test` on macOS Apple Silicon and Linux x86-64, and on Linux also the fuzzer for 20 seconds a target, the tests of `std/aws` against a stand-in, and the tests against PostgreSQL, MySQL, and Redis. Formatting, linting, benchmarks, and a nightly run are not there; the benchmarks are started by hand.
 
 ---
 
@@ -2387,6 +2387,33 @@ The last one is the "done when" of the plan. On an Apple M4 Max, PostgreSQL was 
 
 - Tests: 177 in `std/`, 17 in `packages/jwt`, 23 in `packages/sqlite`, 11 in `packages/postgres`, 14 in `packages/mysql`, and 35 examples in the six guides. The suite has 266, 553, and 71 programs, and 20 and 16 tests.
 
+### The production plan, tenth part: MySQL, Redis, and AWS in `std`
+
+The owner asked for connections to MySQL, Redis, and the most used services of AWS in the standard library.
+
+**Built.**
+
+- `std/database/mysql`: the driver of the eighth part, moved from `packages/mysql`, with `from_env`. A program that required the package imports `std/database/mysql` instead and drops the `require`.
+- `std/database/redis`: RESP2 written in NEXUS, TLS, a password or a user of the access lists, a pool, and functions for keys, hashes, lists, sets, and messages.
+- `std/aws`: Signature Version 4, credentials from the environment, ECS, EKS Pod Identity, or the role of an EC2 instance, and modules for S3, SQS, SNS, SES, DynamoDB, Secrets Manager, Parameter Store, and Lambda.
+- `std/encoding/json` got `at_mut`.
+
+**How it was checked.**
+
+| What | Against what |
+|---|---|
+| `redis` | Redis 7 over TLS with a password, and servers that answer with what is not Redis |
+| `mysql` | MySQL 8.4 over TLS, as before the move |
+| the signing | four published examples of AWS; `botocore`, once by hand, on 12 requests that the modules sent, keys with every kind of character among them |
+| the services | moto in a container (`scripts/test-aws.sh`), once without the check of signatures and once with it for what moto can check |
+| the readers of a server | the fuzzer, 60 seconds each on `redis_server` and `aws_answer`, no failure |
+
+- **moto cannot check every signature.** With the check on, it refuses a key with `+`, a listing whose prefix has `/`, a signed URL, a form, and `PutItem` of DynamoDB also when the `aws` command of AWS asks, since it signs the decoded request again. Those are not checked by it in CI; the published examples and the one run against `botocore` are what stands for them.
+- **Nothing has been run against AWS itself**, and Lambda not against moto, which would need to run the function.
+- The restart test of MySQL failed once in seven runs after the move, on a machine that was running other work, and not in six runs of the code before it. The driver's code did not change apart from `from_env`, which the service does not call.
+- **Not built:** connections kept open to AWS, so every request pays for a TLS handshake; upload of S3 in parts; `~/.aws/credentials`; the web identity of EKS (IRSA); pipelines, the cluster protocol, and Sentinel of Redis; a review by anyone outside the project.
+- Tests: 222 in `std/`, 17 in `packages/jwt`, 23 in `packages/sqlite`, 11 in `packages/postgres`, and 39 examples in the four guides.
+
 ---
 
 # 21 — Competitive Assessment
@@ -2937,7 +2964,7 @@ It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that 
 | `std/net`, `std/net/http`, and `std/net/https`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client; TLS 1.2 and 1.3 for both | HTTP/2, HTTP/3, gzip, recovery from a handler that fails |
 | `std/crypto/tls`, `rsa`, `ecdsa`, `ed25519`, `x509`, on OpenSSL | |
 | `packages/jwt`: HS256, HS384, HS512, ML-DSA-44, 65, 87, RS256, ES256, EdDSA, JWKS | A review of the ML-DSA code by anyone outside the project |
-| `std/database/sql`, a database interface, and drivers with pools: `packages/sqlite`, `packages/postgres`, `packages/mysql` | Migrations |
+| `std/database/sql`, a database interface, and drivers with pools: `packages/sqlite`, `packages/postgres`, `std/database/mysql`; `std/database/redis` and `std/aws` | Migrations |
 | `examples/service`: a REST service with JSON, JWT, and its data in SQLite, PostgreSQL, or MySQL, measured against Go on SQLite | A cache or a session in the service; what its threads change together so far is the rate limit and the pools |
 | A test runner (`nexus test`), and guides whose examples the suite runs | |
 | | What Erlang/Elixir have for a server that runs for long: a failure that ends one task and not the program, supervisors, tasks that cost little, a message to a waiting connection, WebSocket, publish and subscribe, a look into the running program, several machines (M8 to M12) |
@@ -2965,7 +2992,7 @@ It did start before: the owner ordered it, with both points still open. The firs
 
 ## 4. Decisions to make first
 
-1. **Where the packages live.** Go keeps `net/http` and `crypto` in the standard library and `mysql` and `jwt` outside it. Proposed here: one package `std`, shipped with the compiler and versioned with it, for milestones 1 to 6; separate repositories with their own versions for drivers and everything in section 7. The compiler could not find a package that is not in `nexus.mod` when this was written; since M0 it finds `std` without a line there. The drivers and `jwt` are in `packages/` until they have repositories of their own.
+1. **Where the packages live.** Go keeps `net/http` and `crypto` in the standard library and `mysql` and `jwt` outside it. Proposed here: one package `std`, shipped with the compiler and versioned with it, for milestones 1 to 6; separate repositories with their own versions for drivers and everything in section 7. The compiler could not find a package that is not in `nexus.mod` when this was written; since M0 it finds `std` without a line there. The drivers and `jwt` are in `packages/` until they have repositories of their own. Changed 2026-12-27: the owner asked for connections to MySQL, Redis, and the services of AWS in the standard library, so `mysql` moved to `std/database/mysql`, and `redis` and `aws` were written in `std`; `jwt`, `sqlite`, and `postgres` stay in `packages/`.
 2. **Write or wrap.** Proposed rule: write in NEXUS what has published test values and no secret-dependent timing that matters (encodings, hashes, HMAC, protocols); wrap a reviewed C library for everything else in cryptography (TLS, RSA, ECDSA, password hashing). `11-standard-library.md` already says not to invent cryptography. (As built, `std/crypto/pbkdf2`, a password hash added with M3, is written here, against this rule.)
 3. **What a package may do.** Every wrapped C library is `unsafe` and `extern`, which `nexus get` already reports. Proposed: a package in `std` keeps `unsafe` in one file per C library, as `examples/http/net.nx` did and `std/net.nx` does.
 
@@ -3057,7 +3084,7 @@ Done when: the HTTP server has no thread in C, a connection pool is written in s
 
 ### M5 — TLS, and the databases across a network
 
-**Done.** `examples/service` runs on PostgreSQL 17 and on MySQL 8.4 over TLS with a pool of at most 20 connections, and `scripts/test-databases.sh` restarts each database under the load of 16 clients: the answers are 503 while it is away, every request succeeds again within two seconds of its return, and every note answered with 201 is there. Not as planned: the library is OpenSSL (question 3 of section 11); HTTPS is `std/net/https` and not a part of `std/net/http`, so that plain HTTP needs no OpenSSL; the signatures with a public key are `jwt/pk`, beside `jwt`, for the same reason; `postgres` and `mysql` are in `packages/` and not in repositories of their own, like `jwt` and `sqlite`; and `postgres` prepares each statement as it sends it and keeps none, where `mysql` keeps 32. Nobody outside the project has reviewed the two protocols or the use of OpenSSL. A fuzzer has run since against what a server sends to the two drivers and found one fault in each, both fixed (the ninth part of `20-v0.1-scope.md`); OpenSSL is not fuzzed here. See "The production plan, eighth part" in `20-v0.1-scope.md`.
+**Done.** `examples/service` runs on PostgreSQL 17 and on MySQL 8.4 over TLS with a pool of at most 20 connections, and `scripts/test-databases.sh` restarts each database under the load of 16 clients: the answers are 503 while it is away, every request succeeds again within two seconds of its return, and every note answered with 201 is there. Not as planned: the library is OpenSSL (question 3 of section 11); HTTPS is `std/net/https` and not a part of `std/net/http`, so that plain HTTP needs no OpenSSL; the signatures with a public key are `jwt/pk`, beside `jwt`, for the same reason; `postgres` and `mysql` are in `packages/` and not in repositories of their own, like `jwt` and `sqlite`; and `postgres` prepares each statement as it sends it and keeps none, where `mysql` keeps 32. Nobody outside the project has reviewed the two protocols or the use of OpenSSL. A fuzzer has run since against what a server sends to the two drivers and found one fault in each, both fixed (the ninth part of `20-v0.1-scope.md`); OpenSSL is not fuzzed here. See "The production plan, eighth part" in `20-v0.1-scope.md`. (Since then: `mysql` is `std/database/mysql`; see the tenth part there.)
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -3200,14 +3227,14 @@ In their own repositories, in the rough order that services ask for them:
 | config: flags, TOML, YAML. The environment and a `.env` file are in `std/os` since M2 | `os` | write |
 | `validate` for request bodies | `json` | write |
 | `compress/gzip`, `zstd` | — | wrap zlib, zstd |
-| `redis` | `net`, M4 for the pool | write |
+| `redis` (since 2026-12-27 `std/database/redis`) | `net`, M4 for the pool | write |
 | `migrate` for database schemas | `database/sql` | write |
 | `socketio` (the server side of Socket.IO) | `websocket` (M10) | write |
 | `html/template`, `text/template` | — | write |
 | metrics (Prometheus text), tracing (OpenTelemetry over HTTP) | `http` | write |
 | `smtp` | `net`, `tls` | write |
 | `oauth2`, OpenID Connect client | `http` client, `jwt` | write |
-| `s3` and other signed HTTP APIs | `http` client, `hmac` | write |
+| `s3` and other signed HTTP APIs (since 2026-12-27 those of AWS are `std/aws`) | `http` client, `hmac` | write |
 | `protobuf`, then `grpc` | M6 | write |
 | `mongodb`, `kafka`, `nats`, `amqp` | `net`, `tls`, M4 | write |
 | `csv`, `xml`, `msgpack` | — | write |

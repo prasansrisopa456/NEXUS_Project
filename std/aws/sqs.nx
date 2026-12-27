@@ -1,0 +1,95 @@
+// SQS: queues of messages.
+//
+//     let queue = sqs.queue_url(&config, &string_from("jobs"))?
+//     sqs.send(&config, &queue, &body)?
+//     let messages = sqs.receive(&config, &queue, 10, 20)?
+//     for message in &messages {
+//         // do the work, then:
+//         sqs.delete(&config, &queue, &message.receipt)?
+//     }
+
+import "std/aws"
+import "std/encoding/json"
+
+pub struct Message {
+    id: String,
+    body: String,
+    /// What `delete` takes.
+    receipt: String,
+}
+
+fn call(config: &aws.Config, operation: str, input: &json.Value) -> Result<json.Value, aws.Error> {
+    aws.json_call(config, "sqs", "AmazonSQS", operation, "1.0", input)
+}
+
+fn text_of(value: &json.Value, name: str) -> Result<String, aws.Error> {
+    match json.text_at(value, name) {
+        Option.Some(text) => Result.Ok(text),
+        Option.None => Result.Err(aws.failure("Protocol", "the answer lacks a value")),
+    }
+}
+
+fn for_queue(queue: &String) -> json.Value {
+    let mut input = json.object()
+    json.set(&mut input, "QueueUrl", json.Value.Text(string_clone(queue)))
+    input
+}
+
+/// The URL of a queue by its name, which the other functions take.
+pub fn queue_url(config: &aws.Config, name: &String) -> Result<String, aws.Error> {
+    let mut input = json.object()
+    json.set(&mut input, "QueueName", json.Value.Text(string_clone(name)))
+    let answer = call(config, "GetQueueUrl", &input)?
+    text_of(&answer, "QueueUrl")
+}
+
+/// Puts a message in a queue and gives its id.
+pub fn send(config: &aws.Config, queue: &String, body: &String) -> Result<String, aws.Error> {
+    let mut input = for_queue(queue)
+    json.set(&mut input, "MessageBody", json.Value.Text(string_clone(body)))
+    let answer = call(config, "SendMessage", &input)?
+    text_of(&answer, "MessageId")
+}
+
+/// The same for a FIFO queue: messages of one `group` come in order,
+/// and one with a `once` that was sent in the last five minutes is
+/// dropped.
+pub fn send_fifo(config: &aws.Config, queue: &String, body: &String, group: &String, once: &String) -> Result<String, aws.Error> {
+    let mut input = for_queue(queue)
+    json.set(&mut input, "MessageBody", json.Value.Text(string_clone(body)))
+    json.set(&mut input, "MessageGroupId", json.Value.Text(string_clone(group)))
+    json.set(&mut input, "MessageDeduplicationId", json.Value.Text(string_clone(once)))
+    let answer = call(config, "SendMessage", &input)?
+    text_of(&answer, "MessageId")
+}
+
+/// Takes at most `most` messages (1 to 10), waiting up to `seconds`
+/// (0 to 20) for one to come. A message that is taken is hidden from
+/// others for a while and comes again unless `delete` removes it.
+pub fn receive(config: &aws.Config, queue: &String, most: i32, seconds: i32) -> Result<List<Message>, aws.Error> {
+    let mut input = for_queue(queue)
+    json.set(&mut input, "MaxNumberOfMessages", json.Value.Number(most as f64))
+    json.set(&mut input, "WaitTimeSeconds", json.Value.Number(seconds as f64))
+    let answer = call(config, "ReceiveMessage", &input)?
+    let mut messages: List<Message> = list_new()
+    match json.at(&answer, "Messages") {
+        Option.Some(found) => match found {
+            json.Value.Array(items) => {
+                for item in &items {
+                    list_push(&mut messages, Message { id: text_of(item, "MessageId")?, body: text_of(item, "Body")?, receipt: text_of(item, "ReceiptHandle")? })
+                }
+            },
+            _ => return Result.Err(aws.failure("Protocol", "the messages are not a list")),
+        },
+        Option.None => {},
+    }
+    Result.Ok(messages)
+}
+
+/// Removes a message that was received, once its work is done.
+pub fn delete(config: &aws.Config, queue: &String, receipt: &String) -> Result<bool, aws.Error> {
+    let mut input = for_queue(queue)
+    json.set(&mut input, "ReceiptHandle", json.Value.Text(string_clone(receipt)))
+    call(config, "DeleteMessage", &input)?
+    Result.Ok(true)
+}

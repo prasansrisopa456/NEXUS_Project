@@ -11,7 +11,7 @@
 
 import "github.com/prasansrisopa456/NEXUS_Project/packages/sqlite"
 import "github.com/prasansrisopa456/NEXUS_Project/packages/postgres"
-import "github.com/prasansrisopa456/NEXUS_Project/packages/mysql"
+import "std/database/mysql"
 import "std/database/sql"
 import "std/crypto/pbkdf2"
 import "std/crypto/rand"

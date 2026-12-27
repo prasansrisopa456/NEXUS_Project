@@ -17,7 +17,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
-all="json_text http_request http_response jwt_token postgres_server mysql_server"
+all="json_text http_request http_response jwt_token postgres_server mysql_server redis_server aws_answer"
 flags="-fsanitize=address -fsanitize-coverage=trace-pc-guard -g"
 
 nexus=${NEXUS:-}
