@@ -1,4 +1,4 @@
-import { example, block, href, REPO } from '../ui.mjs';
+import { example, block, table, href } from '../ui.mjs';
 import { timeChart } from './benchmarks.mjs';
 
 const SAMPLES = [
@@ -26,6 +26,7 @@ export default (ctx) => [{
   path: '',
   section: '',
   wide: true,
+  description: { en: 'NEXUS: the simplicity of Go, the safety of Rust, and a runtime that aims for Erlang/Elixir. An experimental compiled language for backend services.', th: 'NEXUS: เรียบง่ายอย่าง Go ปลอดภัยอย่าง Rust และมุ่งสู่ runtime อย่าง Erlang/Elixir ภาษาเชิงทดลองสำหรับงาน backend' },
   title: { en: 'NEXUS: memory safety without lifetimes and without a garbage collector', th: 'NEXUS: ปลอดภัยด้านหน่วยความจำ ไม่ต้องเขียน lifetime ไม่ใช้ garbage collector' },
   body: (t, lang) => `
 <section class="hero">
@@ -44,7 +45,21 @@ ${SAMPLES.map(([id], i) => `<div role="tabpanel" id="panel-${id}" aria-labelledb
 </div>
 </section>
 
-<section class="band">
+<section class="band" id="goals">
+<div class="wrap">
+<h2>${t('The simplicity of Go, the safety of Rust, and a runtime that aims for Erlang/Elixir', '<span class="nb">เรียบง่ายอย่าง Go</span> <span class="nb">ปลอดภัยอย่าง Rust</span> และ<span class="nb">มุ่งสู่ runtime อย่าง Erlang/Elixir</span>')}</h2>
+<p class="intro">${t('For backend developers who want all three in one language, with the core modules shipped with the compiler. These are the goals of the project. The table says how far each one has come.', 'สำหรับนักพัฒนา backend ที่ต้องการทั้งสามอย่างในภาษาเดียว พร้อมโมดูลหลักที่มากับ compiler ทั้งหมดนี้คือ<span class="nb">เป้าหมาย</span>ของโครงการ ตารางด้านล่างบอกว่าแต่ละข้อไปถึงไหนแล้ว')}</p>
+${table([t('Goal', 'เป้าหมาย'), t('There today', 'มีแล้ววันนี้'), t('Not there yet', 'ยังไม่มี')], [
+  [`<b>${t('Simple to write, like Go', 'เขียนง่ายแบบ Go')}</b>`, t('No lifetimes to write. Tasks, groups, and channels. One <code>nexus</code> command to build, test, and fetch packages.', 'ไม่ต้องเขียน lifetime มี task, group และ channel ใช้คำสั่ง <code>nexus</code> ตัวเดียวทั้ง build ทดสอบ และดึงแพ็กเกจ'), t('The syntax is closer to Rust than to Go. No Go developer has tried the tutorial.', 'ไวยากรณ์ใกล้ Rust มากกว่า Go และยังไม่มีนักพัฒนา Go ทดลองบทเรียน')],
+  [`<b>${t('Safe, like Rust', 'ปลอดภัยแบบ Rust')}</b>`, t('The compiler checks ownership and borrows and refuses data races. No garbage collector.', 'compiler ตรวจความเป็นเจ้าของและการยืม ไม่ยอมให้เกิด data race และไม่ใช้ garbage collector'), t('No review from outside the project.', 'ยังไม่มีคนนอกโครงการตรวจทาน')],
+  [`<b>${t('A runtime like Erlang/Elixir', 'Runtime แบบ Erlang/Elixir')}</b>`, t('Quiet connections wait without a thread. A group owns its tasks and can ask them to stop.', 'การเชื่อมต่อที่เงียบรอได้โดยไม่ถือ thread group เป็นเจ้าของ task และสั่งให้หยุดได้'), t('A failure that ends one task only, supervisors, low-cost tasks, and a look into the running program.', 'ความผิดพลาดที่จบแค่ task เดียว, supervisor, task ต้นทุนต่ำ และการส่องดูโปรแกรมขณะทำงาน')],
+  [`<b>${t('Core modules included', 'โมดูลหลักมาพร้อม')}</b>`, t('HTTP/1.1, TLS, JSON, cryptography, SQL, MySQL, Redis, AWS, and logging in <code>std</code>. PostgreSQL, SQLite, and JWT as packages.', 'HTTP/1.1, TLS, JSON, การเข้ารหัส, SQL, MySQL, Redis, AWS และ log อยู่ใน <code>std</code> ส่วน PostgreSQL, SQLite และ JWT เป็นแพ็กเกจ'), 'HTTP/2, HTTP/3, WebSocket'],
+])}
+<p><a href="${href(lang, 'status/')}">${t('Status and roadmap', 'สถานะและแผนงาน')}</a></p>
+</div>
+</section>
+
+<section class="band tint">
 <div class="wrap">
 <h2>${t('How it stays safe', 'ปลอดภัยได้อย่างไร')}</h2>
 <div class="rows">
@@ -55,7 +70,7 @@ ${SAMPLES.map(([id], i) => `<div role="tabpanel" id="panel-${id}" aria-labelledb
 </div>
 </section>
 
-<section class="band tint">
+<section class="band">
 <div class="wrap">
 <h2>${t('From source to a native program', 'จากซอร์สโค้ดสู่โปรแกรม native')}</h2>
 <p class="intro">${t('The compiler owns every step down to its own IR, where ownership is checked and the places where values are freed are decided. LLVM, through clang, only turns the result into machine code.', 'compiler ของ NEXUS ดูแลทุกขั้นจนถึง IR ของตัวเอง ซึ่งเป็นจุดที่ตรวจความเป็นเจ้าของและกำหนดว่าจะคืนหน่วยความจำตรงไหน ส่วน LLVM ผ่าน clang ทำหน้าที่แปลงผลลัพธ์เป็นรหัสเครื่องเท่านั้น')}</p>
@@ -64,7 +79,7 @@ ${pipeline(t)}
 </div>
 </section>
 
-<section class="band">
+<section class="band tint">
 <div class="wrap split">
 <div>
 <h2>${t('Run time, beside Rust and Go', 'เวลาทำงาน เทียบกับ Rust และ Go')}</h2>
@@ -75,7 +90,7 @@ ${timeChart(ctx, t)}
 </div>
 </section>
 
-<section class="band tint">
+<section class="band">
 <div class="wrap split">
 <div>
 <h2>${t('Written for backend services', 'ออกแบบมาเพื่องาน backend')}</h2>
@@ -86,7 +101,7 @@ ${timeChart(ctx, t)}
 </div>
 </section>
 
-<section class="band">
+<section class="band tint">
 <div class="wrap split">
 <div>
 <h2>${t('What is not there yet', 'สิ่งที่ยังไม่มี')}</h2>

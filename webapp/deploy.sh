@@ -21,6 +21,8 @@ echo "site from $ref $(git -C "$repo" rev-parse --short "$ref")"
 CARGO_TARGET_DIR="$web/.build/target" cargo build --release --quiet --manifest-path "$web/.build/src/Cargo.toml"
 export NEXUS_REPO="$web/.build/src"
 export NEXUS="$web/.build/target/release/nexus"
+# Without this the compiler looks above itself and finds std/ of the tree.
+export NEXUS_STD="$web/.build/src/std"
 
 cd "$web"
 [ -d node_modules ] || npm ci
