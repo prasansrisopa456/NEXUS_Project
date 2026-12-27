@@ -1,0 +1,10 @@
+**
+!Cargo.toml
+!Cargo.lock
+!compiler
+!std
+!examples/http
+!benchmarks/http
+!benchmarks/beam
+!benchmarks/beam.py
+!benchmarks/idle.py

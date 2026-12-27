@@ -171,7 +171,16 @@ Plan: wrap a C library (`ngtcp2` with `nghttp3`, or `quiche`, or `msquic`), afte
 
 A server on the BEAM outlives the failure of one request, holds very many connections that all take part, and can be looked into while it runs. NEXUS holds quiet connections without a thread (`25-concurrency-threads.md`, section 7) and has the compiler against data races. The rest of that list it does not have. These five milestones are the rest. They need M4 and M5, and neither M6 nor M7.
 
-**Before them, a baseline.** Nothing has been measured against Erlang or Elixir: the benchmarks compare with Rust and Go. The same servers as `benchmarks/http.py` and `benchmarks/idle.py`, written in Elixir, and a third with a chat of many connections, run on Linux beside NEXUS. The idle connections of NEXUS have not been measured on Linux either. Size: small.
+**Before them, a baseline.** Measured 2026-12-27 by `benchmarks/beam.py`: the server of the HTTP benchmark in NEXUS, one in Elixir on Bandit, and those in Rust and Go, on Linux arm64 in Docker with 16 processors. The first of two runs:
+
+| Server | Connections kept open (requests/s) | A new connection each (requests/s) | Memory with 10,000 idle connections (MB) | Requests/s beside them |
+|---|---:|---:|---:|---:|
+| NEXUS | 158,179 | 54,239 | 49.1 | 158,333 |
+| Elixir | 130,838 | 66,079 | 494.8 | 129,147 |
+| Rust | 162,059 | 31,327 | 138.4 | 163,375 |
+| Go | 87,701 | 58,445 | 209.0 | 100,481 |
+
+NEXUS is ahead of Elixir on kept connections and in memory, and behind it where every request has a connection of its own, by 18 to 20% in the two runs. A new connection gets its first turn on a thread that is started for it (`std/net.nx`, `serve_turns`); how much of the difference that was is measured with the first item of M11, which has since taken part of it away. The load is made on the same machine, so it shares the processors with the server. Not measured: a chat, which NEXUS cannot write well before M9; x86-64; processor time and latency. The tables are in `benchmarks/results/linux-arm64-docker/beam.md`.
 
 ### M8 — A failure that does not end the program
 
@@ -184,7 +193,7 @@ Today a failed `assert`, or an index out of range, in any task ends the whole pr
 
 Ending a task from outside is not in the list. The BEAM can, because a process shares no memory; here a task ended from outside would leave its locks held and its values unended, so a task is asked to stop (`25-concurrency-threads.md`, section 6). The owner confirmed this (section 11).
 
-This needs a design document first: it changes what the compiler generates for every path that can fail. Size: large.
+This needs a design document first: it changes what the compiler generates for every path that can fail. That is `26-failure-isolation.md`; nothing of it is built. Size: large.
 
 Done when: a handler that fails on purpose answers 500, 10,000 such requests leave no memory and no lock behind under the sanitizers, and the requests beside them are answered.
 
@@ -216,9 +225,9 @@ Done when: a chat server passes the Autobahn test suite, and holds 10,000 client
 
 ### M11 — Tasks that cost little
 
-Today a task is a thread of the system with 8 MB of stack reserved, and `serve_turns` starts a new one for every turn that has work. An Erlang process is a few kilobytes, and its scheduler takes the processor from one that runs long.
+Today a task is a thread of the system with 8 MB of stack reserved, and every turn of `serve_turns` that has work takes one. An Erlang process is a few kilobytes, and its scheduler takes the processor from one that runs long.
 
-- **first, threads that are kept.** A pool instead of a thread for every turn, after a measurement of what starting one costs;
+- **first, threads that are kept.** Done 2026-12-27: a thread that has done a task waits a second for the next (`25-concurrency-threads.md`, section 3). On Linux in Docker, starting a thread cost 18 microseconds and waking one 10. A connection of its own for each request is now answered 7.5% faster with 21% less processor, which leaves it behind Elixir still; what is left is mostly the system waking threads;
 - **then, tasks that are not threads**: a task that is put down where it waits and taken up again, worker threads with their queues, and a scheduler that no task can hold for ever. This changes how the compiler builds every function that waits, and what `extern` C that blocks does to a worker;
 - mailboxes for a task, or actors (`05-concurrency.md`, section 5), if channels turn out not to be enough;
 - beside it, from `25-concurrency-threads.md`, section 10: a borrow held by any task of a group, and closures.

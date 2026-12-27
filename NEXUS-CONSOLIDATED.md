@@ -1114,7 +1114,7 @@ Use established, reviewed cryptographic libraries and standards. The language pr
 
 # 15 — Testing and Benchmark Strategy
 
-> This document is the strategy. What was measured is six programs, an HTTP server, a service, and the time to compile, against Rust and Go (`benchmarks/`); nothing yet against Elixir or C. The fuzzer covers what reads bytes from outside, not the compiler.
+> This document is the strategy. What was measured is six programs, an HTTP server, a service, and the time to compile, against Rust and Go, and the HTTP server against Elixir on Linux (`benchmarks/`); nothing yet against C. The fuzzer covers what reads bytes from outside, not the compiler.
 
 ## 1. Test layers
 
@@ -3121,7 +3121,16 @@ Plan: wrap a C library (`ngtcp2` with `nghttp3`, or `quiche`, or `msquic`), afte
 
 A server on the BEAM outlives the failure of one request, holds very many connections that all take part, and can be looked into while it runs. NEXUS holds quiet connections without a thread (`25-concurrency-threads.md`, section 7) and has the compiler against data races. The rest of that list it does not have. These five milestones are the rest. They need M4 and M5, and neither M6 nor M7.
 
-**Before them, a baseline.** Nothing has been measured against Erlang or Elixir: the benchmarks compare with Rust and Go. The same servers as `benchmarks/http.py` and `benchmarks/idle.py`, written in Elixir, and a third with a chat of many connections, run on Linux beside NEXUS. The idle connections of NEXUS have not been measured on Linux either. Size: small.
+**Before them, a baseline.** Measured 2026-12-27 by `benchmarks/beam.py`: the server of the HTTP benchmark in NEXUS, one in Elixir on Bandit, and those in Rust and Go, on Linux arm64 in Docker with 16 processors. The first of two runs:
+
+| Server | Connections kept open (requests/s) | A new connection each (requests/s) | Memory with 10,000 idle connections (MB) | Requests/s beside them |
+|---|---:|---:|---:|---:|
+| NEXUS | 158,179 | 54,239 | 49.1 | 158,333 |
+| Elixir | 130,838 | 66,079 | 494.8 | 129,147 |
+| Rust | 162,059 | 31,327 | 138.4 | 163,375 |
+| Go | 87,701 | 58,445 | 209.0 | 100,481 |
+
+NEXUS is ahead of Elixir on kept connections and in memory, and behind it where every request has a connection of its own, by 18 to 20% in the two runs. A new connection gets its first turn on a thread that is started for it (`std/net.nx`, `serve_turns`); how much of the difference that was is measured with the first item of M11, which has since taken part of it away. The load is made on the same machine, so it shares the processors with the server. Not measured: a chat, which NEXUS cannot write well before M9; x86-64; processor time and latency. The tables are in `benchmarks/results/linux-arm64-docker/beam.md`.
 
 ### M8 — A failure that does not end the program
 
@@ -3134,7 +3143,7 @@ Today a failed `assert`, or an index out of range, in any task ends the whole pr
 
 Ending a task from outside is not in the list. The BEAM can, because a process shares no memory; here a task ended from outside would leave its locks held and its values unended, so a task is asked to stop (`25-concurrency-threads.md`, section 6). The owner confirmed this (section 11).
 
-This needs a design document first: it changes what the compiler generates for every path that can fail. Size: large.
+This needs a design document first: it changes what the compiler generates for every path that can fail. That is `26-failure-isolation.md`; nothing of it is built. Size: large.
 
 Done when: a handler that fails on purpose answers 500, 10,000 such requests leave no memory and no lock behind under the sanitizers, and the requests beside them are answered.
 
@@ -3166,9 +3175,9 @@ Done when: a chat server passes the Autobahn test suite, and holds 10,000 client
 
 ### M11 — Tasks that cost little
 
-Today a task is a thread of the system with 8 MB of stack reserved, and `serve_turns` starts a new one for every turn that has work. An Erlang process is a few kilobytes, and its scheduler takes the processor from one that runs long.
+Today a task is a thread of the system with 8 MB of stack reserved, and every turn of `serve_turns` that has work takes one. An Erlang process is a few kilobytes, and its scheduler takes the processor from one that runs long.
 
-- **first, threads that are kept.** A pool instead of a thread for every turn, after a measurement of what starting one costs;
+- **first, threads that are kept.** Done 2026-12-27: a thread that has done a task waits a second for the next (`25-concurrency-threads.md`, section 3). On Linux in Docker, starting a thread cost 18 microseconds and waking one 10. A connection of its own for each request is now answered 7.5% faster with 21% less processor, which leaves it behind Elixir still; what is left is mostly the system waking threads;
 - **then, tasks that are not threads**: a task that is put down where it waits and taken up again, worker threads with their queues, and a scheduler that no task can hold for ever. This changes how the compiler builds every function that waits, and what `extern` C that blocks does to a worker;
 - mailboxes for a task, or actors (`05-concurrency.md`, section 5), if channels turn out not to be enough;
 - beside it, from `25-concurrency-threads.md`, section 10: a borrow held by any task of a group, and closures.
@@ -3344,6 +3353,8 @@ The first three needed one change to the language: **a generic function is a val
 
 A failed `assert` in a task stops the program, as it does anywhere.
 
+**Threads are kept** (added with the first item of M11). A thread that has done its task waits one second for another, and at most 64 wait. A task never waits for a thread: it takes one of those, or a new one is started, so tasks that wait for one another cannot hold each other up. What a task was asked (`task.stop`) is cleared with it; two tests hold both. What C code of a program keeps in a variable of the thread stays for the next task on that thread. Before this, every task started a thread. Measured on Linux arm64 in Docker, ten rounds in turns: 54,298 requests a second with a connection each against 50,266 before, 44.9 microseconds of processor for each against 57.1, and no difference on connections that stay open beyond the difference between runs. Two other things were tried and not taken: waiting awake for 30 microseconds before sleeping was slower and used more processor, and `accept4` in place of `accept` and two `fcntl` gave about 4% more, which is inside the spread of the runs.
+
 ## 4. What is unsafe, and why it is right
 
 Five additions to the compiler, all but `bound_into_ptr` refused outside `unsafe`, and the last two outside `std` as well:
@@ -3436,7 +3447,7 @@ This is not a scheduler of green threads. A handler that waits, for a database o
 
 **A send that did not return.** macOS follows `MSG_DONTWAIT` in `recv` and not in `send`. A `send` on a blocking socket stayed in the system until the other side read, so `write_time` and `write_within` had no effect there, in every version of `std/net` before this one: a client that asked for a large answer and did not read it held a thread of the server for good. Every socket of a connection is non-blocking now. It was found when the loop, which was to write without waiting, waited.
 
-**What the measurement found.** With 10,000 idle connections parked, requests from 16 other connections fell from 145,000 a second to 67,000, although the idle ones had no thread. `sample` showed the time in `poll`, `recvfrom`, and `send`: on macOS, `poll` costs more for every socket that the process holds, even those it is not asked about. With a `kqueue` for each thread the server answers 147,103 requests a second with no idle connection and 144,255 beside 10,000, with one thread while they are idle (Apple M4 Max; measured again with M5: 147,188 and 142,774). On Linux a task waits with `poll` on its own socket and its pipe, and the parked connections are in `epoll`; nothing was measured there. `benchmarks/idle.py` writes the numbers for the three languages to `benchmarks/results/idle.md`.
+**What the measurement found.** With 10,000 idle connections parked, requests from 16 other connections fell from 145,000 a second to 67,000, although the idle ones had no thread. `sample` showed the time in `poll`, `recvfrom`, and `send`: on macOS, `poll` costs more for every socket that the process holds, even those it is not asked about. With a `kqueue` for each thread the server answers 147,103 requests a second with no idle connection and 144,255 beside 10,000, with one thread while they are idle (Apple M4 Max; measured again with M5: 147,188 and 142,774). On Linux a task waits with `poll` on its own socket and its pipe, and the parked connections are in `epoll`; that was measured later, beside Elixir (`benchmarks/results/linux-arm64-docker/beam.md`). `benchmarks/idle.py` writes the numbers for the three languages to `benchmarks/results/idle.md`.
 
 ## 8. How it was checked
 
@@ -3529,3 +3540,105 @@ A second, softer criterion: if a server written this way is slower than the one 
 - **Deadlock.** Two mutexes taken in two orders wait for ever, and nothing checks it. Go and Rust do not either.
 - **A panic in a task ends the program**, and no destructor runs. This was true before threads.
 - **A listener from a socket that the parent program made** (`net.listener_of`) is gone. It made an owner from a number in safe code, and with `net.conn_of`, which is private now, it could make two owners of one socket. A program that is handed its socket by a supervisor needs it back, as a function that asks the system whether the number is a listener.
+
+---
+
+# 26 — A failure that does not end the program (M8)
+
+Status: written 2026-12-27; the owner has answered its two questions (section 7). Nothing of it is built into the compiler. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
+
+## 1. What happens today
+
+Every check that fails ends in one function, `nxrt_panic` of `compiler/src/runtime.c`: it prints the reason and calls `exit(101)`. It is reached from the checks that the compiler writes into the program (`assert`, an index, arithmetic that overflows, a handle of an arena), from the runtime, and from the C of `std`. No destructor runs, in the failed function or in any other. A server with a thousand connections loses all of them for one bad request.
+
+Three things in the language help.
+
+- **The compiler knows what is held.** `own.rs` decides at every point of a function which values are held, and drops each exactly once on every path, with no flag at run time. What has to be released when a call fails is the same question, asked at one more point.
+- **A task shares little.** Its state is its own or only read. What it shares with others and changes is in a `sync.Mutex`, an `Atomic`, or a `Channel` (`25-concurrency-threads.md`, section 2).
+- **A borrow is a call argument.** Nothing that a failed call borrowed lives on after it.
+
+## 2. What a failure should do
+
+A **boundary** is a call that returns when what it ran has failed. Everything between the failure and the boundary is left by the way out that a `return` takes: each held value is dropped, innermost call first.
+
+```nexus
+// What `work` returned, or why it failed.
+pub fn attempt<S, R>(state: &S, work: fn(&S) -> R) -> Result<R, Failure>
+```
+
+Every task has a boundary around it, and `task.attempt` makes one inside a task. `std/net/http` puts one around each call of a handler and answers 500. Outside every boundary, as in `main`, a failure ends the program as it does today.
+
+A `Failure` is the text that `nxrt_panic` prints today, with the file and the line.
+
+These still end the program, because no boundary can be trusted after them:
+
+- out of memory, a stack that overflows, and a system that gives no random bytes (`std/crypto/rand.c` calls `abort`);
+- a failure inside a `Drop` that runs because of a failure;
+- a failure in NEXUS code that C called back, since the C in between cannot be left this way;
+- a failure in `main`, outside `attempt`.
+
+Ending a task from outside is not part of this (section 11 of the plan, answered 2026-12-27). So the limit on the time of a handler is what `task.stop_after` gives: every wait ends, and a handler that computes without waiting has to ask `task.stopped()`.
+
+## 3. What has to change in `std`
+
+A destructor runs on the way out. A statement after a call does not. So every place of `std` that calls a function of the program and then has something to do has to do it in a `Drop`.
+
+| Place | What is after the call today | What a failure would leave |
+|---|---|---|
+| `sync.with`, `when`, `when_within` | the lock is let go | a mutex that stays locked |
+| `net.serve`, `hand` | the count of connections | a connection counted for ever |
+| `net.serve_turns`, `take_turn` | the count of busy threads | the same |
+| `task`, `enter` | the task is taken off its group | a group that waits for ever |
+
+The list is from reading `std/sync.nx`, `std/net.nx`, and `std/task.nx`. Making it complete, the packages and the functions of the runtime that call back into NEXUS included, is part of stage 3.
+
+Three functions would be wrong, and not only leak:
+
+- `task.join` waits for a result. A task that failed gives none, so the wait has no end.
+- `task.map` leaves out a place that no call filled, so a failed call gives a **shorter list** with no error.
+- `task.each` returns as if every element had been worked on.
+
+Proposed: each of the three fails in the caller, after every call it started has ended. `join` could have returned a `Result` instead; the owner chose not to change its signature (section 7).
+
+A group keeps the first failure of its tasks, and `task.failed(&group)` gives it. A supervisor is NEXUS code on that: it starts the task again, at most `n` times within a time.
+
+A channel is left as it is. A receiver waits until the channel is closed or it is asked to stop, whether its sender failed or forgot.
+
+## 4. A mutex that was held
+
+A failure inside `sync.with` leaves a value that may be half changed. The mutex is marked, and the next `with`, `when`, or `when_within` fails in turn, naming the first failure. To go on, the owner of the program calls a function that is given the value to repair, and the mark goes.
+
+The other choice is to say nothing and hand out the value. It keeps a server answering, and it hands a half-changed cache or account to the next request, which nobody is told of. Not proposed.
+
+## 5. How the code can do it
+
+| Way | On the path with no failure | What it costs to build |
+|---|---|---|
+| **Unwinding by tables.** A call that can fail becomes `invoke`, with a landing block that drops what is held. It is what Rust does | no instructions added; fewer chances for the optimizer, and a larger binary | the landing blocks from `own.rs`; a way to end the unwinding at the boundary; unwind tables for the C that is in between |
+| **A flag that every call checks.** A failed function returns, and each caller looks | a test after every call that can fail | the same drop lists, as ordinary blocks; nothing of the platform |
+| **A jump to the boundary**, with a list kept at run time of what to release | work for every value that owns something | a second account, at run time, of what `own.rs` knows |
+| **A process for each request** | none | no memory shared between requests, which the server and its pool are built on |
+
+Proposed: unwinding by tables, if a prototype bears it out. The open points are how the unwinding ends at the boundary (a personality routine of our own, or a forced unwind with the one that C uses for `__attribute__((cleanup))`), and that it works the same from the textual LLVM IR on macOS and Linux. The third way is out. The fourth does not meet the plan.
+
+## 6. Stages, each checked before the next
+
+| Stage | What | Checked by |
+|---|---|---|
+| 1 | A prototype by hand of the first two ways, on the six programs of `benchmarks/` and the HTTP server | the numbers, against section 8 |
+| 2 | `own.rs` gives for every call that can fail what is held there | tests on NIR: each held value once, moved values never |
+| 3 | The code generator and the runtime; `task.attempt`; the guards of section 3 | programs that fail at each kind of check, under the address sanitizer with the leak check |
+| 4 | The mark on a mutex | a failure inside `with`, then a second user, under the thread sanitizer |
+| 5 | Groups, `join`, `map`, `each` | tests in which the failing call is the first, the last, and one of many |
+| 6 | 500 from `std/net/http` | the "done when" of the plan: 10,000 failing requests leave no memory and no lock, and the requests beside them are answered |
+| 7 | Supervisors | a task that fails more often than its limit |
+| 8 | A review that tries to make a program leak, hang, or see a half-changed value | what it finds is written here |
+
+## 7. Decided by the owner (2026-12-27)
+
+1. A mutex held by a failed task is marked, and the next user fails, until the value is repaired (section 4).
+2. `task.join` of a failed task fails the caller; its signature stays.
+
+## 8. Kill criterion
+
+The way chosen in stage 1 is given up if, on macOS or Linux, it makes any of the six programs or the HTTP server slower by more than 5% and by more than the difference between two runs. If both of the first two ways do, M8 goes back to the owner with what was measured: isolation is then bought with speed, or a supervisor restarts the whole process and that is what NEXUS offers.
