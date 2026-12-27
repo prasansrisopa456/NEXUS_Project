@@ -63,7 +63,7 @@ export const href = (lang, path = '') => (lang === 'th' ? '/th/' : '/') + path;
 
 const NAV = [
   ['why/', 'Why NEXUS', 'ทำไมต้อง NEXUS'],
-  ['install/', 'Install', 'ติดตั้ง'],
+  ['download/', 'Download', 'ดาวน์โหลด'],
   ['learn/', 'Learn', 'เรียนรู้'],
   ['how-it-works/', 'How it works', 'ระบบทำงานอย่างไร'],
   ['docs/', 'Docs', 'เอกสาร'],
@@ -124,7 +124,7 @@ ${main}
 <footer class="foot">
 <div class="wrap">
 <div><a class="brand" href="${href(lang)}">${mark}<span>NEXUS</span></a><p>${t('An experimental programming language and its bootstrap compiler.', 'ภาษาโปรแกรมเชิงทดลอง พร้อม compiler รุ่นตั้งต้น')}</p></div>
-<div><h2>${t('Start', 'เริ่มต้น')}</h2><a href="${href(lang, 'install/')}">${t('Install', 'ติดตั้ง')}</a><a href="${href(lang, 'learn/')}">${t('Tour of the language', 'ทัวร์ภาษา')}</a><a href="${href(lang, 'docs/cli/')}">${t('Command reference', 'คำสั่งทั้งหมด')}</a></div>
+<div><h2>${t('Start', 'เริ่มต้น')}</h2><a href="${href(lang, 'download/')}">${t('Download', 'ดาวน์โหลด')}</a><a href="${href(lang, 'install/')}">${t('Install', 'ติดตั้ง')}</a><a href="${href(lang, 'learn/')}">${t('Tour of the language', 'ทัวร์ภาษา')}</a><a href="${href(lang, 'docs/cli/')}">${t('Command reference', 'คำสั่งทั้งหมด')}</a></div>
 <div><h2>${t('Reference', 'อ้างอิง')}</h2><a href="${href(lang, 'std/')}">${t('Standard library', 'ไลบรารีมาตรฐาน')}</a><a href="${href(lang, 'packages/')}">${t('Packages', 'แพ็กเกจ')}</a><a href="${href(lang, 'docs/')}">${t('Documents', 'เอกสาร')}</a></div>
 <div><h2>${t('Project', 'โครงการ')}</h2><a href="${href(lang, 'status/')}">${t('Status and roadmap', 'สถานะและแผนงาน')}</a><a href="${REPO}">${t('Source on GitHub', 'ซอร์สบน GitHub')}</a><a href="${REPO}/issues">${t('Report a problem', 'แจ้งปัญหา')}</a></div>
 </div>

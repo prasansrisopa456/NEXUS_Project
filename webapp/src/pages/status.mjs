@@ -17,6 +17,7 @@ export default () => [{
 <li>${t('Packages with <code>nexus get</code>, <code>nexus.sum</code>, <code>nexus doc</code>, and <code>nexus serve</code>.', 'ระบบแพ็กเกจ: <code>nexus get</code>, <code>nexus.sum</code>, <code>nexus doc</code> และ <code>nexus serve</code>')}</li>
 <li>${t('A standard library with HTTP/1.1, TLS, JSON, cryptography, SQL, MySQL, Redis, and AWS.', 'ไลบรารีมาตรฐานที่มี HTTP/1.1, TLS, JSON, การเข้ารหัส, SQL, MySQL, Redis และ AWS')}</li>
 <li>${t('Threads owned by groups, a mutex, atomics, channels, and cancellation.', 'thread ที่มี group เป็นเจ้าของ mutex, atomic, channel และการสั่งหยุด')}</li>
+<li>${t('<code>task.attempt</code>, which returns from a failed call instead of ending the program.', '<code>task.attempt</code> ที่กลับออกมาจากการเรียกที่ผิดพลาด โดยโปรแกรมไม่หยุด')}</li>
 </ul>
 <h2 id="plan">${t('Production plan', 'แผนสู่การใช้งานจริง')}</h2>
 <p>${t('The target of the plan: a REST service with JSON, signed tokens, and a SQL database, behind a proxy that speaks TLS.', 'เป้าหมายของแผน คือ REST service ที่มี JSON, token ที่ลงลายเซ็น และฐานข้อมูล SQL อยู่หลัง proxy ที่ทำ TLS')}</p>
@@ -29,13 +30,13 @@ ${table([t('Step', 'ขั้น'), t('Contents', 'เนื้อหา'), t('S
   ['M5', t('TLS, PostgreSQL, MySQL', 'TLS, PostgreSQL, MySQL'), done],
   ['M6', 'HTTP/2', no],
   ['M7', 'HTTP/3', no],
-  ['M8', t('A failure that does not end the program', 'ความผิดพลาดที่ไม่ทำให้โปรแกรมหยุดทั้งตัว'), no],
+  ['M8', t('A failure that does not end the program', 'ความผิดพลาดที่ไม่ทำให้โปรแกรมหยุดทั้งตัว'), partly],
   ['M9', t('A connection another task can write to', 'การเชื่อมต่อที่ task อื่นเขียนได้'), no],
   ['M10', t('WebSocket, publish and subscribe', 'WebSocket และ publish/subscribe'), no],
   ['M11', t('Tasks that cost little', 'task ต้นทุนต่ำ'), partly],
   ['M12', t('Operating it, several machines', 'การดูแลระบบและหลายเครื่อง'), no],
 ])}
-<p>${t('M1 is built, but no package has been fetched from a real host yet. M2 is without four of the things listed for it.', 'M1 สร้างแล้ว แต่ยังไม่เคยดึงแพ็กเกจจาก host จริง ส่วน M2 ยังขาดสี่รายการจากที่ระบุไว้')} <a href="${href(lang, 'docs/24-production-plan/')}">${t('The full plan', 'อ่านแผนฉบับเต็ม')}</a></p>
+<p>${t('M1 is built, but no package has been fetched from a real host yet. M2 is without four of the things listed for it.', 'M1 สร้างแล้ว แต่ยังไม่เคยดึงแพ็กเกจจาก host จริง ส่วน M2 ยังขาดสี่รายการจากที่ระบุไว้')} ${t('In M8, tasks and the server do not catch a failure on their own yet.', 'ส่วน M8 task และ server ยังไม่จับความผิดพลาดให้เอง')} <a href="${href(lang, 'docs/24-production-plan/')}">${t('The full plan', 'อ่านแผนฉบับเต็ม')}</a></p>
 <h2 id="open">${t('Open questions', 'คำถามที่ยังเปิดอยู่')}</h2>
 <ul>
 <li>${t('Go developers have not tried the tutorial. If the borrow rules cannot be taught, the design has to change.', 'ยังไม่มีนักพัฒนา Go ลองบทเรียน ถ้าสอนกฎการยืมไม่ได้ การออกแบบต้องเปลี่ยน')}</li>

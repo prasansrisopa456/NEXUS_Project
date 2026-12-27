@@ -40,7 +40,8 @@ for (const tabs of $$('.tabs')) {
       next.focus();
     });
   }
-  select(buttons[0]);
+  // Tabs of operating systems open on the one of the reader.
+  select(buttons.find((button) => button.dataset.os && navigator.userAgent.includes(button.dataset.os)) ?? buttons[0]);
 }
 
 for (const figure of $$('figure.code')) {

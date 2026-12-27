@@ -7,6 +7,7 @@ import { layout, LANGS, SITE, href } from './src/ui.mjs';
 import home from './src/pages/home.mjs';
 import why from './src/pages/why.mjs';
 import install from './src/pages/install.mjs';
+import download from './src/pages/download.mjs';
 import learn from './src/pages/learn.mjs';
 import system from './src/pages/system.mjs';
 import reference from './src/pages/reference.mjs';
@@ -23,7 +24,7 @@ const nexus = process.env.NEXUS ?? join(repo, 'target/release/nexus');
 if (!existsSync(nexus)) throw new Error(`no compiler at ${nexus}: run \`cargo build --release\``);
 
 const ctx = { web, repo, nexus };
-const pages = [home, why, install, learn, system, reference, cli, benchmarks, status].flatMap((make) => make(ctx));
+const pages = [home, why, download, install, learn, system, reference, cli, benchmarks, status].flatMap((make) => make(ctx));
 
 const write = (path, text) => {
   mkdirSync(dirname(join(dist, path)), { recursive: true });

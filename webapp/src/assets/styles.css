@@ -71,6 +71,8 @@ code, pre, kbd { font-family: var(--mono); font-size: .875em; }
 .button.primary { background: var(--accent); border-color: var(--accent); color: #0f172a; }
 .button:hover { filter: brightness(1.07); }
 .actions { display: flex; flex-wrap: wrap; gap: .75rem; margin: 1.75rem 0 1.25rem; }
+button.button { font: inherit; font-size: .95rem; font-weight: 600; background: none; cursor: pointer; }
+button.button:disabled { color: var(--muted); border: 1px dashed var(--quiet-bar); cursor: default; filter: none; }
 
 /* Front page */
 .hero { background: var(--navy); color: var(--on-navy); padding: 4rem 0; }
@@ -177,6 +179,22 @@ html:not(.js) .filter { display: none; }
 .state { display: inline-block; white-space: nowrap; font-size: .8rem; padding: 0 .55rem; border: 1px solid var(--line); border-radius: 99px; color: var(--muted); }
 .state.done { background: var(--ink); border-color: var(--ink); color: var(--bg); }
 .state.partly { border-color: var(--accent); color: var(--ink); }
+
+/* Downloads and installation */
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .75rem; margin: 1.25rem 0; }
+.card { display: flex; flex-direction: column; gap: .5rem; background: var(--tint); border: 1px solid var(--line); border-radius: 8px; padding: 1rem; }
+.prose .card h3 { margin: 0; font-size: 1rem; }
+.card p { flex: 1; margin: 0; color: var(--muted); font-size: .85rem; line-height: 1.6; }
+.card .button { text-align: center; font-size: .85rem; padding: .45rem .6rem; overflow-wrap: anywhere; }
+.version-bar { background: var(--tint); border: 1px solid var(--line); border-radius: 6px; padding: .6rem 1rem; margin: 0; font-weight: 600; }
+.files td { white-space: nowrap; }
+.files .waiting { color: var(--muted); }
+.tabs.boxed { border: 1px solid var(--line); border-radius: 8px; margin: 1.25rem 0; }
+.tabs.boxed [role=tablist] { margin: 0; padding: .25rem .5rem 0; }
+.tabs.boxed [role=tabpanel] { padding: 1.25rem 1.25rem .25rem; }
+.boxed ol { padding-left: 1.25rem; }
+.prose .boxed li { margin-bottom: 1.25rem; }
+.boxed li figure.code { margin: .6rem 0; }
 
 /* Diagrams */
 .diagram { border: 1px solid var(--line); border-radius: 8px; padding: 1.25rem; margin: 1.5rem 0; overflow-x: auto; }
