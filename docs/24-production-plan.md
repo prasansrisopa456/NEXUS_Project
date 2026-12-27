@@ -1,6 +1,6 @@
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 are built, M2 without four things named under it; M6 and M7 are not. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 are built, M2 without four things named under it; M6 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -17,6 +17,7 @@ It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that 
 | `std/database/sql`, a database interface, and drivers with pools: `packages/sqlite`, `packages/postgres`, `packages/mysql` | Migrations |
 | `examples/service`: a REST service with JSON, JWT, and its data in SQLite, PostgreSQL, or MySQL, measured against Go on SQLite | A value that the threads of the service change together: a cache, a session |
 | A test runner (`nexus test`), and guides whose examples the suite runs | |
+| | What Erlang/Elixir have for a server that runs for long: a failure that ends one task and not the program, supervisors, tasks that cost little, a message to a waiting connection, WebSocket, publish and subscribe, a look into the running program, several machines (M8 to M12) |
 
 This table was written with the plan and brought up to date after M5.
 
@@ -166,6 +167,77 @@ HTTP/3 is HTTP over QUIC: UDP, TLS 1.3 inside the transport, loss recovery, cong
 
 Plan: wrap a C library (`ngtcp2` with `nghttp3`, or `quiche`, or `msquic`), after M6, and only if a user needs a NEXUS process to end QUIC itself.
 
+### M8 to M12 — Beside Erlang/Elixir
+
+A server on the BEAM outlives the failure of one request, holds very many connections that all take part, and can be looked into while it runs. NEXUS holds quiet connections without a thread (`25-concurrency-threads.md`, section 7) and has the compiler against data races. The rest of that list it does not have. These five milestones are the rest. They need M4 and M5, and neither M6 nor M7.
+
+**Before them, a baseline.** Nothing has been measured against Erlang or Elixir: the benchmarks compare with Rust and Go. The same servers as `benchmarks/http.py` and `benchmarks/idle.py`, written in Elixir, and a third with a chat of many connections, run on Linux beside NEXUS. The idle connections of NEXUS have not been measured on Linux either. Size: small.
+
+### M8 — A failure that does not end the program
+
+Today a failed `assert`, or an index out of range, in any task ends the whole program, and no destructor runs. One bad request takes down every connection of the server. This is the widest gap of the five.
+
+- a failure ends the task, and what the task owned is released;
+- what a failed task held a lock on is marked, so that the next to lock it learns that the value may be half changed;
+- the server answers 500 and goes on (the "recovery from a failed handler" that M2 left out, and the limit on the time of a handler);
+- supervisors: a group that is told when one of its tasks failed, and starts it again within a limit of restarts.
+
+Ending a task from outside is not in the list. The BEAM can, because a process shares no memory; here a task ended from outside would leave its locks held and its values unended, so a task is asked to stop (`25-concurrency-threads.md`, section 6). Changing that is a question for the owner (section 11).
+
+This needs a design document first: it changes what the compiler generates for every path that can fail. Size: large.
+
+Done when: a handler that fails on purpose answers 500, 10,000 such requests leave no memory and no lock behind under the sanitizers, and the requests beside them are answered.
+
+### M9 — A connection that another task can write to
+
+A connection of `serve_turns` gets a turn when bytes come, when there is room to write, or when its time has come. Another task has no way to wake it, so a server cannot send to a client that says nothing, except by looking on a timer.
+
+- a handle of a connection that any task can send to, with a limit on what waits to be sent;
+- the loop wakes for it, as it does for a socket;
+- an answer sent in parts (the other thing M2 left out), and server-sent events on it;
+- in passing: `sync.when` and `task.join` that can say they were stopped, and a listener made from a socket that the parent program passed on, for a restart that drops no connection (`25-concurrency-threads.md`, section 10).
+
+Size: medium.
+
+Done when: one task sends a message to 10,000 connections that wait, with no thread for each, and the time until the last has it is measured beside Elixir.
+
+### M10 — WebSocket, and publish and subscribe
+
+| Package | Contents | Write or wrap |
+|---|---|---|
+| `std/net/websocket` | the handshake, frames, ping and pong, closing, limits on the size of a message; on `serve_turns` and over TLS | write, over `http`, `sha1`, `base64` |
+| `pubsub` | topics that connections subscribe to, a send to a topic, and who is there now (what Phoenix calls Channels and Presence) | write |
+
+The wire protocol of Socket.IO is a package of its own in section 7, for a user whose clients speak it.
+
+Size: medium.
+
+Done when: a chat server passes the Autobahn test suite, and holds 10,000 clients in rooms with a message to a room as the measurement of M9 has it.
+
+### M11 — Tasks that cost little
+
+Today a task is a thread of the system with 8 MB of stack reserved, and `serve_turns` starts a new one for every turn that has work. An Erlang process is a few kilobytes, and its scheduler takes the processor from one that runs long.
+
+- **first, threads that are kept.** A pool instead of a thread for every turn, after a measurement of what starting one costs;
+- **then, tasks that are not threads**: a task that is put down where it waits and taken up again, worker threads with their queues, and a scheduler that no task can hold for ever. This changes how the compiler builds every function that waits, and what `extern` C that blocks does to a worker;
+- mailboxes for a task, or actors (`05-concurrency.md`, section 5), if channels turn out not to be enough;
+- beside it, from `25-concurrency-threads.md`, section 10: a borrow held by any task of a group, and closures.
+
+Size: the pool is small. The rest is the largest item of this plan after M7, may fail, and needs its own design document and kill criterion.
+
+Done when: 100,000 tasks that each wait on a connection run in one program, and one that computes without waiting does not stop the others.
+
+### M12 — Running it, and several machines
+
+- a look into the running program: the tasks, what each waits for, how long the queues are, memory, asked for over a socket (the `observer` of Erlang);
+- tracing of one request through the tasks it passes;
+- a new version of a server without a dropped connection. The BEAM replaces code in the running program; compiled ahead of time, NEXUS starts the new program, hands it the listener (M9), and lets the old one finish its connections. Replacing code in place is not planned;
+- several machines: membership, messages between them, and publish and subscribe across them. `08-distributed-systems.md` puts this after 1.0, and this plan does not move it.
+
+Size: the first three are medium; several machines is large.
+
+Done when: a server is replaced under load without a failed request, and the look into it shows which tasks a slow request waits for.
+
 ### What works for all three versions before M5
 
 A reverse proxy in front. Caddy, nginx, or a cloud load balancer speaks TLS, HTTP/2, and HTTP/3 to clients and HTTP/1.1 to the service on the same machine. `deploy/Caddyfile` does this for `nexus serve`. Most services in production in any language run this way, so after M2 a NEXUS service can be reached over all three versions, and M6 and M7 are about ending those protocols in the process itself. Since M5 the process can end TLS itself, with `std/net/https`; HTTP/2 and HTTP/3 are still the proxy's.
@@ -182,7 +254,17 @@ M0 language ─► M1 encodings, hashes, jwt(HS) ─► M2 time, net, http/1.1 �
                                                                    M6 http/2 ─► M7 http/3
 ```
 
-M1 to M3 need no decision beyond section 4. From M4 on, every milestone needs the one before it.
+M1 to M3 need no decision beyond section 4. From M4 on, every milestone of the diagram needs the one before it.
+
+M8 to M12 branch off after M5 and run beside M6 and M7:
+
+```text
+M5 ─► baseline against Elixir ─► M8 failure ─► M9 push to a connection ─► M10 websocket, pubsub
+                                      │
+                                      └─► M11 light tasks ─► M12 running it, several machines
+```
+
+The order proposed is M8, M9, M10, then M11, and M12 last. The pool of threads at the start of M11 needs none of the others and can be taken whenever the measurement asks for it.
 
 ## 7. Packages after the target
 
@@ -197,7 +279,7 @@ In their own repositories, in the rough order that services ask for them:
 | `compress/gzip`, `zstd` | — | wrap zlib, zstd |
 | `redis` | `net`, M4 for the pool | write |
 | `migrate` for database schemas | `database/sql` | write |
-| `websocket` | `http`, `sha1`, `base64` | write |
+| `socketio` (the server side of Socket.IO) | `websocket` (M10) | write |
 | `html/template`, `text/template` | — | write |
 | metrics (Prometheus text), tracing (OpenTelemetry over HTTP) | `http` | write |
 | `smtp` | `net`, `tls` | write |
@@ -228,7 +310,7 @@ In their own repositories, in the rough order that services ask for them:
 
 ## 10. Size, honestly
 
-M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of it tests. M4 is a redesign of a part of the language and may fail; it has to be allowed to. M5 to M7 and section 7 are what `16-roadmap-and-team.md` calls a multi-year effort with a small team, and what in every other language was written by a community over years. A language is used in production when other people write its packages, so the plan after M3 is as much about people as about code: the tutorial, the package site, and a first user with a real service.
+M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of it tests. M4 is a redesign of a part of the language and may fail; it has to be allowed to. M5 to M12 and section 7 are what `16-roadmap-and-team.md` calls a multi-year effort with a small team, and what in every other language was written by a community over years. A language is used in production when other people write its packages, so the plan after M3 is as much about people as about code: the tutorial, the package site, and a first user with a real service.
 
 ## 11. Open questions for the owner
 
@@ -237,3 +319,5 @@ M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of
 3. OpenSSL or BoringSSL for TLS? M5 took OpenSSL 3.0 or later, which systems already have; the owner has not confirmed it.
 4. HTTP/2: write it, or wrap `nghttp2`?
 5. Does M4 wait for Go developers to try the tutorial, as section 3 proposes?
+6. M6 and M7, or M8 to M10 first? A proxy already speaks HTTP/2 and HTTP/3 (section 5); nothing in front of a server gives it M8 to M10. Proposed: M8 to M10 first.
+7. Does a task stay one that is only asked to stop, or does M8 also end one from outside? Proposed: only asked.

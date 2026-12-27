@@ -1167,4 +1167,4 @@ Three things a reader may look for are not here. An answer for a handler that fa
 
 ## What is not here
 
-The plan in `docs/24-production-plan.md` has the order of what comes next: HTTP/2, then HTTP/3. Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, and no way to start another program.
+The plan in `docs/24-production-plan.md` has what comes next: HTTP/2 and HTTP/3, and recovery from a failure, sending to a waiting connection, WebSocket, and tasks that cost little (M6 to M12). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, and no way to start another program.
