@@ -1,0 +1,110 @@
+// A task that fails ends alone. Its group keeps the first failure, and
+// `join` fails in the caller.
+//
+// expect: true
+// expect: list index out of range (line 28)
+// expect: 0
+// expect: list index out of range (line 28)
+// expect: 7
+// expect: true
+// expect: assertion failed (line 33)
+// expect: assertion failed (line 33)
+// expect: assertion failed (line 33)
+// expect: 0
+// expect: done
+
+import "std/sync"
+import "std/task"
+
+struct Told {
+    finished: Shared<sync.Atomic>,
+}
+
+fn past_the_end(told: &Told) {
+    let mut names: List<String> = list_new()
+    list_push(&mut names, string_from("a name that owns memory"))
+    let at = 5
+    sync.add(&told.finished, 1)
+    print(&names[at])
+}
+
+fn refuses(value: String) -> i32 {
+    let kept = string_from("held while it fails")
+    assert(string_len(&value) == 0)
+    string_len(&kept)
+}
+
+fn length(value: String) -> i32 {
+    string_len(&value)
+}
+
+fn show(group: &task.Group) {
+    match task.failed(group) {
+        Option.Some(failure) => print(&failure.message),
+        Option.None => print("none"),
+    }
+}
+
+fn joins(value: &String) -> i32 {
+    let group = task.group()
+    match task.spawn(&group, clone(value), refuses) {
+        Option.Some(started) => task.join(started),
+        Option.None => -1,
+    }
+}
+
+// A task that owns what it was given releases it when it fails.
+fn drops_what_it_owns(value: String) {
+    let got = refuses(value)
+}
+
+// A task that joins a task that failed fails as well, and its own group
+// is told why.
+fn joins_in_a_task(finished: &Shared<sync.Atomic>) {
+    let value = string_from("in a task")
+    let got = joins(&value)
+    sync.add(&*finished, 100)
+}
+
+fn main() {
+    let finished = shared_new(sync.atomic(0))
+    let group = task.group()
+    let none = match task.failed(&group) {
+        Option.Some(_) => false,
+        Option.None => true,
+    }
+    print(none)
+    assert(task.start(&group, bind(Told { finished: clone(&finished) }, past_the_end)))
+    task.wait(&group)
+    show(&group)
+    print(task.running(&group))
+    // The first failure is the one that is kept.
+    match task.spawn(&group, string_from("second"), refuses) {
+        Option.Some(_) => {},
+        Option.None => assert(false),
+    }
+    task.wait(&group)
+    show(&group)
+    // The group goes on: a task started after it works.
+    match task.spawn(&group, string_from("working"), length) {
+        Option.Some(started) => print(task.join(started)),
+        Option.None => assert(false),
+    }
+    print(sync.load(&finished) == 1)
+    let value = string_from("not empty")
+    match task.attempt(&value, joins) {
+        Result.Ok(_) => print("returned"),
+        Result.Err(failure) => print(&failure.message),
+    }
+    let owner = task.group()
+    assert(task.start_with(&owner, string_from("owned by the task"), drops_what_it_owns))
+    task.wait(&owner)
+    show(&owner)
+    let outer = task.group()
+    assert(task.start(&outer, bind(clone(&finished), joins_in_a_task)))
+    task.wait(&outer)
+    show(&outer)
+    // Nothing after the `join` ran.
+    print(sync.load(&*finished) / 100)
+    print("done")
+}

@@ -86,7 +86,7 @@ pub fn mutex<T>(value: T) -> Mutex<T> {
 /// `work` needs from outside, moved in: a number, a value to store, a
 /// struct of several.
 ///
-/// `work` must not use the same mutex again; that stops the program. A
+/// `work` must not use the same mutex again; that fails. A
 /// second mutex taken inside `work` can stop two threads for ever if
 /// another thread takes the two in the other order.
 pub fn with<T, A, R>(mutex: &Mutex<T>, with: A, work: fn(&mut T, A) -> R) -> R {

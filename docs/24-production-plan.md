@@ -1,6 +1,6 @@
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 are built, M1 without a package fetched from a real host and M2 without four things named under it; M6 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 are built, M1 without a package fetched from a real host and M2 without four things named under it; M8 is part built (`26-failure-isolation.md`); M6, M7, and M9 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -82,7 +82,7 @@ Done when: `nexus get` fetches `jwt` from a real git host, which has never been 
 
 ### M2 — Time, files, the network, and HTTP/1.1 as a package
 
-**Done**, but for four things: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers about 132,000 requests a second with a JWT checked on each, 1.50 times the same service in Go (`benchmarks/results/service.md`). Not built: recovery from a failed handler (a `panic` ends the program), a limit on the time of a handler, gzip, and a response sent in parts. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
+**Done**, but for four things: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers about 132,000 requests a second with a JWT checked on each, 1.50 times the same service in Go (`benchmarks/results/service.md`). Not built: an answer 500 for a failed handler (its connection is closed, and the server goes on), a limit on the time of a handler, gzip, and a response sent in parts. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -193,7 +193,7 @@ Today a failed `assert`, or an index out of range, in any task ends the whole pr
 
 Ending a task from outside is not in the list. The BEAM can, because a process shares no memory; here a task ended from outside would leave its locks held and its values unended, so a task is asked to stop (`25-concurrency-threads.md`, section 6). The owner confirmed this (section 11).
 
-This needs a design document first: it changes what the compiler generates for every path that can fail. That is `26-failure-isolation.md`; nothing of it is built. Size: large.
+This needs a design document first: it changes what the compiler generates for every path that can fail. That is `26-failure-isolation.md`; its stages 1 to 5 are built: a failure returns to `task.attempt` or ends its task, and a mutex held by a failed call is marked. Size: large.
 
 Done when: a handler that fails on purpose answers 500, 10,000 such requests leave no memory and no lock behind under the sanitizers, and the requests beside them are answered.
 

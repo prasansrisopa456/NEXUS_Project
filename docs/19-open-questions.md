@@ -1,6 +1,6 @@
 # 19 — Open Questions Before Implementation
 
-> The implementation has answered some of these. 1: yes, `let mut`. 2: overflow stops the program, and `+%`, `-%`, `*%` wrap. 5: there are no closures; `bind` gives a function one value to read. 6: a module has no code that runs. 9: a task owns its data, and `task.each` lends the elements of a list. 11: no, a task is a thread. 13: a `panic` ends the program, or returns to the nearest `task.attempt`. 15: one level, NIR. 16: LLVM. 17: Rust. The rest are open.
+> The implementation has answered some of these. 1: yes, `let mut`. 2: overflow stops the program, and `+%`, `-%`, `*%` wrap. 5: there are no closures; `bind` gives a function one value to read. 6: a module has no code that runs. 9: a task owns its data, and `task.each` lends the elements of a list. 11: no, a task is a thread. 13: a `panic` returns to the nearest `task.attempt` or ends its task; in `main` it ends the program. 15: one level, NIR. 16: LLVM. 17: Rust. The rest are open.
 
 ## Proposed answers for the v0.1 blockers
 
@@ -29,7 +29,7 @@ The proposed 1.0 scope boundary (question 28) is the core language, compiler, ru
 7. Is the safe core affine/borrow-checked, region-based, or hybrid?
 8. Which objects can use managed memory?
 9. How do async tasks hold references across suspension?
-10. What are destructor and cancellation guarantees? (Destructors: answered for the bootstrap compiler in `04-memory-safety.md`, section 5. Cancellation: a task is asked to stop and leaves by its ordinary ways out, so its destructors run, `25-concurrency-threads.md`, section 6. What a panic releases: nothing, it ends the program.)
+10. What are destructor and cancellation guarantees? (Destructors: answered for the bootstrap compiler in `04-memory-safety.md`, section 5. Cancellation: a task is asked to stop and leaves by its ordinary ways out, so its destructors run, `25-concurrency-threads.md`, section 6. What a panic releases: everything held back to the nearest `task.attempt` or to the start of the task; in `main` outside both, nothing, it ends the program. `26-failure-isolation.md`.)
 
 ## Concurrency
 11. Are tasks scheduled on a work-stealing pool by default?

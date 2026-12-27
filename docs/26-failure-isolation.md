@@ -1,6 +1,6 @@
 # 26 — A failure that does not end the program (M8)
 
-Status: written 2026-12-27; the owner has answered its two questions (section 7). Stages 1 to 4 are done (sections 9 to 12): `task.attempt` works, and a mutex held by a call that failed is marked. Tasks and the server are not done. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
+Status: written 2026-12-27; the owner has answered its two questions (section 7). Stages 1 to 5 are done (sections 9 to 13): `task.attempt` works, a mutex held by a call that failed is marked, and a task that fails ends alone. The answer 500 of the HTTP server and supervisors are not done. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
 
 ## 1. What happens today
 
@@ -144,7 +144,7 @@ Done 2026-12-27.
 
 Checked by four programs in `tests/run`, with the leak check: each kind of check, boundaries inside boundaries, a lock, 1,000 failures in a row, failures while tasks run (the way out waits for them), and the three cases that end the program. The tests pass on macOS arm64 and Linux arm64, under the address sanitizer and under the thread sanitizer on both, and the four programs give the same output built for x86-64 Linux and run in an emulator. CI runs x86-64 natively when this is pushed.
 
-Not guarded yet, and reached only above any boundary a program can set: the counts of `net.serve` and `net.serve_turns`, and the count of a group. They get theirs with the boundary of a task (stage 5).
+Not guarded yet, and reached only above any boundary a program can set: the counts of `net.serve` and `net.serve_turns`, and the count of a group. They get theirs with the boundary of a task (stage 5, section 13).
 
 **The cost, measured on the compiler itself** (section 8), against the compiler before stage 2, ten rounds in turns, the median change in time. `mutex` is 20 million calls of `sync.with`, which now goes through a guard with a `Drop`.
 
@@ -175,3 +175,37 @@ Checked by `tests/run/failure_marks_mutex.nx`, with the leak check, the address 
 Against the commit before, ten rounds in turns: the six programs and the HTTP server differ by at most 2.2%, and 20 million calls of `sync.with` take 2.8% longer on macOS and 3.6% on Linux. The first version, which looked at the mark in a call of its own, took 12% longer on macOS.
 
 The mutexes that `std` keeps for itself are marked the same way. A failure there would be a defect of `std`, and nothing repairs it.
+
+## 13. Stage 5: a task that fails ends alone
+
+Done 2026-12-27.
+
+- Every task runs inside a boundary, the same as that of `task.attempt`. Its group counts it off as for one that returned.
+- The group keeps the first failure, and `task.failed(&group)` gives it. Each failure of a task also writes a line, `task failed: ...`, to stderr. Section 3 did not ask for the line: a group that nobody asks would otherwise lose a failure without a word, where until now the whole program ended with one.
+- `join` of a failed task fails the caller with the reason of the task.
+- `map` and `each` fail in the caller after every call that was started has ended. Once a call has failed, no thread takes another value, as none does on one thread. A borrowed list of `each` is not the caller's again before that.
+- `net.serve` and a turn of `net.serve_turns` on a thread of its own close the connection of a failed call, take it off the count of open connections and the thread off the count of busy ones, and go on. A handler of `std/net/http` that fails therefore closes its connection with no answer until stage 6.
+
+Not covered. A turn on `On.Loop` has no boundary of its own: it runs on the thread that serves, so a failure there is a failure of the whole `serve_turns`, and in a task it leaves the count of open connections too high. `std/net/http` calls no handler there. A wait that counts on a task that failed, a receive on a channel or a `when`, waits on (section 3).
+
+Checked by three programs in `tests/run`, with the leak check: a failing task and its group, `join`, and a task that joins one; `map` and `each` with the first, the last, and one of many values failing, on one thread and on four, and with the failure on other threads than the caller's; and both servers with a connection that fails.
+
+**The cost**, against the commit before, ten rounds in turns, the median change in time. `tasks` is 100,000 times `spawn` and `join`, `maps` is 2,000 times `map` of 1,000 values on 4 threads, and `new` has a connection for every request.
+
+| Program | macOS | Linux |
+|---|---:|---:|
+| parse | +0.8% | -1.2% |
+| sort | -0.3% | +0.2% |
+| hashmap | +0.6% | +0.2% |
+| alloc | +1.3% | +0.3% |
+| graph | -0.4% | -0.7% |
+| churn | +0.2% | -0.2% |
+| mutex | -0.5% | +0.3% |
+| tasks | +0.9% | +1.3% |
+| maps | +2.2% | +1.3% |
+| HTTP server | +0.2% | +0.5% |
+| HTTP server, new | -0.4% | -1.2% |
+
+None is beyond section 8. The first version looked, before it took each value, whether a call had failed, and `maps` was 9% slower on macOS. Now the call that fails takes the values that are left out of the pile, and the other threads find it empty.
+
+Also checked: the tests pass on macOS arm64 and Linux arm64. Under the address and the thread sanitizer there is no report on macOS, and none from the thread sanitizer on Linux; the undefined-behaviour sanitizer on Linux reports the same five programs as before this stage.

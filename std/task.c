@@ -3,6 +3,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 
@@ -14,6 +15,7 @@ void nxrt_stop_by(void *stop, int64_t wait);
 void nxrt_stop_enter(void *stop);
 int32_t nxrt_stop_asked(void *stop);
 int32_t nxrt_stopped(void);
+_Noreturn void nxrt_panic(const char *message, int32_t line);
 
 // The request to stop is in the runtime, where every wait can see it;
 // these hand it to `task.nx`.
@@ -25,6 +27,16 @@ void nxtask_stop_by(void *stop, int64_t wait) { nxrt_stop_by(stop, wait); }
 void nxtask_stop_enter(void *stop) { nxrt_stop_enter(stop); }
 int32_t nxtask_stop_asked(void *stop) { return nxrt_stop_asked(stop); }
 int32_t nxtask_stopped(void) { return nxrt_stopped(); }
+
+// Says on stderr why a task failed, after what was printed before.
+void nxtask_report(const char *message) {
+    fflush(stdout);
+    fprintf(stderr, "task failed: %s\n", message);
+}
+
+// Fails the call that waited for a task that failed, with the reason of
+// that task, which already names its line.
+void nxtask_fail(const char *message) { nxrt_panic(message, 0); }
 
 // Lets another thread run, for a wait that is over in a few instructions
 // of that thread.

@@ -1,0 +1,189 @@
+// A call of `task.map` or `task.each` that fails makes the caller fail,
+// after every call that was started has ended: the first value, the
+// last, or one of many, on one thread or on several.
+//
+// expect: 1 0 list index out of range (line 25)
+// expect: 1 99 list index out of range (line 25)
+// expect: 1 41 list index out of range (line 25)
+// expect: 4 0 list index out of range (line 25)
+// expect: 4 99 list index out of range (line 25)
+// expect: 4 41 list index out of range (line 25)
+// expect: 200
+// expect: list index out of range (line 25)
+// expect: list index out of range (line 25)
+// expect: done
+
+import "std/sync"
+import "std/task"
+import "std/time"
+
+extern fn pthread_self() -> i64
+
+fn checked(bad: i32, value: i32) {
+    if value == bad {
+        let empty: List<i32> = list_new()
+        print(empty[0])
+    }
+}
+
+struct Asked {
+    bad: i32,
+    tasks: i32,
+    begun: Shared<sync.Atomic>,
+    ended: Shared<sync.Atomic>,
+}
+
+struct Counting {
+    bad: i32,
+    begun: Shared<sync.Atomic>,
+    ended: Shared<sync.Atomic>,
+}
+
+struct Ending {
+    ended: Shared<sync.Atomic>,
+}
+
+impl Drop for Ending {
+    fn drop(self: &mut Ending) {
+        sync.add(&self.ended, 1)
+    }
+}
+
+fn text_of(counting: &Counting, value: i32) -> String {
+    sync.add(&counting.begun, 1)
+    let ending = Ending { ended: clone(&counting.ended) }
+    checked(counting.bad, value)
+    to_string(&value)
+}
+
+fn mark(counting: &Counting, value: &mut i32) {
+    sync.add(&counting.begun, 1)
+    let ending = Ending { ended: clone(&counting.ended) }
+    checked(counting.bad, value)
+    value += 1000
+}
+
+fn numbers() -> List<i32> {
+    let mut values: List<i32> = list_new()
+    for i in 0..100 {
+        list_push(&mut values, i)
+    }
+    values
+}
+
+fn mapped(asked: &Asked) -> i32 {
+    let state = Counting { bad: asked.bad, begun: clone(&asked.begun), ended: clone(&asked.ended) }
+    let results = task.map(numbers(), asked.tasks, state, text_of)
+    list_len(&results)
+}
+
+fn eached(asked: &Asked) -> i32 {
+    let state = Counting { bad: asked.bad, begun: clone(&asked.begun), ended: clone(&asked.ended) }
+    let mut values = numbers()
+    task.each(&mut values, asked.tasks, state, mark)
+    list_len(&values)
+}
+
+fn check(tasks: i32, bad: i32, work: fn(&Asked) -> i32) -> String {
+    let asked = Asked { bad: bad, tasks: tasks, begun: shared_new(sync.atomic(0)), ended: shared_new(sync.atomic(0)) }
+    let why = match task.attempt(&asked, work) {
+        Result.Ok(_) => string_from("returned"),
+        Result.Err(failure) => clone(&failure.message),
+    }
+    // Every call that had begun had ended when the failure came out.
+    assert(sync.load(&*asked.begun) == sync.load(&*asked.ended))
+    // And on one thread, no value was taken after the one that failed.
+    if tasks == 1 {
+        assert(sync.load(&*asked.begun) == (bad + 1) as i64)
+    }
+    why
+}
+
+// Four values on four threads, each held by its call until all four
+// have one. Then the calls on the other threads fail, and the one on the
+// calling thread does not: the failure still comes to the caller.
+struct Others {
+    caller: i64,
+    begun: Shared<sync.Atomic>,
+    ended: Shared<sync.Atomic>,
+}
+
+fn fails_elsewhere(others: &Others, value: i32) -> String {
+    sync.add(&*others.begun, 1)
+    let ending = Ending { ended: clone(&others.ended) }
+    while sync.load(&*others.begun) < 4 {
+        time.sleep(time.MILLISECOND)
+    }
+    if unsafe { pthread_self() } != others.caller {
+        // Later than the caller's call, which returns.
+        time.sleep(10 * time.MILLISECOND)
+        checked(value, value)
+    }
+    to_string(&value)
+}
+
+fn mark_elsewhere(others: &Others, value: &mut i32) {
+    let text = fails_elsewhere(others, value)
+}
+
+fn four() -> List<i32> {
+    let mut values: List<i32> = list_new()
+    for i in 0..4 {
+        list_push(&mut values, i)
+    }
+    values
+}
+
+struct Calls {
+    begun: Shared<sync.Atomic>,
+    ended: Shared<sync.Atomic>,
+}
+
+fn others_of(calls: &Calls) -> Others {
+    Others { caller: unsafe { pthread_self() }, begun: clone(&calls.begun), ended: clone(&calls.ended) }
+}
+
+fn mapped_elsewhere(calls: &Calls) -> i32 {
+    let results = task.map(four(), 4, others_of(calls), fails_elsewhere)
+    list_len(&results)
+}
+
+fn eached_elsewhere(calls: &Calls) -> i32 {
+    let mut values = four()
+    task.each(&mut values, 4, others_of(calls), mark_elsewhere)
+    list_len(&values)
+}
+
+fn elsewhere(work: fn(&Calls) -> i32) {
+    let calls = Calls { begun: shared_new(sync.atomic(0)), ended: shared_new(sync.atomic(0)) }
+    match task.attempt(&calls, work) {
+        Result.Ok(_) => print("returned"),
+        Result.Err(failure) => print(&failure.message),
+    }
+    assert(sync.load(&*calls.begun) == 4 && sync.load(&*calls.ended) == 4)
+}
+
+fn main() {
+    for one in 0..2 {
+        let tasks = if one == 0 { 1 } else { 4 }
+        for which in 0..3 {
+            let bad = if which == 0 { 0 } else if which == 1 { 99 } else { 41 }
+            let of_map = check(tasks, bad, mapped)
+            let of_each = check(tasks, bad, eached)
+            assert(string_eq(&of_map, &of_each))
+            let mut line = string_new()
+            string_push_int(&mut line, tasks as i64)
+            string_push(&mut line, ' ')
+            string_push_int(&mut line, bad as i64)
+            string_push(&mut line, ' ')
+            string_append(&mut line, &of_map)
+            print(&line)
+        }
+    }
+    // With no failure, every value is worked on.
+    let asked = Asked { bad: -1, tasks: 4, begun: shared_new(sync.atomic(0)), ended: shared_new(sync.atomic(0)) }
+    print(mapped(&asked) + eached(&asked))
+    elsewhere(mapped_elsewhere)
+    elsewhere(eached_elsewhere)
+    print("done")
+}

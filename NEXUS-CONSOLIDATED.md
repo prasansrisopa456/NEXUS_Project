@@ -251,7 +251,7 @@ fn read_config(path: Path) -> Result<Config, IoError> {
 }
 ```
 
-The `?` operator is built, with the conversion of errors described above; the names in this example are illustrative (`std/fs` has `read_file`). A `panic` ends the program and runs no destructor, except inside `task.attempt` (`26-failure-isolation.md`), which releases what was held and returns the reason.
+The `?` operator is built, with the conversion of errors described above; the names in this example are illustrative (`std/fs` has `read_file`). A `panic` in `main` ends the program and runs no destructor. Inside `task.attempt`, and in a task, it releases what was held and ends there, with the reason (`26-failure-isolation.md`).
 
 ## 8. Unsafe code
 
@@ -468,7 +468,7 @@ impl Drop for File {
 - Such a value cannot be cloned, be a `const`, be written through a `Shared`, or cross to C by value.
 - Only a struct, or an instance of a generic struct, can have one. There is no `impl<T> Drop`.
 - A value without a name, made inside an expression, lives to the end of its block.
-- A failure inside `task.attempt` runs the destructor of everything held between it and there (`26-failure-isolation.md`). Outside one, a `panic` ends the program and runs no destructor. A task is never ended from outside: it is asked to stop, leaves by its ordinary ways out, and its destructors run (`25-concurrency-threads.md`, section 6).
+- A failure inside `task.attempt`, or in a task, runs the destructor of everything held between it and there (`26-failure-isolation.md`). In `main` outside an `attempt`, a `panic` ends the program and runs no destructor. A task is never ended from outside: it is asked to stop, leaves by its ordinary ways out, and its destructors run (`25-concurrency-threads.md`, section 6).
 
 ## 6. Garbage collection decision
 
@@ -1067,7 +1067,7 @@ Do not freeze a public stable ABI prematurely. Initially use static linking or v
 
 # 14 — Security and Reliability
 
-> This document is the aim. Built: `unsafe` blocks, a SHA-256 of each package version in `nexus.sum`, a report of `unsafe` and C code by `nexus get`, limits in the parsers and the HTTP server, TLS on OpenSSL, and a fuzzer. Not built: signatures of packages, a dependency audit, and isolation of a whole task: a `panic` in a task ends the program unless it is inside `task.attempt`.
+> This document is the aim. Built: `unsafe` blocks, a SHA-256 of each package version in `nexus.sum`, a report of `unsafe` and C code by `nexus get`, limits in the parsers and the HTTP server, TLS on OpenSSL, a fuzzer, and a `panic` in a task that ends the task and not the program. Not built: signatures of packages, a dependency audit, an answer 500 from the HTTP server for a handler that failed, and supervisors.
 
 ## 1. Threat model
 
@@ -1397,7 +1397,7 @@ Confirm the target user and thesis in `00-positioning.md`. This decision precede
 
 # 19 — Open Questions Before Implementation
 
-> The implementation has answered some of these. 1: yes, `let mut`. 2: overflow stops the program, and `+%`, `-%`, `*%` wrap. 5: there are no closures; `bind` gives a function one value to read. 6: a module has no code that runs. 9: a task owns its data, and `task.each` lends the elements of a list. 11: no, a task is a thread. 13: a `panic` ends the program, or returns to the nearest `task.attempt`. 15: one level, NIR. 16: LLVM. 17: Rust. The rest are open.
+> The implementation has answered some of these. 1: yes, `let mut`. 2: overflow stops the program, and `+%`, `-%`, `*%` wrap. 5: there are no closures; `bind` gives a function one value to read. 6: a module has no code that runs. 9: a task owns its data, and `task.each` lends the elements of a list. 11: no, a task is a thread. 13: a `panic` returns to the nearest `task.attempt` or ends its task; in `main` it ends the program. 15: one level, NIR. 16: LLVM. 17: Rust. The rest are open.
 
 ## Proposed answers for the v0.1 blockers
 
@@ -1426,7 +1426,7 @@ The proposed 1.0 scope boundary (question 28) is the core language, compiler, ru
 7. Is the safe core affine/borrow-checked, region-based, or hybrid?
 8. Which objects can use managed memory?
 9. How do async tasks hold references across suspension?
-10. What are destructor and cancellation guarantees? (Destructors: answered for the bootstrap compiler in `04-memory-safety.md`, section 5. Cancellation: a task is asked to stop and leaves by its ordinary ways out, so its destructors run, `25-concurrency-threads.md`, section 6. What a panic releases: nothing, it ends the program.)
+10. What are destructor and cancellation guarantees? (Destructors: answered for the bootstrap compiler in `04-memory-safety.md`, section 5. Cancellation: a task is asked to stop and leaves by its ordinary ways out, so its destructors run, `25-concurrency-threads.md`, section 6. What a panic releases: everything held back to the nearest `task.attempt` or to the start of the task; in `main` outside both, nothing, it ends the program. `26-failure-isolation.md`.)
 
 ## Concurrency
 11. Are tasks scheduled on a work-stealing pool by default?
@@ -2120,7 +2120,7 @@ The rules, each with a program in `tests/errors`:
 What a program has to know:
 
 - a value made inside an expression and not given a name lives to the end of its block. `net.listen(...)` written as an argument keeps the port until the block ends;
-- a `panic` ends the program without running destructors. The system closes the descriptors; a file half written stays half written;
+- a `panic` ends the program without running destructors. The system closes the descriptors; a file half written stays half written (changed since: inside `task.attempt` and in a task the destructors run, `26-failure-isolation.md`);
 - an instance of a generic struct can have a `Drop` (`impl Drop for Box<File>`); there is no `impl<T> Drop`.
 
 A review by a second agent found four faults before this was called done, all fixed, each with a test: a field of a moved value assigned again released it twice; a `const` and a `clone` made a second owner; a C function could take the struct by value; and, older than `Drop`, `list_remove` on a list of lists used the size of the wrong type.
@@ -2168,7 +2168,7 @@ What the compiler needed:
 What it showed:
 
 - **there is no state that threads share and change, in NEXUS.** The state of a `Bound` handler is read only. The table of the rate limit is in C behind a lock, and the count of open connections is atomic in C. This is M4, and it is the largest thing missing for a real service: a cache, a pool of database connections, and a counter all need it (built since: the fifth part, below);
-- **a handler that fails ends the server.** A `panic` ends the program, so there is no middleware for recovery. It needs a decision about what a panic is;
+- **a handler that fails ends the server.** A `panic` ends the program, so there is no middleware for recovery. It needs a decision about what a panic is (decided since: `26-failure-isolation.md`);
 - **a C file named by `extern` from two modules of one program is compiled twice** and does not link. `net_test.nx` reaches a helper through `net` because of it (today it links if both write the same path from the same directory). Fixed later: two paths of one file are one file;
 - **a mistake in a destructor can hang a test instead of failing it.** With the close of `Conn` taken out, the test of the server waited for ever;
 - not built of M2's list: gzip, a time limit on a handler, a response sent in parts as it is made, and recovery, above.
@@ -2950,7 +2950,7 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 are built, M1 without a package fetched from a real host and M2 without four things named under it; M6 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 are built, M1 without a package fetched from a real host and M2 without four things named under it; M8 is part built (`26-failure-isolation.md`); M6, M7, and M9 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -3032,7 +3032,7 @@ Done when: `nexus get` fetches `jwt` from a real git host, which has never been 
 
 ### M2 — Time, files, the network, and HTTP/1.1 as a package
 
-**Done**, but for four things: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers about 132,000 requests a second with a JWT checked on each, 1.50 times the same service in Go (`benchmarks/results/service.md`). Not built: recovery from a failed handler (a `panic` ends the program), a limit on the time of a handler, gzip, and a response sent in parts. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
+**Done**, but for four things: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers about 132,000 requests a second with a JWT checked on each, 1.50 times the same service in Go (`benchmarks/results/service.md`). Not built: an answer 500 for a failed handler (its connection is closed, and the server goes on), a limit on the time of a handler, gzip, and a response sent in parts. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -3143,7 +3143,7 @@ Today a failed `assert`, or an index out of range, in any task ends the whole pr
 
 Ending a task from outside is not in the list. The BEAM can, because a process shares no memory; here a task ended from outside would leave its locks held and its values unended, so a task is asked to stop (`25-concurrency-threads.md`, section 6). The owner confirmed this (section 11).
 
-This needs a design document first: it changes what the compiler generates for every path that can fail. That is `26-failure-isolation.md`; nothing of it is built. Size: large.
+This needs a design document first: it changes what the compiler generates for every path that can fail. That is `26-failure-isolation.md`; its stages 1 to 5 are built: a failure returns to `task.attempt` or ends its task, and a mutex held by a failed call is marked. Size: large.
 
 Done when: a handler that fails on purpose answers 500, 10,000 such requests leave no memory and no lock behind under the sanitizers, and the requests beside them are answered.
 
@@ -3353,7 +3353,7 @@ task.each(&mut prices, 8, rate, raise)   // `prices` is the caller's again here
 
 The first three needed one change to the language: **a generic function is a value where its type arguments are known**, from the function type that is wanted there (`let work: fn(i64) -> i64 = same`), from the parameters that the arguments before it decide (`sync.when(&mutex, has_one, 0, pop_one)`), or from the state given to `bind`. Before, it could not be passed at all, and `Channel<T>` did by hand what `when_within` does. It does not any more, and the hand-written `unsafe` blocks of `send`, `receive`, and `close` are gone.
 
-A failed `assert` in a task stops the program, as it does anywhere.
+A failed `assert` in a task ends the task and not the program: what it held is released, and its group, or who waits for its result, is told (`26-failure-isolation.md`, section 13).
 
 **Threads are kept** (added with the first item of M11). A thread that has done its task waits one second for another, and at most 64 wait. A task never waits for a thread: it takes one of those, or a new one is started, so tasks that wait for one another cannot hold each other up. What a task was asked (`task.stop`) is cleared with it; two tests hold both. What C code of a program keeps in a variable of the thread stays for the next task on that thread. Before this, every task started a thread. Measured on Linux arm64 in Docker, ten rounds in turns: 54,298 requests a second with a connection each against 50,266 before, 44.9 microseconds of processor for each against 57.1, and no difference on connections that stay open beyond the difference between runs. Two other things were tried and not taken: waiting awake for 30 microseconds before sleeping was slower and used more processor, and `accept4` in place of `accept` and two `fcntl` gave about 4% more, which is inside the spread of the runs.
 
@@ -3542,14 +3542,14 @@ A second, softer criterion: if a server written this way is slower than the one 
 - **A wait that says it was stopped.** `sync.when` and `task.join` wait on. A `when` that returns an `Option` would end them, and is `when_within` with a long time today.
 - **Closures.** `work` gets what it needs from outside as one argument, moved in. Three values need a struct. This is the cost of having no closures, and it is paid at every `with`.
 - **Deadlock.** Two mutexes taken in two orders wait for ever, and nothing checks it. Go and Rust do not either.
-- **A panic in a task ends the program**, and no destructor runs, unless it is inside `task.attempt` (`26-failure-isolation.md`). The task itself has no boundary yet.
+- **A wait that a failed task was to end.** A task that fails ends alone (`26-failure-isolation.md`). A receiver of a channel, or a `when`, that counts on it waits until the channel is closed or it is asked to stop.
 - **A listener from a socket that the parent program made** (`net.listener_of`) is gone. It made an owner from a number in safe code, and with `net.conn_of`, which is private now, it could make two owners of one socket. A program that is handed its socket by a supervisor needs it back, as a function that asks the system whether the number is a listener.
 
 ---
 
 # 26 — A failure that does not end the program (M8)
 
-Status: written 2026-12-27; the owner has answered its two questions (section 7). Stages 1 to 4 are done (sections 9 to 12): `task.attempt` works, and a mutex held by a call that failed is marked. Tasks and the server are not done. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
+Status: written 2026-12-27; the owner has answered its two questions (section 7). Stages 1 to 5 are done (sections 9 to 13): `task.attempt` works, a mutex held by a call that failed is marked, and a task that fails ends alone. The answer 500 of the HTTP server and supervisors are not done. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
 
 ## 1. What happens today
 
@@ -3693,7 +3693,7 @@ Done 2026-12-27.
 
 Checked by four programs in `tests/run`, with the leak check: each kind of check, boundaries inside boundaries, a lock, 1,000 failures in a row, failures while tasks run (the way out waits for them), and the three cases that end the program. The tests pass on macOS arm64 and Linux arm64, under the address sanitizer and under the thread sanitizer on both, and the four programs give the same output built for x86-64 Linux and run in an emulator. CI runs x86-64 natively when this is pushed.
 
-Not guarded yet, and reached only above any boundary a program can set: the counts of `net.serve` and `net.serve_turns`, and the count of a group. They get theirs with the boundary of a task (stage 5).
+Not guarded yet, and reached only above any boundary a program can set: the counts of `net.serve` and `net.serve_turns`, and the count of a group. They get theirs with the boundary of a task (stage 5, section 13).
 
 **The cost, measured on the compiler itself** (section 8), against the compiler before stage 2, ten rounds in turns, the median change in time. `mutex` is 20 million calls of `sync.with`, which now goes through a guard with a `Drop`.
 
@@ -3724,3 +3724,37 @@ Checked by `tests/run/failure_marks_mutex.nx`, with the leak check, the address 
 Against the commit before, ten rounds in turns: the six programs and the HTTP server differ by at most 2.2%, and 20 million calls of `sync.with` take 2.8% longer on macOS and 3.6% on Linux. The first version, which looked at the mark in a call of its own, took 12% longer on macOS.
 
 The mutexes that `std` keeps for itself are marked the same way. A failure there would be a defect of `std`, and nothing repairs it.
+
+## 13. Stage 5: a task that fails ends alone
+
+Done 2026-12-27.
+
+- Every task runs inside a boundary, the same as that of `task.attempt`. Its group counts it off as for one that returned.
+- The group keeps the first failure, and `task.failed(&group)` gives it. Each failure of a task also writes a line, `task failed: ...`, to stderr. Section 3 did not ask for the line: a group that nobody asks would otherwise lose a failure without a word, where until now the whole program ended with one.
+- `join` of a failed task fails the caller with the reason of the task.
+- `map` and `each` fail in the caller after every call that was started has ended. Once a call has failed, no thread takes another value, as none does on one thread. A borrowed list of `each` is not the caller's again before that.
+- `net.serve` and a turn of `net.serve_turns` on a thread of its own close the connection of a failed call, take it off the count of open connections and the thread off the count of busy ones, and go on. A handler of `std/net/http` that fails therefore closes its connection with no answer until stage 6.
+
+Not covered. A turn on `On.Loop` has no boundary of its own: it runs on the thread that serves, so a failure there is a failure of the whole `serve_turns`, and in a task it leaves the count of open connections too high. `std/net/http` calls no handler there. A wait that counts on a task that failed, a receive on a channel or a `when`, waits on (section 3).
+
+Checked by three programs in `tests/run`, with the leak check: a failing task and its group, `join`, and a task that joins one; `map` and `each` with the first, the last, and one of many values failing, on one thread and on four, and with the failure on other threads than the caller's; and both servers with a connection that fails.
+
+**The cost**, against the commit before, ten rounds in turns, the median change in time. `tasks` is 100,000 times `spawn` and `join`, `maps` is 2,000 times `map` of 1,000 values on 4 threads, and `new` has a connection for every request.
+
+| Program | macOS | Linux |
+|---|---:|---:|
+| parse | +0.8% | -1.2% |
+| sort | -0.3% | +0.2% |
+| hashmap | +0.6% | +0.2% |
+| alloc | +1.3% | +0.3% |
+| graph | -0.4% | -0.7% |
+| churn | +0.2% | -0.2% |
+| mutex | -0.5% | +0.3% |
+| tasks | +0.9% | +1.3% |
+| maps | +2.2% | +1.3% |
+| HTTP server | +0.2% | +0.5% |
+| HTTP server, new | -0.4% | -1.2% |
+
+None is beyond section 8. The first version looked, before it took each value, whether a call had failed, and `maps` was 9% slower on macOS. Now the call that fails takes the values that are left out of the pile, and the other threads find it empty.
+
+Also checked: the tests pass on macOS arm64 and Linux arm64. Under the address and the thread sanitizer there is no report on macOS, and none from the thread sanitizer on Linux; the undefined-behaviour sanitizer on Linux reports the same five programs as before this stage.

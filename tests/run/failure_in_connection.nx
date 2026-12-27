@@ -1,0 +1,155 @@
+// A connection whose handler or turn fails is closed and leaves the
+// counts of the server, which goes on serving.
+//
+// expect: serve: 0 2 0 2
+// expect: serve_turns: 0 2 0 2
+// expect: open 0, busy 0
+// expect: done
+
+import "std/net"
+import "std/sync"
+import "std/task"
+import "std/time"
+
+fn local() -> String {
+    string_from("127.0.0.1")
+}
+
+// Sends the capital of what it reads, and fails on a `!`.
+fn answer(conn: &mut net.Conn) -> bool {
+    let mut bytes = string_new()
+    match conn.read(&mut bytes, 16) {
+        Result.Ok(count) => {
+            if count == 0 {
+                return false
+            }
+        },
+        Result.Err(_) => return false,
+    }
+    let byte = string_byte(&bytes, 0)
+    assert(byte != '!')
+    let mut reply = string_new()
+    string_push(&mut reply, byte - 32)
+    match conn.write(&reply) {
+        Result.Ok(_) => true,
+        Result.Err(_) => false,
+    }
+}
+
+fn handle(conn: net.Conn) {
+    let mut conn = conn
+    let held = string_from("owned by a call that may fail")
+    while answer(&mut conn) {}
+}
+
+fn turn(conn: &mut net.Conn, kept: &mut String, on: net.On) -> net.Turn {
+    match on {
+        net.On.Loop => net.Turn.Thread,
+        net.On.Thread => {
+            string_push(kept, 'k')
+            if answer(conn) { net.Turn.Wait } else { net.Turn.Close }
+        },
+    }
+}
+
+fn fresh() -> String {
+    string_from("kept for the connection, owns memory")
+}
+
+struct Serving {
+    listener: Shared<sync.Channel<net.Listener>>,
+    turns: bool,
+}
+
+fn serving(state: &Serving) {
+    match sync.receive(&*state.listener) {
+        Option.Some(listener) => if state.turns {
+            net.serve_turns(listener, bound(turn), fresh, 1, 0)
+        } else {
+            net.serve(listener, bound(handle), 8)
+        },
+        Option.None => assert(false),
+    }
+}
+
+// How many bytes come back for one byte sent: 0 if the server closed.
+fn asked(conn: &mut net.Conn, byte: str) -> i32 {
+    match conn.write(&string_from(byte)) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    let mut back = string_new()
+    match conn.read(&mut back, 16) {
+        Result.Ok(count) => count,
+        Result.Err(_) => -1,
+    }
+}
+
+fn connected(port: i32) -> net.Conn {
+    match net.connect(&local(), port, 5 * time.SECOND) {
+        Result.Ok(conn) => conn,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+fn none_open() {
+    let start = time.steady()
+    while net.open_connections() > 0 {
+        assert(time.steady() - start < 5 * time.SECOND)
+        time.sleep(time.MILLISECOND)
+    }
+}
+
+// `serve_turns` takes one connection at a time here, so a connection
+// that stayed in its count would make it refuse the next one. `serve`
+// limits the tasks that are running, and the one of a connection that has
+// left the count may still be running for a moment.
+fn try_server(port: i32, name: str) {
+    let mut line = string_from(name)
+    for round in 0..2 {
+        none_open()
+        {
+            let mut failing = connected(port)
+            string_push(&mut line, ' ')
+            string_push_int(&mut line, (asked(&mut failing, "!")) as i64)
+        }
+        none_open()
+        let mut working = connected(port)
+        string_push(&mut line, ' ')
+        string_push_int(&mut line, (asked(&mut working, "a") + asked(&mut working, "b")) as i64)
+    }
+    none_open()
+    print(&line)
+}
+
+fn run_server(turns: bool, name: str) {
+    let listener = match net.listen(&local(), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        },
+    }
+    let port = net.port(&listener)
+    let hand: Shared<sync.Channel<net.Listener>> = shared_new(sync.channel(1))
+    assert(sync.send(&*hand, listener))
+    let group = task.group()
+    assert(task.start(&group, bind(Serving { listener: hand, turns: turns }, serving)))
+    try_server(port, name)
+    net.stop()
+    task.wait(&group)
+}
+
+fn main() {
+    run_server(false, "serve:")
+    run_server(true, "serve_turns:")
+    let mut counts = string_from("open ")
+    string_push_int(&mut counts, (net.open_connections()) as i64)
+    string_push_str(&mut counts, ", busy ")
+    string_push_int(&mut counts, (net.busy_connections()) as i64)
+    print(&counts)
+    print("done")
+}

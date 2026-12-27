@@ -64,7 +64,7 @@ impl Drop for File {
 - Such a value cannot be cloned, be a `const`, be written through a `Shared`, or cross to C by value.
 - Only a struct, or an instance of a generic struct, can have one. There is no `impl<T> Drop`.
 - A value without a name, made inside an expression, lives to the end of its block.
-- A failure inside `task.attempt` runs the destructor of everything held between it and there (`26-failure-isolation.md`). Outside one, a `panic` ends the program and runs no destructor. A task is never ended from outside: it is asked to stop, leaves by its ordinary ways out, and its destructors run (`25-concurrency-threads.md`, section 6).
+- A failure inside `task.attempt`, or in a task, runs the destructor of everything held between it and there (`26-failure-isolation.md`). In `main` outside an `attempt`, a `panic` ends the program and runs no destructor. A task is never ended from outside: it is asked to stop, leaves by its ordinary ways out, and its destructors run (`25-concurrency-threads.md`, section 6).
 
 ## 6. Garbage collection decision
 

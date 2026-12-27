@@ -757,7 +757,7 @@ fn main() {
 4
 ```
 
-Three rules that the compiler does not check. A `work` that uses the same mutex again stops the program with a message, since it would wait for itself. Two threads that take two mutexes in different orders can wait for each other for ever, so take one at a time, or always in one order. And a `Mutex` cannot be cloned or written over inside a `Shared`; make it once and share it.
+Three rules that the compiler does not check. A `work` that uses the same mutex again fails with a message, since it would wait for itself. Two threads that take two mutexes in different orders can wait for each other for ever, so take one at a time, or always in one order. And a `Mutex` cannot be cloned or written over inside a `Shared`; make it once and share it.
 
 A channel is how one thread hands values to another. `send` waits while the channel is full, which keeps a fast sender from filling the memory; `receive` waits for a value and gives `Option.None` when the channel is closed and empty.
 
@@ -821,11 +821,12 @@ Work on other threads. A task is a function with state, made with `bind`, that r
 | `start(&group, work)` | runs `work`, a `Bound<fn()>`, on a new thread; false if the system gave no thread |
 | `start_with(&group, value, work)` | runs `work(value)` on a new thread; the task owns `value` and can change and end it |
 | `spawn(&group, value, work)` | the same for a `work` that returns a result (one that returns nothing goes to `start_with`); a `Task<R>`, or nothing if the system gave no thread |
-| `join(task)` | waits for the task and gives its result |
+| `join(task)` | waits for the task and gives its result; if the task failed, fails with the same reason |
 | `map(items, tasks, state, work)` | calls `work(&state, item)` for each item of a list on up to `tasks` threads, the calling one among them, and gives the results in the order of the items |
 | `each(&mut items, tasks, state, work)` | the same for a list that is borrowed and not moved: calls `work(&state, &mut item)` for each element, which it can change where it is |
 | `wait(&group)` | waits until every task of the group is done |
 | `running(&group)` | how many tasks of the group are running now |
+| `failed(&group)` | why the first task of the group that failed did, or nothing; it does not wait |
 | `stop(&group)` | asks the tasks of the group, and the tasks they started, to stop |
 | `stop_after(&group, wait)` | the same, `wait` nanoseconds from now |
 | `stop_asked(&group)`, `stopped()` | whether the group, or the task that calls, was asked to stop |
@@ -929,9 +930,13 @@ list index out of range (line 6)
 120
 ```
 
-What still ends the program: out of memory, a stack that overflows, a failure inside a `Drop`, a failure in a function that C called, and a failure outside every `attempt`, in `main` or in a task. `work` is given its state to read only, so what it changes and leaves behind is behind a `sync.Mutex`, an `Atomic`, or a `Channel`. A mutex whose `work` failed is marked, so that the next to lock it is told (`std/sync`, `repair`). A handle of C that is held as a bare `Ptr`, with no struct with a `Drop` around it, is not released. The server of `std/net/http` does not put `attempt` around a handler yet.
+Every task has the same boundary around it. A task that fails ends alone: what it held is released, a line `task failed: ...` with the reason is written to stderr, and its group keeps the first such failure, which `task.failed(&group)` gives as an `Option` of a `Failure`, the same as `attempt` gives. After `task.wait` it speaks for every task started before.
 
-A task is a thread of the system: starting one and waiting for it takes about 12 microseconds on an Apple M4 Max, against 8 nanoseconds for a `with` on a mutex that nobody else wants and 1 for `add` on an atomic. A server on `net.serve_turns`, as that of `std/net/http` is, holds a thread for a connection only while there is work for it; `net.serve` holds one for as long as the connection is open. A failed `assert`, or any other stop, in a task stops the whole program unless it is inside `task.attempt`. A task ends only when its function returns; `stop` is what tells it to.
+Who needs the result of a task fails with it: `join` of a failed task, and `map` and `each` with a failed call, fail in the caller, with the same reason, after every call that was started has ended. No further value is taken from the list once a call has failed, so `map` never gives a shorter list. Nothing else fails: a receiver of a channel, or a `when`, that counts on a task that failed waits until the channel is closed or it is asked to stop.
+
+What still ends the program: out of memory, a stack that overflows, a failure inside a `Drop`, a failure in a function that C called, and a failure in `main` outside every `attempt`. `work` is given its state to read only, so what it changes and leaves behind is behind a `sync.Mutex`, an `Atomic`, or a `Channel`. A mutex whose `work` failed is marked, so that the next to lock it is told (`std/sync`, `repair`). A handle of C that is held as a bare `Ptr`, with no struct with a `Drop` around it, is not released. A handler of `std/net/http` that fails closes its connection with no answer, and the server goes on; the answer 500 is not built yet.
+
+A task is a thread of the system: starting one and waiting for it takes about 12 microseconds on an Apple M4 Max, against 8 nanoseconds for a `with` on a mutex that nobody else wants and 1 for `add` on an atomic. A server on `net.serve_turns`, as that of `std/net/http` is, holds a thread for a connection only while there is work for it; `net.serve` holds one for as long as the connection is open. A task ends when its function returns or fails (above); no other thread ends it, and `stop` is what tells it to return.
 
 ## `std/database/sql`
 

@@ -386,10 +386,36 @@ struct Accepted {
     handler: Bound<fn(Conn)>,
 }
 
+// A connection among those that are open, until the call that has it
+// is done with it: also when that call fails.
+struct Open {
+    counted: bool,
+}
+
+impl Drop for Open {
+    fn drop(self: &mut Open) {
+        if self.counted {
+            unsafe { nxnet_count(-1) }
+        }
+    }
+}
+
+// A thread among those that are busy with a turn, until it is done.
+struct Busy {
+    threads: i32,
+}
+
+impl Drop for Busy {
+    fn drop(self: &mut Busy) {
+        unsafe { nxnet_busy(-self.threads) }
+    }
+}
+
 fn hand(accepted: &Accepted) {
+    // Dropped after the connection, which the handler owns.
+    let open = Open { counted: true }
     let handler = &accepted.handler
     handler(conn_of(accepted.fd))
-    unsafe { nxnet_count(-1) }
 }
 
 /// Accepts connections until `stop` is called. Each connection gets a
@@ -402,7 +428,9 @@ fn hand(accepted: &Accepted) {
 /// Every thread is an owner of `handler` (`bind(state, function)`, or
 /// `bound(function)` if it has no state), and its state is only read.
 /// What the connections change together is a `sync.Mutex` or a
-/// `sync.Atomic` in that state. Returns when `stop` was called and
+/// `sync.Atomic` in that state. A call of `handler` that fails ends as a
+/// task does (`std/task`): its connection is closed, and the server goes
+/// on. Returns when `stop` was called and
 /// every connection has ended.
 pub fn serve(listener: Listener, handler: Bound<fn(Conn)>, most: i32) {
     let group = task.group()
@@ -639,6 +667,8 @@ fn give_turn<S>(turns: &Turns<S>, taken: Parked<S>, on: On) -> i32 {
     }
     waiting.writing = false
     waiting.handed = false
+    // A turn that fails closes the connection on the way out.
+    let mut lost = Open { counted: true }
     let mut said = turn(&mut waiting.conn, &mut waiting.kept, on)
     // What a layer of the connection has read from the socket and not
     // yet given out does not wake the set, so a turn that would wait
@@ -662,6 +692,7 @@ fn give_turn<S>(turns: &Turns<S>, taken: Parked<S>, on: On) -> i32 {
             break
         }
     }
+    lost.counted = false
     match said {
         // The connection is closed with `waiting`, here.
         Turn.Close => {
@@ -700,6 +731,7 @@ fn into_table<S>(turns: &Turns<S>, taken: Parked<S>) -> i32 {
 // The task of a connection that is to have a turn.
 fn take_turn<S>(ready: &Ready<S>) {
     unsafe { nxnet_busy(1) }
+    let busy = Busy { threads: 1 }
     let turns = &*ready.turns
     match sync.with(&turns.parked, ready.fd, unpark) {
         Option.Some(waiting) => {
@@ -708,7 +740,6 @@ fn take_turn<S>(ready: &Ready<S>) {
         // Ended for being idle just as it became ready.
         Option.None => {},
     }
-    unsafe { nxnet_busy(-1) }
 }
 
 // Starts the task of a turn for the connection that waits at `fd`, or
@@ -761,7 +792,10 @@ fn look_at<S>(group: &task.Group, turns: &Shared<Turns<S>>, fd: i32) {
 /// nanoseconds is closed; 0 or less lets it wait without end. With
 /// `most` connections open, one more is closed at once.
 ///
-/// Every thread is an owner of `turn`, and its state is only read.
+/// Every thread is an owner of `turn`, and its state is only read. A
+/// turn on a thread of its own that fails closes its connection, and the
+/// server goes on; a turn on `On.Loop` that fails, fails the call of
+/// `serve_turns`.
 /// Returns when `stop` was called, or the task that serves was asked to
 /// stop. After `stop`, the connections that wait to read are closed,
 /// one with half a request among them; those in a turn finish it, and

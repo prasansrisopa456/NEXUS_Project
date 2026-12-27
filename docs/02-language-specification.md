@@ -119,7 +119,7 @@ fn read_config(path: Path) -> Result<Config, IoError> {
 }
 ```
 
-The `?` operator is built, with the conversion of errors described above; the names in this example are illustrative (`std/fs` has `read_file`). A `panic` ends the program and runs no destructor, except inside `task.attempt` (`26-failure-isolation.md`), which releases what was held and returns the reason.
+The `?` operator is built, with the conversion of errors described above; the names in this example are illustrative (`std/fs` has `read_file`). A `panic` in `main` ends the program and runs no destructor. Inside `task.attempt`, and in a task, it releases what was held and ends there, with the reason (`26-failure-isolation.md`).
 
 ## 8. Unsafe code
 
