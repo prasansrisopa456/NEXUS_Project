@@ -342,11 +342,16 @@ pub fn weight_of(dir: &Path) -> (usize, u64) {
     (names.len(), bytes)
 }
 
+/// The most parts of a path, the host with them, that are tried as a
+/// repository. Each try is a run of `git`, and a path can be as long as
+/// a request to `nexus serve` lets it be.
+const DEEPEST: usize = 10;
+
 /// The repositories that a package may be in, the longest first, each
 /// with the directory of the package inside it.
 fn candidates(path: &str) -> Vec<(String, String)> {
     let parts: Vec<&str> = path.split('/').collect();
-    (2..=parts.len()).rev().map(|count| (format!("https://{}", parts[..count].join("/")), parts[count..].join("/"))).collect()
+    (2..=parts.len().min(DEEPEST)).rev().map(|count| (format!("https://{}", parts[..count].join("/")), parts[count..].join("/"))).collect()
 }
 
 /// The versions that the repository of a package has tags for.
@@ -395,7 +400,7 @@ pub fn fetch_direct(path: &str, version: &str, dir: &Path) -> Result<(), String>
             continue;
         }
         let source = work.join(&inside);
-        let result = match source.join(package::FILE).is_file() {
+        let result = match source.join(package::FILE).is_file() && is_within(&source, &work) {
             false => Err(format!("`{url}` {version} has no `{}`{}", package::FILE, if inside.is_empty() { String::new() } else { format!(" in `{inside}`") })),
             true => {
                 let _ = std::fs::remove_dir_all(dir);
@@ -409,6 +414,12 @@ pub fn fetch_direct(path: &str, version: &str, dir: &Path) -> Result<(), String>
         return result;
     }
     Err(format!("cannot fetch `{path}` {version}: {last}"))
+}
+
+/// Whether a directory is in another one after its links are followed.
+/// A repository can hold a link to anywhere on this machine.
+fn is_within(dir: &Path, outer: &Path) -> bool {
+    matches!((std::fs::canonicalize(dir), std::fs::canonicalize(outer)), (Ok(dir), Ok(outer)) if dir.starts_with(&outer))
 }
 
 /// Copies the files of a directory, without what `git` keeps for
@@ -638,6 +649,18 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_a_repository() {
+        let scratch = std::env::temp_dir().join(format!("nexus-within-{}", std::process::id()));
+        std::fs::create_dir_all(scratch.join("work/words")).unwrap();
+        std::os::unix::fs::symlink(std::env::temp_dir(), scratch.join("work/out")).unwrap();
+        let work = scratch.join("work");
+        let (inside, itself, out) = (is_within(&work.join("words"), &work), is_within(&work, &work), is_within(&work.join("out"), &work));
+        std::fs::remove_dir_all(&scratch).unwrap();
+        assert!(inside && itself && !out);
+    }
+
     #[test]
     fn versions() {
         assert_eq!(package::version_of("v1.2.0"), Some((1, 2, 0)));
@@ -655,5 +678,8 @@ mod tests {
         assert_eq!(found[1], ("https://github.com/someone/kit".to_string(), "words".to_string()));
         assert_eq!(found[2], ("https://github.com/someone".to_string(), "kit/words".to_string()));
         assert_eq!(found.len(), 3);
+        let long = vec!["a"; 1000].join("/");
+        assert_eq!(candidates(&long).len(), DEEPEST - 1);
+        assert_eq!(candidates(&long)[0].1.split('/').count(), 1000 - DEEPEST, "the rest is a directory inside");
     }
 }

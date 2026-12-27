@@ -236,6 +236,13 @@ fn load(file: &str, src: &str) -> Result<Sources, String> {
     Ok(sources)
 }
 
+/// Whether `pkg-config` reads this as the name of an installed package.
+/// A path or a name ending in `.pc` is a file that a package could bring
+/// with it, and what that file says is given to clang as options.
+fn is_package_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphanumeric()) && !name.ends_with(".pc") && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-' | '_'))
+}
+
 /// Compiles the NEXUS program whose main file is `file`, with the text
 /// `src`, or returns rendered diagnostics. Imported modules are read from disk. With `tests`
 /// set, the result runs the `test_` functions instead of `main`.
@@ -326,6 +333,10 @@ pub fn compile(file: &str, src: &str, tests: bool) -> Result<Output, String> {
             let dir = if dir.as_os_str().is_empty() { ".".to_string() } else { dir.display().to_string() };
             add(&mut include_dirs, dir);
         } else if let Some(package) = link.strip_prefix("pkg:") {
+            if !is_package_name(package) {
+                let msg = format!("`{package}` is not the name of a `pkg-config` package, which is made of letters, digits, `.`, `+`, `-`, and `_`, starts with a letter or a digit, and does not end in `.pc`");
+                return Err(render(&[diag::Diag { msg, span }]));
+            }
             add(&mut packages, package.to_string());
         } else if let Some(framework) = link.strip_prefix("framework:") {
             if !link_args.contains(&framework.to_string()) {
@@ -351,4 +362,19 @@ pub fn compile(file: &str, src: &str, tests: bool) -> Result<Output, String> {
     let shim = cshim::generate(&types, &files, src);
     let foreign = !types.externs.is_empty();
     Ok(Output { nir: module.to_string(), llvm, units, tests: test_names, c_sources, link_args, packages, include_dirs, shim, foreign })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_for_pkg_config() {
+        for good in ["openssl", "gtk+-3.0", "glib-2.0", "libpq", "sdl2_image"] {
+            assert!(is_package_name(good), "{good}");
+        }
+        for bad in ["", "x.pc", "./x", "/tmp/x", "a/b", "--cflags", "-x", "a b", "a\nb"] {
+            assert!(!is_package_name(bad), "{bad:?}");
+        }
+    }
 }

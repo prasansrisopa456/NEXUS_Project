@@ -24,23 +24,30 @@
 //! It answers `GET` over HTTP/1.1 and nothing more: no TLS, which a
 //! server in front of it provides. It fetches only from the hosts it
 //! is told to, a package of a size it is told to accept, and so many
-//! new versions in a minute, for everyone and for one client.
+//! new versions in a minute, for everyone and for one client. A
+//! request has one time limit for its head and one for its answer, so
+//! a client that sends or reads a byte at a time does not keep a place.
 
 use crate::package::{self, Package};
 use crate::{doc, fetch};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The hosts that packages are fetched from when none are named.
 pub const HOSTS: &str = "github.com,gitlab.com,codeberg.org,bitbucket.org";
 
 /// How many requests are answered at one time.
 const BUSY: usize = 64;
+
+/// How long a client has to send the head of its request, and to take
+/// the answer: the whole of each, not each read or write of it.
+const HEAD_TIME: Duration = Duration::from_secs(10);
+const ANSWER_TIME: Duration = Duration::from_secs(120);
 
 /// What the server refuses to do too much of.
 #[derive(Clone, Copy)]
@@ -52,8 +59,9 @@ pub struct Limits {
     /// for one.
     pub fetches: usize,
     pub fetches_of_one: usize,
-    /// Whether the client is the last address in `X-Forwarded-For`,
-    /// which is so behind a server that adds TLS, and not the peer.
+    /// Whether a server on this machine adds TLS in front, so that the
+    /// client is the last address in `X-Forwarded-For`. A peer that is
+    /// not on this machine is not believed.
     pub forwarded: bool,
 }
 
@@ -124,38 +132,28 @@ impl Server {
                 let _ = send(&stream, &Answer::text("503 Service Unavailable", "busy\n".to_string()));
                 continue;
             }
-            std::thread::spawn(move || {
-                server.connection(stream);
-                server.busy.fetch_sub(1, Ordering::SeqCst);
-            });
+            let place = Place(server);
+            std::thread::spawn(move || place.0.connection(stream));
         }
         Ok(())
     }
 
     fn connection(&self, mut stream: TcpStream) {
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+        let until = Instant::now() + HEAD_TIME;
         // The head of the request: up to the empty line, and not long.
         let mut head = Vec::new();
         let mut buffer = [0u8; 1024];
         while !head.windows(4).any(|window| window == b"\r\n\r\n") && head.len() < 8192 {
+            let Some(left) = left_until(until) else { break };
+            let _ = stream.set_read_timeout(Some(left));
             match stream.read(&mut buffer) {
                 Ok(0) | Err(_) => break,
                 Ok(count) => head.extend_from_slice(&buffer[..count]),
             }
         }
         let head = String::from_utf8_lossy(&head);
-        // Who asks: the peer, or behind another server the address that
-        // that server saw and added last.
-        let peer = stream.peer_addr().map(|address| address.ip().to_string()).unwrap_or_default();
-        let forwarded = head.lines().skip(1).find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("x-forwarded-for").then(|| value.rsplit(',').next().unwrap_or("").trim().to_string())
-        });
-        let client = match (self.limits.forwarded, forwarded) {
-            (true, Some(address)) if !address.is_empty() => address,
-            _ => peer,
-        };
+        let peer = stream.peer_addr().ok().map(|address| address.ip());
+        let client = client_of(peer, &head, self.limits.forwarded);
         let mut words = head.lines().next().unwrap_or("").split(' ');
         let answer = match (words.next(), words.next()) {
             (Some("GET"), Some(target)) => self.answer(target, &client),
@@ -370,6 +368,45 @@ impl Server {
     }
 }
 
+/// A place among the `BUSY` requests, given back when it is dropped:
+/// after the answer, and also if answering panicked.
+struct Place(Arc<Server>);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.busy.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn left_until(until: Instant) -> Option<Duration> {
+    until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())
+}
+
+/// Who a request is counted for: the peer, or, if the peer is a server
+/// on this machine that adds TLS, the address that it saw and added
+/// last, in the last `X-Forwarded-For`. What a client wrote itself
+/// comes before that. One IPv6 user has a whole /64, so it counts as one.
+fn client_of(peer: Option<IpAddr>, head: &str, behind_proxy: bool) -> String {
+    let Some(peer) = peer.map(|peer| peer.to_canonical()) else { return String::new() };
+    let forwarded = match behind_proxy && peer.is_loopback() {
+        true => head
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_once(':'))
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-forwarded-for"))
+            .last()
+            .and_then(|(_, value)| value.rsplit(',').next()?.trim().parse::<IpAddr>().ok()),
+        false => None,
+    };
+    match forwarded.map_or(peer, |address| address.to_canonical()) {
+        IpAddr::V4(address) => address.to_string(),
+        IpAddr::V6(address) => {
+            let part = address.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", part[0], part[1], part[2], part[3])
+        }
+    }
+}
+
 /// The packages in the cache, each with its versions, the lowest first.
 fn cached() -> BTreeMap<String, Vec<String>> {
     fn walk(dir: &Path, prefix: &str, out: &mut BTreeMap<String, Vec<String>>) {
@@ -443,8 +480,17 @@ fn send(mut stream: &TcpStream, answer: &Answer) -> std::io::Result<()> {
         head.push_str(&format!("Location: {location}\r\n"));
     }
     head.push_str("\r\n");
-    stream.write_all(head.as_bytes())?;
-    stream.write_all(&answer.body)?;
+    let until = Instant::now() + ANSWER_TIME;
+    for mut part in [head.as_bytes(), &answer.body] {
+        while !part.is_empty() {
+            let Some(left) = left_until(until) else { return Err(std::io::ErrorKind::TimedOut.into()) };
+            stream.set_write_timeout(Some(left))?;
+            match stream.write(part)? {
+                0 => return Err(std::io::ErrorKind::WriteZero.into()),
+                count => part = &part[count..],
+            }
+        }
+    }
     stream.flush()
 }
 
@@ -524,6 +570,24 @@ mod tests {
         let long_ago = std::time::Instant::now().checked_sub(Duration::from_secs(61)).unwrap();
         server.recent.lock().unwrap().iter_mut().for_each(|(when, _)| *when = long_ago);
         assert!(server.may_fetch("10.0.0.1").is_ok());
+    }
+
+    #[test]
+    fn who_is_counted() {
+        let ip = |text: &str| Some(text.parse().unwrap());
+        let head = |lines: &str| format!("GET / HTTP/1.1\r\n{lines}\r\n");
+        let two = head("X-Forwarded-For: 6.6.6.6\r\nx-forwarded-for: 7.7.7.7, 10.0.0.1\r\n");
+        assert_eq!(client_of(ip("127.0.0.1"), &two, true), "10.0.0.1", "what the proxy added, the last of all");
+        assert_eq!(client_of(ip("::1"), &two, true), "10.0.0.1");
+        assert_eq!(client_of(ip("::ffff:127.0.0.1"), &two, true), "10.0.0.1");
+        assert_eq!(client_of(ip("127.0.0.1"), &two, false), "127.0.0.1", "not asked to");
+        assert_eq!(client_of(ip("203.0.113.5"), &two, true), "203.0.113.5", "not a server on this machine");
+        for bad in ["X-Forwarded-For: \r\n", "X-Forwarded-For: junk\r\n", "X-Forwarded-For: 1.2.3.4:80\r\n", ""] {
+            assert_eq!(client_of(ip("127.0.0.1"), &head(bad), true), "127.0.0.1", "{bad}");
+        }
+        assert_eq!(client_of(ip("2001:db8:1:2::9"), "", false), "2001:db8:1:2::/64");
+        assert_eq!(client_of(ip("2001:db8:1:2:ffff::1"), "", false), "2001:db8:1:2::/64");
+        assert_eq!(client_of(ip("127.0.0.1"), &head("X-Forwarded-For: 2001:db8:1:2::9\r\n"), true), "2001:db8:1:2::/64");
     }
 
     #[test]

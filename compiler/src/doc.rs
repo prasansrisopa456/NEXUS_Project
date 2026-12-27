@@ -98,7 +98,8 @@ fn read(text: &str, import: String) -> Result<File, String> {
                 let end_of_line = || text[start..].find('\n').map_or(text.len(), |at| start + at);
                 let (kind, name, end) = match &next.tok {
                     Tok::Import => {
-                        let end = end_of_line();
+                        // From `import`, which may be on a later line than `pub`.
+                        let end = text[next.span.end..].find('\n').map_or(text.len(), |at| next.span.end + at);
                         let written = text[next.span.end..end].split(" as ").next().unwrap_or("").trim().trim_matches('"');
                         file.passes_on.push(written.to_string());
                         index += 1;
@@ -316,4 +317,15 @@ pub fn html_of_package(package: &Package) -> Result<String, String> {
         out.push_str("</section>\n");
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_import_on_the_line_after_pub() {
+        let file = read("pub\nimport \"x\"\n", String::new()).unwrap();
+        assert_eq!(file.passes_on, ["x"]);
+    }
 }

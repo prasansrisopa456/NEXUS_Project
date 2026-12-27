@@ -440,12 +440,21 @@ fn cache_dir() -> PathBuf {
     }
 }
 
+/// What every function of the generated code carries: a frame touches
+/// each page of the stack on its way down. Without this, a frame larger
+/// than the guard below a stack steps over it, and writes into the
+/// stack of another task in place of stopping the program.
+const PROBE: &str = if cfg!(target_os = "macos") { " \"probe-stack\"=\"__chkstk_darwin\"" } else { " \"probe-stack\"=\"inline-asm\"" };
+
+/// The same for C files. `clang` on macOS does it without being asked.
+const C_PROBE: &[&str] = if cfg!(target_os = "linux") { &["-fstack-clash-protection"] } else { &[] };
+
 /// Where the result of compiling `text` is kept. The name is made of the
 /// length and a hash of everything clang would read.
 fn cached(text: &[&str], extension: &str) -> PathBuf {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (text, env!("CARGO_PKG_VERSION"), extra_flags()).hash(&mut hasher);
+    (text, env!("CARGO_PKG_VERSION"), extra_flags(), C_PROBE).hash(&mut hasher);
     let length: usize = text.iter().map(|part| part.len()).sum();
     cache_dir().join(format!("{length:x}-{:016x}.{extension}", hasher.finish()))
 }
@@ -460,20 +469,19 @@ fn extra_flags() -> Vec<String> {
     }
 }
 
-/// A sanitizer checks the functions of an LLVM file only if they carry
-/// its attribute, which clang adds when it compiles C and nothing adds
-/// to the generated code: without this, `-fsanitize=address` watches
-/// the runtime and the C files and not the program.
-fn for_sanitizers(unit: String, flags: &[String]) -> String {
+/// Gives each function of an LLVM file the attributes that clang adds
+/// when it compiles C and nothing adds to the generated code: `PROBE`,
+/// and the one of each sanitizer asked for, without which
+/// `-fsanitize=address` watches the runtime and the C files and not the
+/// program.
+fn mark_functions(unit: String, flags: &[String]) -> String {
     let asked: Vec<&str> = flags.iter().filter_map(|flag| flag.strip_prefix("-fsanitize=")).flat_map(|list| list.split(',')).collect();
-    let attributes: String = [("address", " sanitize_address"), ("thread", " sanitize_thread"), ("memory", " sanitize_memory")]
+    let sanitizers: String = [("address", " sanitize_address"), ("thread", " sanitize_thread"), ("memory", " sanitize_memory")]
         .iter()
         .filter(|(name, _)| asked.contains(name))
         .map(|(_, attribute)| *attribute)
         .collect();
-    if attributes.is_empty() {
-        return unit;
-    }
+    let attributes = format!("{sanitizers}{PROBE}");
     let mut marked = String::with_capacity(unit.len());
     for line in unit.lines() {
         match line.strip_suffix(" {") {
@@ -501,7 +509,7 @@ fn clang(args: &[&std::ffi::OsStr]) {
 
 /// Runs clang, and stops with `failure` if it does not succeed.
 fn clang_for(args: &[&std::ffi::OsStr], failure: &str) {
-    match Command::new("clang").args(["-O2", "-Wno-override-module"]).args(extra_flags()).args(args).status() {
+    match Command::new("clang").args(["-O2", "-Wno-override-module"]).args(C_PROBE).args(extra_flags()).args(args).status() {
         Ok(status) if status.success() => {}
         Ok(_) => {
             eprintln!("error: {failure}");
@@ -742,7 +750,7 @@ fn link(output: &nexus::Output, path: &Path, options: &Options) {
         None => output.units.clone(),
     };
     let flags = extra_flags();
-    let merged: Vec<String> = merged.into_iter().map(|unit| for_sanitizers(unit, &flags)).collect();
+    let merged: Vec<String> = merged.into_iter().map(|unit| mark_functions(unit, &flags)).collect();
     let units: Vec<&str> = merged.iter().map(String::as_str).collect();
     let mut link_flags: Vec<String> = options.library_dirs.iter().map(|dir| format!("-L{dir}")).collect();
     link_flags.extend(output.link_args.iter().cloned());

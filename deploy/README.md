@@ -17,9 +17,9 @@ Every `.dev` name is reached by HTTPS only; browsers refuse plain HTTP for it. `
 
 - The cache is `/var/lib/nexus-pkg/pkg`. It only grows: a version that was fetched is kept, so that it is still there after its repository is gone. Watch the disk; nothing removes old versions.
 - It fetches from `github.com`, `gitlab.com`, `codeberg.org`, and `bitbucket.org` (`--hosts`).
-- A version of more than 20 MB or 2000 files is refused and not kept (`--max-mb`, `--max-files`). The limit is tested after the fetch, so the machine still downloads it, and again each time it is asked for; `NEXUS_GIT_SECONDS` stops a fetch that takes longer.
-- At most 30 fetches in a minute, and 6 for one client (`--fetches`, `--fetches-each`). A version in the cache is not a fetch; asking the repository which versions there are is one, at most once a minute for a package, so a new package asked for without a version counts as two. With `--behind-proxy` the client is the address that Caddy saw; without Caddy in front, leave the flag out, or anyone can name any address.
-- At most 64 requests at one time.
+- A version of more than 20 MB or 2000 files is refused and not kept (`--max-mb`, `--max-files`). The limit is tested after the fetch, so the machine still downloads it, and again each time it is asked for; `NEXUS_GIT_SECONDS` stops each run of `git` that takes longer, and at most 9 parts of a path are tried as a repository.
+- At most 30 fetches in a minute, and 6 for one client (`--fetches`, `--fetches-each`). A version in the cache is not a fetch; asking the repository which versions there are is one, at most once a minute for a package, so a new package asked for without a version counts as two. With `--behind-proxy` the client is the address that Caddy saw, the last one in the last `X-Forwarded-For`. The header is believed only from this machine (`127.0.0.1` or `::1`): a proxy on another host or in another container is counted as one client. An IPv6 client is counted by its /64.
+- At most 64 requests at one time. A client has 10 seconds to send the head of its request and 120 seconds to take the answer.
 
 ## What is not there
 

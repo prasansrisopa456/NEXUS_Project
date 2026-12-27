@@ -191,6 +191,48 @@ fn a_sanitizer_checks_the_generated_code() {
     std::fs::remove_dir_all(&scratch).unwrap();
 }
 
+/// A task that runs out of stack stops the program. A frame larger than
+/// the guard below a stack would step over it into the stack of another
+/// task and change what is there, so every function touches each page of
+/// its frame on the way down.
+#[test]
+fn a_large_frame_does_not_step_into_the_stack_of_another_task() {
+    let letters = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let each = |text: &dyn Fn(String) -> String| letters.iter().flat_map(|x| letters.iter().map(move |y| format!("{x}.{y}"))).map(text).collect::<String>();
+    // 402 values of 512 bytes: a frame of 200 KB.
+    let locals = |text: &dyn Fn(usize) -> String| (0..402).map(text).collect::<String>();
+    let fields = letters.map(|name| format!("{name}: i64")).join(", ");
+    let inner = letters.map(|name| format!("{name}: A")).join(", ");
+    let zeros = letters.map(|name| format!("{name}: 0")).join(", ");
+    let empty = letters.map(|name| format!("{name}: za()")).join(", ");
+    let program = format!(
+        "import \"std/task\"\nimport \"std/time\"\n\
+         struct A {{ {fields} }}\nstruct B {{ {inner} }}\n\
+         fn za() -> A {{ A {{ {zeros} }} }}\nfn zb() -> B {{ B {{ {empty} }} }}\n\
+         fn step(b: &mut B, n: i32) -> i64 {{\n  let mut bad: i64 = 0\n  if n == 1 {{\n{set}    return 0\n  }}\n{count}  bad\n}}\n\
+         fn dive(l: &mut List<B>, n: i32) -> i64 {{\n  if n < 0 {{\n    let mut sum: i64 = 0\n{take}{use_}    return sum\n  }}\n  if n == 0 {{ return 0 }}\n  let deeper = dive(l, n - 1)\n  deeper + 1\n}}\n\
+         fn work(depth: i32) -> i64 {{\n  if depth == 0 {{ return hold() }}\n  time.sleep(1 * time.SECOND)\n  let mut l: List<B> = list_new()\n  dive(&mut l, depth)\n}}\n\
+         fn hold() -> i64 {{\n{make}{fill}  time.sleep(2 * time.SECOND)\n  let mut bad: i64 = 0\n{check}  bad\n}}\n\
+         fn main() {{\n  let group = task.group()\n  let mut tasks: List<task.Task<i64>> = list_new()\n  for i in 0..6 {{\n    match task.spawn(&group, if i == 5 {{ 44 }} else {{ 0 }}, work) {{\n      Option.Some(t) => list_push(&mut tasks, t),\n      Option.None => assert(false),\n    }}\n  }}\n  while list_len(&tasks) > 0 {{ print(task.join(list_remove(&mut tasks, 0))) }}\n}}\n",
+        set = each(&|field| format!("    b.{field} = 7\n")),
+        count = each(&|field| format!("  if b.{field} != 7 {{ bad += 1 }}\n")),
+        take = locals(&|i| format!("    let mut b{i} = list_pop(l)\n")),
+        use_ = locals(&|i| format!("    sum += step(&mut b{i}, n)\n")),
+        make = locals(&|i| format!("  let mut b{i} = zb()\n")),
+        fill = locals(&|i| format!("  step(&mut b{i}, 1)\n")),
+        check = locals(&|i| format!("  bad += step(&mut b{i}, 2)\n")),
+    );
+    let scratch = std::env::temp_dir().join(format!("nexus-stack-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::write(scratch.join("deep.nx"), program).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_nexus")).args(["run", "deep.nx"]).current_dir(&scratch).output().unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success() && said.contains("stopped by the system"), "the program was not stopped at the end of its stack: {printed}{said}");
+    std::fs::remove_dir_all(&scratch).unwrap();
+}
+
 /// The standard library is found beside the compiler, a program that
 /// is in no package imports from it, and its own tests pass.
 #[test]
