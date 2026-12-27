@@ -241,7 +241,7 @@ A failure is a `sql.Error`: `kind`, the `code` of SQLite (the extended one, so 2
 
 | Function | |
 |---|---|
-| `sqlite.open(&path)` | the file at `path`, made if it is not there |
+| `sqlite.open(&path)` | the file at `path`, made if it is not there; a path that starts with `file:` is read as a URI |
 | `sqlite.open_existing(&path)` | a file that must be there |
 | `sqlite.open_to_read(&path)` | the same, and every write is refused |
 | `sqlite.memory()` | a database in memory, gone when the connection ends |

@@ -1,5 +1,7 @@
 # 03 — Type System
 
+> This document is the proposal. The compiler has `i32`, `i64`, `f64`, `bool`, `str`, `String`, `Ptr`, structs, enums, `List<T>`, `Arena<T>` and `Handle<T>`, `Shared<T>`, function types, and `Bound<fn>`. It has no other widths, `char`, tuples, arrays, closures, associated types, dynamic dispatch, or effects. A part of a list or a string can be borrowed, `&items[1..]`, but is not a type that can be written for a value.
+
 ## 1. Goals
 
 Provide compile-time guarantees without requiring excessive annotations. The type system should be expressive enough for systems and game programming, while diagnostics remain understandable.

@@ -12,7 +12,7 @@ NEXUS owns its lexer, parser, semantic analysis, type checker, safety analysis, 
 4. name and visibility resolution;
 5. type and effect checking;
 6. lowering to typed NEXUS IR;
-7. ownership and safety analysis on the IR (proposed; see ADR-004);
+7. ownership and safety analysis on the IR (built: `own.rs` for moves, `borrow.rs` for the borrows that a call returns; see ADR-004);
 8. optimization passes;
 9. lowering to target/backend IR;
 10. code generation, linking, and debug metadata.
@@ -31,7 +31,7 @@ The custom IR should represent:
 
 Do not encode every high-level concept permanently into one monolithic IR. Use well-defined lowering stages and verifiable IR invariants.
 
-The v0.1 compiler implements the first level of this design as NIR: each function is a control-flow graph of basic blocks over typed locals, expressions are flattened into assignments to places, and a verifier checks every function before code generation. `nexus emit-ir` prints it. Ownership transfers, tasks, and effects are not represented yet.
+The v0.1 compiler implements the first level of this design as NIR: each function is a control-flow graph of basic blocks over typed locals, expressions are flattened into assignments to places, and a verifier checks every function before code generation. `nexus emit-ir` prints it. Since v0.2 it also represents ownership: a value that owns memory is used with `move`, and `drop` marks where one ends. Tasks and effects are not represented; a task is a call into the library.
 
 ## 4. Optimization
 
@@ -49,7 +49,7 @@ Planned passes (v0.1–v0.3 rely on the LLVM optimizer; NEXUS-level passes are a
 
 ## 5. Backends
 
-Start with one reliable native backend. Add targets only when ABI, debugging, runtime, and CI are ready. LLVM is a practical bootstrap backend; a direct backend is a later strategic option, not a prerequisite for a useful language. The bootstrap compiler is proposed to be written in Rust (ADR-011).
+Start with one reliable native backend. Add targets only when ABI, debugging, runtime, and CI are ready. LLVM is a practical bootstrap backend; a direct backend is a later strategic option, not a prerequisite for a useful language. The bootstrap compiler is written in Rust (ADR-011).
 
 ## 6. Compiler quality
 

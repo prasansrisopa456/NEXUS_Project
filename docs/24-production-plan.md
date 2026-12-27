@@ -1,6 +1,6 @@
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 are built, M2 without four things named under it; M6 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 are built, M1 without a package fetched from a real host and M2 without four things named under it; M6 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -15,7 +15,7 @@ It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that 
 | `std/crypto/tls`, `rsa`, `ecdsa`, `ed25519`, `x509`, on OpenSSL | |
 | `packages/jwt`: HS256, HS384, HS512, ML-DSA-44, 65, 87, RS256, ES256, EdDSA, JWKS | A review of the ML-DSA code by anyone outside the project |
 | `std/database/sql`, a database interface, and drivers with pools: `packages/sqlite`, `packages/postgres`, `packages/mysql` | Migrations |
-| `examples/service`: a REST service with JSON, JWT, and its data in SQLite, PostgreSQL, or MySQL, measured against Go on SQLite | A value that the threads of the service change together: a cache, a session |
+| `examples/service`: a REST service with JSON, JWT, and its data in SQLite, PostgreSQL, or MySQL, measured against Go on SQLite | A cache or a session in the service; what its threads change together so far is the rate limit and the pools |
 | A test runner (`nexus test`), and guides whose examples the suite runs | |
 | | What Erlang/Elixir have for a server that runs for long: a failure that ends one task and not the program, supervisors, tasks that cost little, a message to a waiting connection, WebSocket, publish and subscribe, a look into the running program, several machines (M8 to M12) |
 
@@ -42,20 +42,20 @@ It did start before: the owner ordered it, with both points still open. The firs
 
 ## 4. Decisions to make first
 
-1. **Where the packages live.** Go keeps `net/http` and `crypto` in the standard library and `mysql` and `jwt` outside it. Proposed here: one package `std`, shipped with the compiler and versioned with it, for milestones 1 to 6; separate repositories with their own versions for drivers and everything in section 7. The compiler cannot find a package that is not in `nexus.mod` today, so `import "std/..."` is a change to `lib.rs`, and it is the first task.
-2. **Write or wrap.** Proposed rule: write in NEXUS what has published test values and no secret-dependent timing that matters (encodings, hashes, HMAC, protocols); wrap a reviewed C library for everything else in cryptography (TLS, RSA, ECDSA, password hashing). `11-standard-library.md` already says not to invent cryptography.
+1. **Where the packages live.** Go keeps `net/http` and `crypto` in the standard library and `mysql` and `jwt` outside it. Proposed here: one package `std`, shipped with the compiler and versioned with it, for milestones 1 to 6; separate repositories with their own versions for drivers and everything in section 7. The compiler could not find a package that is not in `nexus.mod` when this was written; since M0 it finds `std` without a line there. The drivers and `jwt` are in `packages/` until they have repositories of their own.
+2. **Write or wrap.** Proposed rule: write in NEXUS what has published test values and no secret-dependent timing that matters (encodings, hashes, HMAC, protocols); wrap a reviewed C library for everything else in cryptography (TLS, RSA, ECDSA, password hashing). `11-standard-library.md` already says not to invent cryptography. (As built, `std/crypto/pbkdf2`, a password hash added with M3, is written here, against this rule.)
 3. **What a package may do.** Every wrapped C library is `unsafe` and `extern`, which `nexus get` already reports. Proposed: a package in `std` keeps `unsafe` in one file per C library, as `examples/http/net.nx` did and `std/net.nx` does.
 
 ## 5. Milestones
 
 ### M0 — What the language needs for the rest
 
-**Done, with one change:** no new type for bytes; a `String` is the bytes. See "The production plan, first part" in `20-v0.1-scope.md`. Whether a database interface needs dynamic dispatch was answered in M3: it does not. Open: a common error type, and whether a database interface needs dynamic dispatch.
+**Done, with one change:** no new type for bytes; a `String` is the bytes. See "The production plan, first part" in `20-v0.1-scope.md`. Whether a database interface needs dynamic dispatch was answered in M3: it does not. Open: a common error type.
 
 To be checked or added before the first package, because every later one leans on them:
 
 - a type for bytes, apart from `String`, that the runtime can read into and write from without a copy;
-- arithmetic that wraps and bit rotation for unsigned 32- and 64-bit numbers, for hashes. The policy for overflow is still open in `20-v0.1-scope.md`;
+- arithmetic that wraps and bit rotation for unsigned 32- and 64-bit numbers, for hashes. Overflow stops the program, and `+%`, `-%`, `*%` wrap;
 - `import "std/..."` without a line in `nexus.mod`;
 - a common error type, or a convention for one, so that `?` works across packages;
 - traits `Reader` and `Writer`. Traits have static dispatch only; a database interface that picks a driver at run time needs either dynamic dispatch or a design that does without it. Decide which.
@@ -82,7 +82,7 @@ Done when: `nexus get` fetches `jwt` from a real git host, which has never been 
 
 ### M2 — Time, files, the network, and HTTP/1.1 as a package
 
-**Done**, but for four things: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers about 133,000 requests a second with a JWT checked on each, 1.50 times the same service in Go (`benchmarks/results/service.md`). Not built: recovery from a failed handler (a `panic` ends the program), a limit on the time of a handler, gzip, and a response sent in parts. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
+**Done**, but for four things: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers about 132,000 requests a second with a JWT checked on each, 1.50 times the same service in Go (`benchmarks/results/service.md`). Not built: recovery from a failed handler (a `panic` ends the program), a limit on the time of a handler, gzip, and a response sent in parts. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -101,7 +101,7 @@ Done when: the service of section 2 answers requests with JSON and checks a JWT,
 
 ### M3 — A database
 
-**Done.** `std/database/sql` and `packages/sqlite` are there, and `examples/service` stores its users and notes. A statement is a `str`, which a program cannot build, so the compiler keeps the rule of the "done when" below. The service, with the thread sanitizer and with the address sanitizer, takes reads and writes from 16 clients without a report. (Since then: those runs checked the C code and the runtime, not the code generated from NEXUS. That was closed after M5, and the tests of `std` and of the packages ran clean with it checked; see "the ninth part" in `20-v0.1-scope.md`.) One thing is not as planned: SQLite did need a pool, kept in C behind a lock. `sqlite` is in this repository, like `jwt`. See "The production plan, fourth part" in `20-v0.1-scope.md`.
+**Done.** `std/database/sql` and `packages/sqlite` are there, and `examples/service` stores its users and notes. A statement is a `str`, which a program cannot build, so the compiler keeps the rule of the "done when" below. The service, with the thread sanitizer and with the address sanitizer, takes reads and writes from 16 clients without a report. (Since then: those runs checked the C code and the runtime, not the code generated from NEXUS. That was closed after M5, and the tests of `std` and of the packages ran clean with it checked; see "the ninth part" in `20-v0.1-scope.md`.) One thing is not as planned: SQLite did need a pool, kept in C behind a lock then and in NEXUS since M4. `sqlite` is in this repository, like `jwt`. See "The production plan, fourth part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -128,13 +128,13 @@ Size: large. It changes the compiler, the runtime, and `std/net`. It needs its o
 
 Done when: the HTTP server has no thread in C, a connection pool is written in safe NEXUS, and the review finds no accepted race.
 
-**First stage done: threads.** `std/task` and `std/sync` are there; the loop that accepts and the threads of `std/net` are NEXUS; the table of the rate limit and the pool of `packages/sqlite` are each a value in a `sync.Mutex`, and their C is gone. The language got `private` fields, without which a mutex could be read around its lock, and three `unsafe` built-ins. `25-concurrency-threads.md` has the design, the rule for what crosses threads (every value may, because no value can be written through a `&` borrow), the kill criterion, and the review. 
+**First stage done: threads.** `std/task` and `std/sync` are there; the loop that accepts and the threads of `std/net` are NEXUS; the table of the rate limit and the pool of `packages/sqlite` are each a value in a `sync.Mutex`, and their C is gone. The language got `private` fields, without which a mutex could be read around its lock, and three built-ins for `unsafe` code. `25-concurrency-threads.md` has the design, the rule for what crosses threads (every value may, because no value can be written through a `&` borrow), the kill criterion, and the review. 
 
 **Second stage done: stopping, and connections without a thread.** A task is asked to stop and every wait that can answer "nothing" observes it, deadlines included; `net.serve_turns` keeps a quiet connection in `kqueue` or `epoll` without a thread, and `std/net/http` is built on it. A generic function became a value where its type arguments are known, which gave `task.spawn`, `join`, `start_with`, and `map`. **Third stage done: lending, and slow clients.** `task.each` lends the elements of a borrowed list to several threads, and a client that sends or reads slowly costs no thread and little of a processor. Of the list above, what is left is a borrow held by any task of a scope; `each` covers the elements of a list. A scheduler of green threads is not built: a handler holds its thread while it runs.
 
 ### M5 — TLS, and the databases across a network
 
-**Done.** `examples/service` runs on PostgreSQL 17 and on MySQL 8.4 over TLS with a pool of at most 20 connections, and `scripts/test-databases.sh` restarts each database under the load of 16 clients: the answers are 503 while it is away, every request succeeds again within two seconds of its return, and every note answered with 201 is there. Not as planned: the library is OpenSSL (question 3 of section 11); HTTPS is `std/net/https` and not a part of `std/net/http`, so that plain HTTP needs no OpenSSL; the signatures with a public key are `jwt/pk`, beside `jwt`, for the same reason; `postgres` and `mysql` are in `packages/` and not in repositories of their own, like `jwt` and `sqlite`; and `postgres` prepares each statement as it sends it and keeps none, where `mysql` keeps 32. Nobody outside the project has reviewed the two protocols or the use of OpenSSL, and no fuzzer has run against them. See "The production plan, eighth part" in `20-v0.1-scope.md`.
+**Done.** `examples/service` runs on PostgreSQL 17 and on MySQL 8.4 over TLS with a pool of at most 20 connections, and `scripts/test-databases.sh` restarts each database under the load of 16 clients: the answers are 503 while it is away, every request succeeds again within two seconds of its return, and every note answered with 201 is there. Not as planned: the library is OpenSSL (question 3 of section 11); HTTPS is `std/net/https` and not a part of `std/net/http`, so that plain HTTP needs no OpenSSL; the signatures with a public key are `jwt/pk`, beside `jwt`, for the same reason; `postgres` and `mysql` are in `packages/` and not in repositories of their own, like `jwt` and `sqlite`; and `postgres` prepares each statement as it sends it and keeps none, where `mysql` keeps 32. Nobody outside the project has reviewed the two protocols or the use of OpenSSL. A fuzzer has run since against what a server sends to the two drivers and found one fault in each, both fixed (the ninth part of `20-v0.1-scope.md`); OpenSSL is not fuzzed here. See "The production plan, eighth part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -190,11 +190,11 @@ Done when: a handler that fails on purpose answers 500, 10,000 such requests lea
 
 ### M9 — A connection that another task can write to
 
-A connection of `serve_turns` gets a turn when bytes come, when there is room to write, or when its time has come. Another task has no way to wake it, so a server cannot send to a client that says nothing, except by looking on a timer.
+A connection of `serve_turns` gets a turn when bytes come, when there is room to write, or when its time has come. Another task has no way to wake it, so a server cannot send to a client that says nothing, except by looking on a timer, or by keeping a thread for that connection that waits on a channel (`net.serve`), which is what `serve_turns` is there to avoid.
 
 - a handle of a connection that any task can send to, with a limit on what waits to be sent;
 - the loop wakes for it, as it does for a socket;
-- an answer sent in parts (the other thing M2 left out), and server-sent events on it;
+- an answer sent in parts (another of the things M2 left out; gzip, the last of them, is in section 7), and server-sent events on it;
 - in passing: `sync.when` and `task.join` that can say they were stopped, and a listener made from a socket that the parent program passed on, for a restart that drops no connection (`25-concurrency-threads.md`, section 10).
 
 Size: medium.
@@ -264,7 +264,7 @@ M5 ─► baseline against Elixir ─► M8 failure ─► M9 push to a connecti
                                       └─► M11 light tasks ─► M12 running it, several machines
 ```
 
-The order proposed is M8, M9, M10, then M11, and M12 last. The pool of threads at the start of M11 needs none of the others and can be taken whenever the measurement asks for it.
+The order proposed is M8, M9, M10, then M11, and M12 last. The pool of threads at the start of M11 needs none of the others and can be taken whenever the measurement asks for it. M12 also needs M9, for the listener that is handed on, and its last item needs M10.
 
 ## 7. Packages after the target
 
@@ -293,7 +293,7 @@ In their own repositories, in the rough order that services ask for them:
 ## 8. Rules for every package
 
 - Tests against published values or another implementation where one exists: hash vectors, RFC examples, `h2spec`, tokens and database traffic from the reference implementations.
-- Every test program runs under the address and undefined-behavior sanitizers and the leak check, as `tests/run` does.
+- Every test program runs under the leak check, which the suite sets, and under the address and thread sanitizers, by hand (`NEXUS_CLANG_FLAGS`), before a stage is called done. The undefined-behavior sanitizer checks only the C code.
 - Everything that reads bytes from outside (JSON, HTTP, the database protocols, JWT) has limits on size and depth and is run against malformed input, and against the fuzzer of `fuzz/` (`scripts/fuzz.sh`).
 - `unsafe` only in the file that meets C. `nexus get` shows the user what remains.
 - Secrets are compared in constant time and are not written to logs.
@@ -302,15 +302,15 @@ In their own repositories, in the rough order that services ask for them:
 
 ## 9. What the tools need along the way
 
-- `nexus get` against a real host, and `nexus serve` on a real machine (`deploy/README.md`): by M1.
-- Sums checked when building, not only when fetching; a choice of version when two packages need different ones: by M3, when programs have more than a few packages.
+- `nexus get` against a real host, and `nexus serve` on a real machine (`deploy/README.md`): by M1. Not done yet, after M5.
+- Sums checked when building, not only when fetching; a choice of version when two packages need different ones: by M3, when programs have more than a few packages. Not done yet, after M5.
 - A formatter and a language server (Phase 5): before asking other people to write packages.
 - A fuzzer, and a way to run a package's tests under sanitizers with one command: by M2. Both came after M5: `scripts/fuzz.sh`, and `NEXUS_CLANG_FLAGS=-fsanitize=address nexus test`.
 - More platforms. Linux arm64 is where most services are heading, and Windows is not supported at all.
 
 ## 10. Size, honestly
 
-M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of it tests. M4 is a redesign of a part of the language and may fail; it has to be allowed to. M5 to M12 and section 7 are what `16-roadmap-and-team.md` calls a multi-year effort with a small team, and what in every other language was written by a community over years. A language is used in production when other people write its packages, so the plan after M3 is as much about people as about code: the tutorial, the package site, and a first user with a real service.
+M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of it tests. M4 was a redesign of a part of the language and could have failed; M8 and M11 are the next of that kind. M5 to M12 and section 7 are what `16-roadmap-and-team.md` calls a multi-year effort with a small team, and what in every other language was written by a community over years. A language is used in production when other people write its packages, so the plan after M3 is as much about people as about code: the tutorial, the package site, and a first user with a real service.
 
 ## 11. Open questions for the owner
 
@@ -318,6 +318,6 @@ M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of
 2. `std` shipped with the compiler, and drivers outside it: accepted?
 3. OpenSSL or BoringSSL for TLS? M5 took OpenSSL 3.0 or later, which systems already have; the owner has not confirmed it.
 4. HTTP/2: write it, or wrap `nghttp2`?
-5. Does M4 wait for Go developers to try the tutorial, as section 3 proposes?
+5. Answered: M4 did not wait for Go developers to try the tutorial; the owner ordered it. Still open is whether they try it before more is built on the borrow rules.
 6. M6 and M7, or M8 to M10 first? A proxy already speaks HTTP/2 and HTTP/3 (section 5); nothing in front of a server gives it M8 to M10. Proposed: M8 to M10 first.
 7. Does a task stay one that is only asked to stop, or does M8 also end one from outside? Proposed: only asked.

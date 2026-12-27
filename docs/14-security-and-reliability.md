@@ -1,5 +1,7 @@
 # 14 — Security and Reliability
 
+> This document is the aim. Built: `unsafe` blocks, a SHA-256 of each package version in `nexus.sum`, a report of `unsafe` and C code by `nexus get`, limits in the parsers and the HTTP server, TLS on OpenSSL, and a fuzzer. Not built: signatures of packages, a dependency audit, and isolation of a fault: a `panic` in one task ends the program.
+
 ## 1. Threat model
 
 Consider:

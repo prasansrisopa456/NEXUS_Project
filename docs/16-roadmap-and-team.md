@@ -31,6 +31,8 @@ Not scheduled: GPU and SIMD prototype, 2D then 3D game runtime, remote messaging
 
 Phases 0–3 correspond to the v0.1–v0.3 milestones. A go/no-go decision is made after Phase 3, before runtime and concurrency work begins.
 
+As it went: Phases 0 to 3 are done and evaluated in `22-v0.3-evaluation.md`. The project owner ordered the concurrency work to start with that decision still open. Of Phases 4 to 6, threads, the standard library, packages, documentation, and HTTP/1.1 are built; a scheduler, a formatter, and a language server are not. `24-production-plan.md` has the order of the rest.
+
 ## 2. Indicative schedule
 
 Phases 0–3 are covered in detail by the v0.1–v0.3 milestones in `20-v0.1-scope.md`: roughly 9–12 months for one experienced developer. The decision to continue is made there, against the kill criteria in `00-positioning.md`.

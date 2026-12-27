@@ -82,7 +82,7 @@
 <rect x="567" y="484" width="273" height="132" rx="18" fill="url(#warm)"/>
 <text x="587" y="532" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="27" font-weight="800" fill="#ffffff" text-anchor="start">Experimental</text>
 <text x="587" y="562" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#fff1f2" text-anchor="start">A design proposal and a</text>
-<text x="587" y="582" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#fff1f2" text-anchor="start">bootstrap compiler, at v0.3</text>
+<text x="587" y="582" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#fff1f2" text-anchor="start">bootstrap compiler, past v0.3</text>
 <rect x="854" y="16" width="330" height="170" rx="18" fill="#141a29" stroke="#232b3f" stroke-width="1"/>
 <rect x="874" y="40" width="138" height="70" rx="10" fill="url(#blue)"/>
 <text x="943" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="800" fill="#ffffff" text-anchor="middle">macOS</text>

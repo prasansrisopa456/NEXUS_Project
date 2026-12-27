@@ -33,6 +33,8 @@ Built so far, in `std/` of this repository; `std/README.md` is the guide, with a
 | `time` | `std/time`: two clocks, `sleep`, durations, dates, RFC 3339 and HTTP dates. No timer |
 | `io` and `fs` | `std/io`, `std/fs`: files, directories |
 | `net` | `std/net`: TCP, UDP, name lookup, time limits |
+| `async` | `std/task`: threads owned by a group that waits for them and can ask them to stop, results to join, a parallel map, and a list lent to several threads. No `async` and no tasks that are not threads |
+| `sync` | `std/sync`: a mutex that owns its value, an atomic number, a channel |
 | `http` | `std/net/http` with a router and a client, `std/net/http/middleware`, and `std/net/https` for TLS. HTTP/1.1 only |
 | `crypto` | `std/crypto/sha1`, `sha256`, `sha512`, `sha3`, `hmac`, `pbkdf2`, `rand`, `mldsa`; and on OpenSSL, `tls`, `pkey`, `rsa`, `ecdsa`, `ed25519`, `x509` |
 | `encoding` | `std/encoding/hex`, `base64`, `json` |
@@ -40,7 +42,7 @@ Built so far, in `std/` of this repository; `std/README.md` is the guide, with a
 | `testing` | `nexus test` runs `fn test_...`; there is no module of assertions |
 | not in the list | `std/log`; `std/database/sql`, the interface of a SQL database, with drivers for SQLite, PostgreSQL, and MySQL in `packages/` |
 
-Not started: `string` beyond what the compiler has, `math`, `async`, `sync`, `actor`, `reflect`.
+Not started: `string` beyond what the compiler has, `math`, `actor`, `reflect`.
 
 ## 3. Security-sensitive modules
 

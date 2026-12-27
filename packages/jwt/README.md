@@ -147,6 +147,8 @@ Two tokens of the same claims differ, since each signature takes fresh random by
 
 ## A public key: RS256, ES256, EdDSA
 
+`pk.sign` does not look at the size of an RSA key, and `pk.verify` refuses one below 2048 bits, so make such a key with 2048 bits or more.
+
 These are what the providers of identity use. Import `jwt/pk` as well. The kind of the key is the algorithm: a key of RSA (2048 bits or more) signs RS256, one of P-256 ES256, an Ed25519 key EdDSA. `verify` takes a public key and refuses a token that names another algorithm, a token made with HMAC from the text of the public key among them.
 
 A key set (JWKS) is the JSON in which a provider publishes its public keys. `parse_set` reads it and leaves out the keys that this package cannot use; `verify_with_set` takes the key that the `kid` of the token names, or, for a token without one, the only key of its algorithm. Fetching the set, with `std/net/https`, and keeping it for a while is the program's part.

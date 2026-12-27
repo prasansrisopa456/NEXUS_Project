@@ -82,8 +82,11 @@ It prints `Ann is 31`, `4`, and `not a number`.
 | methods | functions that take the value first: `describe(&ann)` |
 | `defer f.Close()` | nothing to write: a file or a connection closes when its owner ends. Your own struct gets the same with `impl Drop for S` |
 | an index out of range panics | the same. Integer overflow also stops the program |
+| `map[K]V` | `Map<K, V>` of `std/collections/map` |
+| `interface` | `trait`, with `impl Trait for Type`. The methods of a trait are called with a dot, and there are no other methods |
+| `s[a:b]` | `&s[a..b]` |
 
-There is no `go`, no channel, and no package manager yet. That is not what is being tested here.
+There is no `go` statement: `std/task` runs a function on another thread, owned by a group that waits for it, and `std/sync` has a mutex, an atomic number, and a channel. Packages are named in `nexus.mod` and fetched with `nexus get`. None of that is needed here, and it is not what is being tested.
 
 ## 3. One owner
 
@@ -216,7 +219,7 @@ match find(&users, 12) {
 }
 ```
 
-A function that returns a borrow uses `return` for it in each branch.
+A borrow that a branch gives needs `return`; as the last expression of the function it does not.
 
 ## 7. Taking a value out of something you were lent
 

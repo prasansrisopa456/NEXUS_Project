@@ -46,4 +46,4 @@ Questions afterwards:
 
 The criterion is triggered if the participants cannot finish steps 1 to 3 with the tutorial alone, or if they finish only by trying things until the compiler accepts them without being able to say why. It is not triggered by being slow the first time, or by missing features (`..=`, a loop over a string): write those down separately.
 
-Two or three people are not a study. The result is a list of the places where a Go developer stops, which is what the rules, the messages, and the tutorial need next. Put the notes in `docs/22-v0.3-evaluation.md`, section 5, in place of "Not tested".
+Two or three people are not a study. The result is a list of the places where a Go developer stops, which is what the rules, the messages, and the tutorial need next. Put the notes in `docs/22-v0.3-evaluation.md`, section 5, in place of "There is no evidence", and change "Not tested" in the table at its start.

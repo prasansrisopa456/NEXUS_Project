@@ -1,5 +1,7 @@
 # 15 — Testing and Benchmark Strategy
 
+> This document is the strategy. What was measured is six programs, an HTTP server, a service, and the time to compile, against Rust and Go (`benchmarks/`); nothing yet against Elixir or C. The fuzzer covers what reads bytes from outside, not the compiler.
+
 ## 1. Test layers
 
 - lexer and parser unit tests;

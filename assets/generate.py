@@ -3,8 +3,10 @@
 and the architecture, as SVG files beside this script.
 
 Run `python3 assets/generate.py` after a change. It needs nothing but
-Python. The numbers in the overview are copied from README.md by hand;
-change them here when they change there.
+Python. The times and the size of an executable in the overview are copied
+from README.md by hand, and the numbers of programs are counts of
+`tests/run`, `tests/errors`, and `tests/modules`; change them here when
+they change there.
 """
 
 from pathlib import Path
@@ -148,7 +150,7 @@ def overview():
     card(567, 484, 273, 132, "url(#warm)")
     body.append(text(587, 532, "Experimental", 27, "#ffffff", 800))
     body.append(text(587, 562, "A design proposal and a", 14, "#fff1f2"))
-    body.append(text(587, 582, "bootstrap compiler, at v0.3", 14, "#fff1f2"))
+    body.append(text(587, 582, "bootstrap compiler, past v0.3", 14, "#fff1f2"))
 
     # Right column.
     card(854, 16, 330, 170)
@@ -211,14 +213,14 @@ def architecture(dark):
 
     layer(32, 66, 756, "NEXUS Language", "Syntax · Types · Modules · Traits", "#22335c", "built")
     down(144)
-    layer(32, 170, 756, "Semantic Checks", "Names · Type checking · Ownership and borrows", "#31506e", "built")
+    layer(32, 170, 756, "Semantic Checks", "Names · Types · Traits · Generics", "#31506e", "built")
     down(248)
-    layer(32, 274, 756, "NEXUS IR", "Typed IR · Control flow · Verifier · Where values are freed", "#3b6658", "built")
+    layer(32, 274, 756, "NEXUS IR", "Typed IR · Ownership and borrows · Verifier · Where values are freed", "#3b6658", "built")
     down(352)
     layer(32, 378, 372, "LLVM Backend", "LLVM IR · clang · arm64 · x86-64", "#40437a", "built")
     layer(416, 378, 372, "Direct Backend", "Machine code without LLVM", "#40437a", "later option")
     down(456)
-    layer(32, 482, 756, "NEXUS Runtime", "Memory · Arenas · Strings · Scheduler and I/O proposed", "#523d60", "built in part")
+    layer(32, 482, 756, "NEXUS Runtime", "Memory · Arenas · Strings · Threads and I/O in std · Scheduler proposed", "#523d60", "built in part")
 
     body.append(f'<rect x="32" y="574" width="756" height="1" fill="{edge}"/>')
     body.append(text(410, 606, "Directions", 16.5, ink, 700, "middle"))

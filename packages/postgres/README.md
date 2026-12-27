@@ -10,7 +10,7 @@ TLS is that of `std/crypto/tls`, which needs OpenSSL 3.0 or later with its heade
 
 ## Connecting
 
-`postgres.config(host, user, password, database)` is for port 5432, with TLS, the certificate and the name of the server checked, and 30 seconds of waiting. The fields `port` and `wait` can be set. `postgres.trust(&mut config, &pem)` also takes a certificate that the system does not know. `postgres.without_tls(&mut config)` sends everything in the clear, for a server on the same machine.
+`postgres.config(host, user, password, database)` is for port 5432, with TLS, the certificate and the name of the server checked, and 30 seconds of waiting. The fields `port` and `wait` can be set. `postgres.trust(&mut config, &pem)` also takes a certificate that the system does not know. `postgres.use_tls(&mut config, settings)` takes settings of `std/crypto/tls` of your own, for a client certificate. `postgres.without_tls(&mut config)` sends everything in the clear, for a server on the same machine.
 
 The examples name a server that does not exist, so they run anywhere and show what a program sees then.
 
@@ -98,7 +98,7 @@ The parameters of a statement are `?`, as with every driver of `std/database/sql
 
 | PostgreSQL | Value |
 |---|---|
-| `int2`, `int4`, `int8` | `Int` |
+| `int2`, `int4`, `int8`, `oid` | `Int` |
 | `float4`, `float8` | `Real` |
 | `bool` | `Int`, 1 or 0 |
 | `bytea` | `Blob` |
@@ -127,4 +127,4 @@ Not here: MD5 and GSS authentication, a client certificate from a file of `libpq
 
 ## Tests
 
-`scripts/test-databases.sh`, from the root of the repository, starts PostgreSQL in a container that takes only TLS, runs `lib_test.nx` against it, and restarts it under the load of `examples/service`. It needs Docker. Without a server, `nexus test lib_test.nx` runs the tests that need none and says which it skipped.
+`scripts/test-databases.sh`, from the root of the repository, starts PostgreSQL in a container that takes only TLS, runs `lib_test.nx` against it, and restarts it under the load of `examples/service`. It needs Docker. Without a server, `nexus test lib_test.nx` runs the tests that need none; those that need one do nothing and are shown as `ok`.

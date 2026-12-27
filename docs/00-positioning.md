@@ -20,7 +20,7 @@ The proposed mechanism has three parts:
 
 1. **Unique ownership with moves** for values that own resources.
 2. **Second-class borrows:** a borrow can be passed down into a call, but cannot be stored in a struct field, returned beyond its source, or held across a suspension point. This removes the need for lifetime parameters in source code.
-3. **Regions and handles** for graph-shaped or long-lived shared data: objects live in an arena and are referred to by checked handles, not references. Reference-counted sharing is available as a library type.
+3. **Regions and handles** for graph-shaped or long-lived shared data: objects live in an arena and are referred to by checked handles, not references. Reference-counted sharing is available as a type, `Shared<T>`, built into the compiler for now.
 
 Structured concurrency is the second half of the thesis: tasks own their data or receive it by move, so the borrow rules stay simple in concurrent code.
 

@@ -14,8 +14,7 @@
 // What it keeps, users and their notes, is in a SQLite file, or in
 // PostgreSQL or MySQL (`DATABASE_KIND`), and `store.nx` has every
 // statement. In memory it keeps nothing between
-// requests: a NEXUS program has no value yet that its threads can
-// change together.
+// requests: what it keeps is in the database.
 
 import "github.com/prasansrisopa456/NEXUS_Project/packages/jwt"
 import store

@@ -26,7 +26,7 @@ The proposed mechanism has three parts:
 
 1. **Unique ownership with moves** for values that own resources.
 2. **Second-class borrows:** a borrow can be passed down into a call, but cannot be stored in a struct field, returned beyond its source, or held across a suspension point. This removes the need for lifetime parameters in source code.
-3. **Regions and handles** for graph-shaped or long-lived shared data: objects live in an arena and are referred to by checked handles, not references. Reference-counted sharing is available as a library type.
+3. **Regions and handles** for graph-shaped or long-lived shared data: objects live in an arena and are referred to by checked handles, not references. Reference-counted sharing is available as a type, `Shared<T>`, built into the compiler for now.
 
 Structured concurrency is the second half of the thesis: tasks own their data or receive it by move, so the borrow rules stay simple in concurrent code.
 
@@ -172,6 +172,8 @@ enum LoadResult<T> {
 
 These examples are illustrative only. Final punctuation, block rules, mutability, and return semantics are open specification items.
 
+The number types that exist are `i32`, `i64`, and `f64`; the others in the examples above are not built.
+
 Rules fixed by the v0.1 implementation:
 - source files use the `.nx` extension;
 - a statement ends at the end of its line, and `;` may separate statements on one line;
@@ -184,7 +186,7 @@ Rules fixed by the v0.2 implementation so far:
 - `String` is an owned heap string; a literal has type `str` and becomes a `String` through `string_from("...")`;
 - a value that owns heap memory is moved, not copied, and cannot be used after the move;
 - a parameter type may be written `&T` or `&mut T`; the caller must write `&x` or `&mut x` for it, and `&mut` requires a `let mut` variable or a `&mut` parameter;
-- `&` and `&mut` are allowed only directly as a call argument;
+- `&` and `&mut` were allowed only directly as a call argument in v0.2 (since v0.3 they can also stand in a `let`, in what a function returns, and in the head of a `for`; section 10);
 - inside a function, a borrowed parameter is used like a plain value, and assigning to a `&mut` parameter writes to the caller's value;
 - a borrowed name, or a field or element of the value it refers to, is passed on to a borrowing parameter without writing `&` again, as in `string_len(s)`;
 - a function, struct, or enum declares type parameters after its name, as in `fn id<T>(x: T) -> T`, and a type names its arguments, as in `Option<i32>`;
@@ -201,7 +203,7 @@ Rules fixed by the v0.2 implementation so far:
 - `Option<T>` and `Result<T, E>` are built-in enums, and `value?` unwraps a `Some` or an `Ok` and otherwise returns the `None` or the `Err` from the function;
 - in a `match` on an enum that is borrowed or is an element of a list, a name bound to a payload that owns memory is a borrow of that payload, and the enum cannot be changed or moved until the arm ends; in a `match` on an enum the function owns, the payload is moved out;
 - a character literal such as `'a'` or `'\n'` is an integer, the byte value of one ASCII character;
-- `equal(&a, &b)`, `hash(&value)`, `compare(&a, &b)`, `clone(&value)`, and `to_string(&value)` are defined for every type; `compare` returns a negative number, zero, or a positive number, and orders struct fields in the order of declaration and enum variants in the order of declaration; `print(&value)` prints the text that `to_string` gives;
+- `equal(&a, &b)`, `hash(&value)`, `compare(&a, &b)`, `clone(&value)`, and `to_string(&value)` are defined for every type, but `clone` not for one that holds a struct with a `Drop`, and none of them outside its module for one with a `private` field; `compare` returns a negative number, zero, or a positive number, and orders struct fields in the order of declaration and enum variants in the order of declaration; `print(&value)` prints the text that `to_string` gives;
 - a pattern can contain patterns, as in `Result.Err(AppError.Parse(e))`, and a `match` is exhaustive when its patterns cover every value at every level;
 - an argument that is copied is read before the call, so `f(&mut x, x.count)` is allowed;
 - `value.function(args)` means `function(value, args)`, with the value borrowed as the first parameter of the function asks;
@@ -222,11 +224,11 @@ let mut score: i32 = 0
 score += 1
 ```
 
-Mutation should be visible in source. The compiler must define whether interior mutability exists and which synchronization primitive protects it.
+Mutation should be visible in source. The compiler must define whether interior mutability exists and which synchronization primitive protects it. Built: safe code changes a value through a `&` borrow only with the `Mutex`, `Atomic`, and `Channel` of `std/sync`.
 
 ## 5. Functions and modules
 
-Functions are first-class values. Modules define visibility and dependency boundaries. Imports should be explicit and deterministic. Cyclic module dependencies should either be prohibited or given precise initialization semantics.
+Functions are first-class values. Modules define visibility and dependency boundaries. Imports should be explicit and deterministic. Cyclic module dependencies should either be prohibited or given precise initialization semantics. Built: cyclic imports are allowed, because a module has no code that runs when it is loaded.
 
 ## 6. Control flow
 
@@ -249,7 +251,7 @@ fn read_config(path: Path) -> Result<Config, IoError> {
 }
 ```
 
-The `?` operator is illustrative. The specification must define error conversion, cleanup, cancellation, and panic behavior.
+The `?` operator is built, with the conversion of errors described above; the names in this example are illustrative (`std/fs` has `read_file`). A `panic` ends the program and runs no destructor.
 
 ## 8. Unsafe code
 
@@ -263,7 +265,7 @@ unsafe {
 
 Safe code must not be able to trigger undefined behavior through operations that the language claims to validate. FFI and raw-pointer operations require explicit contracts.
 
-In the bootstrap compiler, `unsafe { ... }` is a block expression. It allows two things that are errors elsewhere: a call of a function declared with `extern fn`, and a call of the built-in functions that trust what C code did or that read and write the memory at an address: `string_added`, `string_from_ptr`, `string_from_bytes`, `ptr_get`, `ptr_set`, and the `ptr_read` and `ptr_write` functions. Everything else in the block is checked as usual.
+In the bootstrap compiler, `unsafe { ... }` is a block expression. It allows two things that are errors elsewhere: a call of a function declared with `extern fn`, and a call of the built-in functions that trust what C code did or that read and write the memory at an address: `string_added`, `string_from_ptr`, `string_from_bytes`, `ptr_get`, `ptr_set`, the `ptr_read` and `ptr_write` functions, and `ptr_to_fn`, `ptr_to_bound`, and `ptr_into_bound`, which take a function back from an address. It allows a third: `mut_of(&place)`, a `&mut` argument made from a place that is only borrowed with `&`, where the writer vouches that nothing else uses the value meanwhile. `list_data` and `list_lend` are for `std` alone (`25-concurrency-threads.md`, section 4). Everything else in the block is checked as usual.
 
 ## 9. Compatibility
 
@@ -288,7 +290,7 @@ struct Cache {
 }
 ```
 
-The `&` notation is illustrative. The rules are defined in `04-memory-safety.md`, and no lifetime annotations appear in source code.
+The `&` notation is what the compiler accepts; the closure in `total` is not, since there are no closures. The rules are defined in `04-memory-safety.md`, and no lifetime annotations appear in source code.
 
 What the bootstrap compiler has of this, beyond borrows as call arguments (v0.3):
 
@@ -324,11 +326,13 @@ fn greet(user: &mut User) {
 }
 ```
 
-A name made by `let name = &place`, or from a call that returns a borrow, is not a value: it cannot be stored in a struct, put in an `Option`, or moved from. A function returns a borrow only of something that one of its borrowed parameters refers to, which is what "not returned beyond its source" means here; the signature names no lifetime, and the caller treats the result as a borrow of every borrowed argument. A function may also return a borrow that may be absent, `-> Option<&T>`; this type can be written nowhere else, and the caller takes the result apart with a `match` where the call stands. A function value holds no values of its own; it is not a closure. A generic function is a value where its type arguments are known: from the function type that is wanted there, as in `let work: fn(i64) -> i64 = same`, from parameters that earlier arguments decide, or from the state given to `bind`; elsewhere its name is refused. A function with state is made from a value and a function that takes a `&` borrow of it, `bind(state, function)`, and has the type `Bound<fn(A) -> R>`; its owners are counted, and the state cannot be changed. The details and the limits are in `20-v0.1-scope.md`, section 10.
+A name made by `let name = &place`, or from a call that returns a borrow, is not a value: it cannot be stored in a struct, put in an `Option`, or moved from. A function returns a borrow only of something that one of its borrowed parameters refers to, which is what "not returned beyond its source" means here; the signature names no lifetime, and the caller treats the result as a borrow of every borrowed argument. A function may also return a borrow that may be absent, `-> Option<&T>`; this type can be written nowhere else, and the caller takes the result apart with a `match` where the call stands. A function value holds no values of its own; it is not a closure. A generic function is a value where its type arguments are known: from the function type that is wanted there, as in `let work: fn(i64) -> i64 = same`, from parameters that earlier arguments decide, or from the state given to `bind`; elsewhere its name is refused. A function with state is made from a value and a function that takes a `&` borrow of it, `bind(state, function)`, and has the type `Bound<fn(A) -> R>`; its owners are counted, and the state cannot be changed, except what a `sync.Mutex` or an `Atomic` in it guards. The details and the limits are in `20-v0.1-scope.md`, section 10.
 
 ---
 
 # 03 — Type System
+
+> This document is the proposal. The compiler has `i32`, `i64`, `f64`, `bool`, `str`, `String`, `Ptr`, structs, enums, `List<T>`, `Arena<T>` and `Handle<T>`, `Shared<T>`, function types, and `Bound<fn>`. It has no other widths, `char`, tuples, arrays, closures, associated types, dynamic dispatch, or effects. A part of a list or a string can be borrowed, `&items[1..]`, but is not a type that can be written for a value.
 
 ## 1. Goals
 
@@ -427,11 +431,11 @@ The core invariant should be equivalent to: multiple readers may coexist, or one
 
 Proposed model (ADR-001): unique ownership with moves, second-class borrows, and regions with checked handles. A borrow may be passed into a call, but it may not be stored in a field, returned beyond its source, or held across a suspension point. Source code therefore carries no lifetime annotations.
 
-The v0.2 compiler implements the first part of this model: moves, deterministic destruction, and second-class borrows passed as call arguments. Within one call, a `&mut` argument may not overlap another borrowed argument, and a moved argument may not overlap a borrowed one. An argument that is copied is read before the call, so it does not count. Two elements of one list, as in `join(&mut xs[i], &xs[j])`, are allowed together: their indexes are only known when the program runs, so the compiler inserts a comparison, and the program stops with a message if they are the same element. A value is taken out of something borrowed with `exchange(&mut place, value)`, which leaves the new value in its place, so a borrowed value is never left empty. Because a borrow cannot be stored, this per-call check is the whole aliasing analysis. Borrows of two different fields of one struct are allowed together. Ownership is tracked per field: moving one field out of an owned struct leaves the other fields usable, and the compiler destroys exactly the fields that are still held. The one borrow that is not a call argument is a name that a `match` pattern binds to a payload inside a borrowed enum or a list element. It lives only until the end of its arm, and during the arm the compiler rejects every assignment, `&mut` borrow, and move of the enum or of anything that contains it, so the payload cannot be freed or replaced while the name exists. Regions and handles are not implemented yet.
+The v0.2 compiler implements the first part of this model: moves, deterministic destruction, and second-class borrows passed as call arguments. Within one call, a `&mut` argument may not overlap another borrowed argument, and a moved argument may not overlap a borrowed one. An argument that is copied is read before the call, so it does not count. Two elements of one list, as in `join(&mut xs[i], &xs[j])`, are allowed together: their indexes are only known when the program runs, so the compiler inserts a comparison, and the program stops with a message if they are the same element. A value is taken out of something borrowed with `exchange(&mut place, value)`, which leaves the new value in its place, so a borrowed value is never left empty. Because a borrow cannot be stored, this per-call check was the whole aliasing analysis of v0.2. Borrows of two different fields of one struct are allowed together. Ownership is tracked per field: moving one field out of an owned struct leaves the other fields usable, and the compiler destroys exactly the fields that are still held. In v0.2 the one borrow that is not a call argument was a name that a `match` pattern binds to a payload inside a borrowed enum or a list element. It lives only until the end of its arm, and during the arm the compiler rejects every assignment, `&mut` borrow, and move of the enum or of anything that contains it, so the payload cannot be freed or replaced while the name exists. Regions and handles came with v0.3, below.
 
-The v0.3 compiler adds the regions: `Arena<T>` owns values and `Handle<T>` names them. A handle is not a borrow. It can be stored and copied, and each use is checked against the generation number of its slot, so a handle to a removed value stops the program instead of reading freed memory. While a value of an arena is borrowed for a call or bound by a pattern, the arena cannot be changed, by the same rules as for list elements. `Shared<T>` is the reference-counted type: its owners share one value, and a write gives the writer its own copy first when there are other owners. No owner changes what another reads, so sharing does not break the aliasing rule, and no cycle of shared values can be built.
+The v0.3 compiler adds the regions: `Arena<T>` owns values and `Handle<T>` names them. A handle is not a borrow. It can be stored and copied, and each use is checked against the generation number of its slot, so a handle to a removed value stops the program instead of reading freed memory. While a value of an arena is borrowed for a call or bound by a pattern, the arena cannot be changed, by the same rules as for list elements. `Shared<T>` is the reference-counted type: its owners share one value, and a write gives the writer its own copy first when there are other owners. No owner changes what another reads, so sharing does not break the aliasing rule, and no cycle can be built from `Shared` alone. A `sync.Mutex` inside a `Shared` is the exception, and is meant to be: every owner sees what is written under the lock. With one, a program can put an owner of a value inside that value, without `unsafe`, and such a cycle is never released.
 
-A borrow can also be the value of a `let`: `let name = &user.name` gives the place another name. This is not a first-class reference. The name cannot be stored, returned, or moved from, it has no type that can be written, and it cannot leave its block, so there is still nothing for a lifetime to describe. Between the `let` and the last statement that uses the name, the compiler rejects every assignment, `&mut` borrow, and move of what contains the place, which is the rule that pattern names already had. `&text[start..end]` borrows a part of a string in the same way; the part is a pointer and a length on the stack of the caller, read-only, and it is built again from the string each time the name is used, so it cannot outlive or outrun the string. A function value, `fn(i32) -> i32`, is the address of a function of the program and holds no values, so it borrows nothing and owns nothing.
+A borrow can also be the value of a `let`: `let name = &user.name` gives the place another name. This is not a first-class reference. The name cannot be stored or moved from, it has no type that can be written, and it cannot leave its block, except that a function may return the place it names under the rule of the next paragraph, so there is still nothing for a lifetime to describe. Between the `let` and the last statement that uses the name, the compiler rejects every assignment, `&mut` borrow, and move of what contains the place, which is the rule that pattern names already had. `&text[start..end]` borrows a part of a string in the same way; the part is a pointer and a length on the stack of the caller, read-only, and it is built again from the string each time the name is used, so it cannot outlive or outrun the string. A function value, `fn(i32) -> i32`, is the address of a function of the program and holds no values, so it borrows nothing and owns nothing.
 
 A function can return a borrow, `fn name_of(user: &User) -> &String`, if the borrow is of something that a borrowed parameter refers to. The compiler checks this inside the function: the place that is returned must start at a `&` or `&mut` parameter, or at a borrow that another call made from such parameters only. In the caller the result is an address in a local, which is the first borrow in the compiler that is not re-made from its place at each use, so it is the one that needs a rule about time. The rule uses no lifetime: the result is taken to borrow from every borrowed argument of the call, all of them for a `&` result and the `&mut` ones for a `&mut` result. One analysis over the control-flow graph of the caller (`borrow.rs`) then shows that the address is good at every use. For each local that holds such a result it computes the places that the result may have been made from on any path to a point, where a result made from another result has the places of the first; it computes where the local is still used later; and it rejects every statement that assigns to, moves, ends, or mutably borrows a place that overlaps one of these while the local is still used, and, for a `&mut` result, every statement that reads one. Two places overlap unless they are different fields of one struct or different values of one variant. The analysis sees every statement of the function, also the ones the compiler adds to end a value, so it does not depend on a list of the ways a value can change. A `&String` or `&List<T>` result may be a part, which exists only as three words on a stack, so these are returned by writing the words into a place of the caller. Giving a string to C code with `string_ptr` does not move its bytes: every string has a byte after its capacity for the 0, because a part of the string may be borrowed elsewhere at that moment.
 
@@ -439,9 +443,9 @@ A result of the type `Option<&T>` is an address that may be null. It is the only
 
 There is no iterator, because an iterator is a borrow kept in a value. `for x in &list` is the loop `while index < len { let x = &list[index] ... }` written by the compiler, so the name of the element is a borrow in a `let`, made again at each turn from the list and a number, and the rules of the loop are the rules that such a name already had. While the loop runs, the list can be read and its elements can be changed, and the list cannot grow, shrink, be replaced, or be mutably borrowed. A position in anything that is not a list is a number or a handle that the program keeps, and each step borrows the collection again.
 
-A function with state, `Bound<fn(A) -> R>`, owns its state together with its other owners and gives the function a `&` borrow of it at each call. Nothing can change the state, so the owners may be in different threads; the count of the owners is changed atomically.
+A function with state, `Bound<fn(A) -> R>`, owns its state together with its other owners and gives the function a `&` borrow of it at each call. Nothing can change the state, except what a `sync.Mutex` or an `Atomic` in it guards, so the owners may be in different threads; the count of the owners is changed atomically.
 
-This model is validated by the v0.2 and v0.3 milestones in `20-v0.1-scope.md`. If the kill criteria in `00-positioning.md` trigger, the model is revisited.
+This model is validated by the v0.2 and v0.3 milestones in `20-v0.1-scope.md`. If the kill criteria in `00-positioning.md` trigger, the model is revisited. The evaluation is `22-v0.3-evaluation.md`: none of the criteria said stop, and the third is not tested.
 
 ## 5. Destruction and cleanup
 
@@ -574,7 +578,7 @@ NEXUS owns its lexer, parser, semantic analysis, type checker, safety analysis, 
 4. name and visibility resolution;
 5. type and effect checking;
 6. lowering to typed NEXUS IR;
-7. ownership and safety analysis on the IR (proposed; see ADR-004);
+7. ownership and safety analysis on the IR (built: `own.rs` for moves, `borrow.rs` for the borrows that a call returns; see ADR-004);
 8. optimization passes;
 9. lowering to target/backend IR;
 10. code generation, linking, and debug metadata.
@@ -593,7 +597,7 @@ The custom IR should represent:
 
 Do not encode every high-level concept permanently into one monolithic IR. Use well-defined lowering stages and verifiable IR invariants.
 
-The v0.1 compiler implements the first level of this design as NIR: each function is a control-flow graph of basic blocks over typed locals, expressions are flattened into assignments to places, and a verifier checks every function before code generation. `nexus emit-ir` prints it. Ownership transfers, tasks, and effects are not represented yet.
+The v0.1 compiler implements the first level of this design as NIR: each function is a control-flow graph of basic blocks over typed locals, expressions are flattened into assignments to places, and a verifier checks every function before code generation. `nexus emit-ir` prints it. Since v0.2 it also represents ownership: a value that owns memory is used with `move`, and `drop` marks where one ends. Tasks and effects are not represented; a task is a call into the library.
 
 ## 4. Optimization
 
@@ -611,7 +615,7 @@ Planned passes (v0.1–v0.3 rely on the LLVM optimizer; NEXUS-level passes are a
 
 ## 5. Backends
 
-Start with one reliable native backend. Add targets only when ABI, debugging, runtime, and CI are ready. LLVM is a practical bootstrap backend; a direct backend is a later strategic option, not a prerequisite for a useful language. The bootstrap compiler is proposed to be written in Rust (ADR-011).
+Start with one reliable native backend. Add targets only when ABI, debugging, runtime, and CI are ready. LLVM is a practical bootstrap backend; a direct backend is a later strategic option, not a prerequisite for a useful language. The bootstrap compiler is written in Rust (ADR-011).
 
 ## 6. Compiler quality
 
@@ -629,6 +633,8 @@ Required:
 ---
 
 # 07 — Runtime Architecture and Profiles
+
+> This document is the proposal. What exists is a small runtime in C (`compiler/src/runtime.c`) and, in `std`, threads and connections that wait without one (`25-concurrency-threads.md`). There is no scheduler, no actor runtime, no choice of profile or mode, and no runtime metrics.
 
 ## 1. Runtime philosophy
 
@@ -906,6 +912,8 @@ Built so far, in `std/` of this repository; `std/README.md` is the guide, with a
 | `time` | `std/time`: two clocks, `sleep`, durations, dates, RFC 3339 and HTTP dates. No timer |
 | `io` and `fs` | `std/io`, `std/fs`: files, directories |
 | `net` | `std/net`: TCP, UDP, name lookup, time limits |
+| `async` | `std/task`: threads owned by a group that waits for them and can ask them to stop, results to join, a parallel map, and a list lent to several threads. No `async` and no tasks that are not threads |
+| `sync` | `std/sync`: a mutex that owns its value, an atomic number, a channel |
 | `http` | `std/net/http` with a router and a client, `std/net/http/middleware`, and `std/net/https` for TLS. HTTP/1.1 only |
 | `crypto` | `std/crypto/sha1`, `sha256`, `sha512`, `sha3`, `hmac`, `pbkdf2`, `rand`, `mldsa`; and on OpenSSL, `tls`, `pkey`, `rsa`, `ecdsa`, `ed25519`, `x509` |
 | `encoding` | `std/encoding/hex`, `base64`, `json` |
@@ -913,7 +921,7 @@ Built so far, in `std/` of this repository; `std/README.md` is the guide, with a
 | `testing` | `nexus test` runs `fn test_...`; there is no module of assertions |
 | not in the list | `std/log`; `std/database/sql`, the interface of a SQL database, with drivers for SQLite, PostgreSQL, and MySQL in `packages/` |
 
-Not started: `string` beyond what the compiler has, `math`, `async`, `sync`, `actor`, `reflect`.
+Not started: `string` beyond what the compiler has, `math`, `actor`, `reflect`.
 
 ## 3. Security-sensitive modules
 
@@ -927,7 +935,7 @@ Where the code stands against this: the hashes, HMAC, PBKDF2, and ML-DSA in `std
 
 ## 1. CLI
 
-Proposed commands (v0.1 provides `build`, `run`, `test`, `check`, `emit-ir`, and `emit-llvm`, each taking one `.nx` file):
+What exists: `nexus build`, `run`, `test`, `check`, `emit-ir`, and `emit-llvm`, for one `.nx` file or for the package of the current directory, and `nexus new`, `get`, `list`, `doc`, and `serve` for packages (section 2). Every build is optimized, so there is no `--release`. The commands proposed at first, of which `fmt`, `lint`, `bench`, and `profile` do not exist and `package add` became `nexus get`:
 
 ```bash
 nexus new app
@@ -946,7 +954,7 @@ nexus package add example/library
 
 What exists, as five steps (see `20-v0.1-scope.md`, "Packages"): a package is a directory with a file `nexus.mod`, which says the path of the package, its main file, and the packages it requires, each with a version or with the directory it is in. `import "path"` names a file of a package by the path of the package, as in Go. `nexus build`, `run`, `test`, and `check` without a file work on the package of the current directory, and `nexus new <name>` makes one. `nexus get <path>` fetches a package with `git` from the address that its path is, at a tag `v1.2.0`, into a cache on the machine, and `nexus.sum` keeps a SHA-256 of each version. `nexus get` and `nexus list` say which packages have `unsafe` blocks and C code. `nexus doc` writes what a package declares with `pub`, with its comments, as one page of Markdown. `nexus serve` is a site that shows that documentation for any package it is asked for, and a proxy that `nexus get` reads through `NEXUS_PROXY`; it keeps what it fetched.
 
-What does not exist: a rule for two versions of one package in a program, sums checked at every build, a proxy that keeps packages that were deleted where they were published, signatures, an audit of dependencies, a public record of sums, and a `nexus serve` that anybody runs: the program is there, and no machine with a name has it.
+One program has one version of a package: if two packages require different versions of a third, `nexus get` refuses and says which. What does not exist: a way to have both or to choose the higher one, sums checked at every build, signatures, an audit of dependencies, a public record of sums, and a `nexus serve` that anybody runs: the program is there, and no machine with a name has it.
 
 The design is Go's and not a central registry: the path of a package is the address of its repository, a version is a tag of it, `nexus.mod` lists the versions, and `nexus.sum` keeps their sums. It needs no server; a proxy is something a team or the project may add.
 
@@ -1037,11 +1045,11 @@ fn sort(values: &mut List<f64>) {
 
 From the list above: calling conventions and struct layout are left to the C compiler, which compiles a small function for each call that needs it, and the optimizer then puts that function inline; callbacks are functions of plain values, named with `fn_ptr`; an opaque handle is a `Ptr`, which NEXUS code can hold and compare, and read only in `unsafe`. Ownership transfer, error mapping, and thread-safety contracts are not expressed: the safe function that wraps a call is where they are kept by hand.
 
-A function of the program that C code only carries, and does not call, goes through as an address: `fn_to_ptr(handler)` gives a `Ptr`, and `unsafe { ptr_to_fn(address) }` takes the function back where its type is written. The HTTP server gives the function that answers requests to its threads this way. A borrowed part of a string, `&text[a..b]`, has an address and a length for C code, from `string_ptr` and `string_len`, but no 0 byte after it, so `string_cstr` refuses it.
+A function of the program that C code only carries, and does not call, goes through as an address: `fn_to_ptr(handler)` gives a `Ptr`, and `unsafe { ptr_to_fn(address) }` takes the function back where its type is written. A function with state goes the same way with `bound_into_ptr` and, in `unsafe`, `ptr_into_bound`; `std/task` hands a task to its thread like this. The HTTP server did so with its handler before it was built on `std/task`. A borrowed part of a string, `&text[a..b]`, has an address and a length for C code, from `string_ptr` and `string_len`, but no 0 byte after it, so `string_cstr` refuses it.
 
 A string given to C with `string_ptr` or `string_cstr` is only read: the 0 byte after its text is kept there by whatever changes the string, so threads that share a borrow of one string can each give it to C.
 
-Two limits found by the standard library: a struct with a `Drop` cannot cross to C by value, and a C file named by `extern` from two modules of one program is compiled twice and does not link, so one module has to own each C file.
+Two limits found by the standard library: a struct with a `Drop` cannot cross to C by value, and a C file named by `extern` from modules in two directories (`"h.c"` and `"../h.c"`) is compiled twice and does not link, so the modules that name one C file have to be in one directory, or one module has to own it.
 
 ## 3. Safety boundary
 
@@ -1058,6 +1066,8 @@ Do not freeze a public stable ABI prematurely. Initially use static linking or v
 ---
 
 # 14 — Security and Reliability
+
+> This document is the aim. Built: `unsafe` blocks, a SHA-256 of each package version in `nexus.sum`, a report of `unsafe` and C code by `nexus get`, limits in the parsers and the HTTP server, TLS on OpenSSL, and a fuzzer. Not built: signatures of packages, a dependency audit, and isolation of a fault: a `panic` in one task ends the program.
 
 ## 1. Threat model
 
@@ -1103,6 +1113,8 @@ Use established, reviewed cryptographic libraries and standards. The language pr
 ---
 
 # 15 — Testing and Benchmark Strategy
+
+> This document is the strategy. What was measured is six programs, an HTTP server, a service, and the time to compile, against Rust and Go (`benchmarks/`); nothing yet against Elixir or C. The fuzzer covers what reads bytes from outside, not the compiler.
 
 ## 1. Test layers
 
@@ -1193,6 +1205,8 @@ Deliverables: security review, compatibility policy, release candidate, 1.0.
 Not scheduled: GPU and SIMD prototype, 2D then 3D game runtime, remote messaging and cluster support, embedded targets.
 
 Phases 0–3 correspond to the v0.1–v0.3 milestones. A go/no-go decision is made after Phase 3, before runtime and concurrency work begins.
+
+As it went: Phases 0 to 3 are done and evaluated in `22-v0.3-evaluation.md`. The project owner ordered the concurrency work to start with that decision still open. Of Phases 4 to 6, threads, the standard library, packages, documentation, and HTTP/1.1 are built; a scheduler, a formatter, and a language server are not. `24-production-plan.md` has the order of the rest.
 
 ## 2. Indicative schedule
 
@@ -1291,7 +1305,7 @@ nexus/
   docs/
 ```
 
-This is the target layout. The v0.1 repository is a Rust workspace containing only `compiler/` (lexer, parser, ast, resolve, types, ir, codegen), `tests/`, `examples/`, and `docs/`. The `ownership/` component arrives with v0.2; `effects/`, `runtime/`, `tools/`, and `profiles/` are added when their phase starts. The `ai`, `game`, `distributed`, and `embedded` profiles are post-1.0.
+This is the target layout. The repository today is a Rust workspace with one crate, `compiler/`, whose parts are files of `compiler/src`: `lexer`, `parser`, `ast`, `check` (names and types), `lower` and `nir` (the IR), `verify`, `own` and `borrow` (ownership), `llvm` and `cshim` (code), `package`, `fetch`, `doc`, and `serve` (packages), and `runtime.c`. Beside it are `std/` and `packages/` in NEXUS, `tests/`, `fuzz/`, `examples/`, `tutorial/`, `benchmarks/`, `scripts/`, `deploy/`, `diagrams/`, `assets/`, and `docs/`. `effects/`, `tools/`, and `profiles/` do not exist. The `ai`, `game`, `distributed`, and `embedded` profiles are post-1.0.
 
 ## 2. Test-driven development cycle
 
@@ -1325,11 +1339,15 @@ For every language feature:
 
 Every pull request should run formatting, linting, unit tests, compiler conformance tests, IR verification, runtime tests, and a representative benchmark smoke suite. Nightly CI should run fuzzing, stress tests, and broader platform matrices.
 
+Today a push to `master` and every pull request run `cargo test` on macOS Apple Silicon and Linux x86-64, and on Linux also the fuzzer for 20 seconds a target and the tests against PostgreSQL and MySQL. Formatting, linting, benchmarks, and a nightly run are not there; the benchmarks are started by hand.
+
 ---
 
 # 18 — Architecture Decision Records (Initial Register)
 
 These are decision topics, not final decisions. Each must be resolved through an ADR with alternatives, evidence, and consequences.
+
+Where the compiler has already taken a direction: ADR-001 as proposed; ADR-002 decided; ADR-003 threads owned by a group, without actors (`25-concurrency-threads.md`); ADR-004 one level, NIR; ADR-005 LLVM; ADR-009 sums in `nexus.sum`, without signing; ADR-011 Rust. ADR-012 is not confirmed by the owner.
 
 ## ADR-001: Memory model
 Options: borrow/affine model, region-first model, hybrid ownership and managed heap. Evaluate usability, soundness, compile time, runtime overhead, and async interaction.
@@ -1339,7 +1357,7 @@ Options: borrow/affine model, region-first model, hybrid ownership and managed h
 ## ADR-002: Type system
 Options: nominal types with traits, structural interfaces, or a constrained hybrid. Define generics, variance, dynamic dispatch, and compile-time evaluation.
 
-**Decided (2026-12-26, project owner):** nominal traits with explicit `impl`. A type implements a trait only where an `impl Trait for Type` says so, and a type parameter names the traits it needs, as in `fn show_all<T: Show>(...)`. Dispatch is static: the compiler makes one copy of a generic function for each type it is used with. Dynamic dispatch is a later, separate step, to be added if the v0.3 HTTP server needs it. Variance and compile-time evaluation remain open.
+**Decided (2026-12-26, project owner):** nominal traits with explicit `impl`. A type implements a trait only where an `impl Trait for Type` says so, and a type parameter names the traits it needs, as in `fn show_all<T: Show>(...)`. Dispatch is static: the compiler makes one copy of a generic function for each type it is used with. Dynamic dispatch is a later, separate step, to be added if the v0.3 HTTP server needs it. It did not, and neither did the database interface (`24-production-plan.md`). Variance and compile-time evaluation remain open.
 
 ## ADR-003: Concurrency model
 Options: structured tasks plus actors, actor-first, or task-only core with actor library. Define cancellation, failure, and scheduling semantics.
@@ -1378,6 +1396,8 @@ Confirm the target user and thesis in `00-positioning.md`. This decision precede
 ---
 
 # 19 — Open Questions Before Implementation
+
+> The implementation has answered some of these. 1: yes, `let mut`. 2: overflow stops the program, and `+%`, `-%`, `*%` wrap. 5: there are no closures; `bind` gives a function one value to read. 6: a module has no code that runs. 9: a task owns its data, and `task.each` lends the elements of a list. 11: no, a task is a thread. 13: a `panic` ends the program. 15: one level, NIR. 16: LLVM. 17: Rust. The rest are open.
 
 ## Proposed answers for the v0.1 blockers
 
@@ -1438,7 +1458,7 @@ The proposed 1.0 scope boundary (question 28) is the core language, compiler, ru
 
 # 20 — v0.1 to v0.3 Scope
 
-**Status:** proposed. This is the only work that should start before the thesis in `00-positioning.md` has been tested.
+**Status:** v0.1 to v0.3 are done (sections 8 to 10). Sections 1 to 7 are the scope as it was set, when this was the only work that should start before the thesis in `00-positioning.md` had been tested. What was built after v0.3, the parts of `24-production-plan.md` included, is logged at the end of section 10, each part as it stood when it was written.
 
 ## 1. Purpose
 
@@ -1596,7 +1616,7 @@ Next is v0.3, the test of the thesis, described in section 5.
 
 ## 10. Status of v0.3
 
-The eight stages of v0.3 are done and its three exit criteria are met. The evaluation is in `22-v0.3-evaluation.md`; the decision that section 7 asks for is the project owner's and has not been made. The stages, in order:
+The eight stages of v0.3 are done and its three exit criteria are met. The evaluation is in `22-v0.3-evaluation.md`; the decision that section 7 asks for is the project owner's. (Since then the owner ordered Phase 4 to start, as M4 of the production plan; the target user, the thesis, and the names are still not confirmed.) The stages, in order:
 
 1. arenas with checked handles — done;
 2. a reference-counted shared type — done;
@@ -1635,7 +1655,7 @@ Done:
 - `*shared` names the value. A field of a shared struct and an element of a shared list or arena are written directly, as in `config.name` and `numbers[0]`, and `&shared` is accepted where a borrow of the value is wanted, as in `string_len(&text)`.
 - Reading never copies. Writing through a `Shared`, as in `config.retries = 5`, `*count += 1`, or `&mut config.name`, changes this owner only: if there are other owners, the writer first gets its own copy of the value and the others keep the old one. The only owner writes in place. `shared_unique(&mut shared)` does this step on its own. The owner must be a place that can be written to, so a `let` without `mut` and a `&` borrow stay read-only.
 - A value that owns memory cannot be moved out; it is borrowed or cloned. A pattern on `*shared` binds names in place, and they only read.
-- No owner can change what another owner sees, so a shared value cannot be made to point to itself. A program cannot build a cycle of `Shared` values, and counting never leaks.
+- No owner can change what another owner sees, so a shared value cannot be made to point to itself. A program cannot build a cycle of `Shared` values, and counting never leaks. (Since M4 this holds only without a `sync.Mutex`: a mutex in a `Shared` lets a program put an owner of a value inside it, and that cycle is never released; see `04-memory-safety.md`.)
 - The count is atomic, so that owners can later be in different threads.
 - The last owner releases a value without recursion through other `Shared` values: a chain of a million links is destroyed in a loop.
 - A type may contain a `Shared` of itself, as in `enum Tree { Leaf, Node(Shared<Tree>, i32, Shared<Tree>) }`. `examples/shared.nx` uses this for a tree whose versions share their unchanged parts.
@@ -1646,7 +1666,7 @@ Limits:
 - a write to a value with other owners copies the whole value, and the source does not show which writes copy. `shared_count` tells before the write;
 - the atomic count is not tested with threads, because the language has none yet. The count of live heap blocks that the leak check uses is not atomic;
 - a deeply nested value that does not go through `Shared`, such as a tree of `List` inside `List` a million levels deep, is still destroyed by recursion. `clone`, `compare`, and `to_string` are recursive for every type;
-- there is no weak reference. It is not needed to break cycles, since there are none.
+- there is no weak reference. It is not needed to break cycles, since there are none. (Until M4, see above.)
 
 ### Stage 3: traits
 
@@ -2005,7 +2025,7 @@ What it is not, to be plain about it:
 - **a build does not check the sums**, only `nexus get` does, so a cache that is changed after the last `nexus get` is used as it is;
 - **it was tried against repositories on this machine only**: `git` was told to read `https://example.test/` from a directory. No package was fetched from a real host, because none exists yet, and a repository that needs a password is treated as one that is not there;
 - a tag is the only kind of version: no branch, no commit, no `v1.2.0-rc1`, and no range of versions;
-- `nexus doc` shows a type with all its fields, also those that a user of the package has no reason to know, because a field cannot be marked `pub`; it does not link a name to its declaration, does not say which trait a type implements, and writes one page and not a site;
+- `nexus doc` shows a type with all its fields, also those that a user of the package has no reason to know, because a field cannot be marked `pub` (since the fifth part of the plan a field can be `private`, and `nexus doc` still shows it); it does not link a name to its declaration, does not say which trait a type implements, and writes one page and not a site;
 - **`nexus serve` is not ready to stand on the internet by itself.** It speaks HTTP without TLS, so it belongs behind a server that adds it; it answers at most 64 requests at a time, fetches at most 30 new versions in a minute and 6 for one client, and refuses a version of more than 20 MB or 2000 files, but it learns the size after it has downloaded it, with only a limit on the time of a fetch before that; nothing removes old versions from its cache; and nobody has run it for more than a test. There is no search beyond a box that takes a path, and no page for a package that is not at one of its hosts;
 - **the names are chosen, and nothing is there.** The owner chose `nexus-lang.dev` for the site of the language and `pkg.nexus-lang.dev` for `nexus serve`. `deploy/` has what the second needs: a unit for systemd, a file for Caddy, which adds TLS, and the steps. The compiler does not use that server unless `NEXUS_PROXY` names it;
 - **the first use of a package trusts where it comes from.** A sum protects every later fetch. There is no public record of sums, as Go has, to compare the first one with;
@@ -2074,7 +2094,7 @@ The lengths at the edges of a block found a fault: SHA-512 was wrong for 112 to 
 What it showed:
 
 - **a `require` cannot name a directory with a space in its path.** `nexus.mod` splits its lines at spaces. The test of the guides works around it with a path relative to the package.
-- **a function that returns a borrow that may be absent cannot pass on one that it got from a call**: `json.at` could not be `map.get(...)`, and looks the entry up itself.
+- **a function that returns a borrow that may be absent cannot pass on one that it got from a call**: `json.at` could not be `map.get(...)`, and looks the entry up itself. (The limit is narrower than this says: it holds where an argument of the call is made inside the function, as the key is here; otherwise `return map.get(...)` works.)
 - **a list written out needs its type said** when the numbers are in base 16: `let mut k: List<i64> = list_new()`.
 - **`jwt.verify` takes the time from the caller.** It is right for tests, and one more thing to get wrong in a server; a `verify_now` waits for a decision on whether a package may read the clock by itself.
 - still true from the first part: a `Hasher` builds its table when it is made, so an HMAC builds two; nothing closes a file (closed in the third part, below).
@@ -2149,7 +2169,7 @@ What it showed:
 
 - **there is no state that threads share and change, in NEXUS.** The state of a `Bound` handler is read only. The table of the rate limit is in C behind a lock, and the count of open connections is atomic in C. This is M4, and it is the largest thing missing for a real service: a cache, a pool of database connections, and a counter all need it (built since: the fifth part, below);
 - **a handler that fails ends the server.** A `panic` ends the program, so there is no middleware for recovery. It needs a decision about what a panic is;
-- **a C file named by `extern` from two modules of one program is compiled twice** and does not link. `net_test.nx` reaches a helper through `net` because of it;
+- **a C file named by `extern` from two modules of one program is compiled twice** and does not link. `net_test.nx` reaches a helper through `net` because of it (today it links if both write the same path from the same directory);
 - **a mistake in a destructor can hang a test instead of failing it.** With the close of `Conn` taken out, the test of the server waited for ever;
 - not built of M2's list: gzip, a time limit on a handler, a response sent in parts as it is made, and recovery, above.
 
@@ -2255,7 +2275,7 @@ Since then, in the sixth part: `sync.nx` uses `mut_of` three times, `Channel` is
 - **No closures and no generic function as a value cost the most here.** `with` takes a plain function and one argument, so three values going in need a struct; `Channel` repeats by hand what `when` does; there is no `spawn` that gives back a result, and no way to move a value into a task except on a channel.
 - **Speed did not change.** The HTTP server: 145,268 requests a second on kept connections against 144,994 with the threads in C; a row read by the service: 127,831 against 124,025. Starting a task and waiting for it takes 12 microseconds, a `with` on a free mutex 8 nanoseconds, `add` on an atomic 1.
 
-Not done, with the reason in `25-concurrency-threads.md`: a scheduler with non-blocking I/O, cancellation and deadlines, a borrow that crosses into a scope, a check for deadlock. Not checked: this part on Linux, which CI does at the next push.
+Not done, with the reason in `25-concurrency-threads.md`: a scheduler with non-blocking I/O, cancellation and deadlines, a borrow that crosses into a scope, a check for deadlock. Not checked: this part on Linux, which CI does at the next push. (It did, at `346e344`, and passed.)
 
 - Tests: 128 in `std/`, 13 in `packages/jwt`, 23 in `packages/sqlite`, and 28 examples in the three guides. The suite has 265, 544, and 69 programs, and 20 and 15 tests. Every test of `std` and of the packages runs under the address sanitizer with the leak check and under the thread sanitizer without a report.
 
@@ -2510,6 +2530,8 @@ Verdict: not tested. It cannot be answered from inside the project.
 ## 6. What v0.3 did not test at all
 
 - **Data-race freedom and structured concurrency**, the second half of the thesis. The server uses threads through C, and its handler is safe to share because its state cannot be changed. That is one case, made by hand; the language has no tasks and no rule about threads.
+
+*Done after this document was written:* tasks on threads, and one rule for what crosses to them, in `25-concurrency-threads.md`.
 - **Iterators and closures that capture**, as said above.
 - **A program of real size**, in the language or in compile time. A whole build of 260,000 generated lines takes 19 s, almost all of it in `clang`, and there is no build without optimization and none of a part.
 - **A user.** The target user in `00-positioning.md`, the thesis, and every name and piece of syntax that was chosen along the way (`const`, a borrow in a `let`, `&s[a..b]`, `fn(...)` types, `-> &T`, `-> Option<&T>`, `Bound`, `bind`) were proposed by the author and have not been confirmed by the owner.
@@ -2618,8 +2640,11 @@ It prints `Ann is 31`, `4`, and `not a number`.
 | methods | functions that take the value first: `describe(&ann)` |
 | `defer f.Close()` | nothing to write: a file or a connection closes when its owner ends. Your own struct gets the same with `impl Drop for S` |
 | an index out of range panics | the same. Integer overflow also stops the program |
+| `map[K]V` | `Map<K, V>` of `std/collections/map` |
+| `interface` | `trait`, with `impl Trait for Type`. The methods of a trait are called with a dot, and there are no other methods |
+| `s[a:b]` | `&s[a..b]` |
 
-There is no `go`, no channel, and no package manager yet. That is not what is being tested here.
+There is no `go` statement: `std/task` runs a function on another thread, owned by a group that waits for it, and `std/sync` has a mutex, an atomic number, and a channel. Packages are named in `nexus.mod` and fetched with `nexus get`. None of that is needed here, and it is not what is being tested.
 
 ## 3. One owner
 
@@ -2752,7 +2777,7 @@ match find(&users, 12) {
 }
 ```
 
-A function that returns a borrow uses `return` for it in each branch.
+A borrow that a branch gives needs `return`; as the last expression of the function it does not.
 
 ## 7. Taking a value out of something you were lent
 
@@ -2898,7 +2923,7 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 are built, M2 without four things named under it; M6 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 are built, M1 without a package fetched from a real host and M2 without four things named under it; M6 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -2913,7 +2938,7 @@ It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that 
 | `std/crypto/tls`, `rsa`, `ecdsa`, `ed25519`, `x509`, on OpenSSL | |
 | `packages/jwt`: HS256, HS384, HS512, ML-DSA-44, 65, 87, RS256, ES256, EdDSA, JWKS | A review of the ML-DSA code by anyone outside the project |
 | `std/database/sql`, a database interface, and drivers with pools: `packages/sqlite`, `packages/postgres`, `packages/mysql` | Migrations |
-| `examples/service`: a REST service with JSON, JWT, and its data in SQLite, PostgreSQL, or MySQL, measured against Go on SQLite | A value that the threads of the service change together: a cache, a session |
+| `examples/service`: a REST service with JSON, JWT, and its data in SQLite, PostgreSQL, or MySQL, measured against Go on SQLite | A cache or a session in the service; what its threads change together so far is the rate limit and the pools |
 | A test runner (`nexus test`), and guides whose examples the suite runs | |
 | | What Erlang/Elixir have for a server that runs for long: a failure that ends one task and not the program, supervisors, tasks that cost little, a message to a waiting connection, WebSocket, publish and subscribe, a look into the running program, several machines (M8 to M12) |
 
@@ -2940,20 +2965,20 @@ It did start before: the owner ordered it, with both points still open. The firs
 
 ## 4. Decisions to make first
 
-1. **Where the packages live.** Go keeps `net/http` and `crypto` in the standard library and `mysql` and `jwt` outside it. Proposed here: one package `std`, shipped with the compiler and versioned with it, for milestones 1 to 6; separate repositories with their own versions for drivers and everything in section 7. The compiler cannot find a package that is not in `nexus.mod` today, so `import "std/..."` is a change to `lib.rs`, and it is the first task.
-2. **Write or wrap.** Proposed rule: write in NEXUS what has published test values and no secret-dependent timing that matters (encodings, hashes, HMAC, protocols); wrap a reviewed C library for everything else in cryptography (TLS, RSA, ECDSA, password hashing). `11-standard-library.md` already says not to invent cryptography.
+1. **Where the packages live.** Go keeps `net/http` and `crypto` in the standard library and `mysql` and `jwt` outside it. Proposed here: one package `std`, shipped with the compiler and versioned with it, for milestones 1 to 6; separate repositories with their own versions for drivers and everything in section 7. The compiler could not find a package that is not in `nexus.mod` when this was written; since M0 it finds `std` without a line there. The drivers and `jwt` are in `packages/` until they have repositories of their own.
+2. **Write or wrap.** Proposed rule: write in NEXUS what has published test values and no secret-dependent timing that matters (encodings, hashes, HMAC, protocols); wrap a reviewed C library for everything else in cryptography (TLS, RSA, ECDSA, password hashing). `11-standard-library.md` already says not to invent cryptography. (As built, `std/crypto/pbkdf2`, a password hash added with M3, is written here, against this rule.)
 3. **What a package may do.** Every wrapped C library is `unsafe` and `extern`, which `nexus get` already reports. Proposed: a package in `std` keeps `unsafe` in one file per C library, as `examples/http/net.nx` did and `std/net.nx` does.
 
 ## 5. Milestones
 
 ### M0 — What the language needs for the rest
 
-**Done, with one change:** no new type for bytes; a `String` is the bytes. See "The production plan, first part" in `20-v0.1-scope.md`. Whether a database interface needs dynamic dispatch was answered in M3: it does not. Open: a common error type, and whether a database interface needs dynamic dispatch.
+**Done, with one change:** no new type for bytes; a `String` is the bytes. See "The production plan, first part" in `20-v0.1-scope.md`. Whether a database interface needs dynamic dispatch was answered in M3: it does not. Open: a common error type.
 
 To be checked or added before the first package, because every later one leans on them:
 
 - a type for bytes, apart from `String`, that the runtime can read into and write from without a copy;
-- arithmetic that wraps and bit rotation for unsigned 32- and 64-bit numbers, for hashes. The policy for overflow is still open in `20-v0.1-scope.md`;
+- arithmetic that wraps and bit rotation for unsigned 32- and 64-bit numbers, for hashes. Overflow stops the program, and `+%`, `-%`, `*%` wrap;
 - `import "std/..."` without a line in `nexus.mod`;
 - a common error type, or a convention for one, so that `?` works across packages;
 - traits `Reader` and `Writer`. Traits have static dispatch only; a database interface that picks a driver at run time needs either dynamic dispatch or a design that does without it. Decide which.
@@ -2980,7 +3005,7 @@ Done when: `nexus get` fetches `jwt` from a real git host, which has never been 
 
 ### M2 — Time, files, the network, and HTTP/1.1 as a package
 
-**Done**, but for four things: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers about 133,000 requests a second with a JWT checked on each, 1.50 times the same service in Go (`benchmarks/results/service.md`). Not built: recovery from a failed handler (a `panic` ends the program), a limit on the time of a handler, gzip, and a response sent in parts. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
+**Done**, but for four things: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers about 132,000 requests a second with a JWT checked on each, 1.50 times the same service in Go (`benchmarks/results/service.md`). Not built: recovery from a failed handler (a `panic` ends the program), a limit on the time of a handler, gzip, and a response sent in parts. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -2999,7 +3024,7 @@ Done when: the service of section 2 answers requests with JSON and checks a JWT,
 
 ### M3 — A database
 
-**Done.** `std/database/sql` and `packages/sqlite` are there, and `examples/service` stores its users and notes. A statement is a `str`, which a program cannot build, so the compiler keeps the rule of the "done when" below. The service, with the thread sanitizer and with the address sanitizer, takes reads and writes from 16 clients without a report. (Since then: those runs checked the C code and the runtime, not the code generated from NEXUS. That was closed after M5, and the tests of `std` and of the packages ran clean with it checked; see "the ninth part" in `20-v0.1-scope.md`.) One thing is not as planned: SQLite did need a pool, kept in C behind a lock. `sqlite` is in this repository, like `jwt`. See "The production plan, fourth part" in `20-v0.1-scope.md`.
+**Done.** `std/database/sql` and `packages/sqlite` are there, and `examples/service` stores its users and notes. A statement is a `str`, which a program cannot build, so the compiler keeps the rule of the "done when" below. The service, with the thread sanitizer and with the address sanitizer, takes reads and writes from 16 clients without a report. (Since then: those runs checked the C code and the runtime, not the code generated from NEXUS. That was closed after M5, and the tests of `std` and of the packages ran clean with it checked; see "the ninth part" in `20-v0.1-scope.md`.) One thing is not as planned: SQLite did need a pool, kept in C behind a lock then and in NEXUS since M4. `sqlite` is in this repository, like `jwt`. See "The production plan, fourth part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -3026,13 +3051,13 @@ Size: large. It changes the compiler, the runtime, and `std/net`. It needs its o
 
 Done when: the HTTP server has no thread in C, a connection pool is written in safe NEXUS, and the review finds no accepted race.
 
-**First stage done: threads.** `std/task` and `std/sync` are there; the loop that accepts and the threads of `std/net` are NEXUS; the table of the rate limit and the pool of `packages/sqlite` are each a value in a `sync.Mutex`, and their C is gone. The language got `private` fields, without which a mutex could be read around its lock, and three `unsafe` built-ins. `25-concurrency-threads.md` has the design, the rule for what crosses threads (every value may, because no value can be written through a `&` borrow), the kill criterion, and the review. 
+**First stage done: threads.** `std/task` and `std/sync` are there; the loop that accepts and the threads of `std/net` are NEXUS; the table of the rate limit and the pool of `packages/sqlite` are each a value in a `sync.Mutex`, and their C is gone. The language got `private` fields, without which a mutex could be read around its lock, and three built-ins for `unsafe` code. `25-concurrency-threads.md` has the design, the rule for what crosses threads (every value may, because no value can be written through a `&` borrow), the kill criterion, and the review. 
 
 **Second stage done: stopping, and connections without a thread.** A task is asked to stop and every wait that can answer "nothing" observes it, deadlines included; `net.serve_turns` keeps a quiet connection in `kqueue` or `epoll` without a thread, and `std/net/http` is built on it. A generic function became a value where its type arguments are known, which gave `task.spawn`, `join`, `start_with`, and `map`. **Third stage done: lending, and slow clients.** `task.each` lends the elements of a borrowed list to several threads, and a client that sends or reads slowly costs no thread and little of a processor. Of the list above, what is left is a borrow held by any task of a scope; `each` covers the elements of a list. A scheduler of green threads is not built: a handler holds its thread while it runs.
 
 ### M5 — TLS, and the databases across a network
 
-**Done.** `examples/service` runs on PostgreSQL 17 and on MySQL 8.4 over TLS with a pool of at most 20 connections, and `scripts/test-databases.sh` restarts each database under the load of 16 clients: the answers are 503 while it is away, every request succeeds again within two seconds of its return, and every note answered with 201 is there. Not as planned: the library is OpenSSL (question 3 of section 11); HTTPS is `std/net/https` and not a part of `std/net/http`, so that plain HTTP needs no OpenSSL; the signatures with a public key are `jwt/pk`, beside `jwt`, for the same reason; `postgres` and `mysql` are in `packages/` and not in repositories of their own, like `jwt` and `sqlite`; and `postgres` prepares each statement as it sends it and keeps none, where `mysql` keeps 32. Nobody outside the project has reviewed the two protocols or the use of OpenSSL, and no fuzzer has run against them. See "The production plan, eighth part" in `20-v0.1-scope.md`.
+**Done.** `examples/service` runs on PostgreSQL 17 and on MySQL 8.4 over TLS with a pool of at most 20 connections, and `scripts/test-databases.sh` restarts each database under the load of 16 clients: the answers are 503 while it is away, every request succeeds again within two seconds of its return, and every note answered with 201 is there. Not as planned: the library is OpenSSL (question 3 of section 11); HTTPS is `std/net/https` and not a part of `std/net/http`, so that plain HTTP needs no OpenSSL; the signatures with a public key are `jwt/pk`, beside `jwt`, for the same reason; `postgres` and `mysql` are in `packages/` and not in repositories of their own, like `jwt` and `sqlite`; and `postgres` prepares each statement as it sends it and keeps none, where `mysql` keeps 32. Nobody outside the project has reviewed the two protocols or the use of OpenSSL. A fuzzer has run since against what a server sends to the two drivers and found one fault in each, both fixed (the ninth part of `20-v0.1-scope.md`); OpenSSL is not fuzzed here. See "The production plan, eighth part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -3088,11 +3113,11 @@ Done when: a handler that fails on purpose answers 500, 10,000 such requests lea
 
 ### M9 — A connection that another task can write to
 
-A connection of `serve_turns` gets a turn when bytes come, when there is room to write, or when its time has come. Another task has no way to wake it, so a server cannot send to a client that says nothing, except by looking on a timer.
+A connection of `serve_turns` gets a turn when bytes come, when there is room to write, or when its time has come. Another task has no way to wake it, so a server cannot send to a client that says nothing, except by looking on a timer, or by keeping a thread for that connection that waits on a channel (`net.serve`), which is what `serve_turns` is there to avoid.
 
 - a handle of a connection that any task can send to, with a limit on what waits to be sent;
 - the loop wakes for it, as it does for a socket;
-- an answer sent in parts (the other thing M2 left out), and server-sent events on it;
+- an answer sent in parts (another of the things M2 left out; gzip, the last of them, is in section 7), and server-sent events on it;
 - in passing: `sync.when` and `task.join` that can say they were stopped, and a listener made from a socket that the parent program passed on, for a restart that drops no connection (`25-concurrency-threads.md`, section 10).
 
 Size: medium.
@@ -3162,7 +3187,7 @@ M5 ─► baseline against Elixir ─► M8 failure ─► M9 push to a connecti
                                       └─► M11 light tasks ─► M12 running it, several machines
 ```
 
-The order proposed is M8, M9, M10, then M11, and M12 last. The pool of threads at the start of M11 needs none of the others and can be taken whenever the measurement asks for it.
+The order proposed is M8, M9, M10, then M11, and M12 last. The pool of threads at the start of M11 needs none of the others and can be taken whenever the measurement asks for it. M12 also needs M9, for the listener that is handed on, and its last item needs M10.
 
 ## 7. Packages after the target
 
@@ -3191,7 +3216,7 @@ In their own repositories, in the rough order that services ask for them:
 ## 8. Rules for every package
 
 - Tests against published values or another implementation where one exists: hash vectors, RFC examples, `h2spec`, tokens and database traffic from the reference implementations.
-- Every test program runs under the address and undefined-behavior sanitizers and the leak check, as `tests/run` does.
+- Every test program runs under the leak check, which the suite sets, and under the address and thread sanitizers, by hand (`NEXUS_CLANG_FLAGS`), before a stage is called done. The undefined-behavior sanitizer checks only the C code.
 - Everything that reads bytes from outside (JSON, HTTP, the database protocols, JWT) has limits on size and depth and is run against malformed input, and against the fuzzer of `fuzz/` (`scripts/fuzz.sh`).
 - `unsafe` only in the file that meets C. `nexus get` shows the user what remains.
 - Secrets are compared in constant time and are not written to logs.
@@ -3200,15 +3225,15 @@ In their own repositories, in the rough order that services ask for them:
 
 ## 9. What the tools need along the way
 
-- `nexus get` against a real host, and `nexus serve` on a real machine (`deploy/README.md`): by M1.
-- Sums checked when building, not only when fetching; a choice of version when two packages need different ones: by M3, when programs have more than a few packages.
+- `nexus get` against a real host, and `nexus serve` on a real machine (`deploy/README.md`): by M1. Not done yet, after M5.
+- Sums checked when building, not only when fetching; a choice of version when two packages need different ones: by M3, when programs have more than a few packages. Not done yet, after M5.
 - A formatter and a language server (Phase 5): before asking other people to write packages.
 - A fuzzer, and a way to run a package's tests under sanitizers with one command: by M2. Both came after M5: `scripts/fuzz.sh`, and `NEXUS_CLANG_FLAGS=-fsanitize=address nexus test`.
 - More platforms. Linux arm64 is where most services are heading, and Windows is not supported at all.
 
 ## 10. Size, honestly
 
-M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of it tests. M4 is a redesign of a part of the language and may fail; it has to be allowed to. M5 to M12 and section 7 are what `16-roadmap-and-team.md` calls a multi-year effort with a small team, and what in every other language was written by a community over years. A language is used in production when other people write its packages, so the plan after M3 is as much about people as about code: the tutorial, the package site, and a first user with a real service.
+M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of it tests. M4 was a redesign of a part of the language and could have failed; M8 and M11 are the next of that kind. M5 to M12 and section 7 are what `16-roadmap-and-team.md` calls a multi-year effort with a small team, and what in every other language was written by a community over years. A language is used in production when other people write its packages, so the plan after M3 is as much about people as about code: the tutorial, the package site, and a first user with a real service.
 
 ## 11. Open questions for the owner
 
@@ -3216,7 +3241,7 @@ M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of
 2. `std` shipped with the compiler, and drivers outside it: accepted?
 3. OpenSSL or BoringSSL for TLS? M5 took OpenSSL 3.0 or later, which systems already have; the owner has not confirmed it.
 4. HTTP/2: write it, or wrap `nghttp2`?
-5. Does M4 wait for Go developers to try the tutorial, as section 3 proposes?
+5. Answered: M4 did not wait for Go developers to try the tutorial; the owner ordered it. Still open is whether they try it before more is built on the borrow rules.
 6. M6 and M7, or M8 to M10 first? A proxy already speaks HTTP/2 and HTTP/3 (section 5); nothing in front of a server gives it M8 to M10. Proposed: M8 to M10 first.
 7. Does a task stay one that is only asked to stop, or does M8 also end one from outside? Proposed: only asked.
 
@@ -3294,7 +3319,7 @@ A failed `assert` in a task stops the program, as it does anywhere.
 
 ## 4. What is unsafe, and why it is right
 
-Five additions to the compiler, all refused outside `unsafe`, and the last two outside `std` as well:
+Five additions to the compiler, all but `bound_into_ptr` refused outside `unsafe`, and the last two outside `std` as well:
 
 | Addition | What it does | Used by |
 |---|---|---|
@@ -3326,7 +3351,7 @@ Between the two calls this thread is the only one inside, so the `&mut` borrow i
 
 Trying to get at the list by another way is refused or harmless: moving it into `state` is an error, borrowing an element of it across the call is an error, and another owner of a `Shared` that holds it sees a copy, since the write makes the borrowed one unique first. Three programs in `tests/errors` and `std` tests under both sanitizers hold this.
 
-**Private fields.** One thing was missing for this to hold: every field of a struct could be read from any module, so `mutex.value` read the value with the lock not held. A field can now be declared `private name: T`, and then only the module of the struct names it: reading, writing, borrowing, and making the struct with a literal are refused elsewhere. The functions that the language writes for every type (`equal`, `hash`, `compare`, `to_string` and so `print`, `clone`, and the copy that a write through a `Shared` makes) read every field, so they are refused for a type that holds a struct with a private field. `Mutex.value`, `Atomic.cell`, `Channel.line`, `Group.running`, and `Pool.idle` are private, and so is every field that holds something of the system: the number of a file, a socket, or a listener, the handle of a database connection, and the handle of a cursor. A second owner of one of those could be written out as a literal before, in safe code.
+**Private fields.** One thing was missing for this to hold: every field of a struct could be read from any module, so `mutex.value` read the value with the lock not held. A field can now be declared `private name: T`, and then only the module of the struct names it: reading, writing, borrowing, and making the struct with a literal are refused elsewhere. The functions that the language writes for every type (`equal`, `hash`, `compare`, `to_string` and so `print`, `clone`, and the copy that a write through a `Shared` makes) read every field, so they are refused for a type that holds a struct with a private field. `Mutex.value`, `Atomic.cell`, `Channel.line`, `Group.core`, and `Pool.idle` are private, and so is every field that holds something of the system: the number of a file, a socket, or a listener, the handle of a database connection, and the handle of a cursor. A second owner of one of those could be written out as a literal before, in safe code.
 
 The lock is a `pthread` mutex that reports a thread taking it twice, and the program stops with a message. Without that, `work` calling `with` on the same mutex would wait for itself for ever, or, with a lock that allows it, would hold two `&mut` borrows of one value.
 
@@ -3339,7 +3364,7 @@ The lock is a `pthread` mutex that reports a thread taking it twice, and the pro
 | `middleware.c`: the table of the rate limit, behind a lock, one for the program | A `sync.Mutex<List<Slot>>` in the state of each `rate_limit`. The C file is gone |
 | `sqlite.c`: the connections that wait, behind a lock | `Pool` holds a `Shared<sync.Mutex<Idle>>`; a `Database` goes back by `Drop`; the idle ones close when the last owner of the pool ends |
 
-The plan's test for M4 was: "the HTTP server has no thread in C, a connection pool is written in safe NEXUS, and the review finds no accepted race." The first two hold with one qualification each: the thread is started by 46 lines of C in `task.c` that know nothing of HTTP, and the pool has no `unsafe` of its own beyond the calls of SQLite that it had.
+The plan's test for M4 was: "the HTTP server has no thread in C, a connection pool is written in safe NEXUS, and the review finds no accepted race." The first two hold with one qualification each: the thread is started by a C file, `task.c` (46 lines then, 71 now with the calls for stopping and for waiting), that knows nothing of HTTP, and the pool has no `unsafe` of its own beyond the calls of SQLite that it had.
 
 ## 6. Asking a task to stop
 
@@ -3384,7 +3409,7 @@ This is not a scheduler of green threads. A handler that waits, for a database o
 
 **A send that did not return.** macOS follows `MSG_DONTWAIT` in `recv` and not in `send`. A `send` on a blocking socket stayed in the system until the other side read, so `write_time` and `write_within` had no effect there, in every version of `std/net` before this one: a client that asked for a large answer and did not read it held a thread of the server for good. Every socket of a connection is non-blocking now. It was found when the loop, which was to write without waiting, waited.
 
-**What the measurement found.** With 10,000 idle connections parked, requests from 16 other connections fell from 145,000 a second to 67,000, although the idle ones had no thread. `sample` showed the time in `poll`, `recvfrom`, and `send`: on macOS, `poll` costs more for every socket that the process holds, even those it is not asked about. With a `kqueue` for each thread the server answers 147,103 requests a second with no idle connection and 144,255 beside 10,000, with one thread while they are idle (Apple M4 Max). On Linux a task waits with `poll` on its own socket and its pipe, and the parked connections are in `epoll`; nothing was measured there. `benchmarks/idle.py` writes the numbers for the three languages to `benchmarks/results/idle.md`.
+**What the measurement found.** With 10,000 idle connections parked, requests from 16 other connections fell from 145,000 a second to 67,000, although the idle ones had no thread. `sample` showed the time in `poll`, `recvfrom`, and `send`: on macOS, `poll` costs more for every socket that the process holds, even those it is not asked about. With a `kqueue` for each thread the server answers 147,103 requests a second with no idle connection and 144,255 beside 10,000, with one thread while they are idle (Apple M4 Max; measured again with M5: 147,188 and 142,774). On Linux a task waits with `poll` on its own socket and its pipe, and the parked connections are in `epoll`; nothing was measured there. `benchmarks/idle.py` writes the numbers for the three languages to `benchmarks/results/idle.md`.
 
 ## 8. How it was checked
 
@@ -3432,7 +3457,7 @@ Fixed after the review, and each with tests:
 - A request that had come in part held its thread until the rest came. It waits without one now (section 7); three tests, each of which fails with its part taken out.
 - A test that hung had to be ended from outside, which left its process behind. `nexus test` ends it itself (`--timeout`).
 
-**On Linux.** The stage was run on Linux arm64 (kernel 7.0 in Docker, clang 19): the whole suite passed, and then the 147 tests of `std` and the 13 and 23 of the packages ran under the address and the thread sanitizer. The thread sanitizer found one more fault, which macOS had not shown: a turn put its connection into the table, let go of the lock, and then asked for the socket to be watched. In between, another thread could close the socket, and the number could already be a new connection's. Both are done inside the lock now, and 15 runs of the HTTP tests gave no report where the first run had. x86-64 was not run here, since the emulation crashed the Rust compiler; CI runs it at the next push.
+**On Linux.** The stage was run on Linux arm64 (kernel 7.0 in Docker, clang 19): the whole suite passed, and then the 147 tests of `std` and the 13 and 23 of the packages ran under the address and the thread sanitizer. The thread sanitizer found one more fault, which macOS had not shown: a turn put its connection into the table, let go of the lock, and then asked for the socket to be watched. In between, another thread could close the socket, and the number could already be a new connection's. Both are done inside the lock now, and 15 runs of the HTTP tests gave no report where the first run had. x86-64 was not run here, since the emulation crashed the Rust compiler; CI ran it at the next push, at `346e344`, and passed.
 
 **A third review** was given the resumable reader. About 2,350 ways of splitting requests gave no different answer and no way to read another request than the one sent; 60 clients that reset and closed at random gave no report from the sanitizers. It found:
 
@@ -3454,7 +3479,7 @@ A review of the loop ran about 500 random pipelines with slow reads and half-clo
 | After `stop`, requests already sent were not answered, and an answer on its way could be cut off | a connection that waited for its thread looked like one with nothing to do | marked, and left by `stop`; a test |
 | Pieces of exactly 4,096 bytes cost a thread each | a full read was taken to mean that more was behind it | the loop looks first |
 
-It was run on Linux arm64 as the second stage was: the suite passed, the 160 tests of `std` and the 13 and 23 of the packages ran under both sanitizers without a report, and so did 10 more runs each of the HTTP, net, and task tests under the thread sanitizer. x86-64 was not run here.
+It was run on Linux arm64 as the second stage was: the suite passed, the 160 tests of `std` and the 13 and 23 of the packages ran under both sanitizers without a report, and so did 10 more runs each of the HTTP, net, and task tests under the thread sanitizer. x86-64 was not run here; CI ran it at `f5cff57` and passed.
 
 **What the sanitizers of these three stages saw** was the runtime, the C files of the libraries, and every allocation and release of memory, but not the reads, the writes, and the data of the code generated from NEXUS: the compiler did not mark its functions for them. It does since the ninth part of the plan (`20-v0.1-scope.md`), and all tests of `std` and of the packages then ran clean under the address and the thread sanitizer on macOS.
 
@@ -3470,7 +3495,7 @@ A second, softer criterion: if a server written this way is slower than the one 
 
 ## 10. What is left, and why it waits
 
-- **More than one element for each borrower.** `each` lends elements one by one. Two tasks that each work on a half of one list, as two slices, still cannot be written: there are no slices, and `start` takes owned values. A borrow held by any task of a group, as `std::thread::scope` of Rust allows, needs the checker to know that a group ends before a borrow does.
+- **More than one element for each borrower.** `each` lends elements one by one. Two tasks that each work on a half of one list, as two slices, still cannot be written: a part of a list can only be read, not lent with `&mut`, and `start` takes owned values. A borrow held by any task of a group, as `std::thread::scope` of Rust allows, needs the checker to know that a group ends before a borrow does.
 - **Tasks that are not threads.** A handler that waits holds its thread. Ending that needs a task that can be put down and taken up again in the middle of a function, which changes how the compiler builds every function that waits.
 - **A wait that says it was stopped.** `sync.when` and `task.join` wait on. A `when` that returns an `Option` would end them, and is `when_within` with a long time today.
 - **Closures.** `work` gets what it needs from outside as one argument, moved in. Three values need a struct. This is the cost of having no closures, and it is paid at every `with`.

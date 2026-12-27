@@ -10,7 +10,7 @@ TLS is that of `std/crypto/tls`, which needs OpenSSL 3.0 or later with its heade
 
 ## Connecting
 
-`mysql.config(host, user, password, database)` is for port 3306, with TLS, the certificate and the name of the server checked, and 30 seconds of waiting. The fields `port` and `wait` can be set. `mysql.trust(&mut config, &pem)` also takes a certificate that the system does not know. `mysql.without_tls(&mut config)` sends everything in the clear, for a server on the same machine.
+`mysql.config(host, user, password, database)` is for port 3306, with TLS, the certificate and the name of the server checked, and 30 seconds of waiting. The fields `port` and `wait` can be set. `mysql.trust(&mut config, &pem)` also takes a certificate that the system does not know. `mysql.use_tls(&mut config, settings)` takes settings of `std/crypto/tls` of your own, for a client certificate. `mysql.without_tls(&mut config)` sends everything in the clear, for a server on the same machine.
 
 The examples name a server that does not exist, so they run anywhere and show what a program sees then.
 
@@ -94,13 +94,13 @@ try again later
 
 ## Statements
 
-The parameters of a statement are `?`, sent apart from the text with the binary protocol, never put into it. A connection keeps the last 32 statements prepared. `BEGIN` and the others that MySQL does not prepare are sent as text, and take no parameters. `last_id` is the key that `AUTO_INCREMENT` gave.
+The parameters of a statement are `?`, sent apart from the text with the binary protocol, never put into it. A connection keeps the last 32 statements prepared, and `mysql.kept(&db)` says how many it has. `BEGIN` and the others that MySQL does not prepare are sent as text, and take no parameters. `last_id` is the key that `AUTO_INCREMENT` gave.
 
 | MySQL | Value |
 |---|---|
 | the whole numbers, `YEAR` | `Int`; a `BIGINT UNSIGNED` above what `i64` holds is `Text` |
 | `FLOAT`, `DOUBLE` | `Real` |
-| `BLOB`, `VARBINARY`, `BINARY`, `BIT` | `Blob` |
+| `BLOB`, `VARBINARY`, `BINARY`, `BIT`, `GEOMETRY` | `Blob` |
 | `DECIMAL`, text, dates and times | `Text` |
 
 `changed` counts the rows that are different after an `UPDATE`, not the rows that it found. A `CALL` that gives several results gives the first; the others are read and dropped. `LOAD DATA LOCAL` is not offered to the server, so a server cannot ask for a file of the client.
@@ -122,8 +122,8 @@ After a `Lost` it is not known whether the statement took effect. A program runs
 
 `caching_sha2_password`, the default of MySQL 8, and `mysql_native_password`. The first time the server sees a user it asks `caching_sha2_password` for the password itself, which is sent only over TLS.
 
-Not here: authentication that asks for the public key of the server (`caching_sha2_password` without TLS), a client certificate from a file of `my.cnf`, `LOAD DATA LOCAL`, compression, and a connection over a Unix socket.
+Not here: authentication that asks for the public key of the server (`caching_sha2_password` without TLS), a client certificate from a file of `my.cnf`, `LOAD DATA LOCAL`, compression, and a connection over a Unix socket. A server older than MySQL 5.7 is refused, and one message is at most 256 MiB. A certificate that MySQL made for itself names no host and is not accepted, also with `trust`: give the server one with its name.
 
 ## Tests
 
-`scripts/test-databases.sh`, from the root of the repository, starts MySQL in a container that takes only TLS, runs `lib_test.nx` against it, and restarts it under the load of `examples/service`. It needs Docker. Without a server, `nexus test lib_test.nx` runs the tests that need none and says which it skipped.
+`scripts/test-databases.sh`, from the root of the repository, starts MySQL in a container that takes only TLS, runs `lib_test.nx` against it, and restarts it under the load of `examples/service`. It needs Docker. Without a server, `nexus test lib_test.nx` runs the tests that need none; those that need one do nothing and are shown as `ok`.

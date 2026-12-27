@@ -40,6 +40,8 @@ enum LoadResult<T> {
 
 These examples are illustrative only. Final punctuation, block rules, mutability, and return semantics are open specification items.
 
+The number types that exist are `i32`, `i64`, and `f64`; the others in the examples above are not built.
+
 Rules fixed by the v0.1 implementation:
 - source files use the `.nx` extension;
 - a statement ends at the end of its line, and `;` may separate statements on one line;
@@ -52,7 +54,7 @@ Rules fixed by the v0.2 implementation so far:
 - `String` is an owned heap string; a literal has type `str` and becomes a `String` through `string_from("...")`;
 - a value that owns heap memory is moved, not copied, and cannot be used after the move;
 - a parameter type may be written `&T` or `&mut T`; the caller must write `&x` or `&mut x` for it, and `&mut` requires a `let mut` variable or a `&mut` parameter;
-- `&` and `&mut` are allowed only directly as a call argument;
+- `&` and `&mut` were allowed only directly as a call argument in v0.2 (since v0.3 they can also stand in a `let`, in what a function returns, and in the head of a `for`; section 10);
 - inside a function, a borrowed parameter is used like a plain value, and assigning to a `&mut` parameter writes to the caller's value;
 - a borrowed name, or a field or element of the value it refers to, is passed on to a borrowing parameter without writing `&` again, as in `string_len(s)`;
 - a function, struct, or enum declares type parameters after its name, as in `fn id<T>(x: T) -> T`, and a type names its arguments, as in `Option<i32>`;
@@ -69,7 +71,7 @@ Rules fixed by the v0.2 implementation so far:
 - `Option<T>` and `Result<T, E>` are built-in enums, and `value?` unwraps a `Some` or an `Ok` and otherwise returns the `None` or the `Err` from the function;
 - in a `match` on an enum that is borrowed or is an element of a list, a name bound to a payload that owns memory is a borrow of that payload, and the enum cannot be changed or moved until the arm ends; in a `match` on an enum the function owns, the payload is moved out;
 - a character literal such as `'a'` or `'\n'` is an integer, the byte value of one ASCII character;
-- `equal(&a, &b)`, `hash(&value)`, `compare(&a, &b)`, `clone(&value)`, and `to_string(&value)` are defined for every type; `compare` returns a negative number, zero, or a positive number, and orders struct fields in the order of declaration and enum variants in the order of declaration; `print(&value)` prints the text that `to_string` gives;
+- `equal(&a, &b)`, `hash(&value)`, `compare(&a, &b)`, `clone(&value)`, and `to_string(&value)` are defined for every type, but `clone` not for one that holds a struct with a `Drop`, and none of them outside its module for one with a `private` field; `compare` returns a negative number, zero, or a positive number, and orders struct fields in the order of declaration and enum variants in the order of declaration; `print(&value)` prints the text that `to_string` gives;
 - a pattern can contain patterns, as in `Result.Err(AppError.Parse(e))`, and a `match` is exhaustive when its patterns cover every value at every level;
 - an argument that is copied is read before the call, so `f(&mut x, x.count)` is allowed;
 - `value.function(args)` means `function(value, args)`, with the value borrowed as the first parameter of the function asks;
@@ -90,11 +92,11 @@ let mut score: i32 = 0
 score += 1
 ```
 
-Mutation should be visible in source. The compiler must define whether interior mutability exists and which synchronization primitive protects it.
+Mutation should be visible in source. The compiler must define whether interior mutability exists and which synchronization primitive protects it. Built: safe code changes a value through a `&` borrow only with the `Mutex`, `Atomic`, and `Channel` of `std/sync`.
 
 ## 5. Functions and modules
 
-Functions are first-class values. Modules define visibility and dependency boundaries. Imports should be explicit and deterministic. Cyclic module dependencies should either be prohibited or given precise initialization semantics.
+Functions are first-class values. Modules define visibility and dependency boundaries. Imports should be explicit and deterministic. Cyclic module dependencies should either be prohibited or given precise initialization semantics. Built: cyclic imports are allowed, because a module has no code that runs when it is loaded.
 
 ## 6. Control flow
 
@@ -117,7 +119,7 @@ fn read_config(path: Path) -> Result<Config, IoError> {
 }
 ```
 
-The `?` operator is illustrative. The specification must define error conversion, cleanup, cancellation, and panic behavior.
+The `?` operator is built, with the conversion of errors described above; the names in this example are illustrative (`std/fs` has `read_file`). A `panic` ends the program and runs no destructor.
 
 ## 8. Unsafe code
 
@@ -131,7 +133,7 @@ unsafe {
 
 Safe code must not be able to trigger undefined behavior through operations that the language claims to validate. FFI and raw-pointer operations require explicit contracts.
 
-In the bootstrap compiler, `unsafe { ... }` is a block expression. It allows two things that are errors elsewhere: a call of a function declared with `extern fn`, and a call of the built-in functions that trust what C code did or that read and write the memory at an address: `string_added`, `string_from_ptr`, `string_from_bytes`, `ptr_get`, `ptr_set`, and the `ptr_read` and `ptr_write` functions. Everything else in the block is checked as usual.
+In the bootstrap compiler, `unsafe { ... }` is a block expression. It allows two things that are errors elsewhere: a call of a function declared with `extern fn`, and a call of the built-in functions that trust what C code did or that read and write the memory at an address: `string_added`, `string_from_ptr`, `string_from_bytes`, `ptr_get`, `ptr_set`, the `ptr_read` and `ptr_write` functions, and `ptr_to_fn`, `ptr_to_bound`, and `ptr_into_bound`, which take a function back from an address. It allows a third: `mut_of(&place)`, a `&mut` argument made from a place that is only borrowed with `&`, where the writer vouches that nothing else uses the value meanwhile. `list_data` and `list_lend` are for `std` alone (`25-concurrency-threads.md`, section 4). Everything else in the block is checked as usual.
 
 ## 9. Compatibility
 
@@ -156,7 +158,7 @@ struct Cache {
 }
 ```
 
-The `&` notation is illustrative. The rules are defined in `04-memory-safety.md`, and no lifetime annotations appear in source code.
+The `&` notation is what the compiler accepts; the closure in `total` is not, since there are no closures. The rules are defined in `04-memory-safety.md`, and no lifetime annotations appear in source code.
 
 What the bootstrap compiler has of this, beyond borrows as call arguments (v0.3):
 
@@ -192,4 +194,4 @@ fn greet(user: &mut User) {
 }
 ```
 
-A name made by `let name = &place`, or from a call that returns a borrow, is not a value: it cannot be stored in a struct, put in an `Option`, or moved from. A function returns a borrow only of something that one of its borrowed parameters refers to, which is what "not returned beyond its source" means here; the signature names no lifetime, and the caller treats the result as a borrow of every borrowed argument. A function may also return a borrow that may be absent, `-> Option<&T>`; this type can be written nowhere else, and the caller takes the result apart with a `match` where the call stands. A function value holds no values of its own; it is not a closure. A generic function is a value where its type arguments are known: from the function type that is wanted there, as in `let work: fn(i64) -> i64 = same`, from parameters that earlier arguments decide, or from the state given to `bind`; elsewhere its name is refused. A function with state is made from a value and a function that takes a `&` borrow of it, `bind(state, function)`, and has the type `Bound<fn(A) -> R>`; its owners are counted, and the state cannot be changed. The details and the limits are in `20-v0.1-scope.md`, section 10.
+A name made by `let name = &place`, or from a call that returns a borrow, is not a value: it cannot be stored in a struct, put in an `Option`, or moved from. A function returns a borrow only of something that one of its borrowed parameters refers to, which is what "not returned beyond its source" means here; the signature names no lifetime, and the caller treats the result as a borrow of every borrowed argument. A function may also return a borrow that may be absent, `-> Option<&T>`; this type can be written nowhere else, and the caller takes the result apart with a `match` where the call stands. A function value holds no values of its own; it is not a closure. A generic function is a value where its type arguments are known: from the function type that is wanted there, as in `let work: fn(i64) -> i64 = same`, from parameters that earlier arguments decide, or from the state given to `bind`; elsewhere its name is refused. A function with state is made from a value and a function that takes a `&` borrow of it, `bind(state, function)`, and has the type `Bound<fn(A) -> R>`; its owners are counted, and the state cannot be changed, except what a `sync.Mutex` or an `Atomic` in it guards. The details and the limits are in `20-v0.1-scope.md`, section 10.

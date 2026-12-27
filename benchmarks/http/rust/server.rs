@@ -1,5 +1,6 @@
 // The server of the HTTP benchmark in Rust, with the standard library
-// only: a thread for every connection, as `examples/http/server.nx` has.
+// only: a thread for every connection. (The NEXUS server it is compared
+// with holds one for a connection only while it has a request.)
 // It listens on this machine only, on the port in the environment
 // variable `PORT`, and answers `GET /hello?name=...` the same way, with
 // the same headers.

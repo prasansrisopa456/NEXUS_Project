@@ -7,8 +7,7 @@
 // here.
 //
 // A function here takes a connection from the pool, uses it, and lets
-// it go back. The threads of the server share nothing in NEXUS, so each
-// request has its own connection while it runs.
+// it go back, so each request has its own connection while it runs.
 
 import "github.com/prasansrisopa456/NEXUS_Project/packages/sqlite"
 import "github.com/prasansrisopa456/NEXUS_Project/packages/postgres"
@@ -45,8 +44,8 @@ pub struct Note {
 pub const MOST_LISTED: i64 = 100
 
 // Connections the pool of SQLite keeps open while nobody uses them. The
-// server has a thread for every client, so more than this can be in
-// use.
+// server runs handlers on several threads, so more than this can be in
+// use at once.
 const KEPT_OPEN: i32 = 32
 // The most connections to a server of a database. A request that finds
 // them all in use waits for one.

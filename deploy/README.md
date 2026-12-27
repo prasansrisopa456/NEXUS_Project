@@ -7,7 +7,7 @@ Every `.dev` name is reached by HTTPS only; browsers refuse plain HTTP for it. `
 ## Once
 
 1. Register `nexus-lang.dev`, and point an `A` (and `AAAA`) record for `pkg.nexus-lang.dev` at a Linux machine. Open ports 80 and 443.
-2. On the machine: install `git`, `clang`, and Caddy; build the compiler with `cargo build --release` and copy `target/release/nexus` to `/usr/local/bin/nexus`.
+2. On the machine: install `git` and Caddy; build the compiler with `cargo build --release`, there or on a machine like it (this needs Rust and a C linker), and copy `target/release/nexus` to `/usr/local/bin/nexus`.
 3. `sudo useradd --system --home /var/lib/nexus-pkg --shell /usr/sbin/nologin nexus-pkg`
 4. Copy `nexus-pkg.service` to `/etc/systemd/system/`, then `sudo systemctl enable --now nexus-pkg`.
 5. Copy `Caddyfile` to `/etc/caddy/Caddyfile`, then `sudo systemctl reload caddy`. Caddy gets the certificate by itself.
@@ -17,8 +17,8 @@ Every `.dev` name is reached by HTTPS only; browsers refuse plain HTTP for it. `
 
 - The cache is `/var/lib/nexus-pkg/pkg`. It only grows: a version that was fetched is kept, so that it is still there after its repository is gone. Watch the disk; nothing removes old versions.
 - It fetches from `github.com`, `gitlab.com`, `codeberg.org`, and `bitbucket.org` (`--hosts`).
-- A version of more than 20 MB or 2000 files is refused and not kept (`--max-mb`, `--max-files`). The limit is tested after the fetch, so the machine still downloads it once; `NEXUS_GIT_SECONDS` stops a fetch that takes longer.
-- At most 30 fetches in a minute, and 6 for one client (`--fetches`, `--fetches-each`). What is in the cache is not a fetch. With `--behind-proxy` the client is the address that Caddy saw; without Caddy in front, leave the flag out, or anyone can name any address.
+- A version of more than 20 MB or 2000 files is refused and not kept (`--max-mb`, `--max-files`). The limit is tested after the fetch, so the machine still downloads it, and again each time it is asked for; `NEXUS_GIT_SECONDS` stops a fetch that takes longer.
+- At most 30 fetches in a minute, and 6 for one client (`--fetches`, `--fetches-each`). A version in the cache is not a fetch; asking the repository which versions there are is one, at most once a minute for a package, so a new package asked for without a version counts as two. With `--behind-proxy` the client is the address that Caddy saw; without Caddy in front, leave the flag out, or anyone can name any address.
 - At most 64 requests at one time.
 
 ## What is not there

@@ -2,7 +2,7 @@
 
 ## 1. CLI
 
-Proposed commands (v0.1 provides `build`, `run`, `test`, `check`, `emit-ir`, and `emit-llvm`, each taking one `.nx` file):
+What exists: `nexus build`, `run`, `test`, `check`, `emit-ir`, and `emit-llvm`, for one `.nx` file or for the package of the current directory, and `nexus new`, `get`, `list`, `doc`, and `serve` for packages (section 2). Every build is optimized, so there is no `--release`. The commands proposed at first, of which `fmt`, `lint`, `bench`, and `profile` do not exist and `package add` became `nexus get`:
 
 ```bash
 nexus new app
@@ -21,7 +21,7 @@ nexus package add example/library
 
 What exists, as five steps (see `20-v0.1-scope.md`, "Packages"): a package is a directory with a file `nexus.mod`, which says the path of the package, its main file, and the packages it requires, each with a version or with the directory it is in. `import "path"` names a file of a package by the path of the package, as in Go. `nexus build`, `run`, `test`, and `check` without a file work on the package of the current directory, and `nexus new <name>` makes one. `nexus get <path>` fetches a package with `git` from the address that its path is, at a tag `v1.2.0`, into a cache on the machine, and `nexus.sum` keeps a SHA-256 of each version. `nexus get` and `nexus list` say which packages have `unsafe` blocks and C code. `nexus doc` writes what a package declares with `pub`, with its comments, as one page of Markdown. `nexus serve` is a site that shows that documentation for any package it is asked for, and a proxy that `nexus get` reads through `NEXUS_PROXY`; it keeps what it fetched.
 
-What does not exist: a rule for two versions of one package in a program, sums checked at every build, a proxy that keeps packages that were deleted where they were published, signatures, an audit of dependencies, a public record of sums, and a `nexus serve` that anybody runs: the program is there, and no machine with a name has it.
+One program has one version of a package: if two packages require different versions of a third, `nexus get` refuses and says which. What does not exist: a way to have both or to choose the higher one, sums checked at every build, signatures, an audit of dependencies, a public record of sums, and a `nexus serve` that anybody runs: the program is there, and no machine with a name has it.
 
 The design is Go's and not a central registry: the path of a package is the address of its repository, a version is a tag of it, `nexus.mod` lists the versions, and `nexus.sum` keeps their sums. It needs no server; a proxy is something a team or the project may add.
 

@@ -51,11 +51,11 @@ fn sort(values: &mut List<f64>) {
 
 From the list above: calling conventions and struct layout are left to the C compiler, which compiles a small function for each call that needs it, and the optimizer then puts that function inline; callbacks are functions of plain values, named with `fn_ptr`; an opaque handle is a `Ptr`, which NEXUS code can hold and compare, and read only in `unsafe`. Ownership transfer, error mapping, and thread-safety contracts are not expressed: the safe function that wraps a call is where they are kept by hand.
 
-A function of the program that C code only carries, and does not call, goes through as an address: `fn_to_ptr(handler)` gives a `Ptr`, and `unsafe { ptr_to_fn(address) }` takes the function back where its type is written. The HTTP server gives the function that answers requests to its threads this way. A borrowed part of a string, `&text[a..b]`, has an address and a length for C code, from `string_ptr` and `string_len`, but no 0 byte after it, so `string_cstr` refuses it.
+A function of the program that C code only carries, and does not call, goes through as an address: `fn_to_ptr(handler)` gives a `Ptr`, and `unsafe { ptr_to_fn(address) }` takes the function back where its type is written. A function with state goes the same way with `bound_into_ptr` and, in `unsafe`, `ptr_into_bound`; `std/task` hands a task to its thread like this. The HTTP server did so with its handler before it was built on `std/task`. A borrowed part of a string, `&text[a..b]`, has an address and a length for C code, from `string_ptr` and `string_len`, but no 0 byte after it, so `string_cstr` refuses it.
 
 A string given to C with `string_ptr` or `string_cstr` is only read: the 0 byte after its text is kept there by whatever changes the string, so threads that share a borrow of one string can each give it to C.
 
-Two limits found by the standard library: a struct with a `Drop` cannot cross to C by value, and a C file named by `extern` from two modules of one program is compiled twice and does not link, so one module has to own each C file.
+Two limits found by the standard library: a struct with a `Drop` cannot cross to C by value, and a C file named by `extern` from modules in two directories (`"h.c"` and `"../h.c"`) is compiled twice and does not link, so the modules that name one C file have to be in one directory, or one module has to own it.
 
 ## 3. Safety boundary
 

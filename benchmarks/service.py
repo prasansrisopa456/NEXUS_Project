@@ -7,10 +7,11 @@ Both answer `GET /me` for a token signed with HS256: the token is
 checked (signature, algorithm, expiry), the answer is JSON, and each
 request gets an id, the security headers, and a JSON line in the log,
 which goes nowhere. The one in NEXUS is `std/net/http` with its
-middleware and the `jwt` package, a thread for every connection; the
-one in Go is `net/http` and the rest of its standard library, a
-goroutine for every connection. `benchmarks/http/load` asks from 16
-connections at once, on the same machine.
+middleware and the `jwt` package, which holds a thread for a
+connection only while it has a request; the one in Go is `net/http` and
+the rest of its standard library, a goroutine for every connection.
+`benchmarks/http/load` asks from 16 connections at once, on the same
+machine.
 
 Two ways of asking are measured, `runs` times each (default 5) after a
 round to warm up: 200,000 requests on connections that stay open, and

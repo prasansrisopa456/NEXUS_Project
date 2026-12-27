@@ -2,7 +2,7 @@
 // test that are not one.
 //
 // The tests with a server run when `NEXUS_TEST_POSTGRES_PORT` is set,
-// and otherwise say that they were skipped.
+// and otherwise do nothing and pass.
 // `scripts/test-databases.sh` sets it, with a server in a container
 // that takes only TLS from the network.
 

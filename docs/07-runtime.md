@@ -1,5 +1,7 @@
 # 07 — Runtime Architecture and Profiles
 
+> This document is the proposal. What exists is a small runtime in C (`compiler/src/runtime.c`) and, in `std`, threads and connections that wait without one (`25-concurrency-threads.md`). There is no scheduler, no actor runtime, no choice of profile or mode, and no runtime metrics.
+
 ## 1. Runtime philosophy
 
 Keep the minimal runtime small. Optional subsystems should be linked only when required. The compiler and runtime must agree on object layout, calling convention, task ABI, error propagation, and unwind/cleanup rules.

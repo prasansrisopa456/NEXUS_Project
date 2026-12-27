@@ -9,13 +9,13 @@
 <path d="M410 144 v16 M404 155 l6 6 l6 -6" fill="none" stroke="#6b7280" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
 <rect x="32" y="170" width="756" height="70" rx="10" fill="#31506e"/>
 <text x="410.0" y="201" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#ffffff" text-anchor="middle">Semantic Checks</text>
-<text x="410.0" y="223" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#e2e8f0" text-anchor="middle">Names · Type checking · Ownership and borrows</text>
+<text x="410.0" y="223" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#e2e8f0" text-anchor="middle">Names · Types · Traits · Generics</text>
 <rect x="732.0" y="180" width="46.0" height="20" rx="10" fill="#ffffff" opacity="0.16"/>
 <text x="755.0" y="194" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#ffffff" text-anchor="middle">built</text>
 <path d="M410 248 v16 M404 259 l6 6 l6 -6" fill="none" stroke="#6b7280" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
 <rect x="32" y="274" width="756" height="70" rx="10" fill="#3b6658"/>
 <text x="410.0" y="305" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#ffffff" text-anchor="middle">NEXUS IR</text>
-<text x="410.0" y="327" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#e2e8f0" text-anchor="middle">Typed IR · Control flow · Verifier · Where values are freed</text>
+<text x="410.0" y="327" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#e2e8f0" text-anchor="middle">Typed IR · Ownership and borrows · Verifier · Where values are freed</text>
 <rect x="732.0" y="284" width="46.0" height="20" rx="10" fill="#ffffff" opacity="0.16"/>
 <text x="755.0" y="298" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#ffffff" text-anchor="middle">built</text>
 <path d="M410 352 v16 M404 363 l6 6 l6 -6" fill="none" stroke="#6b7280" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
@@ -32,7 +32,7 @@
 <path d="M410 456 v16 M404 467 l6 6 l6 -6" fill="none" stroke="#6b7280" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
 <rect x="32" y="482" width="756" height="70" rx="10" fill="#523d60"/>
 <text x="410.0" y="513" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#ffffff" text-anchor="middle">NEXUS Runtime</text>
-<text x="410.0" y="535" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#e2e8f0" text-anchor="middle">Memory · Arenas · Strings · Scheduler and I/O proposed</text>
+<text x="410.0" y="535" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#e2e8f0" text-anchor="middle">Memory · Arenas · Strings · Threads and I/O in std · Scheduler proposed</text>
 <rect x="680.8" y="492" width="97.2" height="20" rx="10" fill="#ffffff" opacity="0.16"/>
 <text x="729.4" y="506" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#ffffff" text-anchor="middle">built in part</text>
 <rect x="32" y="574" width="756" height="1" fill="#e2e5ea"/>

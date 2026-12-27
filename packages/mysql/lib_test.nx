@@ -2,7 +2,7 @@
 // that are not one.
 //
 // The tests with a server run when `NEXUS_TEST_MYSQL_PORT` is set, and
-// otherwise say that they were skipped. `scripts/test-databases.sh` sets
+// otherwise do nothing and pass. `scripts/test-databases.sh` sets
 // it, with a server in a container that takes only TLS.
 
 import "github.com/prasansrisopa456/NEXUS_Project/packages/mysql"

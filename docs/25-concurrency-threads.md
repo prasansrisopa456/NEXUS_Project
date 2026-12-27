@@ -70,7 +70,7 @@ A failed `assert` in a task stops the program, as it does anywhere.
 
 ## 4. What is unsafe, and why it is right
 
-Five additions to the compiler, all refused outside `unsafe`, and the last two outside `std` as well:
+Five additions to the compiler, all but `bound_into_ptr` refused outside `unsafe`, and the last two outside `std` as well:
 
 | Addition | What it does | Used by |
 |---|---|---|
@@ -102,7 +102,7 @@ Between the two calls this thread is the only one inside, so the `&mut` borrow i
 
 Trying to get at the list by another way is refused or harmless: moving it into `state` is an error, borrowing an element of it across the call is an error, and another owner of a `Shared` that holds it sees a copy, since the write makes the borrowed one unique first. Three programs in `tests/errors` and `std` tests under both sanitizers hold this.
 
-**Private fields.** One thing was missing for this to hold: every field of a struct could be read from any module, so `mutex.value` read the value with the lock not held. A field can now be declared `private name: T`, and then only the module of the struct names it: reading, writing, borrowing, and making the struct with a literal are refused elsewhere. The functions that the language writes for every type (`equal`, `hash`, `compare`, `to_string` and so `print`, `clone`, and the copy that a write through a `Shared` makes) read every field, so they are refused for a type that holds a struct with a private field. `Mutex.value`, `Atomic.cell`, `Channel.line`, `Group.running`, and `Pool.idle` are private, and so is every field that holds something of the system: the number of a file, a socket, or a listener, the handle of a database connection, and the handle of a cursor. A second owner of one of those could be written out as a literal before, in safe code.
+**Private fields.** One thing was missing for this to hold: every field of a struct could be read from any module, so `mutex.value` read the value with the lock not held. A field can now be declared `private name: T`, and then only the module of the struct names it: reading, writing, borrowing, and making the struct with a literal are refused elsewhere. The functions that the language writes for every type (`equal`, `hash`, `compare`, `to_string` and so `print`, `clone`, and the copy that a write through a `Shared` makes) read every field, so they are refused for a type that holds a struct with a private field. `Mutex.value`, `Atomic.cell`, `Channel.line`, `Group.core`, and `Pool.idle` are private, and so is every field that holds something of the system: the number of a file, a socket, or a listener, the handle of a database connection, and the handle of a cursor. A second owner of one of those could be written out as a literal before, in safe code.
 
 The lock is a `pthread` mutex that reports a thread taking it twice, and the program stops with a message. Without that, `work` calling `with` on the same mutex would wait for itself for ever, or, with a lock that allows it, would hold two `&mut` borrows of one value.
 
@@ -115,7 +115,7 @@ The lock is a `pthread` mutex that reports a thread taking it twice, and the pro
 | `middleware.c`: the table of the rate limit, behind a lock, one for the program | A `sync.Mutex<List<Slot>>` in the state of each `rate_limit`. The C file is gone |
 | `sqlite.c`: the connections that wait, behind a lock | `Pool` holds a `Shared<sync.Mutex<Idle>>`; a `Database` goes back by `Drop`; the idle ones close when the last owner of the pool ends |
 
-The plan's test for M4 was: "the HTTP server has no thread in C, a connection pool is written in safe NEXUS, and the review finds no accepted race." The first two hold with one qualification each: the thread is started by 46 lines of C in `task.c` that know nothing of HTTP, and the pool has no `unsafe` of its own beyond the calls of SQLite that it had.
+The plan's test for M4 was: "the HTTP server has no thread in C, a connection pool is written in safe NEXUS, and the review finds no accepted race." The first two hold with one qualification each: the thread is started by a C file, `task.c` (46 lines then, 71 now with the calls for stopping and for waiting), that knows nothing of HTTP, and the pool has no `unsafe` of its own beyond the calls of SQLite that it had.
 
 ## 6. Asking a task to stop
 
@@ -160,7 +160,7 @@ This is not a scheduler of green threads. A handler that waits, for a database o
 
 **A send that did not return.** macOS follows `MSG_DONTWAIT` in `recv` and not in `send`. A `send` on a blocking socket stayed in the system until the other side read, so `write_time` and `write_within` had no effect there, in every version of `std/net` before this one: a client that asked for a large answer and did not read it held a thread of the server for good. Every socket of a connection is non-blocking now. It was found when the loop, which was to write without waiting, waited.
 
-**What the measurement found.** With 10,000 idle connections parked, requests from 16 other connections fell from 145,000 a second to 67,000, although the idle ones had no thread. `sample` showed the time in `poll`, `recvfrom`, and `send`: on macOS, `poll` costs more for every socket that the process holds, even those it is not asked about. With a `kqueue` for each thread the server answers 147,103 requests a second with no idle connection and 144,255 beside 10,000, with one thread while they are idle (Apple M4 Max). On Linux a task waits with `poll` on its own socket and its pipe, and the parked connections are in `epoll`; nothing was measured there. `benchmarks/idle.py` writes the numbers for the three languages to `benchmarks/results/idle.md`.
+**What the measurement found.** With 10,000 idle connections parked, requests from 16 other connections fell from 145,000 a second to 67,000, although the idle ones had no thread. `sample` showed the time in `poll`, `recvfrom`, and `send`: on macOS, `poll` costs more for every socket that the process holds, even those it is not asked about. With a `kqueue` for each thread the server answers 147,103 requests a second with no idle connection and 144,255 beside 10,000, with one thread while they are idle (Apple M4 Max; measured again with M5: 147,188 and 142,774). On Linux a task waits with `poll` on its own socket and its pipe, and the parked connections are in `epoll`; nothing was measured there. `benchmarks/idle.py` writes the numbers for the three languages to `benchmarks/results/idle.md`.
 
 ## 8. How it was checked
 
@@ -208,7 +208,7 @@ Fixed after the review, and each with tests:
 - A request that had come in part held its thread until the rest came. It waits without one now (section 7); three tests, each of which fails with its part taken out.
 - A test that hung had to be ended from outside, which left its process behind. `nexus test` ends it itself (`--timeout`).
 
-**On Linux.** The stage was run on Linux arm64 (kernel 7.0 in Docker, clang 19): the whole suite passed, and then the 147 tests of `std` and the 13 and 23 of the packages ran under the address and the thread sanitizer. The thread sanitizer found one more fault, which macOS had not shown: a turn put its connection into the table, let go of the lock, and then asked for the socket to be watched. In between, another thread could close the socket, and the number could already be a new connection's. Both are done inside the lock now, and 15 runs of the HTTP tests gave no report where the first run had. x86-64 was not run here, since the emulation crashed the Rust compiler; CI runs it at the next push.
+**On Linux.** The stage was run on Linux arm64 (kernel 7.0 in Docker, clang 19): the whole suite passed, and then the 147 tests of `std` and the 13 and 23 of the packages ran under the address and the thread sanitizer. The thread sanitizer found one more fault, which macOS had not shown: a turn put its connection into the table, let go of the lock, and then asked for the socket to be watched. In between, another thread could close the socket, and the number could already be a new connection's. Both are done inside the lock now, and 15 runs of the HTTP tests gave no report where the first run had. x86-64 was not run here, since the emulation crashed the Rust compiler; CI ran it at the next push, at `346e344`, and passed.
 
 **A third review** was given the resumable reader. About 2,350 ways of splitting requests gave no different answer and no way to read another request than the one sent; 60 clients that reset and closed at random gave no report from the sanitizers. It found:
 
@@ -230,7 +230,7 @@ A review of the loop ran about 500 random pipelines with slow reads and half-clo
 | After `stop`, requests already sent were not answered, and an answer on its way could be cut off | a connection that waited for its thread looked like one with nothing to do | marked, and left by `stop`; a test |
 | Pieces of exactly 4,096 bytes cost a thread each | a full read was taken to mean that more was behind it | the loop looks first |
 
-It was run on Linux arm64 as the second stage was: the suite passed, the 160 tests of `std` and the 13 and 23 of the packages ran under both sanitizers without a report, and so did 10 more runs each of the HTTP, net, and task tests under the thread sanitizer. x86-64 was not run here.
+It was run on Linux arm64 as the second stage was: the suite passed, the 160 tests of `std` and the 13 and 23 of the packages ran under both sanitizers without a report, and so did 10 more runs each of the HTTP, net, and task tests under the thread sanitizer. x86-64 was not run here; CI ran it at `f5cff57` and passed.
 
 **What the sanitizers of these three stages saw** was the runtime, the C files of the libraries, and every allocation and release of memory, but not the reads, the writes, and the data of the code generated from NEXUS: the compiler did not mark its functions for them. It does since the ninth part of the plan (`20-v0.1-scope.md`), and all tests of `std` and of the packages then ran clean under the address and the thread sanitizer on macOS.
 
@@ -246,7 +246,7 @@ A second, softer criterion: if a server written this way is slower than the one 
 
 ## 10. What is left, and why it waits
 
-- **More than one element for each borrower.** `each` lends elements one by one. Two tasks that each work on a half of one list, as two slices, still cannot be written: there are no slices, and `start` takes owned values. A borrow held by any task of a group, as `std::thread::scope` of Rust allows, needs the checker to know that a group ends before a borrow does.
+- **More than one element for each borrower.** `each` lends elements one by one. Two tasks that each work on a half of one list, as two slices, still cannot be written: a part of a list can only be read, not lent with `&mut`, and `start` takes owned values. A borrow held by any task of a group, as `std::thread::scope` of Rust allows, needs the checker to know that a group ends before a borrow does.
 - **Tasks that are not threads.** A handler that waits holds its thread. Ending that needs a task that can be put down and taken up again in the middle of a function, which changes how the compiler builds every function that waits.
 - **A wait that says it was stopped.** `sync.when` and `task.join` wait on. A `when` that returns an `Option` would end them, and is `when_within` with a long time today.
 - **Closures.** `work` gets what it needs from outside as one argument, moved in. Three values need a struct. This is the cost of having no closures, and it is paid at every `with`.

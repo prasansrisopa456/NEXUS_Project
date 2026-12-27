@@ -17,15 +17,15 @@ ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 
 The compiler looks for the library in the directory that `NEXUS_STD` names, else in `std` or `lib/nexus/std` beside itself or above. The last part of the path is the name the module has in the program: `hex.encode`, `sha256.sum`.
 
-Three things hold for every module:
+Five things hold for the library:
 
 - **Bytes are a `String`.** A `String` holds any bytes, as a string does in Go; text is UTF-8 by convention. `string_byte` reads one byte and `string_push` adds one.
 - **What can fail returns an `Option` or a `Result`**, and `?` passes the failure on. Nothing here stops the program for bad input from outside. A function stops the program only for a mistake of the caller, and its comment says so.
-- **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `task`, and `sync`, which also has the one place where a lock that is held is what makes a `&mut` borrow right. Everything else, HTTP and its middleware included, is NEXUS that the compiler checks.
+- **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `task`, and `sync`. Two of these have more: `sync` has the one place where a lock that is held is what makes a `&mut` borrow right, and `task` hands its work, and in `each` the elements of a list, to other threads by address. Everything else, HTTP and its middleware included, is NEXUS that the compiler checks.
 - **Only TLS and the public keys need a library that the system may not have**: OpenSSL 3.0 or later with its header and `pkg-config`. A program that imports neither `crypto/tls`, `crypto/pkey`, nor what is built on them (`net/https`, `rsa`, `ecdsa`, `ed25519`, `x509`) is built without it.
 - **What holds something of the system gives it back by itself.** A file, a connection, and a listener are closed when their owner ends, on every way out of a function. This is the `Drop` trait of the language, which a program can use for its own types (see `docs/20-v0.1-scope.md`).
 
-Every example on this page is run by the test suite, with the output shown under it. `nexus doc std/<file>.nx` prints every public name of a module with its comment.
+Every example on this page that has its output under it is run by the test suite. `nexus doc std/<file>.nx` prints every public name of a module with its comment.
 
 | Module | For |
 |---|---|
@@ -169,7 +169,7 @@ Limits: 200 levels of arrays and objects inside each other, and no limit on the 
 
 ## `std/collections/map`
 
-A hash map from keys of any type to values of any type: `new`, `insert` (which gives back the value that was there), `get` and `get_mut` (a borrow of the value, which may be absent), `contains`, `remove`, `len`. The entries are in `entries`, in the order they were added.
+A hash map from keys of any type to values of any type: `new`, `insert` (which gives back the value that was there), `get` and `get_mut` (a borrow of the value, which may be absent), `contains`, `remove`, `len`. The entries are in `entries`, in the order they were added, until a `remove`, which puts the last entry in the place of the one it takes out.
 
 ```nexus
 import "std/collections/map"
@@ -227,7 +227,7 @@ ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 48
 ```
 
-SHA-1 is broken for telling two documents apart and is here for protocols that name it. None of the three is a way to store a password: that needs a slow function made for it (bcrypt, argon2), which is not here yet.
+SHA-1 is broken for telling two documents apart and is here for protocols that name it. None of the three is a way to store a password: that needs a slow function made for it, which is [`std/crypto/pbkdf2`](#stdcryptopbkdf2). bcrypt and argon2 are not here.
 
 ## `std/crypto/sha3`
 
@@ -382,7 +382,7 @@ A connection that ends without the closing message of TLS is an error, not an en
 
 ## `std/crypto/pkey`, `rsa`, `ecdsa`, `ed25519`, `x509`
 
-Signatures with a public key, by OpenSSL: RSA (PKCS #1 1.5 with SHA-256), ECDSA on P-256 with SHA-256, and Ed25519. `pkey` has the keys: `private_key(&pem)` and `public_key(&pem)` read them, `private_pem` and `public_pem` write them, and `generate_rsa(bits)`, `generate_p256()`, and `generate_ed25519()` make them. `rsa`, `ecdsa`, and `ed25519` sign and verify with one kind each and refuse a key of another; `rsa.verify` also refuses a key below 2048 bits. `x509` reads a certificate: whom it is of, who signed it, when it is valid, whether it is for a name, and its public key. It does not say whether to trust it, which `tls` does on a connection.
+Signatures with a public key, by OpenSSL: RSA (PKCS #1 1.5 with SHA-256), ECDSA on P-256 with SHA-256, and Ed25519. `pkey` has the keys: `private_key(&pem)` and `public_key(&pem)` read them, `private_pem` and `public_pem` write them, and `generate_rsa(bits)`, `generate_p256()`, and `generate_ed25519()` make them. `rsa`, `ecdsa`, and `ed25519` sign and verify with one kind each and refuse a key of another; `ecdsa.sign_fixed` and `verify_fixed` use the form of 64 bytes that tokens have; `rsa.verify` also refuses a key below 2048 bits. `x509` reads a certificate: whom it is of, who signed it, when it is valid, whether it is for a name, and its public key. It does not say whether to trust it, which `tls` does on a connection.
 
 ```nexus
 import "std/crypto/pkey"
@@ -889,11 +889,11 @@ A task is asked to stop, never made to. `stop` sets a flag that every wait which
 
 What a task can reach is what was moved into its state, and that state is only read. A borrow cannot be put into the state of a bound function, so a task never holds a borrow of a value that belongs to another thread. What tasks change together goes through `std/sync`, as in the two examples above.
 
-A task is a thread of the system: starting one and waiting for it takes about 12 microseconds on an Apple M4 Max, against 8 nanoseconds for a `with` on a mutex that nobody else wants and 1 for `add` on an atomic. A server in `std/net` holds a thread for a connection only while it has a request. A failed `assert`, or any other stop, in a task stops the whole program. A task ends only when its function returns; `stop` is what tells it to.
+A task is a thread of the system: starting one and waiting for it takes about 12 microseconds on an Apple M4 Max, against 8 nanoseconds for a `with` on a mutex that nobody else wants and 1 for `add` on an atomic. A server on `net.serve_turns`, as that of `std/net/http` is, holds a thread for a connection only while there is work for it; `net.serve` holds one for as long as the connection is open. A failed `assert`, or any other stop, in a task stops the whole program. A task ends only when its function returns; `stop` is what tells it to.
 
 ## `std/database/sql`
 
-What a program needs from a SQL database, whichever one it is. A driver gives a type with the trait `Connection`; `packages/sqlite` is the one there is, and its guide has the examples that run.
+What a program needs from a SQL database, whichever one it is. A driver gives a type with the trait `Connection`; `packages/sqlite`, `packages/postgres`, and `packages/mysql` are the ones there are, and their guides have examples.
 
     let mut with = sql.params()
     sql.text(&mut with, &name)
@@ -925,9 +925,9 @@ There is no driver chosen at run time: traits have static dispatch, so a functio
 
 ## `std/net`
 
-`listen(host, port)` gives a `Listener` and `accept(listener, wait)` its next connection; `connect(host, port, wait)` gives a connection to a name or an address. A `Conn` is a `Reader` and a `Writer`. Waits are in nanoseconds, and below zero means without end. Each is closed when its owner ends.
+`listen(host, port)` gives a `Listener` and `accept(listener, wait)` its next connection; `connect(host, port, wait)` gives a connection to a name or an address. A `Conn` is a `Reader` and a `Writer`. Waits are in nanoseconds, and below zero means without end. For `connect` the wait is for each address of the name, below zero leaves it to the system, and finding the addresses is not counted. Each is closed when its owner ends.
 
-Reading and writing wait without end unless a time is set: `read_within(conn, length)` gives all reads from now on that long together, after which a read fails with an error for which `timed_out(error)` is true. A server sets these, or a client that says nothing holds a thread for ever.
+Reading and writing wait without end unless a time is set: `read_within(conn, length)` gives all reads from now on that long together, after which a read fails with an error for which `timed_out(error)` is true; `write_within(conn, length)` is the same for writes. A server sets these, or a client that says nothing holds a thread for ever.
 
 `lookup(name)` gives the addresses of a name. `udp(host, port)`, `send_to`, and `receive` are for packets. `serve(listener, handler, most)` is what a server is built on: a thread for every connection, with a limit on how many are open. `handler` is a `Bound<fn(Conn)>`, and every thread is an owner of it: its state is only read, and what the connections change together is a `sync.Mutex` or a `sync.Atomic` in that state. The loop that accepts and the threads are NEXUS on `std/task`; `stop()` makes `serve` return once the open connections have ended.
 
@@ -1069,11 +1069,11 @@ To serve, give the handler to `run` with a listener and the limits of the server
         Result.Err(error) => print(&error.message),
     }
 
-`run` returns when a handler has called `net.stop()` and the open connections have ended. A connection that sends nothing for 5 milliseconds after an answer is set aside without a thread until it sends again (`park_after`), so many quiet connections cost memory and no threads. A request that has come in part waits the same way, and so does an answer that the client does not take at once, so a client that sends or reads slowly holds no thread either. The thread that watches the sockets reads such requests and writes such answers itself, and a thread is taken only when a request is whole, for its handler. The time for the headers and for the body of a request, and for the writing of an answer, is counted from their start, and 0 or less is no limit. A body in chunks may have 8 KiB of lines after its last chunk, and framing of 16 KiB and 8 bytes for each byte of the body. `limits()` gives 8 KiB for the headers of a request, 1 MiB for its body, 10 seconds for the headers to come, 30 for the body, 60 for a connection with no request on it, 30 to write an answer, and 1024 connections at once; each is a field that can be set. A request that breaks one gets 431, 413, or 408, and the connection is closed. `examples/http/server.nx` is a whole server, and `examples/service` one with tokens.
+`run` returns when a handler has called `net.stop()` and the open connections have ended. A connection that sends nothing for 5 milliseconds after an answer is set aside without a thread until it sends again (`park_after`), so many quiet connections cost memory and no threads. A request that has come in part waits the same way, and so does an answer that the client does not take at once, so a client that sends or reads slowly holds no thread either. The thread that watches the sockets reads such requests and writes such answers itself, and a thread is taken only when a request is whole, for its handler. The time for the headers and for the body of a request, and for the writing of an answer, is counted from their start, and 0 or less is no limit. A body in chunks may have 8 KiB of lines after its last chunk, and framing of 16 KiB and 8 bytes for each byte of the body. `limits()` gives 8 KiB for the headers of a request, 1 MiB for its body, 10 seconds for the headers to come, 30 for the body, 60 for a connection with no request on it, 30 to write an answer, and 1024 connections at once; each is a field that can be set. A request that breaks one gets 431, 413, or 408, and the connection is closed. A target of more than 4096 bytes gets 414, whatever the limits. `examples/http/server.nx` is a whole server, and `examples/service` one with tokens.
 
 The server reads bodies with a length or in chunks, answers `Expect: 100-continue`, keeps connections open, and takes requests that were sent before the answer to the one before. A request with both a length and chunks, with two lengths that differ, or with a line end that is not `\r\n` is refused: these are how one reader is made to see another request than the next. What a handler puts into a header cannot start a second header.
 
-The client: `get(client, url)`, `post_json(client, url, value)`, and `fetch(client, method, url, headers, body)` send one request over a connection of its own and give the response, whatever its status. `client()` waits 30 seconds for each step and takes answers of up to 16 MiB. This client takes only `http://`; that of `std/net/https` takes both.
+The client: `get(client, url)`, `post_json(client, url, value)`, and `fetch(client, method, url, headers, body)` send one request over a connection of its own and give the response, whatever its status from 200 on. A redirect is not followed. An answer with a status below 100 is not HTTP and is an error. `client()` waits 30 seconds for each step and takes answers of up to 16 MiB. This client takes only `http://`; that of `std/net/https` takes both.
 
 **What it does not do.** HTTP/2 (put a proxy in front; `deploy/Caddyfile` shows one). TLS is in `std/net/https`, below. An answer that is sent while it is made. And an answer for a handler that fails: a NEXUS program that stops, stops whole, so one `assert` that fails or one index out of range in a handler ends the server. A handler returns a 500 itself for what it can foresee; a supervisor starts the server again for the rest.
 
@@ -1163,7 +1163,7 @@ X-Request-Id: req-7
 
 `bearer` knows nothing of how a token is made: `check` is a function from the token to who it stands for. For a JWT it calls `jwt.verify` (see `packages/jwt` and `examples/service`).
 
-Three things a reader may look for are not here. An answer for a handler that fails, for the reason given above. A limit on the time a handler takes: nothing can stop a handler from outside, and the limits of the server are on reading and writing. And gzip, which waits for `compress/gzip`. Each `rate_limit` has a table of 8192 addresses of its own, in a `sync.Mutex` that the threads of the server share; with more addresses than that at a time, some share a count, which can refuse a client early and never lets one through.
+Three things a reader may look for are not here. An answer for a handler that fails, for the reason given above. A limit on the time a handler takes: nothing can stop a handler from outside, and the limits of the server are on reading and writing. And gzip, which waits for `compress/gzip`. Each `rate_limit` has a table of 8192 addresses of its own, in a `sync.Mutex` that the threads of the server share; with more addresses than that at a time, some share a count, which can refuse a client early and never lets one through. The address is that of the connection: behind a proxy it is the proxy's for every client, and the limit belongs in the proxy.
 
 ## What is not here
 
