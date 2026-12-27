@@ -25,6 +25,7 @@
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #else
 #include <sys/event.h>
 #endif
@@ -469,19 +470,79 @@ int32_t nxnet_poller_add(int32_t poller, int32_t fd, int32_t once, int32_t writi
 #endif
 }
 
+// What `nxnet_poller_next` gives after `nxnet_wake`: below any error.
+#define NX_WOKEN (-30000)
+
+int32_t nxnet_woken_code(void) { return NX_WOKEN; }
+
+#ifdef __linux__
+// Marks the descriptor of a waker in the upper half of what the set
+// gives back, which is zero for a socket.
+#define WAKE_MARK ((uint64_t)1 << 32)
+#endif
+
+// Lets another thread end a wait on the set: gives the number to do it
+// by, or an error. `nxnet_waker_free` gives it back, after which it
+// must not be used: on macOS it is the set itself.
+int32_t nxnet_waker_new(int32_t poller) {
+#ifdef __linux__
+    int waker = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (waker < 0) return -errno;
+    struct epoll_event event = {0};
+    event.events = EPOLLIN;
+    event.data.u64 = WAKE_MARK | (uint32_t)waker;
+    if (epoll_ctl(poller, EPOLL_CTL_ADD, waker, &event) != 0) {
+        int error = errno;
+        close(waker);
+        return -error;
+    }
+    return waker;
+#else
+    struct kevent change;
+    EV_SET(&change, 0, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
+    return kevent(poller, &change, 1, NULL, 0, NULL) < 0 ? -errno : poller;
+#endif
+}
+
+void nxnet_wake(int32_t waker) {
+#ifdef __linux__
+    uint64_t one = 1;
+    // It does not block, and one that is full wakes already.
+    (void)!write(waker, &one, sizeof one);
+#else
+    struct kevent change;
+    EV_SET(&change, 0, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+    kevent(waker, &change, 1, NULL, 0, NULL);
+#endif
+}
+
+void nxnet_waker_free(int32_t waker) {
+#ifdef __linux__
+    close(waker);
+#else
+    (void)waker;
+#endif
+}
+
 // A socket of the set that is ready, after waiting at most `wait`
-// nanoseconds for one; -ETIMEDOUT if none was.
+// nanoseconds for one; -ETIMEDOUT if none was, NX_WOKEN if the wait was
+// ended by `nxnet_wake`.
 int32_t nxnet_poller_next(int32_t poller, int64_t wait) {
     for (;;) {
 #ifdef __linux__
         struct epoll_event event;
         int count = epoll_wait(poller, &event, 1, (int)((wait + 999999) / 1000000));
+        if (count > 0 && (event.data.u64 >> 32) != 0) {
+            uint64_t wakes;
+            (void)!read((int)(uint32_t)event.data.u64, &wakes, sizeof wakes);
+            return NX_WOKEN;
+        }
         if (count > 0) return event.data.fd;
 #else
         struct kevent event;
         struct timespec time = {(time_t)(wait / 1000000000), (long)(wait % 1000000000)};
         int count = kevent(poller, NULL, 0, &event, 1, &time);
-        if (count > 0) return (int32_t)event.ident;
+        if (count > 0) return event.filter == EVFILT_USER ? NX_WOKEN : (int32_t)event.ident;
 #endif
         if (count == 0) return -ETIMEDOUT;
         if (errno != EINTR) return -errno;

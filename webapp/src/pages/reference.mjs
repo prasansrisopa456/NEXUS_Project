@@ -20,7 +20,8 @@ const GROUPS = [
     ['04-memory-safety', 'ความเป็นเจ้าของ region และหน่วยความจำที่มีตัวจัดการ'],
     ['05-concurrency', 'task, actor และ structured concurrency'],
     ['25-concurrency-threads', 'thread, mutex, channel และการสั่งหยุด ตามที่สร้างจริง'],
-    ['26-failure-isolation', 'ความผิดพลาดที่ไม่ทำให้โปรแกรมหยุดทั้งตัว ทำแล้วบางส่วน'],
+    ['26-failure-isolation', 'ความผิดพลาดที่ไม่ทำให้โปรแกรมหยุดทั้งตัว ตามที่สร้างจริง'],
+    ['29-waiting-connections', 'การส่งข้อมูลหาการเชื่อมต่อที่รออยู่ สร้างแล้วขั้นแรกจากสี่ขั้น'],
   ]],
   ['Compiler and runtime', 'Compiler และ runtime', [
     ['06-compiler-and-ir', 'frontend, IR, การ optimize และ backend'],

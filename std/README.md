@@ -1330,6 +1330,116 @@ ping
 no such host
 ```
 
+**Sending to a connection that waits.** A connection of `serve_turns` can be given a mailbox, to which any task posts; the post wakes the connection for a turn, on the loop, and no thread waits for it meanwhile. `mailbox(most)` makes one in which at most `most` bytes may wait, `sender(&box)` gives the end that tasks post to, `same(&sender)` one more of it, and `attach(conn, box)`, in a turn, gives the mailbox to the connection. In its turns the connection takes what was posted with `take_mail(conn)`, a `List<Shared<String>>` in the order of the posts, and writes it as its protocol wants; the server does not write it for it.
+
+`post(&sender, message)` never waits. It is false if the message was not queued: the mailbox would hold more than it may, or it is closed. `post_shared` gives one copy of a message to many mailboxes. `finish(&sender)` says that no more will come, after which `mail_ended(conn)` is true once all has been taken. A mailbox is closed with its connection, however that ends, and one that no connection took is closed where its owner ends; `attach` is false, and the mailbox closed, for a connection that no loop of `serve_turns` serves.
+
+Two rules for a turn of a connection with a mailbox. A turn on the loop for a message has nothing to read, so it reads within a time (`read_within`). And it takes its mail before it returns `Turn.Wait`; while it has something of its own still to write it may leave the mail for later.
+
+```nexus
+import "std/net"
+import "std/io"
+import "std/sync"
+import "std/task"
+import "std/time"
+
+// What the turns share: where the sender of a new connection goes.
+struct Hall {
+    senders: Shared<sync.Channel<net.Sender>>,
+}
+
+struct Guest {
+    joined: bool,
+}
+
+fn guest() -> Guest {
+    Guest { joined: false }
+}
+
+fn turn(hall: &Hall, conn: &mut net.Conn, guest: &mut Guest, on: net.On) -> net.Turn {
+    // Writing may wait, so it is done on a thread.
+    match on {
+        net.On.Loop => return net.Turn.Thread,
+        net.On.Thread => {},
+    }
+    if !guest.joined {
+        guest.joined = true
+        let box = net.mailbox(4096)
+        sync.send(&*hall.senders, net.sender(&box))
+        net.attach(conn, box)
+    }
+    // The client says nothing here. A turn for a message finds nothing
+    // to read, and one for a client that has gone finds the end.
+    let mut said = string_new()
+    net.read_within(conn, 1)
+    match conn.read(&mut said, 100) {
+        Result.Ok(count) => if count == 0 {
+            return net.Turn.Close
+        },
+        Result.Err(error) => if !net.timed_out(&error) {
+            return net.Turn.Close
+        },
+    }
+    net.write_within(conn, time.SECOND)
+    for message in &net.take_mail(conn) {
+        match conn.write(&*message) {
+            Result.Ok(_) => {},
+            Result.Err(_) => return net.Turn.Close,
+        }
+    }
+    net.Turn.Wait
+}
+
+struct Serving {
+    listener: Shared<sync.Channel<net.Listener>>,
+    senders: Shared<sync.Channel<net.Sender>>,
+}
+
+fn serving(state: &Serving) {
+    match sync.receive(&*state.listener) {
+        Option.Some(listener) => net.serve_turns(listener, bind(Hall { senders: clone(&state.senders) }, turn), guest, 100, 0),
+        Option.None => {},
+    }
+}
+
+fn main() {
+    let local = string_from("127.0.0.1")
+    let listener = match net.listen(&local, 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => return,
+    }
+    let port = net.port(&listener)
+    let hand: Shared<sync.Channel<net.Listener>> = shared_new(sync.channel(1))
+    sync.send(&*hand, listener)
+    let senders: Shared<sync.Channel<net.Sender>> = shared_new(sync.channel(1))
+    let group = task.group()
+    task.start(&group, bind(Serving { listener: hand, senders: clone(&senders) }, serving))
+
+    let mut client = match net.connect(&local, port, 5 * time.SECOND) {
+        Result.Ok(client) => client,
+        Result.Err(_) => return,
+    }
+    // Any task that has the sender can post. The connection waits with
+    // no thread until one does.
+    match sync.receive(&*senders) {
+        Option.Some(sender) => print(net.post(&sender, string_from("hello"))),
+        Option.None => {},
+    }
+    let mut got = string_new()
+    net.read_within(&mut client, 5 * time.SECOND)
+    match client.read(&mut got, 100) {
+        Result.Ok(_) => print(&got),
+        Result.Err(error) => print(&error.message),
+    }
+    net.stop()
+}
+```
+
+```text
+true
+hello
+```
+
 ## `std/net/http`
 
 A handler is a function from a request to a response, `fn(&mut http.Request) -> http.Response`, given to the server as `bound(function)`, or as `bind(state, function)` when it has state of its own, which every thread reads and none can change. `text`, `respond`, `json_response`, and `status_only` make responses; `header`, `query_value`, and `param` read a request.

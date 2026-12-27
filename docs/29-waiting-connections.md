@@ -1,6 +1,6 @@
 # NEXUS — Sending to a Waiting Connection
 
-Status: proposed 2026-12-28, and the three points of section 9 decided by the owner the same day. Nothing here is built yet. This is the design of M9 in `24-production-plan.md`.
+Status: proposed 2026-12-28, and the three points of section 9 decided by the owner the same day. Stage 1 of section 7 is built (section 11); the rest is not. This is the design of M9 in `24-production-plan.md`.
 
 ## 1. What cannot be written today
 
@@ -13,7 +13,8 @@ A **mailbox** holds what is to be sent on one connection. The connection owns it
 ```nexus
 // std/net
 pub fn mailbox(most: i32) -> Mailbox                      // at most `most` bytes may wait
-pub fn sender(box: &Mailbox) -> Sender                    // `clone(&sender)` for one more
+pub fn sender(box: &Mailbox) -> Sender
+pub fn same(to: &Sender) -> Sender                        // one more, for another task
 pub fn post(to: &Sender, message: String) -> bool         // never waits; false: not queued
 pub fn post_shared(to: &Sender, message: &Shared<String>) -> bool   // one copy for many
 pub fn finish(to: &Sender)                                // no more will come
@@ -125,3 +126,17 @@ The design goes back to the owner if the HTTP server answers more than 5% fewer 
 ## 10. What this does not do
 
 No WebSocket and no publish and subscribe: M10 is built on the sender. No message to a task, only to a connection; a channel does that. No delivery to another machine (M12). Nothing tells a sender that the client has received a message, only that it was queued.
+
+## 11. Stage 1: the mailbox and the loop that wakes
+
+Done 2026-12-28, in `std/net.nx` and `std/net.c`. Nothing in the compiler changed.
+
+**As designed**, with two differences. One more sender is made with `net.same(&sender)`, as `same(&pool)` does for a database: a value with a `private` field cannot be cloned outside its module. `mail_ended` was added, without which a turn could not tell that `finish` was called.
+
+**Checked** by nine tests in `std/net_test.nx`: a post to a connection that waits; a post while its turn runs; eight tasks posting 4,000 numbered messages to one connection, each of which arrived once and in the order of its task; 20 messages to 100 connections; a client that does not read, which fills its mailbox and costs fewer than 5 turns in 300 ms; `finish`; a client that goes and a turn that fails; a connection that only gets messages under an idle limit; and mailboxes that no connection holds. Taking out the look after a connection is parked makes the second fail, and taking out the mark at the start of a turn makes the fifth fail.
+
+The tests of `std`, of the packages, and of `tests/run` passed on macOS arm64 and Linux arm64, with the address and the thread sanitizer; on Linux the address sanitizer reports the same six programs of `tests/run` as before this stage. `net_test` was also run many times over, eight at a time, with no failure left: on macOS, 80 runs in a row use up the ports of the machine, so the address sanitizer run there was repeated in batches of 24, 96 runs in all.
+
+**Cost.** The HTTP server, which does not use mail yet, answered 0.2% fewer requests a second on kept connections, within the 2% between two runs (macOS, 10 rounds in turns). Its figure for a new connection for each request varied too much between runs to say anything (47%). Not measured on Linux.
+
+**Not yet there.** No program outside the tests uses a mailbox, `std/net/http` does not know of one, and the broadcast to 10,000 connections has not been measured. That the ring leaves alone a connection that waits for its thread has no test of its own. A turn on the loop that is woken for a message runs on the loop, so one post to very many connections holds the loop until all their turns have run; how long that is comes with stage 3.

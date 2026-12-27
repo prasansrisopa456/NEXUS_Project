@@ -39,6 +39,10 @@ extern "net.c" "pthread" fn nxnet_receive(fd: i32, into: Ptr, room: i32, wait: i
 extern "net.c" "pthread" fn nxnet_poller_new() -> i32
 extern "net.c" "pthread" fn nxnet_poller_add(poller: i32, fd: i32, once: bool, writing: bool) -> i32
 extern "net.c" "pthread" fn nxnet_poller_next(poller: i32, wait: i64) -> i32
+extern "net.c" "pthread" fn nxnet_woken_code() -> i32
+extern "net.c" "pthread" fn nxnet_waker_new(poller: i32) -> i32
+extern "net.c" "pthread" fn nxnet_wake(waker: i32)
+extern "net.c" "pthread" fn nxnet_waker_free(waker: i32)
 extern "net.c" "pthread" fn nxnet_stopping() -> bool
 extern "net.c" "pthread" fn nxnet_busy(by: i32)
 extern "net.c" "pthread" fn nxnet_busy_now() -> i32
@@ -126,6 +130,10 @@ pub struct Conn {
     // be done; 0 for no end.
     private read_by: i64,
     private write_by: i64,
+    // The bell of the loop that serves it, if `serve_turns` accepted
+    // this one, and the mailbox that `attach` gave it.
+    private bell: Option<Shared<sync.Mutex<Bell>>>,
+    private mail: Option<Mailbox>,
 }
 
 impl Drop for Conn {
@@ -169,7 +177,7 @@ pub fn accept(listener: &Listener, wait: i64) -> Result<Conn, io.Error> {
     if fd < 0 {
         return Result.Err(failure(fd))
     }
-    Result.Ok(Conn { fd: fd, slot: Option.None, read_by: 0, write_by: 0 })
+    Result.Ok(conn_of(fd))
 }
 
 /// A connection to `port` of `host`, a name or an address. `wait` is
@@ -180,7 +188,7 @@ pub fn connect(host: &String, port: i32, wait: i64) -> Result<Conn, io.Error> {
     if fd < 0 {
         return Result.Err(failure(fd))
     }
-    Result.Ok(Conn { fd: fd, slot: Option.None, read_by: 0, write_by: 0 })
+    Result.Ok(conn_of(fd))
 }
 
 /// Everything read from now on must be done within `length`
@@ -288,6 +296,233 @@ impl io.Writer for Conn {
             return Result.Err(failure(count))
         }
         Result.Ok(count)
+    }
+}
+
+// ---- mail: sending to a connection that waits ----
+
+// What the loop of `serve_turns` is told: the numbers of the
+// connections that have mail, and how it is woken, which is -1 once
+// the loop has ended.
+struct Bell {
+    rung: List<i32>,
+    waker: i32,
+}
+
+// What waits to be sent on one connection.
+struct Mail {
+    queue: List<Shared<String>>,
+    bytes: i64,
+    most: i64,
+    // No connection will take from it again.
+    closed: bool,
+    // `finish` was called.
+    finished: bool,
+    // Something has come that no turn has seen. While it is set, no
+    // post rings the bell again.
+    arrived: bool,
+    // The bell of the loop to wake, once a connection of one holds the
+    // mailbox, and the number of that connection.
+    bell: Option<Shared<sync.Mutex<Bell>>>,
+    at: i32,
+}
+
+/// The end of a mailbox that a connection holds. One that is dropped,
+/// attached or not, is closed: nothing more can be posted to it.
+pub struct Mailbox {
+    private mail: Shared<sync.Mutex<Mail>>,
+}
+
+impl Drop for Mailbox {
+    fn drop(self: &mut Mailbox) {
+        sync.with(&*self.mail, 0, shut)
+    }
+}
+
+/// The end of a mailbox that tasks post to. `same` gives one more.
+pub struct Sender {
+    private mail: Shared<sync.Mutex<Mail>>,
+}
+
+// Whom to call: a bell, and the number of the connection.
+struct Call {
+    bell: Shared<sync.Mutex<Bell>>,
+    at: i32,
+}
+
+fn shut(mail: &mut Mail, unused: i32) {
+    mail.closed = true
+    mail.bytes = 0
+    exchange(&mut mail.queue, list_new())
+}
+
+fn call_of(mail: &Mail) -> Option<Call> {
+    let bell = &mail.bell
+    match bell {
+        Option.Some(bell) => Option.Some(Call { bell: clone(bell), at: mail.at }),
+        Option.None => Option.None,
+    }
+}
+
+// Notes that something has come, and says whom to call if it is the
+// first since a turn looked.
+fn news(mail: &mut Mail) -> Option<Call> {
+    if mail.arrived {
+        return Option.None
+    }
+    mail.arrived = true
+    call_of(mail)
+}
+
+fn add_ring(bell: &mut Bell, at: i32) {
+    if bell.waker < 0 {
+        return
+    }
+    // A wake that was asked for and not yet answered takes this one
+    // with it.
+    if list_len(&bell.rung) == 0 {
+        unsafe { nxnet_wake(bell.waker) }
+    }
+    list_push(&mut bell.rung, at)
+}
+
+fn ring(call: Option<Call>) {
+    match call {
+        Option.Some(call) => sync.with(&*call.bell, call.at, add_ring),
+        Option.None => {},
+    }
+}
+
+/// A mailbox in which at most `most` bytes may wait to be sent. A
+/// connection of `serve_turns` takes it with `attach`; any task posts
+/// to it through a `sender`.
+pub fn mailbox(most: i32) -> Mailbox {
+    Mailbox { mail: shared_new(sync.mutex(Mail { queue: list_new(), bytes: 0, most: most as i64, closed: false, finished: false, arrived: false, bell: Option.None, at: -1 })) }
+}
+
+/// A sender of the mailbox.
+pub fn sender(box: &Mailbox) -> Sender {
+    Sender { mail: clone(&box.mail) }
+}
+
+/// The sender once more, for another task.
+pub fn same(to: &Sender) -> Sender {
+    Sender { mail: clone(&to.mail) }
+}
+
+// Nothing if the message was not queued, else whom to call, if anyone.
+fn put_mail(mail: &mut Mail, message: Shared<String>) -> Option<Option<Call>> {
+    let more = string_len(&*message) as i64
+    if mail.closed || mail.finished || mail.bytes + more > mail.most {
+        return Option.None
+    }
+    mail.bytes += more
+    list_push(&mut mail.queue, message)
+    Option.Some(news(mail))
+}
+
+/// `post` of a message that many get: one copy of it serves them all.
+pub fn post_shared(to: &Sender, message: &Shared<String>) -> bool {
+    match sync.with(&*to.mail, clone(message), put_mail) {
+        Option.Some(call) => {
+            ring(call)
+            true
+        },
+        Option.None => false,
+    }
+}
+
+/// Puts `message` in the mailbox for its connection to send. It never
+/// waits. False if it was not queued: the mailbox is closed or
+/// finished, or it would hold more bytes than it may.
+pub fn post(to: &Sender, message: String) -> bool {
+    let message = shared_new(message)
+    post_shared(to, &message)
+}
+
+fn end_mail(mail: &mut Mail, unused: i32) -> Option<Call> {
+    if mail.closed || mail.finished {
+        return Option.None
+    }
+    mail.finished = true
+    news(mail)
+}
+
+/// Says that no more will be posted. What waits is still taken.
+pub fn finish(to: &Sender) {
+    ring(sync.with(&*to.mail, 0, end_mail))
+}
+
+fn hang(mail: &mut Mail, call: Call) {
+    mail.bell = Option.Some(clone(&call.bell))
+    mail.at = call.at
+}
+
+/// Gives the connection its mailbox, so that a post wakes it for a
+/// turn. A connection holds one: another takes its place, and the first
+/// is closed. It is closed with the connection. False, and the mailbox
+/// is closed, if no loop of `serve_turns` serves the connection.
+pub fn attach(conn: &mut Conn, box: Mailbox) -> bool {
+    let at = conn.fd
+    let bell = &conn.bell
+    match bell {
+        Option.Some(bell) => sync.with(&*box.mail, Call { bell: clone(bell), at: at }, hang),
+        Option.None => return false,
+    }
+    conn.mail = Option.Some(box)
+    true
+}
+
+fn empty_mail(mail: &mut Mail, unused: i32) -> List<Shared<String>> {
+    mail.bytes = 0
+    mail.arrived = false
+    exchange(&mut mail.queue, list_new())
+}
+
+/// What has been posted to the connection and not yet taken, in the
+/// order it was posted. Nothing without a mailbox.
+pub fn take_mail(conn: &mut Conn) -> List<Shared<String>> {
+    let box = &conn.mail
+    match box {
+        Option.Some(box) => sync.with(&*box.mail, 0, empty_mail),
+        Option.None => list_new(),
+    }
+}
+
+fn all_taken(mail: &mut Mail, unused: i32) -> bool {
+    mail.finished && list_len(&mail.queue) == 0
+}
+
+/// Whether `finish` was called for the mailbox of the connection and
+/// all that was posted has been taken.
+pub fn mail_ended(conn: &Conn) -> bool {
+    let box = &conn.mail
+    match box {
+        Option.Some(box) => sync.with(&*box.mail, 0, all_taken),
+        Option.None => false,
+    }
+}
+
+// Before a turn: what has come is for the turn to see.
+fn look(mail: &mut Mail, unused: i32) {
+    mail.arrived = false
+}
+
+// After a turn: whom to call if something came while it ran.
+fn missed(mail: &mut Mail, unused: i32) -> Option<Call> {
+    if !mail.arrived {
+        return Option.None
+    }
+    call_of(mail)
+}
+
+// The mail of the connection, to reach it when the connection has gone
+// back into the table.
+fn mail_of(conn: &Conn) -> Option<Shared<sync.Mutex<Mail>>> {
+    let box = &conn.mail
+    match box {
+        Option.Some(box) => Option.Some(clone(&box.mail)),
+        Option.None => Option.None,
     }
 }
 
@@ -564,6 +799,30 @@ struct Turns<S> {
     parked: sync.Mutex<List<Option<Parked<S>>>>,
     poller: Poller,
     turn: Bound<fn(&mut Conn, &mut S, On) -> Turn>,
+    bell: Shared<sync.Mutex<Bell>>,
+}
+
+// Closes the bell when the loop ends, also by a failure: the senders
+// that are left ring it to no effect.
+struct Ringing {
+    bell: Shared<sync.Mutex<Bell>>,
+}
+
+fn hush(bell: &mut Bell, unused: i32) {
+    if bell.waker >= 0 {
+        unsafe { nxnet_waker_free(bell.waker) }
+        bell.waker = -1
+    }
+}
+
+impl Drop for Ringing {
+    fn drop(self: &mut Ringing) {
+        sync.with(&*self.bell, 0, hush)
+    }
+}
+
+fn take_rung(bell: &mut Bell, unused: i32) -> List<i32> {
+    exchange(&mut bell.rung, list_new())
 }
 
 // What the task of a connection gets: the number under which the
@@ -736,6 +995,10 @@ fn give_turn<S>(turns: &Turns<S>, taken: Parked<S>, on: On) -> i32 {
     }
     waiting.writing = false
     waiting.handed = false
+    match mail_of(&waiting.conn) {
+        Option.Some(mail) => sync.with(&*mail, 0, look),
+        Option.None => {},
+    }
     // A turn that fails closes the connection: on the way out of its
     // task, or, on the loop, at the return here.
     let mut lost = Open { counted: true }
@@ -789,7 +1052,13 @@ fn give_turn<S>(turns: &Turns<S>, taken: Parked<S>, on: On) -> i32 {
         },
     }
     waiting.since = time.steady()
+    let mail = mail_of(&waiting.conn)
     sync.with(&turns.parked, Parking { waiting: waiting, poller: turns.poller.fd }, park_and_watch)
+    // What was posted while the turn ran found no connection to wake.
+    match mail {
+        Option.Some(mail) => ring(sync.with(&*mail, 0, missed)),
+        Option.None => {},
+    }
     -1
 }
 
@@ -829,10 +1098,27 @@ fn start_turn<S>(group: &task.Group, turns: &Shared<Turns<S>>, fd: i32) {
     }
 }
 
-// A first turn on the loop for a connection that the system, or the
-// clock, has named: most such turns end there, and cost no thread.
-fn look_at<S>(group: &task.Group, turns: &Shared<Turns<S>>, fd: i32) {
-    match sync.with(&turns.parked, fd, unpark) {
+// A connection that waits and whose turn no thread is about to have:
+// one that does takes its mail then.
+fn unpark_waiting<S>(parked: &mut List<Option<Parked<S>>>, at: i32) -> Option<Parked<S>> {
+    if at >= list_len(parked) {
+        return Option.None
+    }
+    let slot = &parked[at]
+    let waits = match slot {
+        Option.Some(waiting) => !waiting.handed,
+        Option.None => false,
+    }
+    if !waits {
+        return Option.None
+    }
+    exchange(&mut parked[at], Option.None)
+}
+
+// A first turn on the loop for a connection that the system, the clock,
+// or its mail has named: most such turns end there, and cost no thread.
+fn look_at<S>(group: &task.Group, turns: &Shared<Turns<S>>, taken: Option<Parked<S>>) {
+    match taken {
         Option.Some(waiting) => {
             let thread_for = give_turn(&*turns, waiting, On.Loop)
             if thread_for >= 0 {
@@ -861,8 +1147,10 @@ fn made_by<S>(fresh: &fn() -> S) -> S {
 /// connection.
 ///
 /// A turn on `On.Loop` comes first when something has arrived, when
-/// there is room to write, or when a time of the connection has come.
-/// It must not wait. It reads what is there or writes what fits, and
+/// there is room to write, when a time of the connection has come, or
+/// when a message was posted to its mailbox (`attach`).
+/// It must not wait. One for a message has nothing to read, so a turn
+/// of a connection with a mailbox reads within a time (`read_within`). It reads what is there or writes what fits, and
 /// returns `Turn.Thread` when there is work to do, so a client that
 /// sends or reads a little at a time costs no thread at all. A turn on
 /// `On.Thread`, which a new connection gets at once, may take as long
@@ -870,7 +1158,13 @@ fn made_by<S>(fresh: &fn() -> S) -> S {
 /// so it should wait a short time and then return.
 ///
 /// A connection that waits with `Turn.Wait` longer than `idle`
-/// nanoseconds is closed; 0 or less lets it wait without end. With
+/// nanoseconds is closed; 0 or less lets it wait without end. A turn
+/// for a message starts the time over.
+///
+/// A connection with a mailbox takes its mail (`take_mail`) in every
+/// turn before it waits to read, and may leave it while it has
+/// something of its own still to write: a message that a turn leaves
+/// wakes it again only when another is posted. With
 /// `most` connections open, one more is closed at once.
 ///
 /// Every thread is an owner of `turn`, and its state is only read. A
@@ -885,7 +1179,11 @@ pub fn serve_turns<S>(listener: Listener, turn: Bound<fn(&mut Conn, &mut S, On) 
     // Without a set of sockets from the system there is nothing to
     // watch with. Not reached unless the program is out of sockets.
     assert(poller >= 0)
-    let turns = shared_new(Turns { parked: sync.mutex(list_new()), poller: Poller { fd: poller }, turn: turn })
+    let waker = unsafe { nxnet_waker_new(poller) }
+    assert(waker >= 0)
+    let bell: Shared<sync.Mutex<Bell>> = shared_new(sync.mutex(Bell { rung: list_new(), waker: waker }))
+    let ringing = Ringing { bell: clone(&bell) }
+    let turns = shared_new(Turns { parked: sync.mutex(list_new()), poller: Poller { fd: poller }, turn: turn, bell: bell })
     unsafe { nxnet_poller_add(poller, listener.fd, false, false) }
     let group = task.group()
     let mut looked = time.steady()
@@ -915,7 +1213,8 @@ pub fn serve_turns<S>(listener: Listener, turn: Bound<fn(&mut Conn, &mut S, On) 
                     continue
                 }
                 unsafe { nxnet_count(1) }
-                let conn = conn_of(accepted)
+                let mut conn = conn_of(accepted)
+                conn.bell = Option.Some(clone(&turns.bell))
                 match task.attempt(&fresh, made_by) {
                     Result.Ok(kept) => {
                         // A new connection has its request on the way:
@@ -932,7 +1231,11 @@ pub fn serve_turns<S>(listener: Listener, turn: Bound<fn(&mut Conn, &mut S, On) 
                 }
             }
         } else if fd >= 0 {
-            look_at(&group, &turns, fd)
+            look_at(&group, &turns, sync.with(&turns.parked, fd, unpark))
+        } else if fd == unsafe { nxnet_woken_code() } {
+            for at in &sync.with(&turns.bell, 0, take_rung) {
+                look_at(&group, &turns, sync.with(&turns.parked, at, unpark_waiting))
+            }
         }
         let now = time.steady()
         if now - looked >= 100 * time.MILLISECOND {
@@ -940,7 +1243,7 @@ pub fn serve_turns<S>(listener: Listener, turn: Bound<fn(&mut Conn, &mut S, On) 
             let found = sync.with(&turns.parked, Look { now: now, idle: idle }, look_through)
             unsafe { nxnet_count(-found.ended) }
             for due in &found.due {
-                look_at(&group, &turns, due)
+                look_at(&group, &turns, sync.with(&turns.parked, due, unpark))
             }
         }
     }
@@ -976,5 +1279,5 @@ pub fn open_connections() -> i32 {
 // public: called twice for one number it would make two owners of one
 // socket.
 fn conn_of(number: i32) -> Conn {
-    Conn { fd: number, slot: Option.None, read_by: 0, write_by: 0 }
+    Conn { fd: number, slot: Option.None, read_by: 0, write_by: 0, bell: Option.None, mail: Option.None }
 }

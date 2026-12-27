@@ -2975,7 +2975,7 @@ As of 2026-12-27. "Built" means the code is in this repository and its tests pas
 | M6 | HTTP/2 | not started | all of it |
 | M7 | HTTP/3 | not started | all of it, and only if a user needs it |
 | M8 | A failure that does not end the program | built, reviewed inside the project | a review from outside; what `26-failure-isolation.md`, section 17, lists as not covered |
-| M9 | A connection another task can write to | designed (`29-waiting-connections.md`), nothing built | all of it, in the four stages of the design |
+| M9 | A connection another task can write to | first of four stages built (`29-waiting-connections.md`) | HTTP answers in parts and server-sent events, the measurement, `when` and the inherited listener |
 | M10 | WebSocket, publish and subscribe | not started | all of it |
 | M11 | Tasks that cost little | first item built: threads are kept | tasks that are not threads, which needs a design document and a kill criterion first |
 | M12 | Running it, several machines | not started | all of it |
@@ -3010,7 +3010,7 @@ M6 and M7 run beside these; a proxy in front covers both until then. The owner p
 | `std/database/sql`, a database interface, and drivers with pools: `packages/sqlite`, `packages/postgres`, `std/database/mysql`; `std/database/redis` and `std/aws` | Migrations |
 | `examples/service`: a REST service with JSON, JWT, and its data in SQLite, PostgreSQL, or MySQL, measured against Go on SQLite | A cache or a session in the service; what its threads change together so far is the rate limit and the pools |
 | A test runner (`nexus test`), and guides whose examples the suite runs | |
-| A failure that ends one task and not the program, an answer of 500 for a handler that failed, and `task.supervise` (`26-failure-isolation.md`) | What else Erlang/Elixir have for a server that runs for long: tasks that cost little, a message to a waiting connection, WebSocket, publish and subscribe, a look into the running program, several machines (M8 to M12) |
+| A failure that ends one task and not the program, an answer of 500 for a handler that failed, and `task.supervise` (`26-failure-isolation.md`) | What else Erlang/Elixir have for a server that runs for long: tasks that cost little, a message to a waiting connection from the HTTP server (`net.serve_turns` has it), WebSocket, publish and subscribe, a look into the running program, several machines (M8 to M12) |
 
 This table was written with the plan and brought up to date after M8.
 
@@ -3199,7 +3199,7 @@ A connection of `serve_turns` gets a turn when bytes come, when there is room to
 - an answer sent in parts (another of the things M2 left out; gzip, the last of them, is in section 7), and server-sent events on it;
 - in passing: `sync.when` and `task.join` that can say they were stopped, and a listener made from a socket that the parent program passed on, for a restart that drops no connection (`25-concurrency-threads.md`, section 10).
 
-Size: medium. The design is `29-waiting-connections.md`, with the owner's decisions of 2026-12-28; nothing of it is built yet.
+Size: medium. The design is `29-waiting-connections.md`, with the owner's decisions of 2026-12-28. The first of its four stages is built: a mailbox of a connection of `net.serve_turns` that any task can post to.
 
 Done when: one task sends a message to 10,000 connections that wait, with no thread for each, and the time until the last has it is measured beside Elixir.
 
@@ -4238,7 +4238,7 @@ This is not part of the first version. The specification asks for intelligence t
 
 # NEXUS — Sending to a Waiting Connection
 
-Status: proposed 2026-12-28, and the three points of section 9 decided by the owner the same day. Nothing here is built yet. This is the design of M9 in `24-production-plan.md`.
+Status: proposed 2026-12-28, and the three points of section 9 decided by the owner the same day. Stage 1 of section 7 is built (section 11); the rest is not. This is the design of M9 in `24-production-plan.md`.
 
 ## 1. What cannot be written today
 
@@ -4251,7 +4251,8 @@ A **mailbox** holds what is to be sent on one connection. The connection owns it
 ```nexus
 // std/net
 pub fn mailbox(most: i32) -> Mailbox                      // at most `most` bytes may wait
-pub fn sender(box: &Mailbox) -> Sender                    // `clone(&sender)` for one more
+pub fn sender(box: &Mailbox) -> Sender
+pub fn same(to: &Sender) -> Sender                        // one more, for another task
 pub fn post(to: &Sender, message: String) -> bool         // never waits; false: not queued
 pub fn post_shared(to: &Sender, message: &Shared<String>) -> bool   // one copy for many
 pub fn finish(to: &Sender)                                // no more will come
@@ -4363,3 +4364,17 @@ The design goes back to the owner if the HTTP server answers more than 5% fewer 
 ## 10. What this does not do
 
 No WebSocket and no publish and subscribe: M10 is built on the sender. No message to a task, only to a connection; a channel does that. No delivery to another machine (M12). Nothing tells a sender that the client has received a message, only that it was queued.
+
+## 11. Stage 1: the mailbox and the loop that wakes
+
+Done 2026-12-28, in `std/net.nx` and `std/net.c`. Nothing in the compiler changed.
+
+**As designed**, with two differences. One more sender is made with `net.same(&sender)`, as `same(&pool)` does for a database: a value with a `private` field cannot be cloned outside its module. `mail_ended` was added, without which a turn could not tell that `finish` was called.
+
+**Checked** by nine tests in `std/net_test.nx`: a post to a connection that waits; a post while its turn runs; eight tasks posting 4,000 numbered messages to one connection, each of which arrived once and in the order of its task; 20 messages to 100 connections; a client that does not read, which fills its mailbox and costs fewer than 5 turns in 300 ms; `finish`; a client that goes and a turn that fails; a connection that only gets messages under an idle limit; and mailboxes that no connection holds. Taking out the look after a connection is parked makes the second fail, and taking out the mark at the start of a turn makes the fifth fail.
+
+The tests of `std`, of the packages, and of `tests/run` passed on macOS arm64 and Linux arm64, with the address and the thread sanitizer; on Linux the address sanitizer reports the same six programs of `tests/run` as before this stage. `net_test` was also run many times over, eight at a time, with no failure left: on macOS, 80 runs in a row use up the ports of the machine, so the address sanitizer run there was repeated in batches of 24, 96 runs in all.
+
+**Cost.** The HTTP server, which does not use mail yet, answered 0.2% fewer requests a second on kept connections, within the 2% between two runs (macOS, 10 rounds in turns). Its figure for a new connection for each request varied too much between runs to say anything (47%). Not measured on Linux.
+
+**Not yet there.** No program outside the tests uses a mailbox, `std/net/http` does not know of one, and the broadcast to 10,000 connections has not been measured. That the ring leaves alone a connection that waits for its thread has no test of its own. A turn on the loop that is woken for a message runs on the loop, so one post to very many connections holds the loop until all their turns have run; how long that is comes with stage 3.
