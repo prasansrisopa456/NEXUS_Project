@@ -182,7 +182,7 @@ Today a failed `assert`, or an index out of range, in any task ends the whole pr
 - the server answers 500 and goes on (the "recovery from a failed handler" that M2 left out, and the limit on the time of a handler);
 - supervisors: a group that is told when one of its tasks failed, and starts it again within a limit of restarts.
 
-Ending a task from outside is not in the list. The BEAM can, because a process shares no memory; here a task ended from outside would leave its locks held and its values unended, so a task is asked to stop (`25-concurrency-threads.md`, section 6). Changing that is a question for the owner (section 11).
+Ending a task from outside is not in the list. The BEAM can, because a process shares no memory; here a task ended from outside would leave its locks held and its values unended, so a task is asked to stop (`25-concurrency-threads.md`, section 6). The owner confirmed this (section 11).
 
 This needs a design document first: it changes what the compiler generates for every path that can fail. Size: large.
 
@@ -264,7 +264,7 @@ M5 ─► baseline against Elixir ─► M8 failure ─► M9 push to a connecti
                                       └─► M11 light tasks ─► M12 running it, several machines
 ```
 
-The order proposed is M8, M9, M10, then M11, and M12 last. The pool of threads at the start of M11 needs none of the others and can be taken whenever the measurement asks for it. M12 also needs M9, for the listener that is handed on, and its last item needs M10.
+The order, which the owner confirmed for M8 to M10 ahead of M6 and M7, is M8, M9, M10, then M11, and M12 last. The pool of threads at the start of M11 needs none of the others and can be taken whenever the measurement asks for it. M12 also needs M9, for the listener that is handed on, and its last item needs M10.
 
 ## 7. Packages after the target
 
@@ -319,5 +319,5 @@ M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of
 3. OpenSSL or BoringSSL for TLS? M5 took OpenSSL 3.0 or later, which systems already have; the owner has not confirmed it.
 4. HTTP/2: write it, or wrap `nghttp2`?
 5. Answered: M4 did not wait for Go developers to try the tutorial; the owner ordered it. Still open is whether they try it before more is built on the borrow rules.
-6. M6 and M7, or M8 to M10 first? A proxy already speaks HTTP/2 and HTTP/3 (section 5); nothing in front of a server gives it M8 to M10. Proposed: M8 to M10 first.
-7. Does a task stay one that is only asked to stop, or does M8 also end one from outside? Proposed: only asked.
+6. Answered 2026-12-27: M8 to M10 come before M6 and M7. A proxy already speaks HTTP/2 and HTTP/3 (section 5); nothing in front of a server gives it M8 to M10.
+7. Answered 2026-12-27: a task is only asked to stop. M8 does not end one from outside.
