@@ -1,5 +1,7 @@
 # 01 — Project Charter
 
+> This document is the aim. Of section 5 there is not yet a published specification, a debugger, a formatter, a linter, a profiler, or a compatibility policy; of section 6 there is no Windows. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
+
 ## 1. Purpose
 
 Develop a new programming language and toolchain for modern software systems. NEXUS should make common programming tasks straightforward while exposing advanced control when performance, safety, or hardware access requires it.

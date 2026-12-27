@@ -1,5 +1,7 @@
 # 04 — Memory Architecture and Safety
 
+> Sections 1 to 3 are the proposal; sections 4 and 5 also say what the compiler does today. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
+
 ## 1. Design objective
 
 Make safe memory management the default without forcing every developer to manually express lifetimes. Do not promise that one mechanism is optimal for all allocation patterns.

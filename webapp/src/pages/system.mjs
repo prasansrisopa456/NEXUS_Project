@@ -87,7 +87,7 @@ ${example(ctx.web, t, 'arena')}
 <li>${t('A handle whose value was removed.', 'handle ของค่าที่ถูกลบแล้ว')}</li>
 <li>${t('A failed <code>assert</code>.', '<code>assert</code> ไม่ผ่าน')}</li>
 </ul>
-<p>${t('The program prints the reason with file and line and exits with code 101. Inside <code>task.attempt</code> the call returns the reason as a value instead, and what was held is released.', 'โปรแกรมพิมพ์สาเหตุพร้อมไฟล์และบรรทัด แล้วจบด้วย exit code 101 แต่ถ้าอยู่ใน <code>task.attempt</code> การเรียกจะส่งสาเหตุกลับมาเป็นค่าแทน และคืนทุกอย่างที่ถืออยู่')}</p>
+<p>${t('The program prints the reason with file and line and exits with code 101. That is in <code>main</code>. Inside <code>task.attempt</code> the call returns the reason as a value instead; a task that fails ends alone; the HTTP server answers 500. In all three, what was held is released.', 'โปรแกรมพิมพ์สาเหตุพร้อมไฟล์และบรรทัด แล้วจบด้วย exit code 101 กรณีนี้คือใน <code>main</code> ส่วนใน <code>task.attempt</code> การเรียกจะส่งสาเหตุกลับมาเป็นค่าแทน task ที่พังจบเฉพาะตัวมัน และ HTTP server ตอบ 500 ทั้งสามกรณีคืนทุกอย่างที่ถืออยู่')}</p>
 
 <h2 id="unsafe">${t('The edge: unsafe', 'ขอบเขต: unsafe')}</h2>
 <p>${t('C functions are called from <code>unsafe</code> blocks and checked against their headers. The compiler cannot check what C does. <code>nexus get</code> and <code>nexus list</code> report the <code>unsafe</code> blocks, headers, and C files of every package.', 'การเรียกฟังก์ชัน C ต้องอยู่ในบล็อก <code>unsafe</code> และถูกตรวจเทียบกับ header compiler ตรวจไม่ได้ว่าโค้ด C ทำอะไร <code>nexus get</code> และ <code>nexus list</code> จะรายงานบล็อก <code>unsafe</code> header และไฟล์ C ของทุกแพ็กเกจ')}</p>
@@ -123,7 +123,7 @@ ${note(t('The compiler does not prevent deadlock. Take one mutex at a time, or a
 <h2 id="limits">${t('Limits', 'ข้อจำกัด')}</h2>
 <ul>
 <li>${t('A task is a system thread. Starting one and waiting for it took about 12 µs on an Apple M4 Max.', 'task คือ thread ของระบบ การสร้างและรอใช้เวลาราว 12 µs บน Apple M4 Max')}</li>
-<li>${t('A failed check in a task stops the whole program unless the work is inside <code>task.attempt</code>. Tasks and the server do not catch it on their own yet.', 'ถ้า task หนึ่งตรวจไม่ผ่าน โปรแกรมหยุดทั้งตัว เว้นแต่งานนั้นอยู่ใน <code>task.attempt</code> ส่วน task และ server ยังไม่จับให้เอง')} (<a href="${href(lang, 'docs/26-failure-isolation/')}">M8</a>)</li>
+<li>${t('A failed check ends its task or answers 500, and the program goes on. Out of memory, a stack that overflows, a failure inside a <code>Drop</code> or in a function that C called still end the program.', 'ถ้าตรวจไม่ผ่าน จะจบเฉพาะ task นั้นหรือตอบ 500 แล้วโปรแกรมทำงานต่อ แต่หน่วยความจำหมด, stack ล้น, ความผิดพลาดใน <code>Drop</code> หรือในฟังก์ชันที่ C เรียก ยังทำให้โปรแกรมหยุดทั้งตัว')} (<a href="${href(lang, 'docs/26-failure-isolation/')}">M8</a>)</li>
 <li>${t('A task cannot hold a borrow of its own.', 'task ถือการยืมของตัวเองไม่ได้')}</li>
 </ul>
 `),

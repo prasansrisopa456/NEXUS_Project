@@ -1,5 +1,7 @@
 # 06 — Compiler and Intermediate Representation
 
+> This document is the proposal. Built: the pipeline of section 2 without effect checking and without optimization passes of its own, one level of IR (NIR), and LLVM as the backend. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
+
 ## 1. Compiler ownership
 
 NEXUS owns its lexer, parser, semantic analysis, type checker, safety analysis, IR, and optimization policy. A backend such as LLVM may be used to emit machine code, but it does not define NEXUS language semantics.

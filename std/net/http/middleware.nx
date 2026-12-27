@@ -10,11 +10,10 @@
 // The first one named is the first to see a request and the last to
 // see its answer. Put `request_id` first, so that the log has the id.
 //
-// Not here, and why: an answer for a handler that fails (a NEXUS
-// program that stops, stops whole), a limit on the time a handler
-// takes (nothing can stop a handler from outside; the limits of the
-// server are on reading and writing), and gzip (no `compress/gzip`
-// yet).
+// Not here, and why: a limit on the time a handler takes (nothing can
+// stop a handler from outside; the limits of the server are on reading
+// and writing), and gzip (no `compress/gzip` yet). A handler that fails
+// needs no middleware: the server answers 500.
 
 import "std/net/http"
 import "std/log"

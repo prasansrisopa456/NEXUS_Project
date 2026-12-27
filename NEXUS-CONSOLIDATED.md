@@ -57,6 +57,8 @@ Stop or re-scope the project if, at the end of the v0.3 milestone (see `20-v0.1-
 
 # 01 — Project Charter
 
+> This document is the aim. Of section 5 there is not yet a published specification, a debugger, a formatter, a linter, a profiler, or a compatibility policy; of section 6 there is no Windows. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
+
 ## 1. Purpose
 
 Develop a new programming language and toolchain for modern software systems. NEXUS should make common programming tasks straightforward while exposing advanced control when performance, safety, or hardware access requires it.
@@ -134,7 +136,7 @@ A profile is a build configuration and dependency selection, not a different lan
 
 ## 1. Status
 
-This is a provisional specification outline. The grammar, evaluation order, integer overflow behavior, module rules, and ABI must be formally specified before 0.1 is declared stable. Proposed defaults for the first milestones are recorded in `19-open-questions.md` and `20-v0.1-scope.md`.
+This is a provisional specification outline. The grammar, evaluation order, integer overflow behavior, module rules, and ABI must be formally specified before 0.1 is declared stable. Proposed defaults for the first milestones are recorded in `19-open-questions.md` and `20-v0.1-scope.md`. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
 
 ## 2. Surface-language goals
 
@@ -404,6 +406,8 @@ Before 1.0, document:
 
 # 04 — Memory Architecture and Safety
 
+> Sections 1 to 3 are the proposal; sections 4 and 5 also say what the compiler does today. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
+
 ## 1. Design objective
 
 Make safe memory management the default without forcing every developer to manually express lifetimes. Do not promise that one mechanism is optimal for all allocation patterns.
@@ -565,6 +569,8 @@ Do not promise deterministic task scheduling. Provide deterministic testing faci
 ---
 
 # 06 — Compiler and Intermediate Representation
+
+> This document is the proposal. Built: the pipeline of section 2 without effect checking and without optimization passes of its own, one level of IR (NIR), and LLVM as the backend. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
 
 ## 1. Compiler ownership
 
@@ -1458,7 +1464,7 @@ The proposed 1.0 scope boundary (question 28) is the core language, compiler, ru
 
 # 20 — v0.1 to v0.3 Scope
 
-**Status:** v0.1 to v0.3 are done (sections 8 to 10). Sections 1 to 7 are the scope as it was set, when this was the only work that should start before the thesis in `00-positioning.md` had been tested. What was built after v0.3, the parts of `24-production-plan.md` included, is logged at the end of section 10, each part as it stood when it was written.
+**Status:** v0.1 to v0.3 are done (sections 8 to 10). Sections 1 to 7 are the scope as it was set, when this was the only work that should start before the thesis in `00-positioning.md` had been tested. What was built after v0.3, the parts of `24-production-plan.md` included, is logged at the end of section 10, each part as it stood when it was written. M8 is logged in `26-failure-isolation.md`, and the threads that are kept (the first item of M11) in `25-concurrency-threads.md`, section 3. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
 
 ## 1. Purpose
 
@@ -2950,9 +2956,47 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 are built, M1 without a package fetched from a real host and M2 without four things named under it; M8 is built, but for two things named under it; M6, M7, and M9 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 are built, M1 without a package fetched from a real host and M2 without three things named under it; M8 is built, but for two things named under it; M6, M7, and M9 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
+
+## Where it stands
+
+As of 2026-12-27. "Built" means the code is in this repository and its tests pass in CI; nobody outside the project has reviewed any of it.
+
+| Step | What | State | Left to do |
+|---|---|---|---|
+| M0 | What the language needs for the rest | built | a common error type |
+| M1 | Encodings, hashes, `jwt` | built | `nexus get` of a package from a real git host, which has never been done; `jwt` in a repository of its own |
+| M2 | Time, files, network, HTTP/1.1 | built in part | a limit on the time of a handler, gzip, an answer sent in parts |
+| M3 | SQL interface and SQLite | built | `sqlite` in a repository of its own |
+| M4 | Concurrency | built, three stages | a borrow held by any task of a group; tasks that are not threads are M11 |
+| M5 | TLS, PostgreSQL, MySQL | built | a review of the two protocols and of the use of OpenSSL by someone outside; `postgres` in a repository of its own |
+| M6 | HTTP/2 | not started | all of it |
+| M7 | HTTP/3 | not started | all of it, and only if a user needs it |
+| M8 | A failure that does not end the program | stages 1 to 7 of 8 built | the review of stage 8; a limit on the time of a handler |
+| M9 | A connection another task can write to | not started | all of it |
+| M10 | WebSocket, publish and subscribe | not started | all of it |
+| M11 | Tasks that cost little | first item built: threads are kept | tasks that are not threads, which needs a design document and a kill criterion first |
+| M12 | Running it, several machines | not started | all of it |
+
+**Next, in the order of section 6:**
+
+1. Finish M8: the review that tries to make a program leak, hang, or see a half-changed value (`26-failure-isolation.md`, section 6, stage 8), and a limit on the time of a handler.
+2. M9, then M10.
+3. M11, then M12.
+
+M6 and M7 run beside these; a proxy in front covers both until then. The owner put the milestones before the tuning of speed.
+
+**Open beside the milestones.** None of these is code of a milestone, and several can change what the milestones should be.
+
+- No Go developer has tried the tutorial (`22-v0.3-evaluation.md`, the third kill criterion).
+- The owner has not confirmed the target user, the thesis, or the names (`00-positioning.md`), or questions 1 to 4 of section 11.
+- There is no license file, and the name NEXUS has not been checked for availability or trademarks.
+- Nothing is released: the download page of the website has no files.
+- There is no formatter or language server, sums are not checked at every build, and `nexus serve` runs on no public machine.
+- Windows is not supported.
+- `27-cognitive-standard.md` and `28-teacher-system.md` are proposals that wait for the owner's answers; nothing in them is built.
 
 ## 1. Where the language stands
 
@@ -2961,15 +3005,15 @@ It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that 
 | A compiler for macOS Apple Silicon and Linux x86-64, with ownership, borrows, arenas, generics, traits with static dispatch, `Option`/`Result`, `for`, C FFI, operators on bits, and a destructor (`Drop`) | Tasks that are not threads. Since M4 there are threads owned by a group and asked to stop by it, a mutex that owns its value, an atomic number, a channel, and connections that wait without a thread (`std/task`, `std/sync`, `std/net`, `25-concurrency-threads.md`) |
 | Packages: `nexus.mod`, `nexus get`, `nexus.sum`, `nexus doc`, `nexus serve` | A package fetched from a real git host. `jwt` is in this repository, without a tag |
 | A standard library, `std/`, that a program imports without a `require`: encodings, JSON, a hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random bytes, `io`, `fs`, `os`, `time`, `log` | Bytes as a type, a common error type, a struct filled from JSON by its field names |
-| `std/net`, `std/net/http`, and `std/net/https`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client; TLS 1.2 and 1.3 for both | HTTP/2, HTTP/3, gzip, recovery from a handler that fails |
+| `std/net`, `std/net/http`, and `std/net/https`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client; TLS 1.2 and 1.3 for both | HTTP/2, HTTP/3, gzip, a limit on the time of a handler |
 | `std/crypto/tls`, `rsa`, `ecdsa`, `ed25519`, `x509`, on OpenSSL | |
 | `packages/jwt`: HS256, HS384, HS512, ML-DSA-44, 65, 87, RS256, ES256, EdDSA, JWKS | A review of the ML-DSA code by anyone outside the project |
 | `std/database/sql`, a database interface, and drivers with pools: `packages/sqlite`, `packages/postgres`, `std/database/mysql`; `std/database/redis` and `std/aws` | Migrations |
 | `examples/service`: a REST service with JSON, JWT, and its data in SQLite, PostgreSQL, or MySQL, measured against Go on SQLite | A cache or a session in the service; what its threads change together so far is the rate limit and the pools |
 | A test runner (`nexus test`), and guides whose examples the suite runs | |
-| | What Erlang/Elixir have for a server that runs for long: a failure that ends one task and not the program, supervisors, tasks that cost little, a message to a waiting connection, WebSocket, publish and subscribe, a look into the running program, several machines (M8 to M12) |
+| A failure that ends one task and not the program, an answer of 500 for a handler that failed, and `task.supervise` (`26-failure-isolation.md`) | What else Erlang/Elixir have for a server that runs for long: tasks that cost little, a message to a waiting connection, WebSocket, publish and subscribe, a look into the running program, several machines (M8 to M12) |
 
-This table was written with the plan and brought up to date after M5.
+This table was written with the plan and brought up to date after stage 7 of M8.
 
 ## 2. The target
 
