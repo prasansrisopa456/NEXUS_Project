@@ -892,7 +892,43 @@ A task is asked to stop, never made to. `stop` sets a flag that every wait which
 
 What a task can reach is what was moved into its state, and that state is only read. A borrow cannot be put into the state of a bound function, so a task never holds a borrow of a value that belongs to another thread. What tasks change together goes through `std/sync`, as in the two examples above.
 
-A task is a thread of the system: starting one and waiting for it takes about 12 microseconds on an Apple M4 Max, against 8 nanoseconds for a `with` on a mutex that nobody else wants and 1 for `add` on an atomic. A server on `net.serve_turns`, as that of `std/net/http` is, holds a thread for a connection only while there is work for it; `net.serve` holds one for as long as the connection is open. A failed `assert`, or any other stop, in a task stops the whole program. A task ends only when its function returns; `stop` is what tells it to.
+### A failure that does not end the program
+
+`task.attempt(&state, work)` calls `work(&state)` and returns `Result.Ok` with what it returned, or `Result.Err` with why it failed. A failed `assert`, an index or a handle that names nothing, and arithmetic that overflows are failures. Everything held between the failure and `attempt` is released on the way, as a `return` releases it.
+
+```nexus
+import "std/task"
+
+fn price_of(wanted: &i32) -> i32 {
+    let mut prices: List<i32> = list_new()
+    list_push(&mut prices, 120)
+    let price = prices[wanted]
+    price
+}
+
+fn say(wanted: i32) {
+    match task.attempt(&wanted, price_of) {
+        Result.Ok(price) => print(price),
+        Result.Err(failure) => print(&failure.message),
+    }
+}
+
+fn main() {
+    say(0)
+    say(3)
+    say(0)
+}
+```
+
+```text
+120
+list index out of range (line 6)
+120
+```
+
+What still ends the program: out of memory, a stack that overflows, a failure inside a `Drop`, a failure in a function that C called, and a failure outside every `attempt`, in `main` or in a task. `work` is given its state to read only, so what it changes and leaves behind is behind a `sync.Mutex`, an `Atomic`, or a `Channel`. The lock of a mutex is let go, and the value in it may be half changed: nothing says so to the next one yet. A handle of C that is held as a bare `Ptr`, with no struct with a `Drop` around it, is not released. The server of `std/net/http` does not put `attempt` around a handler yet.
+
+A task is a thread of the system: starting one and waiting for it takes about 12 microseconds on an Apple M4 Max, against 8 nanoseconds for a `with` on a mutex that nobody else wants and 1 for `add` on an atomic. A server on `net.serve_turns`, as that of `std/net/http` is, holds a thread for a connection only while there is work for it; `net.serve` holds one for as long as the connection is open. A failed `assert`, or any other stop, in a task stops the whole program unless it is inside `task.attempt`. A task ends only when its function returns; `stop` is what tells it to.
 
 ## `std/database/sql`
 

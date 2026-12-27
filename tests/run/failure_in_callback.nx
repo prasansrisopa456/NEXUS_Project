@@ -1,0 +1,32 @@
+// A failure in a function that C called ends the program, inside
+// `task.attempt` too: C cannot be left this way.
+//
+// expect: sorting
+// exit: 101
+// panic: assertion failed
+
+import "std/task"
+
+extern fn qsort(base: Ptr, count: i64, size: i64, compare: Ptr)
+
+fn broken(a: Ptr, b: Ptr) -> i32 {
+    assert(false)
+    0
+}
+
+fn work(n: &i32) -> i32 {
+    let mut values: List<i32> = list_new()
+    list_push(&mut values, 2)
+    list_push(&mut values, n)
+    print("sorting")
+    unsafe { qsort(list_ptr(&values), list_len(&values) as i64, 4, fn_ptr(broken)) }
+    values[0]
+}
+
+fn main() {
+    let one = 1
+    match task.attempt(&one, work) {
+        Result.Ok(_) => print("returned"),
+        Result.Err(_) => print("caught"),
+    }
+}

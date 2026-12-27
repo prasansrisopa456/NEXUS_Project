@@ -1,0 +1,32 @@
+// A failure inside a `Drop` ends the program, inside `task.attempt` too:
+// the value would be left half destroyed.
+//
+// expect: working
+// exit: 101
+// panic: assertion failed
+
+import "std/task"
+
+struct Bad {
+    n: i32,
+}
+
+impl Drop for Bad {
+    fn drop(self: &mut Bad) {
+        assert(self.n == 0)
+    }
+}
+
+fn work(n: &i32) -> i32 {
+    let bad = Bad { n: n }
+    print("working")
+    bad.n
+}
+
+fn main() {
+    let one = 1
+    match task.attempt(&one, work) {
+        Result.Ok(_) => print("returned"),
+        Result.Err(_) => print("caught"),
+    }
+}

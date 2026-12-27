@@ -6,6 +6,7 @@
 #include <math.h>
 #include <poll.h>
 #include <pthread.h>
+#include <setjmp.h>
 #include <stdbool.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -14,6 +15,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <unwind.h>
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
 #include <sys/event.h>
 #define NX_KQUEUE 1
@@ -57,15 +59,96 @@ static inline void block_gone(void) {
 // number in imported module `n` is passed as `n * 1000000 + line`.
 extern const char *const nxrt_files[];
 
-_Noreturn void nxrt_panic(const char *message, int32_t line) {
-    fflush(NULL);
+// A boundary that a failure returns to: `nxrt_attempt` makes one. A
+// failure inside it is a forced unwind of the stack. The landing blocks
+// that the compiler writes drop what each function holds, and the unwind
+// ends at the frame of the boundary. Outside every boundary a failure
+// ends the program.
+typedef struct NxBoundary {
+    jmp_buf back;
+    uintptr_t frame;
+    struct NxBoundary *outer;
+    // Why the call failed. Each boundary has its own, so that a `Drop`
+    // that runs on the way out can have a boundary of its own.
+    char reason[512];
+} NxBoundary;
+
+static _Thread_local NxBoundary *boundary;
+static _Thread_local struct _Unwind_Exception unwinding;
+
+static void write_reason(char *out, size_t size, const char *message, int32_t line) {
     int32_t file = line / 1000000;
     if (file > 0) {
-        dprintf(2, "panic: %s (%s, line %d)\n", message, nxrt_files[file], line % 1000000);
+        snprintf(out, size, "%s (%s, line %d)", message, nxrt_files[file], line % 1000000);
     } else {
-        dprintf(2, "panic: %s (line %d)\n", message, line);
+        snprintf(out, size, "%s (line %d)", message, line);
     }
+}
+
+static _Noreturn void end_program(const char *reason) {
+    fflush(NULL);
+    dprintf(2, "panic: %s\n", reason);
     exit(101);
+}
+
+// A failure that no boundary can be trusted after.
+_Noreturn void nxrt_die(const char *message, int32_t line) {
+    char reason[512];
+    write_reason(reason, sizeof reason, message, line);
+    end_program(reason);
+}
+
+// A failure that was on its way out of a `Drop`, or of a function that C
+// called, which cannot be left this way. The compiler calls this from
+// the landing block around each.
+_Noreturn void nxrt_fatal(void) {
+    end_program(boundary != NULL ? boundary->reason : "a failure that cannot be caught");
+}
+
+static _Unwind_Reason_Code stop_at_boundary(int version, _Unwind_Action actions, _Unwind_Exception_Class kind,
+                                            struct _Unwind_Exception *exception, struct _Unwind_Context *context,
+                                            void *unused) {
+    (void)version;
+    (void)kind;
+    (void)exception;
+    (void)unused;
+    // The stack grows down: the first frame that is not below the
+    // boundary's is the boundary's or one of its callers.
+    if ((actions & _UA_END_OF_STACK) || (uintptr_t)_Unwind_GetCFA(context) >= boundary->frame) {
+        _longjmp(boundary->back, 1);
+    }
+    return _URC_NO_REASON;
+}
+
+_Noreturn void nxrt_panic(const char *message, int32_t line) {
+    if (boundary == NULL) {
+        nxrt_die(message, line);
+    }
+    write_reason(boundary->reason, sizeof boundary->reason, message, line);
+    memset(&unwinding, 0, sizeof unwinding);
+    _Unwind_ForcedUnwind(&unwinding, stop_at_boundary, NULL);
+    // The unwind returns only if it could not go on.
+    end_program(boundary->reason);
+}
+
+void nxrt_string_from_ptr(NxString *out, const char *text, int32_t line);
+
+// Runs `work(context)`. True if it returned; then `failure` is empty.
+// False if it failed; then `failure` says why.
+bool nxrt_attempt(void (*work)(void *), void *context, NxString *failure) {
+    NxBoundary here;
+    here.outer = boundary;
+    here.frame = (uintptr_t)__builtin_frame_address(0);
+    if (_setjmp(here.back) != 0) {
+        boundary = here.outer;
+        nxrt_string_from_ptr(failure, here.reason, 0);
+        return false;
+    }
+    boundary = &here;
+    work(context);
+    boundary = here.outer;
+    nxrt_string_from_ptr(failure, "", 0);
+    return true;
 }
 
 // Called when `main` returns. With NEXUS_LEAK_CHECK set, a program that
@@ -108,7 +191,7 @@ static void reserve(NxString *s, int64_t extra) {
     }
     char *data = realloc(s->data, (size_t)size);
     if (data == NULL) {
-        nxrt_panic("out of memory", 0);
+        nxrt_die("out of memory", 0);
     }
     if (s->data == NULL) {
         block_made();
@@ -339,7 +422,7 @@ void nxrt_string_push_float(NxString *s, double value) {
 static char *number_text(const NxString *s, char *small, size_t small_size) {
     char *text = (size_t)s->len < small_size ? small : malloc((size_t)s->len + 1);
     if (text == NULL) {
-        nxrt_panic("out of memory", 0);
+        nxrt_die("out of memory", 0);
     }
     if (s->len > 0) {
         memcpy(text, s->data, (size_t)s->len);
@@ -640,7 +723,7 @@ void nxrt_clone(const NxType *t, void *out, const void *in) {
         char small[64];
         char *element = size <= (int64_t)sizeof small ? small : malloc((size_t)size);
         if (element == NULL) {
-            nxrt_panic("out of memory", 0);
+            nxrt_die("out of memory", 0);
         }
         nxrt_list_new(out);
         for (int64_t i = 0; i < list->len; i++) {
@@ -677,7 +760,7 @@ void nxrt_clone(const NxType *t, void *out, const void *in) {
         }
         copy->data = arena_block(NULL, 0, (size_t)(arena->cap * stride(size)));
         if (copy->data == NULL) {
-            nxrt_panic("out of memory", 0);
+            nxrt_die("out of memory", 0);
         }
         block_made();
         for (int32_t i = 0; i < arena->len; i++) {
@@ -868,7 +951,7 @@ void nxrt_list_push(NxList *list, const void *value, int64_t size) {
         // At least one byte, so that a list of empty values still has a block.
         char *data = realloc(list->data, (size_t)(cap * size) + 1);
         if (data == NULL) {
-            nxrt_panic("out of memory", 0);
+            nxrt_die("out of memory", 0);
         }
         if (list->data == NULL) {
             block_made();
@@ -978,12 +1061,12 @@ int64_t nxrt_arena_add(NxArena *arena, const void *value, int64_t size) {
     } else {
         if (arena->len == arena->cap) {
             if (arena->cap > INT32_MAX / 2) {
-                nxrt_panic("arena is full", 0);
+                nxrt_die("arena is full", 0);
             }
             int32_t cap = arena->cap < 4 ? 4 : arena->cap * 2;
             char *data = arena_block(arena->data, (size_t)(arena->cap * stride(size)), (size_t)(cap * stride(size)));
             if (data == NULL) {
-                nxrt_panic("out of memory", 0);
+                nxrt_die("out of memory", 0);
             }
             if (arena->data == NULL) {
                 block_made();
@@ -1071,7 +1154,7 @@ typedef struct {
 void *nxrt_bound_new(const void *state, int64_t size, void *code, void (*drop)(void *), int64_t plain) {
     NxBound *block = malloc(sizeof(NxBound) + (size_t)size);
     if (block == NULL) {
-        nxrt_panic("out of memory", 0);
+        nxrt_die("out of memory", 0);
     }
     block_made();
     block->count = 1;
@@ -1110,7 +1193,7 @@ void nxrt_bound_drop(NxBound **slot) {
 void *nxrt_shared_new(const void *value, int64_t size) {
     NxShared *block = malloc(sizeof(NxShared) + (size_t)size);
     if (block == NULL) {
-        nxrt_panic("out of memory", 0);
+        nxrt_die("out of memory", 0);
     }
     block_made();
     block->count = 1;
@@ -1137,7 +1220,7 @@ void nxrt_shared_release(NxShared *block, void (*drop)(void *)) {
             cap = cap < 16 ? 16 : cap * 2;
             waiting = realloc(waiting, (size_t)cap * sizeof *waiting);
             if (waiting == NULL) {
-                nxrt_panic("out of memory", 0);
+                nxrt_die("out of memory", 0);
             }
         }
         waiting[count++] = (Waiting){block, drop};
@@ -1172,7 +1255,7 @@ void nxrt_shared_unique(NxShared **slot, const NxType *value, void (*drop)(void 
     }
     NxShared *block = malloc(sizeof(NxShared) + (size_t)value->size);
     if (block == NULL) {
-        nxrt_panic("out of memory", 0);
+        nxrt_die("out of memory", 0);
     }
     block_made();
     block->count = 1;
@@ -1239,7 +1322,7 @@ static int64_t steady_nanos(void) {
 // thread that makes it.
 void *nxrt_stop_new(void) {
     NxStop *stop = calloc(1, sizeof *stop);
-    if (stop == NULL) nxrt_panic("out of memory", 0);
+    if (stop == NULL) nxrt_die("out of memory", 0);
     atomic_init(&stop->refs, 1);
     pthread_mutex_init(&stop->mutex, NULL);
     NxStop *parent = stop_of_thread;

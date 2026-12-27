@@ -176,6 +176,33 @@ pub fn start_with<S>(group: &Group, value: S, work: fn(S)) -> bool {
 }
 
 /// The result that a task started with `spawn` will have.
+// ---- a failure that does not end the program ----
+
+// Why a call failed: what the program would have printed, with the file
+// and the line.
+pub struct Failure {
+    message: String,
+}
+
+// Calls `work(state)`, and returns what it returned, or why it failed.
+// Everything that was held between the failure and here is released, as
+// a `return` releases it. A failed `assert`, an index or a handle that
+// names nothing, and arithmetic that overflows are such failures.
+//
+// What still ends the program: out of memory, a stack that overflows, a
+// failure inside a `Drop`, and one in a function that C called.
+//
+// `work` is given only what it can read. What it changes and leaves
+// behind is behind a `sync.Mutex`, an `Atomic`, or a `Channel`.
+pub fn attempt<S, R>(state: &S, work: fn(&S) -> R) -> Result<R, Failure> {
+    let mut out: List<R> = list_new()
+    let message = catch_call(state, work, &mut out)
+    if list_len(&out) == 0 {
+        return Result.Err(Failure { message: message })
+    }
+    Result.Ok(list_pop(&mut out))
+}
+
 pub struct Task<R> {
     private result: Shared<sync.Mutex<List<R>>>,
 }

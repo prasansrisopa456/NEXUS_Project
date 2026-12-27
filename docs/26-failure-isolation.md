@@ -1,6 +1,6 @@
 # 26 — A failure that does not end the program (M8)
 
-Status: written 2026-12-27; the owner has answered its two questions (section 7). Stages 1 and 2 are done (sections 9 and 10). No program behaves differently yet. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
+Status: written 2026-12-27; the owner has answered its two questions (section 7). Stages 1 to 3 are done (sections 9 to 11): `task.attempt` works. Tasks, the server, and the mark on a mutex are not done. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
 
 ## 1. What happens today
 
@@ -28,7 +28,7 @@ A `Failure` is the text that `nxrt_panic` prints today, with the file and the li
 These still end the program, because no boundary can be trusted after them:
 
 - out of memory, a stack that overflows, and a system that gives no random bytes (`std/crypto/rand.c` calls `abort`);
-- a failure inside a `Drop` that runs because of a failure;
+- a failure inside a `Drop`, on the way out of another failure or not (stage 3 widened this: a value is never left half destroyed);
 - a failure in NEXUS code that C called back, since the C in between cannot be left this way;
 - a failure in `main`, outside `attempt`.
 
@@ -127,8 +127,36 @@ A value that a part was taken or dropped out of is left out of the sets until it
 
 Checked by tests on NIR in `own.rs`; by `verify.rs`, on every program that is compiled, which refuses a set that names a value twice or a thing with nothing to drop; and on every test file and example of the repository, where no function may still hold anything at a `return`. Compiling `examples/service` takes 213 ms instead of 207 without the `clang` step. A function with 10,000 values that own memory takes 2.1 s instead of 0.17, since each statement is compared with each value.
 
-Left for stage 3:
+Left for stage 3, and closed there by ending the program on a failure inside a `Drop`:
 
 - An assignment destroys the old value and then stores the new one. If the `Drop` of the old one fails while the value around it belongs to a caller, through `&mut`, the caller would destroy it a second time. Storing first and destroying after closes this.
 - The functions that destroy a list, an arena or a struct must go on with the rest when one `Drop` fails, or what is left leaks.
 - `arena_add` to a full arena (2^30 values) loses the value that it was given; it should end the program, as out of memory does.
+
+## 11. Stage 3: a failure returns to `task.attempt`
+
+Done 2026-12-27.
+
+- A call that has something to drop on the way out is an `invoke`, with a landing block for each set of stage 2. A call with nothing held stays a call, and a function with none of them is as it was.
+- `nxrt_panic` inside a boundary starts a forced unwind that stops there (`nxrt_attempt` in `runtime.c`). Outside every boundary it prints and exits with 101, as before. The reason is the text that was printed, without `panic: `.
+- A failure inside a `Drop` of the program, or in a function that C called, ends the program: the call of each is wrapped in a landing block that does. Out of memory and a full arena end it too.
+- `task.attempt` is NEXUS on a built-in that only `std` can call. `sync.with`, `when`, and `when_within` let go of the lock with a `Drop`.
+
+Checked by four programs in `tests/run`, with the leak check: each kind of check, boundaries inside boundaries, a lock, 1,000 failures in a row, failures while tasks run (the way out waits for them), and the three cases that end the program. The tests pass on macOS arm64 and Linux arm64, under the address sanitizer and under the thread sanitizer on both, and the four programs give the same output built for x86-64 Linux and run in an emulator. CI runs x86-64 natively when this is pushed.
+
+Not guarded yet, and reached only above any boundary a program can set: the counts of `net.serve` and `net.serve_turns`, and the count of a group. They get theirs with the boundary of a task (stage 5).
+
+**The cost, measured on the compiler itself** (section 8), against the compiler before stage 2, ten rounds in turns, the median change in time. `mutex` is 20 million calls of `sync.with`, which now goes through a guard with a `Drop`.
+
+| Program | macOS | Linux |
+|---|---:|---:|
+| parse | -0.5% | +0.3% |
+| sort | +0.2% | +0.3% |
+| hashmap | -0.9% | -3.4% |
+| alloc | +0.8% | -1.0% |
+| graph | -1.5% | -0.8% |
+| churn | +1.0% | +3.5% |
+| mutex | +1.4% | -12.3% |
+| HTTP server | -0.5% | +0.6% |
+
+Runs of the same build differ by 4 to 18%. None is beyond section 8. The HTTP server is 5% larger on macOS and 2% on Linux.

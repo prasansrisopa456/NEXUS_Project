@@ -542,7 +542,7 @@ pub const SHARED_FNS: [&str; 3] = ["shared_new", "shared_count", "shared_unique"
 
 /// True for a built-in generic function that has no body in NEXUS.
 pub fn is_builtin_generic(name: &str) -> bool {
-    SHARED_FNS.contains(&name) || PTR_FNS.contains(&name) || LIST_FNS.contains(&name) || ARENA_FNS.contains(&name) || VALUE_FNS.contains(&name) || EXPANDED_FNS.contains(&name) || LEND_FNS.contains(&name)
+    SHARED_FNS.contains(&name) || PTR_FNS.contains(&name) || LIST_FNS.contains(&name) || ARENA_FNS.contains(&name) || VALUE_FNS.contains(&name) || EXPANDED_FNS.contains(&name) || LEND_FNS.contains(&name) || TRY_FNS.contains(&name)
 }
 
 /// Built-in generic functions that work on a value of any type: `equal`
@@ -571,6 +571,12 @@ pub const EXPANDED_FNS: [&str; 2] = ["list_try_pop", "ok_or"];
 /// that the list is borrowed meanwhile, and that no two calls at once
 /// have the same element.
 pub const LEND_FNS: [&str; 2] = ["list_data", "list_lend"];
+
+/// Built-in generic function that only the standard library can call,
+/// for `task.attempt`: `catch_call(state, work, out)` calls `work(state)`
+/// inside a boundary. It puts the result into `out` and returns an empty
+/// string, or returns why the call failed and leaves `out` alone.
+pub const TRY_FNS: [&str; 1] = ["catch_call"];
 
 /// The call the compiler inserts before a call that borrows two elements
 /// of one list: it stops the program if the two indexes are the same.
@@ -640,6 +646,18 @@ fn list_fns() -> Vec<FnDecl> {
             ],
             None,
         ),
+        FnDecl {
+            generics: vec!["T".to_string(), "R".to_string()],
+            ..decl(
+                "catch_call",
+                vec![
+                    param("state", element(), Mode::Shared),
+                    param("work", TypeExpr::Fn(vec![(Mode::Shared, element())], Some(Box::new(named("R", Vec::new()))), span), Mode::Own),
+                    param("out", named("List", vec![named("R", Vec::new())]), Mode::Mut),
+                ],
+                Some(named("String", Vec::new())),
+            )
+        },
         decl("shared_count", vec![param("shared", named("Shared", vec![element()]), Mode::Shared)], Some(int())),
         decl("shared_unique", vec![param("shared", named("Shared", vec![element()]), Mode::Mut)], None),
         decl("arena_new", vec![], Some(arena())),
@@ -3105,6 +3123,10 @@ impl<'a> Checker<'a> {
                         let message = format!("`{name}` trusts that the list is borrowed meanwhile; call it inside `unsafe {{ ... }}`");
                         return err(callee.span, message);
                     }
+                }
+                if TRY_FNS.contains(&name.as_str()) && !self.types.names.standard[self.module] {
+                    let message = format!("`{name}` is for the standard library only; use `task.attempt` of `std/task`");
+                    return err(callee.span, message);
                 }
                 if name == "fn_ptr" {
                     let target = self.callback(&args, span)?;

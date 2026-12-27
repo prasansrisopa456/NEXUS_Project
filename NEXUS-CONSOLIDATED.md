@@ -251,7 +251,7 @@ fn read_config(path: Path) -> Result<Config, IoError> {
 }
 ```
 
-The `?` operator is built, with the conversion of errors described above; the names in this example are illustrative (`std/fs` has `read_file`). A `panic` ends the program and runs no destructor.
+The `?` operator is built, with the conversion of errors described above; the names in this example are illustrative (`std/fs` has `read_file`). A `panic` ends the program and runs no destructor, except inside `task.attempt` (`26-failure-isolation.md`), which releases what was held and returns the reason.
 
 ## 8. Unsafe code
 
@@ -468,7 +468,7 @@ impl Drop for File {
 - Such a value cannot be cloned, be a `const`, be written through a `Shared`, or cross to C by value.
 - Only a struct, or an instance of a generic struct, can have one. There is no `impl<T> Drop`.
 - A value without a name, made inside an expression, lives to the end of its block.
-- A `panic` ends the program and runs no destructor. A task is never ended from outside: it is asked to stop, leaves by its ordinary ways out, and its destructors run (`25-concurrency-threads.md`, section 6).
+- A failure inside `task.attempt` runs the destructor of everything held between it and there (`26-failure-isolation.md`). Outside one, a `panic` ends the program and runs no destructor. A task is never ended from outside: it is asked to stop, leaves by its ordinary ways out, and its destructors run (`25-concurrency-threads.md`, section 6).
 
 ## 6. Garbage collection decision
 
@@ -1067,7 +1067,7 @@ Do not freeze a public stable ABI prematurely. Initially use static linking or v
 
 # 14 — Security and Reliability
 
-> This document is the aim. Built: `unsafe` blocks, a SHA-256 of each package version in `nexus.sum`, a report of `unsafe` and C code by `nexus get`, limits in the parsers and the HTTP server, TLS on OpenSSL, and a fuzzer. Not built: signatures of packages, a dependency audit, and isolation of a fault: a `panic` in one task ends the program.
+> This document is the aim. Built: `unsafe` blocks, a SHA-256 of each package version in `nexus.sum`, a report of `unsafe` and C code by `nexus get`, limits in the parsers and the HTTP server, TLS on OpenSSL, and a fuzzer. Not built: signatures of packages, a dependency audit, and isolation of a whole task: a `panic` in a task ends the program unless it is inside `task.attempt`.
 
 ## 1. Threat model
 
@@ -1397,7 +1397,7 @@ Confirm the target user and thesis in `00-positioning.md`. This decision precede
 
 # 19 — Open Questions Before Implementation
 
-> The implementation has answered some of these. 1: yes, `let mut`. 2: overflow stops the program, and `+%`, `-%`, `*%` wrap. 5: there are no closures; `bind` gives a function one value to read. 6: a module has no code that runs. 9: a task owns its data, and `task.each` lends the elements of a list. 11: no, a task is a thread. 13: a `panic` ends the program. 15: one level, NIR. 16: LLVM. 17: Rust. The rest are open.
+> The implementation has answered some of these. 1: yes, `let mut`. 2: overflow stops the program, and `+%`, `-%`, `*%` wrap. 5: there are no closures; `bind` gives a function one value to read. 6: a module has no code that runs. 9: a task owns its data, and `task.each` lends the elements of a list. 11: no, a task is a thread. 13: a `panic` ends the program, or returns to the nearest `task.attempt`. 15: one level, NIR. 16: LLVM. 17: Rust. The rest are open.
 
 ## Proposed answers for the v0.1 blockers
 
@@ -3225,6 +3225,8 @@ M5 ─► baseline against Elixir ─► M8 failure ─► M9 push to a connecti
 
 The order, which the owner confirmed for M8 to M10 ahead of M6 and M7, is M8, M9, M10, then M11, and M12 last. The pool of threads at the start of M11 needs none of the others and can be taken whenever the measurement asks for it. M12 also needs M9, for the listener that is handed on, and its last item needs M10.
 
+The owner decided 2026-12-27 that the milestones are built first and speed is tuned, to compete with the others, afterwards. Each stage is still measured against its criterion, and what cannot be tuned in later, as the tasks of M11, is designed for speed from the start.
+
 ## 7. Packages after the target
 
 In their own repositories, in the rough order that services ask for them:
@@ -3538,14 +3540,14 @@ A second, softer criterion: if a server written this way is slower than the one 
 - **A wait that says it was stopped.** `sync.when` and `task.join` wait on. A `when` that returns an `Option` would end them, and is `when_within` with a long time today.
 - **Closures.** `work` gets what it needs from outside as one argument, moved in. Three values need a struct. This is the cost of having no closures, and it is paid at every `with`.
 - **Deadlock.** Two mutexes taken in two orders wait for ever, and nothing checks it. Go and Rust do not either.
-- **A panic in a task ends the program**, and no destructor runs. This was true before threads.
+- **A panic in a task ends the program**, and no destructor runs, unless it is inside `task.attempt` (`26-failure-isolation.md`). The task itself has no boundary yet.
 - **A listener from a socket that the parent program made** (`net.listener_of`) is gone. It made an owner from a number in safe code, and with `net.conn_of`, which is private now, it could make two owners of one socket. A program that is handed its socket by a supervisor needs it back, as a function that asks the system whether the number is a listener.
 
 ---
 
 # 26 — A failure that does not end the program (M8)
 
-Status: written 2026-12-27; the owner has answered its two questions (section 7). Stages 1 and 2 are done (sections 9 and 10). No program behaves differently yet. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
+Status: written 2026-12-27; the owner has answered its two questions (section 7). Stages 1 to 3 are done (sections 9 to 11): `task.attempt` works. Tasks, the server, and the mark on a mutex are not done. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
 
 ## 1. What happens today
 
@@ -3573,7 +3575,7 @@ A `Failure` is the text that `nxrt_panic` prints today, with the file and the li
 These still end the program, because no boundary can be trusted after them:
 
 - out of memory, a stack that overflows, and a system that gives no random bytes (`std/crypto/rand.c` calls `abort`);
-- a failure inside a `Drop` that runs because of a failure;
+- a failure inside a `Drop`, on the way out of another failure or not (stage 3 widened this: a value is never left half destroyed);
 - a failure in NEXUS code that C called back, since the C in between cannot be left this way;
 - a failure in `main`, outside `attempt`.
 
@@ -3672,8 +3674,36 @@ A value that a part was taken or dropped out of is left out of the sets until it
 
 Checked by tests on NIR in `own.rs`; by `verify.rs`, on every program that is compiled, which refuses a set that names a value twice or a thing with nothing to drop; and on every test file and example of the repository, where no function may still hold anything at a `return`. Compiling `examples/service` takes 213 ms instead of 207 without the `clang` step. A function with 10,000 values that own memory takes 2.1 s instead of 0.17, since each statement is compared with each value.
 
-Left for stage 3:
+Left for stage 3, and closed there by ending the program on a failure inside a `Drop`:
 
 - An assignment destroys the old value and then stores the new one. If the `Drop` of the old one fails while the value around it belongs to a caller, through `&mut`, the caller would destroy it a second time. Storing first and destroying after closes this.
 - The functions that destroy a list, an arena or a struct must go on with the rest when one `Drop` fails, or what is left leaks.
 - `arena_add` to a full arena (2^30 values) loses the value that it was given; it should end the program, as out of memory does.
+
+## 11. Stage 3: a failure returns to `task.attempt`
+
+Done 2026-12-27.
+
+- A call that has something to drop on the way out is an `invoke`, with a landing block for each set of stage 2. A call with nothing held stays a call, and a function with none of them is as it was.
+- `nxrt_panic` inside a boundary starts a forced unwind that stops there (`nxrt_attempt` in `runtime.c`). Outside every boundary it prints and exits with 101, as before. The reason is the text that was printed, without `panic: `.
+- A failure inside a `Drop` of the program, or in a function that C called, ends the program: the call of each is wrapped in a landing block that does. Out of memory and a full arena end it too.
+- `task.attempt` is NEXUS on a built-in that only `std` can call. `sync.with`, `when`, and `when_within` let go of the lock with a `Drop`.
+
+Checked by four programs in `tests/run`, with the leak check: each kind of check, boundaries inside boundaries, a lock, 1,000 failures in a row, failures while tasks run (the way out waits for them), and the three cases that end the program. The tests pass on macOS arm64 and Linux arm64, under the address sanitizer and under the thread sanitizer on both, and the four programs give the same output built for x86-64 Linux and run in an emulator. CI runs x86-64 natively when this is pushed.
+
+Not guarded yet, and reached only above any boundary a program can set: the counts of `net.serve` and `net.serve_turns`, and the count of a group. They get theirs with the boundary of a task (stage 5).
+
+**The cost, measured on the compiler itself** (section 8), against the compiler before stage 2, ten rounds in turns, the median change in time. `mutex` is 20 million calls of `sync.with`, which now goes through a guard with a `Drop`.
+
+| Program | macOS | Linux |
+|---|---:|---:|
+| parse | -0.5% | +0.3% |
+| sort | +0.2% | +0.3% |
+| hashmap | -0.9% | -3.4% |
+| alloc | +0.8% | -1.0% |
+| graph | -1.5% | -0.8% |
+| churn | +1.0% | +3.5% |
+| mutex | +1.4% | -12.3% |
+| HTTP server | -0.5% | +0.6% |
+
+Runs of the same build differ by 4 to 18%. None is beyond section 8. The HTTP server is 5% larger on macOS and 2% on Linux.

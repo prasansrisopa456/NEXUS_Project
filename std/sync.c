@@ -9,6 +9,7 @@
 #include <time.h>
 
 void nxrt_panic(const char *message, int32_t line);
+_Noreturn void nxrt_die(const char *message, int32_t line);
 int32_t nxrt_stoppable(void);
 int32_t nxrt_stopped(void);
 int64_t nxrt_stop_left(void);
@@ -25,13 +26,13 @@ void *nxsync_lock_new(void) {
     struct lock *lock = malloc(sizeof *lock);
     pthread_mutexattr_t how;
     if (lock == NULL || pthread_mutexattr_init(&how) != 0) {
-        nxrt_panic("out of memory", 0);
+        nxrt_die("out of memory", 0);
     }
     // A thread that takes a lock it already holds is told, and is not
     // left waiting for itself for ever.
     pthread_mutexattr_settype(&how, PTHREAD_MUTEX_ERRORCHECK);
     if (pthread_mutex_init(&lock->mutex, &how) != 0 || pthread_cond_init(&lock->changed, NULL) != 0) {
-        nxrt_panic("the system gave no lock", 0);
+        nxrt_die("the system gave no lock", 0);
     }
     pthread_mutexattr_destroy(&how);
     lock->waiting = 0;
@@ -51,7 +52,7 @@ void nxsync_acquire(void *handle) {
         nxrt_panic("a function that holds a mutex asked for the same mutex again", 0);
     }
     if (code != 0) {
-        nxrt_panic("the lock of a mutex failed", 0);
+        nxrt_die("the lock of a mutex failed", 0);
     }
 }
 
@@ -117,7 +118,7 @@ int64_t nxsync_clock(void) { return clock_nanos(); }
 void *nxsync_atomic_new(int64_t value) {
     _Atomic int64_t *cell = malloc(sizeof *cell);
     if (cell == NULL) {
-        nxrt_panic("out of memory", 0);
+        nxrt_die("out of memory", 0);
     }
     atomic_init(cell, value);
     return cell;

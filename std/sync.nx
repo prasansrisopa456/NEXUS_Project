@@ -41,6 +41,23 @@ impl Drop for Lock {
 /// A value that many threads can change, one at a time. Share it by
 /// putting it in a `Shared`, or in the state of a function made with
 /// `bind`; change it with `with`.
+// Holds a lock until it goes out of scope, which is also the case when
+// the function that holds it fails.
+struct Held {
+    handle: Ptr,
+}
+
+impl Drop for Held {
+    fn drop(self: &mut Held) {
+        unsafe { nxsync_release(self.handle) }
+    }
+}
+
+fn hold(lock: &Lock) -> Held {
+    unsafe { nxsync_acquire(lock.handle) }
+    Held { handle: lock.handle }
+}
+
 pub struct Mutex<T> {
     private lock: Lock,
     // Private, so that the only way to it is through the lock: read
@@ -62,12 +79,10 @@ pub fn mutex<T>(value: T) -> Mutex<T> {
 /// second mutex taken inside `work` can stop two threads for ever if
 /// another thread takes the two in the other order.
 pub fn with<T, A, R>(mutex: &Mutex<T>, with: A, work: fn(&mut T, A) -> R) -> R {
-    unsafe { nxsync_acquire(mutex.lock.handle) }
+    let held = hold(&mutex.lock)
     // The lock is held, so this is the only borrow of the value there
-    // is until the release below.
-    let result = unsafe { work(mut_of(&mutex.value), with) }
-    unsafe { nxsync_release(mutex.lock.handle) }
-    result
+    // is until `held` releases it.
+    unsafe { work(mut_of(&mutex.value), with) }
 }
 
 /// `with`, once `ready` says that the value is as `work` needs it: a
@@ -76,13 +91,11 @@ pub fn with<T, A, R>(mutex: &Mutex<T>, with: A, work: fn(&mut T, A) -> R) -> R {
 /// inside the mutex. This wait does not end when the task is asked to
 /// stop, since it has no way to say so; `when_within` does.
 pub fn when<T, A, R>(mutex: &Mutex<T>, ready: fn(&T) -> bool, with: A, work: fn(&mut T, A) -> R) -> R {
-    unsafe { nxsync_acquire(mutex.lock.handle) }
+    let held = hold(&mutex.lock)
     while !ready(&mutex.value) {
         unsafe { nxsync_wait(mutex.lock.handle, -1, false) }
     }
-    let result = unsafe { work(mut_of(&mutex.value), with) }
-    unsafe { nxsync_release(mutex.lock.handle) }
-    result
+    unsafe { work(mut_of(&mutex.value), with) }
 }
 
 /// `when`, but for at most `wait` nanoseconds: if the value is not
@@ -91,7 +104,7 @@ pub fn when<T, A, R>(mutex: &Mutex<T>, ready: fn(&T) -> bool, with: A, work: fn(
 /// milliseconds, with nothing unless the value is ready.
 pub fn when_within<T, A, R>(mutex: &Mutex<T>, ready: fn(&T) -> bool, wait: i64, with: A, work: fn(&mut T, A) -> R) -> Option<R> {
     let until = end_of(wait)
-    unsafe { nxsync_acquire(mutex.lock.handle) }
+    let held = hold(&mutex.lock)
     while !ready(&mutex.value) {
         if !unsafe { nxsync_wait(mutex.lock.handle, until, true) } {
             // Out of time, but the value may have become ready in the
@@ -99,12 +112,10 @@ pub fn when_within<T, A, R>(mutex: &Mutex<T>, ready: fn(&T) -> bool, wait: i64, 
             if ready(&mutex.value) {
                 break
             }
-            unsafe { nxsync_release(mutex.lock.handle) }
             return Option.None
         }
     }
     let result = unsafe { work(mut_of(&mutex.value), with) }
-    unsafe { nxsync_release(mutex.lock.handle) }
     Option.Some(result)
 }
 

@@ -1,0 +1,22 @@
+// Outside every `task.attempt` a failure ends the program, as it did, and
+// what is held is not released.
+//
+// expect: before
+// exit: 101
+// panic: assertion failed
+
+struct Loud {
+    n: i32,
+}
+
+impl Drop for Loud {
+    fn drop(self: &mut Loud) {
+        print("released")
+    }
+}
+
+fn main() {
+    let kept = Loud { n: 1 }
+    print("before")
+    assert(kept.n == 0)
+}

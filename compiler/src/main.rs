@@ -478,8 +478,14 @@ fn for_sanitizers(unit: String, flags: &[String]) -> String {
     for line in unit.lines() {
         match line.strip_suffix(" {") {
             Some(signature) if line.starts_with("define ") => {
+                // Attributes come before the personality routine.
+                let (signature, personality) = match signature.find(" personality ") {
+                    Some(at) => signature.split_at(at),
+                    None => (signature, ""),
+                };
                 marked.push_str(signature);
                 marked.push_str(&attributes);
+                marked.push_str(personality);
                 marked.push_str(" {");
             }
             _ => marked.push_str(line),

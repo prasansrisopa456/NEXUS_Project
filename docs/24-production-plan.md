@@ -275,6 +275,8 @@ M5 ─► baseline against Elixir ─► M8 failure ─► M9 push to a connecti
 
 The order, which the owner confirmed for M8 to M10 ahead of M6 and M7, is M8, M9, M10, then M11, and M12 last. The pool of threads at the start of M11 needs none of the others and can be taken whenever the measurement asks for it. M12 also needs M9, for the listener that is handed on, and its last item needs M10.
 
+The owner decided 2026-12-27 that the milestones are built first and speed is tuned, to compete with the others, afterwards. Each stage is still measured against its criterion, and what cannot be tuned in later, as the tasks of M11, is designed for speed from the start.
+
 ## 7. Packages after the target
 
 In their own repositories, in the rough order that services ask for them:

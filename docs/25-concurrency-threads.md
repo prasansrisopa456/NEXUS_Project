@@ -253,5 +253,5 @@ A second, softer criterion: if a server written this way is slower than the one 
 - **A wait that says it was stopped.** `sync.when` and `task.join` wait on. A `when` that returns an `Option` would end them, and is `when_within` with a long time today.
 - **Closures.** `work` gets what it needs from outside as one argument, moved in. Three values need a struct. This is the cost of having no closures, and it is paid at every `with`.
 - **Deadlock.** Two mutexes taken in two orders wait for ever, and nothing checks it. Go and Rust do not either.
-- **A panic in a task ends the program**, and no destructor runs. This was true before threads.
+- **A panic in a task ends the program**, and no destructor runs, unless it is inside `task.attempt` (`26-failure-isolation.md`). The task itself has no boundary yet.
 - **A listener from a socket that the parent program made** (`net.listener_of`) is gone. It made an owner from a number in safe code, and with `net.conn_of`, which is private now, it could make two owners of one socket. A program that is handed its socket by a supervisor needs it back, as a function that asks the system whether the number is a listener.

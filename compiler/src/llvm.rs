@@ -8,7 +8,7 @@ use crate::ast::{BinOp, Mode, Ty, UnOp};
 use crate::cshim;
 use crate::check::{Types, ARENA_FNS, DISTINCT, LIST_FNS, PTR_FNS, SHARED_FNS, VALUE_FNS};
 use crate::nir::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
 /// What the generated `main` does.
@@ -140,12 +140,32 @@ fn struct_callback(f: &Function) -> String {
         Ty::Struct(_) => {
             params.push("ptr %out".into());
             let ret = ll(&f.ret);
-            writeln!(body, "  %r = call {ret} @nx.{name}({args})\n  store {ret} %r, ptr %out\n  ret void").unwrap();
+            let call = barred(&format!("  %r = call {ret} @nx.{name}({args})"));
+            writeln!(body, "{call}  store {ret} %r, ptr %out\n  ret void").unwrap();
         }
-        Ty::Unit => writeln!(body, "  call void @nx.{name}({args})\n  ret void").unwrap(),
-        other => writeln!(body, "  %r = call {0} @nx.{name}({args})\n  ret {0} %r", ll(other)).unwrap(),
+        Ty::Unit => writeln!(body, "{}  ret void", barred(&format!("  call void @nx.{name}({args})"))).unwrap(),
+        other => {
+            let call = barred(&format!("  %r = call {} @nx.{name}({args})", ll(other)));
+            writeln!(body, "{call}  ret {} %r", ll(other)).unwrap();
+        }
     }
-    format!("define {} @nxcbp_{c}({}) {{\n{body}}}\n\n", c_ret(&f.ret), params.join(", "))
+    format!("define {} @nxcbp_{c}({}){PERSONALITY} {{\n{body}}}\n\n", c_ret(&f.ret), params.join(", "))
+}
+
+/// What a function with a landing block is marked with: the routine of C
+/// that goes through them.
+const PERSONALITY: &str = " personality ptr @__gcc_personality_v0";
+
+/// The call of a NEXUS function that a failure must not come out of,
+/// since what called is C, or would be left with a value half destroyed:
+/// the program ends if one does. The function around it is marked with
+/// `PERSONALITY`.
+fn barred(call: &str) -> String {
+    let invoke = call.replacen("call ", "invoke ", 1);
+    format!(
+        "{invoke} to label %back unwind label %fatal\nfatal:\n  %landed = landingpad {{ ptr, i32 }} cleanup\n  \
+         call void @nxrt_fatal()\n  unreachable\nback:\n"
+    )
 }
 
 /// The type of a parameter of a C function, as LLVM writes it.
@@ -179,7 +199,19 @@ fn callback_signature(f: &Function) -> (String, String, String) {
 /// to other modules. Only the module with an `entry` has `main`.
 fn emit(types: &Types, entry: Option<Entry>, files: &[String], own: &[&Function], foreign: &[&Function], external: bool) -> String {
     let mut gen =
-        Gen { types, globals: String::new(), strings: HashMap::new(), body: String::new(), allocas: String::new(), counter: 0, line: 0, external };
+        Gen {
+            types,
+            globals: String::new(),
+            strings: HashMap::new(),
+            body: String::new(),
+            allocas: String::new(),
+            counter: 0,
+            line: 0,
+            external,
+            held: (0, 0),
+            pads: BTreeSet::new(),
+            trampolines: BTreeMap::new(),
+        };
 
     let mut functions = String::new();
     for function in foreign {
@@ -203,9 +235,11 @@ fn emit(types: &Types, entry: Option<Entry>, files: &[String], own: &[&Function]
             let name = sym(&function.name);
             let (plain_ret, _) = signature(function, false);
             if function.ret.has_value() {
-                writeln!(functions, "define {ret} @nxcb.{name}({params}) {{\n  %r = call {plain_ret} @nx.{name}({args})\n  ret {plain_ret} %r\n}}\n").unwrap();
+                let call = barred(&format!("  %r = call {plain_ret} @nx.{name}({args})"));
+                writeln!(functions, "define {ret} @nxcb.{name}({params}){PERSONALITY} {{\n{call}  ret {plain_ret} %r\n}}\n").unwrap();
             } else {
-                writeln!(functions, "define void @nxcb.{name}({params}) {{\n  call void @nx.{name}({args})\n  ret void\n}}\n").unwrap();
+                let call = barred(&format!("  call void @nx.{name}({args})"));
+                writeln!(functions, "define void @nxcb.{name}({params}){PERSONALITY} {{\n{call}  ret void\n}}\n").unwrap();
             }
         }
     }
@@ -283,6 +317,7 @@ fn emit(types: &Types, entry: Option<Entry>, files: &[String], own: &[&Function]
     out.push_str(&drop_glue(types));
     out.push_str(&value_glue(types));
     out.push_str(&functions);
+    out.extend(gen.trampolines.values().map(String::as_str));
 
     let Some(entry) = entry else { return out };
     match entry {
@@ -320,6 +355,9 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
 declare i32 @llvm.fptosi.sat.i32.f64(double)
 declare i64 @llvm.fptosi.sat.i64.f64(double)
 declare void @nxrt_panic(ptr, i32) noreturn cold
+declare void @nxrt_fatal() noreturn cold
+declare zeroext i1 @nxrt_attempt(ptr, ptr, ptr)
+declare i32 @__gcc_personality_v0(...)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 declare i32 @nxrt_finish(i32)
 declare void @nxrt_string_drop(ptr)
@@ -980,11 +1018,12 @@ fn drop_glue(types: &Types) -> String {
         }
         let destructor = types.has_destructor(name).then(|| sym(&Types::destructor_fn(name)));
         let name = sym(name);
-        writeln!(out, "define internal void @nxdrop.S.{name}(ptr %p) {{").unwrap();
+        let personality = if destructor.is_some() { PERSONALITY } else { "" };
+        writeln!(out, "define internal void @nxdrop.S.{name}(ptr %p){personality} {{").unwrap();
         // What the program wrote for the end of the value runs first,
         // while every field is still there.
         if let Some(destructor) = destructor {
-            writeln!(out, "  call void @nx.{destructor}(ptr %p)").unwrap();
+            out.push_str(&barred(&format!("  call void @nx.{destructor}(ptr %p)")));
         }
         for (i, (_, ty)) in info.fields.iter().enumerate() {
             if types.needs_drop(ty) {
@@ -1069,6 +1108,16 @@ struct Gen<'a> {
     line: usize,
     /// True if the functions can be called from other LLVM modules.
     external: bool,
+    /// What is held at the statement being generated, as sets of
+    /// `Cleanups`: while its operands are worked out, and while a NEXUS
+    /// function that it calls runs.
+    held: (usize, usize),
+    /// The sets that a call of the function being generated drops if it
+    /// fails.
+    pads: BTreeSet<usize>,
+    /// The functions that `catch_call` runs inside a boundary, one for
+    /// each type of result.
+    trampolines: BTreeMap<String, String>,
 }
 
 impl<'a> Gen<'a> {
@@ -1167,9 +1216,89 @@ impl<'a> Gen<'a> {
     }
 
     fn emit(&mut self, line: String) {
+        let line = self.unwinding(&line).unwrap_or(line);
         self.body.push_str("  ");
         self.body.push_str(&line);
         self.body.push('\n');
+    }
+
+    /// The `invoke` that a call has to be, if a failure in it has
+    /// something to drop on the way out. A call with nothing held stays a
+    /// call: the failure passes through the function.
+    fn unwinding(&mut self, line: &str) -> Option<String> {
+        let at = match line.starts_with("call ") {
+            true => 0,
+            false => line.find("= call ")? + 2,
+        };
+        let call = &line[at + "call ".len()..];
+        let target = call.split('(').next()?.rsplit(' ').next()?;
+        // Another NEXUS function, or the one that a value holds.
+        let user = target.starts_with("@nx.") || target.starts_with('%');
+        // What never fails: a destructor ends the program if the `Drop`
+        // in it does.
+        const NEVER: [&str; 7] =
+            ["@llvm.", "@nxdrop.", "@nxrt_string_drop", "@nxrt_list_free", "@nxrt_arena_free", "@nxrt_bound_drop", "@nxrt_shared_release"];
+        if !(user || target.starts_with('@')) || NEVER.iter().any(|name| target.starts_with(name)) {
+            return None;
+        }
+        // What NEXUS code takes is its own once it runs; anything else
+        // that can fail is a check that is made before.
+        let set = if user { self.held.1 } else { self.held.0 };
+        if set == 0 {
+            return None;
+        }
+        self.pads.insert(set);
+        let next = self.fresh("next");
+        Some(format!("{}invoke {call} to label %{next} unwind label %pad{set}\n{next}:", &line[..at]))
+    }
+
+    /// The landing blocks of the function: for each set a block that the
+    /// failing calls go to, and for each value of a set a block that
+    /// drops it and goes on to the rest.
+    fn landing(&mut self, f: &Function) {
+        let exception = self.slot("{ ptr, i32 }");
+        let mut wanted = BTreeSet::new();
+        for set in std::mem::take(&mut self.pads) {
+            writeln!(self.body, "pad{set}:").unwrap();
+            let landed = self.tmp();
+            self.emit(format!("{landed} = landingpad {{ ptr, i32 }} cleanup"));
+            self.emit(format!("store {{ ptr, i32 }} {landed}, ptr {exception}"));
+            self.emit(format!("br label %clean{set}"));
+            let mut rest = set;
+            while rest != 0 && wanted.insert(rest) {
+                rest = f.cleanups.nodes[rest - 1].1;
+            }
+        }
+        for set in wanted {
+            let (place, rest) = &f.cleanups.nodes[set - 1];
+            writeln!(self.body, "clean{set}:").unwrap();
+            let (ptr, ty) = self.place(f, place);
+            self.emit(format!("call void {}(ptr {ptr})", drop_fn(self.types, &ty)));
+            self.emit(format!("br label %clean{rest}"));
+        }
+        writeln!(self.body, "clean0:").unwrap();
+        let landed = self.tmp();
+        self.emit(format!("{landed} = load {{ ptr, i32 }}, ptr {exception}"));
+        self.emit(format!("resume {{ ptr, i32 }} {landed}"));
+    }
+
+    /// The function that calls a `fn(&T) -> R` for `catch_call`, with the
+    /// addresses of the state, of the function, and of the result.
+    fn trampoline(&mut self, returns: &Ty) -> String {
+        let name = format!("@nxtry.{}", sym(&returns.to_string()));
+        let result = ll(returns);
+        self.trampolines.entry(name.clone()).or_insert_with(|| {
+            format!(
+                "define internal void {name}(ptr %context) {{\n  %state = load ptr, ptr %context\n  \
+                 %at.work = getelementptr inbounds {{ ptr, ptr, ptr }}, ptr %context, i32 0, i32 1\n  \
+                 %work = load ptr, ptr %at.work\n  \
+                 %at.out = getelementptr inbounds {{ ptr, ptr, ptr }}, ptr %context, i32 0, i32 2\n  \
+                 %out = load ptr, ptr %at.out\n  \
+                 %result = call {result} %work(ptr %state)\n  \
+                 store {result} %result, ptr %out\n  ret void\n}}\n\n"
+            )
+        });
+        name
     }
 
     /// Returns a global holding `text` as a NUL-terminated string.
@@ -1218,6 +1347,8 @@ impl<'a> Gen<'a> {
         self.body.clear();
         self.allocas.clear();
         self.counter = 0;
+        self.held = (0, 0);
+        self.pads.clear();
 
         let mut header = String::new();
         // A by-reference parameter is a pointer to the caller's value.
@@ -1231,16 +1362,26 @@ impl<'a> Gen<'a> {
 
         for (i, block) in f.blocks.iter().enumerate() {
             writeln!(self.body, "bb{i}:").unwrap();
-            for stmt in &block.stmts {
+            for (j, stmt) in block.stmts.iter().enumerate() {
+                let held = f.cleanups.stmts.get(i).and_then(|stmts| stmts.get(j));
+                self.held = held.map_or((0, 0), |held| (held.before, held.during));
                 self.stmt(f, stmt);
             }
+            let held = f.cleanups.terms.get(i).copied().unwrap_or(0);
+            self.held = (held, held);
             self.terminator(f, &block.term);
+        }
+        self.held = (0, 0);
+        let mut personality = "";
+        if !self.pads.is_empty() {
+            personality = PERSONALITY;
+            self.landing(f);
         }
 
         let (ret, params) = signature(f, true);
         let linkage = if self.external { "" } else { "internal " };
         header.push_str(&self.allocas);
-        format!("define {linkage}{ret} @nx.{}({params}) {{\nentry:\n{header}  br label %bb0\n{}}}\n\n", sym(&f.name), self.body)
+        format!("define {linkage}{ret} @nx.{}({params}){personality} {{\nentry:\n{header}  br label %bb0\n{}}}\n\n", sym(&f.name), self.body)
     }
 
     /// Address and type of a place.
@@ -1668,6 +1809,33 @@ impl<'a> Gen<'a> {
             self.emit(format!("{result} = load ptr, ptr {list}"));
             return Some(result);
         }
+        if name.starts_with("catch_call<") {
+            let Some(Ty::Fn(_, returns)) = sig.params.get(1) else { unreachable!("the work is a function") };
+            let returns = (**returns).clone();
+            let [Operand::Borrow(state, _), work, Operand::Borrow(list, _)] = args else {
+                unreachable!("the state and the list are borrowed")
+            };
+            let (state, _) = self.place(f, state);
+            let (work, _) = self.operand(f, work);
+            let (list, _) = self.place(f, list);
+            let trampoline = self.trampoline(&returns);
+            let context = self.slot("{ ptr, ptr, ptr }");
+            let result = self.slot(&ll(&returns));
+            for (i, value) in [state, work, result.clone()].into_iter().enumerate() {
+                let field = self.tmp();
+                self.emit(format!("{field} = getelementptr inbounds {{ ptr, ptr, ptr }}, ptr {context}, i32 0, i32 {i}"));
+                self.emit(format!("store ptr {value}, ptr {field}"));
+            }
+            let failure = out.expect("the string is written to the destination");
+            let (returned, keep, done) = (self.tmp(), self.fresh("keep"), self.fresh("caught"));
+            self.emit(format!("{returned} = call zeroext i1 @nxrt_attempt(ptr {trampoline}, ptr {context}, ptr {failure})"));
+            self.emit(format!("br i1 {returned}, label %{keep}, label %{done}"));
+            writeln!(self.body, "{keep}:").unwrap();
+            self.emit(format!("call void @nxin_list_push(ptr {list}, ptr {result}, i64 {})", size_of(&returns)));
+            self.emit(format!("br label %{done}"));
+            writeln!(self.body, "{done}:").unwrap();
+            return None;
+        }
         if name.starts_with("list_lend<") {
             // The element is lent where it is: the function gets the
             // address that a borrow of it would be.
@@ -1921,7 +2089,8 @@ impl<'a> Gen<'a> {
             Rvalue::Call(name, args) => {
                 let returns_string = RUNTIME_FNS.contains(&name.as_str()) && self.types.fns[name].ret == Ty::String;
 let converts = matches!(name.as_str(), "string_to_float" | "string_to_int")
-                    || matches!(value_fn(name), Some("clone" | "to_string"));
+                    || matches!(value_fn(name), Some("clone" | "to_string"))
+                    || name.starts_with("catch_call<");
                 if returns_string || converts || matches!(list_fn(name), Some("list_new" | "list_pop" | "list_remove"))
                     || matches!(arena_fn(name), Some("arena_new" | "arena_remove" | "arena_handles"))
                 {

@@ -1,0 +1,107 @@
+// A failure inside `task.attempt` releases what was held on the way out,
+// innermost call first, and the program goes on. The run fails if a heap
+// block is left (`NEXUS_LEAK_CHECK`).
+//
+// expect: returned
+// expect: inner released
+// expect: outer released
+// expect: list index out of range (line 37)
+// expect: integer overflow (line 50)
+// expect: assertion failed (line 55)
+// expect: inner released
+// expect: outer released
+// expect: list index out of range (line 37)
+// expect: after the inner boundary
+// expect: returned
+// expect: assertion failed (line 61)
+// expect: 6
+// expect: 1000
+
+import "std/sync"
+import "std/task"
+
+struct Loud {
+    name: String,
+}
+
+impl Drop for Loud {
+    fn drop(self: &mut Loud) {
+        print(&self.name)
+    }
+}
+
+fn index(text: &String) -> i32 {
+    let kept = Loud { name: to_string(&"inner released") }
+    let list: List<i32> = list_new()
+    list[3]
+}
+
+fn middle(text: &String) -> i32 {
+    let kept = Loud { name: to_string(&"outer released") }
+    index(text)
+}
+
+fn fine(text: &String) -> i32 {
+    string_len(text)
+}
+
+fn too_big(by: &i32) -> i32 {
+    let most: i32 = 2147483647
+    most + by
+}
+
+fn refused(by: &i32) -> String {
+    let kept = to_string(by)
+    assert(by == 0)
+    kept
+}
+
+fn bad_add(value: &mut i32, by: i32) -> i32 {
+    value += by
+    assert(false)
+    value
+}
+
+fn inside_lock(shared: &sync.Mutex<i32>) -> i32 {
+    sync.with(shared, 1, bad_add)
+}
+
+fn read(value: &mut i32, unused: i32) -> i32 {
+    value
+}
+
+fn told<R>(result: &Result<R, task.Failure>) {
+    match result {
+        Result.Ok(_) => print("returned"),
+        Result.Err(failure) => print(&failure.message),
+    }
+}
+
+fn nested(text: &String) -> i32 {
+    let kept = Loud { name: to_string(&"after the inner boundary") }
+    told(&task.attempt(text, middle))
+    string_len(text)
+}
+
+fn main() {
+    let text = to_string(&"four")
+    told(&task.attempt(&text, fine))
+    told(&task.attempt(&text, middle))
+    let one = 1
+    told(&task.attempt(&one, too_big))
+    told(&task.attempt(&one, refused))
+    told(&task.attempt(&text, nested))
+    let shared = sync.mutex(5)
+    told(&task.attempt(&shared, inside_lock))
+    print(sync.with(&shared, 0, read))
+    let mut i = 0
+    let mut failed = 0
+    while i < 1000 {
+        match task.attempt(&one, refused) {
+            Result.Ok(_) => {},
+            Result.Err(_) => failed += 1,
+        }
+        i += 1
+    }
+    print(failed)
+}
