@@ -147,7 +147,7 @@ Two tokens of the same claims differ, since each signature takes fresh random by
 
 ## A public key: RS256, ES256, EdDSA
 
-`pk.sign` does not look at the size of an RSA key, and `pk.verify` refuses one below 2048 bits, so make such a key with 2048 bits or more.
+An RSA key has 2048 bits or more: `pk.sign` and `pk.verify` both refuse a shorter one.
 
 These are what the providers of identity use. Import `jwt/pk` as well. The kind of the key is the algorithm: a key of RSA (2048 bits or more) signs RS256, one of P-256 ES256, an Ed25519 key EdDSA. `verify` takes a public key and refuses a token that names another algorithm, a token made with HMAC from the text of the public key among them.
 

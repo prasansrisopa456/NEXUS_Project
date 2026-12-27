@@ -179,6 +179,18 @@ fn test_what_does_not_fit_is_refused() {
     }
 }
 
+fn test_a_short_key_of_rsa_signs_nothing() {
+    let key = private(&rsa_short())
+    let text = message()
+    let refused = match rsa.sign(&key, &text) {
+        Result.Ok(_) => false,
+        Result.Err(error) => is(&error.message, "the key is not one of RSA with 2048 bits or more"),
+    }
+    assert(refused)
+    // The keys themselves are still read: `pkey` signs with any.
+    assert(pkey.private_bits(&key) == 1024)
+}
+
 fn test_new_keys_sign_and_verify() {
     let made_rsa = match rsa.generate(2048) {
         Result.Ok(key) => key,
@@ -266,6 +278,28 @@ fn rsa_private() -> String {
     string_push_str(&mut pem, "PbYMHsILaBpfxJtDHWuMLARvWlzANr7M9nI40ItcpsU0GJ/I93jkVGhjZrPzkyTf\n")
     string_push_str(&mut pem, "I9w9hasj7JS5z4vsomgNWG1XPxE3AVKClbWhY5uiwjUubK/fAqnEwUA3E3L0Tqbi\n")
     string_push_str(&mut pem, "saxU/hKitqOrzQUplaIuPQ==\n")
+    string_push_str(&mut pem, "-----END PRIVATE KEY-----\n")
+    pem
+}
+
+// A key of 1024 bits, made for this test alone.
+fn rsa_short() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN PRIVATE KEY-----\n")
+    string_push_str(&mut pem, "MIICdwIBADANBgkqhkiG9w0BAQEFAASCAmEwggJdAgEAAoGBALwZ9Js3Jt15zE86\n")
+    string_push_str(&mut pem, "86NkwO1myMYTbaXIZZEJT/4DCmlOKUDjlmBhNTcz6RRmE8DIUsoio8t/0YG71QpM\n")
+    string_push_str(&mut pem, "XUv7NfFg7V2lvwWmAzkk3gwqB5WIA0PoK0H8FEMgFhEquVV2F76hjABFm6SxmO8A\n")
+    string_push_str(&mut pem, "1CnCxqebs2d3pe8wngP/ANrrs7h1AgMBAAECgYEAiZwPeBIUC8kUMA53uVx3S/Z7\n")
+    string_push_str(&mut pem, "AXWrLLJ7o2yFqdX9ouZ8ha06EQ5siRMf/D1lTA8BikFnRPQgiGGqzJrrUi/Y2Je/\n")
+    string_push_str(&mut pem, "LITL19ox37AFnitYQyoiv+dhGBNvb5FQ5l1cCLVThu5jWgPziKcOIpUyK5Ymj45m\n")
+    string_push_str(&mut pem, "lznOAyeRj1wDbjFPZg0CQQD1FXL53NaOjsaLy+lIEgePaWSmaspzCNLojiNAHKdS\n")
+    string_push_str(&mut pem, "XZ8E/SS4FeiGOf7QAN1j5KlJpz1OopwNNGixol3DzlcbAkEAxHrEvtYuyB9tneVl\n")
+    string_push_str(&mut pem, "XqTNpxFu0WeJM2RNhcG8aF1anjECpT5qqMAsD1Ar11/3ox1m2IaySDXLIPPbKhIz\n")
+    string_push_str(&mut pem, "+uRXrwJBAIDomkQwUy5CjM4lH/vHd/CHx+f8jaW6A21Mrd/f8mZRVf4CxFiLNXW8\n")
+    string_push_str(&mut pem, "dXmkqs4LDLvv2kBNKXWMlnCwbU87bfcCQFbCS1xlYXT3A8VkRTXcmf764K9RA7GQ\n")
+    string_push_str(&mut pem, "yfaVTOfcySXvSFbFT/3CFfKRGTraYpRBaGeWWuUt88tSQuW58gAIknsCQG1fv8CC\n")
+    string_push_str(&mut pem, "jFiEI5WmjclIk4UOzmSzTV+QAU7EddOw7FQQimyhPU/NiS+y+wADAtNCLNOJzF7u\n")
+    string_push_str(&mut pem, "wt62nOT48BMbqE4=\n")
     string_push_str(&mut pem, "-----END PRIVATE KEY-----\n")
     pem
 }

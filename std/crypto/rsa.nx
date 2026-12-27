@@ -20,9 +20,15 @@ pub fn generate(size: i32) -> Result<pkey.PrivateKey, pkey.Error> {
 }
 
 /// The signature of `message`, as many bytes as the modulus of the key.
+/// A key that is not of RSA, or is shorter than 2048 bits, signs
+/// nothing.
 pub fn sign(key: &pkey.PrivateKey, message: &String) -> Result<String, pkey.Error> {
     match pkey.private_kind(key) {
-        pkey.Kind.Rsa => pkey.sign(key, message),
+        pkey.Kind.Rsa => if pkey.private_bits(key) >= 2048 {
+            pkey.sign(key, message)
+        } else {
+            Result.Err(wrong())
+        },
         _ => Result.Err(wrong()),
     }
 }

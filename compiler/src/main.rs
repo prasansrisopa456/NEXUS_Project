@@ -6,8 +6,10 @@ use std::process::{exit, Command, ExitStatus, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "\
-NEXUS bootstrap compiler 0.2-dev
+const USAGE: &str = concat!(
+    "NEXUS bootstrap compiler ",
+    env!("CARGO_PKG_VERSION"),
+    "
 
 Usage:
   nexus build [file.nx] [-o <output>]   compile to a native executable
@@ -34,7 +36,8 @@ Options for programs that call C, after the file:
 
 A test of `nexus test` that runs for longer than 10 minutes, or than the
 seconds after `--timeout`, is ended and counts as failed.
-";
+"
+);
 
 /// What the command line says about building.
 #[derive(Default)]

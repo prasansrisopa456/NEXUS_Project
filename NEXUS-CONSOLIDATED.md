@@ -1049,7 +1049,7 @@ A function of the program that C code only carries, and does not call, goes thro
 
 A string given to C with `string_ptr` or `string_cstr` is only read: the 0 byte after its text is kept there by whatever changes the string, so threads that share a borrow of one string can each give it to C.
 
-Two limits found by the standard library: a struct with a `Drop` cannot cross to C by value, and a C file named by `extern` from modules in two directories (`"h.c"` and `"../h.c"`) is compiled twice and does not link, so the modules that name one C file have to be in one directory, or one module has to own it.
+One limit found by the standard library: a struct with a `Drop` cannot cross to C by value. A second one is gone: a C file that modules in two directories name (`"h.c"` and `"../h.c"`) is compiled once.
 
 ## 3. Safety boundary
 
@@ -2169,7 +2169,7 @@ What it showed:
 
 - **there is no state that threads share and change, in NEXUS.** The state of a `Bound` handler is read only. The table of the rate limit is in C behind a lock, and the count of open connections is atomic in C. This is M4, and it is the largest thing missing for a real service: a cache, a pool of database connections, and a counter all need it (built since: the fifth part, below);
 - **a handler that fails ends the server.** A `panic` ends the program, so there is no middleware for recovery. It needs a decision about what a panic is;
-- **a C file named by `extern` from two modules of one program is compiled twice** and does not link. `net_test.nx` reaches a helper through `net` because of it (today it links if both write the same path from the same directory);
+- **a C file named by `extern` from two modules of one program is compiled twice** and does not link. `net_test.nx` reaches a helper through `net` because of it (today it links if both write the same path from the same directory). Fixed later: two paths of one file are one file;
 - **a mistake in a destructor can hang a test instead of failing it.** With the close of `Conn` taken out, the test of the server waited for ever;
 - not built of M2's list: gzip, a time limit on a handler, a response sent in parts as it is made, and recovery, above.
 

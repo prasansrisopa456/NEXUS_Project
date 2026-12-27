@@ -1,0 +1,5 @@
+extern "../c/one.c" fn one() -> i32
+
+pub fn called() -> i32 {
+    unsafe { one() }
+}

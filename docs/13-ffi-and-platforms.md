@@ -55,7 +55,7 @@ A function of the program that C code only carries, and does not call, goes thro
 
 A string given to C with `string_ptr` or `string_cstr` is only read: the 0 byte after its text is kept there by whatever changes the string, so threads that share a borrow of one string can each give it to C.
 
-Two limits found by the standard library: a struct with a `Drop` cannot cross to C by value, and a C file named by `extern` from modules in two directories (`"h.c"` and `"../h.c"`) is compiled twice and does not link, so the modules that name one C file have to be in one directory, or one module has to own it.
+One limit found by the standard library: a struct with a `Drop` cannot cross to C by value. A second one is gone: a C file that modules in two directories name (`"h.c"` and `"../h.c"`) is compiled once.
 
 ## 3. Safety boundary
 

@@ -182,6 +182,11 @@ pub fn bits(key: &PublicKey) -> i32 {
     unsafe { nxpk_bits(key.handle) }
 }
 
+/// The same of a private key.
+pub fn private_bits(key: &PrivateKey) -> i32 {
+    unsafe { nxpk_bits(key.handle) }
+}
+
 /// A new RSA key of `size` bits, from 2048 to 8192. It takes a moment.
 pub fn generate_rsa(size: i32) -> Result<PrivateKey, Error> {
     if size < 2048 || size > 8192 {

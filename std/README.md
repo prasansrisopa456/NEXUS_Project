@@ -382,7 +382,7 @@ A connection that ends without the closing message of TLS is an error, not an en
 
 ## `std/crypto/pkey`, `rsa`, `ecdsa`, `ed25519`, `x509`
 
-Signatures with a public key, by OpenSSL: RSA (PKCS #1 1.5 with SHA-256), ECDSA on P-256 with SHA-256, and Ed25519. `pkey` has the keys: `private_key(&pem)` and `public_key(&pem)` read them, `private_pem` and `public_pem` write them, and `generate_rsa(bits)`, `generate_p256()`, and `generate_ed25519()` make them. `rsa`, `ecdsa`, and `ed25519` sign and verify with one kind each and refuse a key of another; `ecdsa.sign_fixed` and `verify_fixed` use the form of 64 bytes that tokens have; `rsa.verify` also refuses a key below 2048 bits. `x509` reads a certificate: whom it is of, who signed it, when it is valid, whether it is for a name, and its public key. It does not say whether to trust it, which `tls` does on a connection.
+Signatures with a public key, by OpenSSL: RSA (PKCS #1 1.5 with SHA-256), ECDSA on P-256 with SHA-256, and Ed25519. `pkey` has the keys: `private_key(&pem)` and `public_key(&pem)` read them, `private_pem` and `public_pem` write them, and `generate_rsa(bits)`, `generate_p256()`, and `generate_ed25519()` make them. `rsa`, `ecdsa`, and `ed25519` sign and verify with one kind each and refuse a key of another; `ecdsa.sign_fixed` and `verify_fixed` use the form of 64 bytes that tokens have; `rsa.sign` and `rsa.verify` also refuse a key below 2048 bits, which `pkey` itself does not. `x509` reads a certificate: whom it is of, who signed it, when it is valid, whether it is for a name, and its public key. It does not say whether to trust it, which `tls` does on a connection.
 
 ```nexus
 import "std/crypto/pkey"

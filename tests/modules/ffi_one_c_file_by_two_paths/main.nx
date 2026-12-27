@@ -1,0 +1,12 @@
+// One C file, named by two modules by two paths, is compiled once.
+// expect: 1
+// expect: 1
+
+import sub.again
+
+extern "c/one.c" fn one() -> i32
+
+fn main() {
+    unsafe { print(one()) }
+    print(again.called())
+}

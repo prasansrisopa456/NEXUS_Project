@@ -316,6 +316,9 @@ pub fn compile(file: &str, src: &str, tests: bool) -> Result<Output, String> {
             list.push(text);
         }
     };
+    // A file that two modules name by two paths is one file, and is
+    // given to the linker once, by the path that named it first.
+    let mut linked_files = Vec::new();
     for (module, link, span) in types.links() {
         let dir = Path::new(&files[module]).parent().unwrap_or(Path::new(""));
         let is_file = link.contains('/') || [".c", ".a", ".o", ".so", ".dylib"].iter().any(|end| link.ends_with(end));
@@ -335,8 +338,12 @@ pub fn compile(file: &str, src: &str, tests: bool) -> Result<Output, String> {
                 let msg = format!("cannot find the {what} `{link}`; it is looked for next to this source file");
                 return Err(render(&[diag::Diag { msg, span }]));
             }
-            let list = if link.ends_with(".c") { &mut c_sources } else { &mut link_args };
-            add(list, path.display().to_string());
+            let real = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if !linked_files.contains(&real) {
+                linked_files.push(real);
+                let list = if link.ends_with(".c") { &mut c_sources } else { &mut link_args };
+                list.push(path.display().to_string());
+            }
         } else {
             add(&mut link_args, format!("-l{link}"));
         }
