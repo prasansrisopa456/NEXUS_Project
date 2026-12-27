@@ -1,6 +1,6 @@
 # 26 — A failure that does not end the program (M8)
 
-Status: written 2026-12-27; the owner has answered its two questions (section 7). Stages 1 to 5 are done (sections 9 to 13): `task.attempt` works, a mutex held by a call that failed is marked, and a task that fails ends alone. The answer 500 of the HTTP server and supervisors are not done. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
+Status: written 2026-12-27; the owner has answered its two questions (section 7). Stages 1 to 6 are done (sections 9 to 14): `task.attempt` works, a mutex held by a call that failed is marked, a task that fails ends alone, and the HTTP server answers 500 for a handler that failed. Supervisors are not done. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
 
 ## 1. What happens today
 
@@ -55,7 +55,7 @@ Three functions would be wrong, and not only leak:
 
 Proposed: each of the three fails in the caller, after every call it started has ended. `join` could have returned a `Result` instead; the owner chose not to change its signature (section 7).
 
-A group keeps the first failure of its tasks, and `task.failed(&group)` gives it. A supervisor is NEXUS code on that: it starts the task again, at most `n` times within a time.
+A group keeps the first failure of its tasks, and `task.failed(&group)` gives it. Each failure that goes on without ending the program also writes a line with its reason to stderr, `task failed:`, `turn failed:`, or `handler failed:`, so that one that nobody asks about is still seen (added when stages 5 and 6 were built). A supervisor is NEXUS code on that: it starts the task again, at most `n` times within a time.
 
 A channel is left as it is. A receiver waits until the channel is closed or it is asked to stop, whether its sender failed or forgot.
 
@@ -181,12 +181,12 @@ The mutexes that `std` keeps for itself are marked the same way. A failure there
 Done 2026-12-27.
 
 - Every task runs inside a boundary, the same as that of `task.attempt`. Its group counts it off as for one that returned.
-- The group keeps the first failure, and `task.failed(&group)` gives it. Each failure of a task also writes a line, `task failed: ...`, to stderr. Section 3 did not ask for the line: a group that nobody asks would otherwise lose a failure without a word, where until now the whole program ended with one.
+- The group keeps the first failure, and `task.failed(&group)` gives it. Each failure of a task also writes the line of section 3 to stderr: a group that nobody asks would otherwise lose a failure without a word, where until now the whole program ended with one.
 - `join` of a failed task fails the caller with the reason of the task.
 - `map` and `each` fail in the caller after every call that was started has ended. Once a call has failed, no thread takes another value, as none does on one thread. A borrowed list of `each` is not the caller's again before that.
-- `net.serve` and a turn of `net.serve_turns` on a thread of its own close the connection of a failed call, take it off the count of open connections and the thread off the count of busy ones, and go on. A handler of `std/net/http` that fails therefore closes its connection with no answer until stage 6.
+- `net.serve` and a turn of `net.serve_turns` on a thread of its own close the connection of a failed call, take it off the count of open connections and the thread off the count of busy ones, and go on.
 
-Not covered. A turn on `On.Loop` has no boundary of its own: it runs on the thread that serves, so a failure there is a failure of the whole `serve_turns`, and in a task it leaves the count of open connections too high. `std/net/http` calls no handler there. A wait that counts on a task that failed, a receive on a channel or a `when`, waits on (section 3).
+Not covered, then: a turn on `On.Loop` (closed in section 14). A wait that counts on a task that failed, a receive on a channel or a `when`, waits on (section 3).
 
 Checked by three programs in `tests/run`, with the leak check: a failing task and its group, `join`, and a task that joins one; `map` and `each` with the first, the last, and one of many values failing, on one thread and on four, and with the failure on other threads than the caller's; and both servers with a connection that fails.
 
@@ -209,3 +209,36 @@ Checked by three programs in `tests/run`, with the leak check: a failing task an
 None is beyond section 8. The first version looked, before it took each value, whether a call had failed, and `maps` was 9% slower on macOS. Now the call that fails takes the values that are left out of the pile, and the other threads find it empty.
 
 Also checked: the tests pass on macOS arm64 and Linux arm64. Under the address and the thread sanitizer there is no report on macOS, and none from the thread sanitizer on Linux; the undefined-behaviour sanitizer on Linux reports the same five programs as before this stage.
+
+## 14. Stage 6: 500 from the HTTP server, and what stage 5 left
+
+Done 2026-12-27.
+
+- `std/net/http` calls the handler inside a boundary. A handler that fails is answered with 500, without the reason, which goes to stderr. The connection goes on to the next request, since the request had been read whole.
+- A turn of `net.serve_turns` on `On.Loop`, and the `fresh` that it calls for a new connection, run inside a boundary as well. One that fails closes its connection, and the thread that serves goes on.
+- Both need to call a function that changes what it is given, which `task.attempt` does not allow. A second built-in, `catch_call_with`, does it, and only `std` can call it: what was changed is thrown away with the connection or the request.
+- `net.serve` counted the threads that were running against `most`, so a connection that came just after one was closed could be refused while the thread of the old one was on its way out. It now counts connections that are not closed, and takes one off before the other side can see it closed. While `most` calls of the handler run although fewer connections are open, the next one waits, so there are never more than `most` threads.
+
+Checked by `tests/run/failure_in_handler.nx`: 10,000 requests that fail, on four connections, with 400 that do not among them, `HEAD`, a `POST` with a body, and a mutex held by a failing handler, with the leak check. `tests/run/failure_in_connection.nx` has a turn on the loop that fails, a `fresh` that fails, the connection past the most, and 20 connections each made while the call of the one before goes on: the library before this served 1 of the 20.
+
+Not done, although the plan names it under M8: a limit on the time of a handler. `task.stop_after` sets one on a group (section 2), and the server makes no group for a request, so nothing sets it for a handler.
+
+**The cost**, measured as in section 13 against the commit of stage 5:
+
+| Program | macOS | Linux |
+|---|---:|---:|
+| parse | +1.5% | -1.6% |
+| sort | +0.1% | +0.7% |
+| hashmap | +1.2% | +0.4% |
+| alloc | +1.2% | +1.2% |
+| graph | -0.4% | -1.3% |
+| churn | +1.0% | +0.9% |
+| mutex | -0.9% | +1.7% |
+| tasks | -1.3% | +1.5% |
+| maps | +0.0% | +1.2% |
+| HTTP server | +0.0% | -1.2% |
+| HTTP server, new | -1.5% | +3.0% |
+
+None is beyond section 8. Runs of the same build differ by 3 to 22% on macOS and by 8 to 150% on Linux, where other work shared the machine. The HTTP server is 7% larger on macOS and 1% on Linux.
+
+The tests pass on macOS arm64 and Linux arm64, with the reports of the sanitizers as in section 13.

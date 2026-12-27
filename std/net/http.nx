@@ -16,16 +16,18 @@
 // part of a request must have come. The client: one request over a
 // connection of its own.
 //
+// A handler that fails, as by an index out of range, is answered with
+// 500, and the server goes on.
+//
 // TLS is in `std/net/https`, so that a program without it needs no
-// OpenSSL. Not here: an answer that is sent as it is made, HTTP/2, and
-// a handler that fails:
-// a NEXUS program that stops, stops whole, so a handler returns a 500
-// itself for what it can foresee.
+// OpenSSL. Not here: an answer that is sent as it is made, and HTTP/2.
 
 import "std/net"
 import "std/io"
 import "std/time"
 import "std/encoding/json"
+
+extern "../task.c" "pthread" fn nxtask_report(what: Ptr, message: Ptr)
 
 pub struct Header {
     name: String,
@@ -777,7 +779,8 @@ struct Server {
 /// connection has a thread while its handler runs, and for a short
 /// while after, not while its request is on the way in or its answer
 /// on the way out. Every thread is an owner of the handler: its state
-/// is shared and cannot be changed.
+/// is shared and cannot be changed. A call of the handler that fails is
+/// answered with 500.
 pub fn run(listener: net.Listener, handler: Bound<fn(&mut Request) -> Response>, limits: Limits) {
     run_over(listener, handler, limits, bound(plain))
 }
@@ -885,6 +888,23 @@ fn on_turn(server: &Server, conn: &mut net.Conn, progress: &mut Progress, on: ne
         }
     }
     said
+}
+
+fn call_handler(handler: &Bound<fn(&mut Request) -> Response>, request: &mut Request) -> Response {
+    handler(request)
+}
+
+// What the handler answers, or 500 if it failed. The reason goes to
+// stderr and not to the client.
+fn answer_to(handler: &Bound<fn(&mut Request) -> Response>, request: &mut Request) -> Response {
+    let mut out: List<Response> = list_new()
+    let why = catch_call_with(handler, request, call_handler, &mut out)
+    if list_len(&out) == 0 {
+        let what = string_from("handler")
+        unsafe { nxtask_report(string_cstr(&what), string_cstr(&why)) }
+        return status_only(500)
+    }
+    list_pop(&mut out)
 }
 
 /// Serves the requests of one connection, one after the other, until
@@ -1153,7 +1173,7 @@ fn turn(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut Re
         request.remote = string_clone(&progress.remote)
         let keep = keeps_open(&request)
         let with_body = !same_bytes(&request.method, "HEAD")
-        let response = handler(&mut request)
+        let response = answer_to(handler, &mut request)
         progress.out = write_response(&response, keep, with_body)
         progress.closing = !keep
         match deliver(conn, progress, limits, patience.room) {

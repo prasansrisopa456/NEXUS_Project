@@ -576,7 +576,11 @@ pub const LEND_FNS: [&str; 2] = ["list_data", "list_lend"];
 /// for `task.attempt`: `catch_call(state, work, out)` calls `work(state)`
 /// inside a boundary. It puts the result into `out` and returns an empty
 /// string, or returns why the call failed and leaves `out` alone.
-pub const TRY_FNS: [&str; 1] = ["catch_call"];
+/// `catch_call_with(state, target, work, out)` is the same for a
+/// `work(state, target)` that changes its second argument: `std/net` and
+/// `std/net/http` use it where what was changed is thrown away with the
+/// connection or the request when the call fails.
+pub const TRY_FNS: [&str; 2] = ["catch_call", "catch_call_with"];
 
 /// The call the compiler inserts before a call that borrows two elements
 /// of one list: it stops the program if the two indexes are the same.
@@ -653,6 +657,23 @@ fn list_fns() -> Vec<FnDecl> {
                 vec![
                     param("state", element(), Mode::Shared),
                     param("work", TypeExpr::Fn(vec![(Mode::Shared, element())], Some(Box::new(named("R", Vec::new()))), span), Mode::Own),
+                    param("out", named("List", vec![named("R", Vec::new())]), Mode::Mut),
+                ],
+                Some(named("String", Vec::new())),
+            )
+        },
+        FnDecl {
+            generics: vec!["T".to_string(), "S".to_string(), "R".to_string()],
+            ..decl(
+                "catch_call_with",
+                vec![
+                    param("state", element(), Mode::Shared),
+                    param("target", named("S", Vec::new()), Mode::Mut),
+                    param(
+                        "work",
+                        TypeExpr::Fn(vec![(Mode::Shared, element()), (Mode::Mut, named("S", Vec::new()))], Some(Box::new(named("R", Vec::new()))), span),
+                        Mode::Own,
+                    ),
                     param("out", named("List", vec![named("R", Vec::new())]), Mode::Mut),
                 ],
                 Some(named("String", Vec::new())),

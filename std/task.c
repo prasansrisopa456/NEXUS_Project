@@ -28,10 +28,11 @@ void nxtask_stop_enter(void *stop) { nxrt_stop_enter(stop); }
 int32_t nxtask_stop_asked(void *stop) { return nxrt_stop_asked(stop); }
 int32_t nxtask_stopped(void) { return nxrt_stopped(); }
 
-// Says on stderr why a task failed, after what was printed before.
-void nxtask_report(const char *message) {
+// Says on stderr why something failed that goes on without ending the
+// program: a task, a turn of a connection, a handler of a request.
+void nxtask_report(const char *what, const char *message) {
     fflush(stdout);
-    fprintf(stderr, "task failed: %s\n", message);
+    fprintf(stderr, "%s failed: %s\n", what, message);
 }
 
 // Fails the call that waited for a task that failed, with the reason of

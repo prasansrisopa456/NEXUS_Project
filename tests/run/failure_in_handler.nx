@@ -1,0 +1,229 @@
+// A handler of `std/net/http` that fails is answered with 500, and its
+// connection goes on. 10,000 failing requests leave no memory and no
+// lock, and the requests beside them are answered. A mutex that was held
+// when a handler failed is marked, not locked.
+//
+// expect: failed: 10000, answered: 400
+// expect: HEAD 500 0
+// expect: 500 500 200 200
+// expect: done
+
+import "std/net"
+import "std/net/http"
+import "std/sync"
+import "std/task"
+import "std/time"
+
+fn local() -> String {
+    string_from("127.0.0.1")
+}
+
+struct Shop {
+    visits: Shared<sync.Mutex<i32>>,
+}
+
+fn fine(shop: &Shop, request: &mut http.Request) -> http.Response {
+    http.text(200, "fine")
+}
+
+fn boom(shop: &Shop, request: &mut http.Request) -> http.Response {
+    let held = string_from("owned by a handler that fails")
+    let empty: List<i32> = list_new()
+    http.text(empty[0], "never")
+}
+
+fn break_it(visits: &mut i32, unused: i32) -> i32 {
+    visits = -1
+    assert(visits >= 0)
+    visits
+}
+
+fn add(visits: &mut i32, by: i32) -> i32 {
+    visits += by
+    visits
+}
+
+fn locked(shop: &Shop, request: &mut http.Request) -> http.Response {
+    sync.with(&*shop.visits, 0, break_it)
+    http.text(200, "never")
+}
+
+fn count(shop: &Shop, request: &mut http.Request) -> http.Response {
+    sync.with(&*shop.visits, 1, add)
+    http.text(200, "counted")
+}
+
+fn set_right(visits: &mut i32, unused: i32) -> i32 {
+    visits = 0
+    visits
+}
+
+fn repair(shop: &Shop, request: &mut http.Request) -> http.Response {
+    sync.repair(&*shop.visits, 0, set_right)
+    http.text(200, "repaired")
+}
+
+struct Serving {
+    listener: Shared<sync.Channel<net.Listener>>,
+}
+
+fn serving(state: &Serving) {
+    let visits = shared_new(sync.mutex(0))
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/fine", bind(Shop { visits: clone(&visits) }, fine))
+    http.route(&mut router, "GET", "/boom", bind(Shop { visits: clone(&visits) }, boom))
+    http.route(&mut router, "POST", "/boom", bind(Shop { visits: clone(&visits) }, boom))
+    http.route(&mut router, "GET", "/locked", bind(Shop { visits: clone(&visits) }, locked))
+    http.route(&mut router, "GET", "/count", bind(Shop { visits: clone(&visits) }, count))
+    http.route(&mut router, "GET", "/repair", bind(Shop { visits: clone(&visits) }, repair))
+    match sync.receive(&*state.listener) {
+        Option.Some(listener) => http.run(listener, http.handler(router), http.limits()),
+        Option.None => assert(false),
+    }
+}
+
+fn connected(port: i32) -> net.Conn {
+    match net.connect(&local(), port, 5 * time.SECOND) {
+        Result.Ok(conn) => conn,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+// Sends a request and gives the answer. The body of an answer here is a
+// line, which ends without the `\r` that the lines of the head have.
+fn ask(conn: &mut net.Conn, line: str, rest: str) -> String {
+    let mut request = string_from(line)
+    string_push_str(&mut request, " HTTP/1.1\r\nHost: here\r\n")
+    string_push_str(&mut request, rest)
+    match conn.write(&request) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    let mut answer = string_new()
+    loop {
+        match conn.read(&mut answer, 4096) {
+            Result.Ok(count) => assert(count > 0),
+            Result.Err(_) => assert(false),
+        }
+        let length = string_len(&answer)
+        if length > 4 && string_byte(&answer, length - 1) == '\n' && string_byte(&answer, length - 2) != '\r' {
+            return answer
+        }
+    }
+    answer
+}
+
+// The status of an answer.
+fn status(answer: &String) -> i32 {
+    assert(string_len(answer) > 12)
+    (string_byte(answer, 9) - '0') * 100 + (string_byte(answer, 10) - '0') * 10 + string_byte(answer, 11) - '0'
+}
+
+struct Counts {
+    failed: i32,
+    answered: i32,
+}
+
+// One client: its requests fail, with one that does not after every 25,
+// all on one connection.
+fn client(port: &i32, number: i32) -> Counts {
+    let mut conn = connected(port)
+    let mut counts = Counts { failed: 0, answered: 0 }
+    for round in 0..2500 {
+        let failing = if round % 2 == 0 {
+            ask(&mut conn, "GET /boom", "\r\n")
+        } else {
+            // The body is read before the handler runs.
+            ask(&mut conn, "POST /boom", "Content-Length: 5\r\n\r\nhello")
+        }
+        if status(&failing) == 500 {
+            counts.failed += 1
+        }
+        if round % 25 == 0 {
+            let answer = ask(&mut conn, "GET /fine", "\r\n")
+            if status(&answer) == 200 {
+                counts.answered += 1
+            }
+        }
+    }
+    counts
+}
+
+fn main() {
+    let listener = match net.listen(&local(), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        },
+    }
+    let port = net.port(&listener)
+    let hand: Shared<sync.Channel<net.Listener>> = shared_new(sync.channel(1))
+    assert(sync.send(&*hand, listener))
+    let server = task.group()
+    assert(task.start(&server, bind(Serving { listener: hand }, serving)))
+
+    let mut clients: List<i32> = list_new()
+    for number in 0..4 {
+        list_push(&mut clients, number)
+    }
+    let results = task.map(clients, 4, port, client)
+    let mut failed = 0
+    let mut answered = 0
+    for counts in &results {
+        failed += counts.failed
+        answered += counts.answered
+    }
+    let mut line = string_from("failed: ")
+    string_push_int(&mut line, failed as i64)
+    string_push_str(&mut line, ", answered: ")
+    string_push_int(&mut line, answered as i64)
+    print(&line)
+
+    {
+        let mut conn = connected(port)
+        // To HEAD, the status with no body: the head ends the answer.
+        let mut request = string_from("HEAD /boom HTTP/1.1\r\nHost: here\r\nConnection: close\r\n\r\n")
+        match conn.write(&request) {
+            Result.Ok(_) => {},
+            Result.Err(_) => assert(false),
+        }
+        let mut answer = string_new()
+        loop {
+            match conn.read(&mut answer, 4096) {
+                Result.Ok(count) => if count == 0 {
+                    break
+                },
+                Result.Err(_) => assert(false),
+            }
+        }
+        let length = string_len(&answer)
+        // An answer with no body ends with the empty line of its head.
+        let body = if string_byte(&answer, length - 2) == '\r' { 0 } else { 1 }
+        let mut head = string_from("HEAD ")
+        string_push_int(&mut head, status(&answer) as i64)
+        string_push(&mut head, ' ')
+        string_push_int(&mut head, body as i64)
+        print(&head)
+    }
+
+    {
+        let mut conn = connected(port)
+        let mut statuses = string_new()
+        string_push_int(&mut statuses, status(&ask(&mut conn, "GET /locked", "\r\n")) as i64)
+        string_push(&mut statuses, ' ')
+        // The mutex is free, and marked.
+        string_push_int(&mut statuses, status(&ask(&mut conn, "GET /count", "\r\n")) as i64)
+        string_push(&mut statuses, ' ')
+        string_push_int(&mut statuses, status(&ask(&mut conn, "GET /repair", "\r\n")) as i64)
+        string_push(&mut statuses, ' ')
+        string_push_int(&mut statuses, status(&ask(&mut conn, "GET /count", "\r\n")) as i64)
+        print(&statuses)
+    }
+    net.stop()
+    task.wait(&server)
+    print("done")
+}

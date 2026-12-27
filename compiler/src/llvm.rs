@@ -1115,9 +1115,15 @@ struct Gen<'a> {
     /// The sets that a call of the function being generated drops if it
     /// fails.
     pads: BTreeSet<usize>,
-    /// The functions that `catch_call` runs inside a boundary, one for
-    /// each type of result.
+    /// The functions that `catch_call` and `catch_call_with` run inside a
+    /// boundary, one for each type of result and number of arguments.
     trampolines: BTreeMap<String, String>,
+}
+
+/// Whether a call is one of the built-ins that run a function inside a
+/// boundary.
+fn catches(name: &str) -> bool {
+    name.starts_with("catch_call<") || name.starts_with("catch_call_with<")
 }
 
 impl<'a> Gen<'a> {
@@ -1282,21 +1288,28 @@ impl<'a> Gen<'a> {
         self.emit(format!("resume {{ ptr, i32 }} {landed}"));
     }
 
-    /// The function that calls a `fn(&T) -> R` for `catch_call`, with the
-    /// addresses of the state, of the function, and of the result.
-    fn trampoline(&mut self, returns: &Ty) -> String {
-        let name = format!("@nxtry.{}", sym(&returns.to_string()));
+    /// The function that calls `work` for `catch_call` and
+    /// `catch_call_with`. `context` holds the addresses of `work`, of the
+    /// result, and of the `borrowed` arguments that `work` takes.
+    fn trampoline(&mut self, returns: &Ty, borrowed: usize) -> String {
+        let name = format!("@nxtry{borrowed}.{}", sym(&returns.to_string()));
         let result = ll(returns);
         self.trampolines.entry(name.clone()).or_insert_with(|| {
-            format!(
-                "define internal void {name}(ptr %context) {{\n  %state = load ptr, ptr %context\n  \
-                 %at.work = getelementptr inbounds {{ ptr, ptr, ptr }}, ptr %context, i32 0, i32 1\n  \
-                 %work = load ptr, ptr %at.work\n  \
-                 %at.out = getelementptr inbounds {{ ptr, ptr, ptr }}, ptr %context, i32 0, i32 2\n  \
-                 %out = load ptr, ptr %at.out\n  \
-                 %result = call {result} %work(ptr %state)\n  \
-                 store {result} %result, ptr %out\n  ret void\n}}\n\n"
-            )
+            let mut body = format!("define internal void {name}(ptr %context) {{\n  %work = load ptr, ptr %context\n");
+            let mut passed = Vec::new();
+            for field in 1..borrowed + 2 {
+                let part = if field == 1 { "out".to_string() } else { format!("arg{}", field - 2) };
+                write!(
+                    body,
+                    "  %at.{part} = getelementptr inbounds ptr, ptr %context, i32 {field}\n  %{part} = load ptr, ptr %at.{part}\n"
+                )
+                .unwrap();
+                if field > 1 {
+                    passed.push(format!("ptr %{part}"));
+                }
+            }
+            write!(body, "  %result = call {result} %work({})\n  store {result} %result, ptr %out\n  ret void\n}}\n\n", passed.join(", ")).unwrap();
+            body
         });
         name
     }
@@ -1809,21 +1822,25 @@ impl<'a> Gen<'a> {
             self.emit(format!("{result} = load ptr, ptr {list}"));
             return Some(result);
         }
-        if name.starts_with("catch_call<") {
-            let Some(Ty::Fn(_, returns)) = sig.params.get(1) else { unreachable!("the work is a function") };
+        if catches(name) {
+            // The borrowed arguments, then the function, then the list.
+            let borrowed = args.len() - 2;
+            let Some(Ty::Fn(_, returns)) = sig.params.get(borrowed) else { unreachable!("the work is a function") };
             let returns = (**returns).clone();
-            let [Operand::Borrow(state, _), work, Operand::Borrow(list, _)] = args else {
-                unreachable!("the state and the list are borrowed")
-            };
-            let (state, _) = self.place(f, state);
-            let (work, _) = self.operand(f, work);
+            let Operand::Borrow(list, _) = &args[borrowed + 1] else { unreachable!("the list is borrowed") };
+            let mut addresses = Vec::new();
+            for arg in &args[..borrowed] {
+                let Operand::Borrow(place, _) = arg else { unreachable!("what `work` takes is borrowed") };
+                addresses.push(self.place(f, place).0);
+            }
+            let (work, _) = self.operand(f, &args[borrowed]);
             let (list, _) = self.place(f, list);
-            let trampoline = self.trampoline(&returns);
-            let context = self.slot("{ ptr, ptr, ptr }");
+            let trampoline = self.trampoline(&returns, borrowed);
+            let context = self.slot(&format!("[{} x ptr]", borrowed + 2));
             let result = self.slot(&ll(&returns));
-            for (i, value) in [state, work, result.clone()].into_iter().enumerate() {
+            for (i, value) in [work, result.clone()].into_iter().chain(addresses).enumerate() {
                 let field = self.tmp();
-                self.emit(format!("{field} = getelementptr inbounds {{ ptr, ptr, ptr }}, ptr {context}, i32 0, i32 {i}"));
+                self.emit(format!("{field} = getelementptr inbounds ptr, ptr {context}, i32 {i}"));
                 self.emit(format!("store ptr {value}, ptr {field}"));
             }
             let failure = out.expect("the string is written to the destination");
@@ -2090,7 +2107,7 @@ impl<'a> Gen<'a> {
                 let returns_string = RUNTIME_FNS.contains(&name.as_str()) && self.types.fns[name].ret == Ty::String;
 let converts = matches!(name.as_str(), "string_to_float" | "string_to_int")
                     || matches!(value_fn(name), Some("clone" | "to_string"))
-                    || name.starts_with("catch_call<");
+                    || catches(name);
                 if returns_string || converts || matches!(list_fn(name), Some("list_new" | "list_pop" | "list_remove"))
                     || matches!(arena_fn(name), Some("arena_new" | "arena_remove" | "arena_handles"))
                 {

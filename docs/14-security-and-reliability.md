@@ -1,6 +1,6 @@
 # 14 — Security and Reliability
 
-> This document is the aim. Built: `unsafe` blocks, a SHA-256 of each package version in `nexus.sum`, a report of `unsafe` and C code by `nexus get`, limits in the parsers and the HTTP server, TLS on OpenSSL, a fuzzer, and a `panic` in a task that ends the task and not the program. Not built: signatures of packages, a dependency audit, an answer 500 from the HTTP server for a handler that failed, and supervisors.
+> This document is the aim. Built: `unsafe` blocks, a SHA-256 of each package version in `nexus.sum`, a report of `unsafe` and C code by `nexus get`, limits in the parsers and the HTTP server, TLS on OpenSSL, a fuzzer, and a `panic` in a task that ends the task and not the program. Not built: signatures of packages, a dependency audit, and supervisors.
 
 ## 1. Threat model
 

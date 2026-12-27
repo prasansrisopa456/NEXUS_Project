@@ -82,7 +82,7 @@ Done when: `nexus get` fetches `jwt` from a real git host, which has never been 
 
 ### M2 — Time, files, the network, and HTTP/1.1 as a package
 
-**Done**, but for four things: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers about 132,000 requests a second with a JWT checked on each, 1.50 times the same service in Go (`benchmarks/results/service.md`). Not built: an answer 500 for a failed handler (its connection is closed, and the server goes on), a limit on the time of a handler, gzip, and a response sent in parts. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
+**Done**, but for three things: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers about 132,000 requests a second with a JWT checked on each, 1.50 times the same service in Go (`benchmarks/results/service.md`). Not built: a limit on the time of a handler, gzip, and a response sent in parts. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -193,7 +193,7 @@ Today a failed `assert`, or an index out of range, in any task ends the whole pr
 
 Ending a task from outside is not in the list. The BEAM can, because a process shares no memory; here a task ended from outside would leave its locks held and its values unended, so a task is asked to stop (`25-concurrency-threads.md`, section 6). The owner confirmed this (section 11).
 
-This needs a design document first: it changes what the compiler generates for every path that can fail. That is `26-failure-isolation.md`; its stages 1 to 5 are built: a failure returns to `task.attempt` or ends its task, and a mutex held by a failed call is marked. Size: large.
+This needs a design document first: it changes what the compiler generates for every path that can fail. That is `26-failure-isolation.md`; its stages 1 to 6 are built: a failure returns to `task.attempt` or ends its task, a mutex held by a failed call is marked, and the HTTP server answers 500 for a failed handler. Size: large.
 
 Done when: a handler that fails on purpose answers 500, 10,000 such requests leave no memory and no lock behind under the sanitizers, and the requests beside them are answered.
 

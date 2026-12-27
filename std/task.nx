@@ -36,7 +36,7 @@ extern "task.c" "pthread" fn nxtask_stop_enter(stop: Ptr)
 extern "task.c" "pthread" fn nxtask_stop_asked(stop: Ptr) -> bool
 extern "task.c" "pthread" fn nxtask_stopped() -> bool
 extern "task.c" "pthread" fn nxtask_yield()
-extern "task.c" "pthread" fn nxtask_report(message: Ptr)
+extern "task.c" "pthread" fn nxtask_report(what: Ptr, message: Ptr)
 extern "task.c" "pthread" fn nxtask_fail(message: Ptr)
 
 // The request to stop, which the runtime keeps so that every wait can
@@ -118,7 +118,8 @@ fn keep_first(tally: &mut Tally, message: String) {
 // be that nobody asks the group, and the group keeps it if it is the
 // first.
 fn note(core: &Core, message: &String) {
-    unsafe { nxtask_report(string_cstr(message)) }
+    let what = string_from("task")
+    unsafe { nxtask_report(string_cstr(&what), string_cstr(message)) }
     sync.with(&core.tally, clone(message), keep_first)
 }
 
