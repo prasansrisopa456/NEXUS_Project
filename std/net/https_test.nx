@@ -6,6 +6,7 @@ import "std/net/https"
 import "std/net/http"
 import "std/net"
 import "std/io"
+import "std/sync"
 import "std/task"
 import "std/time"
 import "std/crypto/tls"
@@ -26,8 +27,17 @@ fn echo(request: &mut http.Request) -> http.Response {
     http.respond(200, "application/octet-stream", string_clone(&request.body))
 }
 
-fn router() -> http.Router {
+// An answer that is posted after the handler has returned: the sender
+// goes to the test.
+fn later(senders: &Shared<sync.Channel<net.Sender>>, request: &mut http.Request) -> http.Response {
+    let box = net.mailbox(1000)
+    assert(sync.send(&*senders, net.sender(&box)))
+    http.streamed(200, "text/plain", box)
+}
+
+fn router(senders: &Shared<sync.Channel<net.Sender>>) -> http.Router {
     let mut router = http.router()
+    http.route(&mut router, "GET", "/later", bind(clone(senders), later))
     http.route(&mut router, "GET", "/hello", bound(hello))
     http.route(&mut router, "POST", "/echo", bound(echo))
     router
@@ -57,15 +67,17 @@ struct Server {
     listener: net.Listener,
     limits: http.Limits,
     config: tls.Config,
+    senders: Shared<sync.Channel<net.Sender>>,
 }
 
 fn serve(server: Server) {
-    https.run(server.listener, http.handler(router()), server.limits, server.config)
+    https.run(server.listener, http.handler(router(&server.senders)), server.limits, server.config)
 }
 
 struct Running {
     port: i32,
     group: task.Group,
+    senders: Shared<sync.Channel<net.Sender>>,
 }
 
 fn start(limits: http.Limits) -> Running {
@@ -78,8 +90,9 @@ fn start(limits: http.Limits) -> Running {
     }
     let port = net.port(&listener)
     let group = task.group()
-    assert(task.start_with(&group, Server { listener: listener, limits: limits, config: settings() }, serve))
-    Running { port: port, group: group }
+    let senders: Shared<sync.Channel<net.Sender>> = shared_new(sync.channel(4))
+    assert(task.start_with(&group, Server { listener: listener, limits: limits, config: settings(), senders: clone(&senders) }, serve))
+    Running { port: port, group: group, senders: senders }
 }
 
 fn finish(running: &Running) {
@@ -184,6 +197,47 @@ fn test_quiet_connections_hold_no_thread() {
         time.sleep(100 * time.MILLISECOND)
         assert(net.open_connections() == 50 && net.busy_connections() == 0)
     }
+    finish(&server)
+}
+
+// Reads until `answer` ends with `end`.
+fn read_to_end_of(conn: &mut net.Conn, answer: &mut String, end: str) {
+    loop {
+        let length = string_len(answer)
+        if length >= str_len(end) && is(&string_slice(answer, length - str_len(end), length), end) {
+            return
+        }
+        match conn.read(answer, 4096) {
+            Result.Ok(count) => assert(count > 0),
+            Result.Err(_) => assert(false),
+        }
+    }
+}
+
+fn test_an_answer_that_is_posted_goes_over_tls() {
+    let server = start(http.limits())
+    let config = trusting()
+    let mut conn = dialed(server.port, &config)
+    match conn.write(&string_from("GET /later HTTP/1.1\r\nHost: localhost\r\n\r\n")) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    let mut answer = string_new()
+    read_to_end_of(&mut conn, &mut answer, "\r\n\r\n")
+    match sync.receive(&*server.senders) {
+        Option.Some(to) => {
+            time.sleep(100 * time.MILLISECOND)
+            assert(net.busy_connections() == 0)
+            assert(net.post(&to, string_from("over tls")))
+            read_to_end_of(&mut conn, &mut answer, "8\r\nover tls\r\n")
+            net.finish(&to)
+            read_to_end_of(&mut conn, &mut answer, "0\r\n\r\n")
+        },
+        Option.None => assert(false),
+    }
+    // The connection goes on.
+    let next = ask(&mut conn)
+    assert(string_len(&next) > 6)
     finish(&server)
 }
 

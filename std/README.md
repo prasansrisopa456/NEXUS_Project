@@ -1520,9 +1520,88 @@ The server reads bodies with a length or in chunks, answers `Expect: 100-continu
 
 The client: `get(client, url)`, `post_json(client, url, value)`, and `fetch(client, method, url, headers, body)` send one request over a connection of its own and give the response, whatever its status from 200 on. A redirect is not followed. An answer with a status below 100 is not HTTP and is an error. `client()` waits 30 seconds for each step and takes answers of up to 16 MiB. This client takes only `http://`; that of `std/net/https` takes both.
 
-**What it does not do.** HTTP/2 (put a proxy in front; `deploy/Caddyfile` shows one). TLS is in `std/net/https`, below. An answer that is sent while it is made.
+**What it does not do.** HTTP/2 (put a proxy in front; `deploy/Caddyfile` shows one). TLS is in `std/net/https`, below.
 
 **A handler that fails** (a failed `assert`, an index out of range, and the rest of `task.attempt`) is answered with 500, and the reason is written to stderr as `handler failed: ...`, not to the client. What the handler held is released, and the connection and the server go on. A mutex that it held is marked, as in `std/sync`.
+
+**An answer that is sent as it is made.** `http.streamed(status, content_type, box)` answers with a head at once and a body that comes later: what tasks post to a sender of `box`, a mailbox of `std/net`, goes to the client in the order of the posts, each message as a chunk, until `net.finish`, after which the connection goes on to its next request. `http.events(box)` is the same for server-sent events, as `EventSource` of a browser reads them, and `http.event(name, data)` is the text of one of them. No thread waits for a stream while nothing is posted to it, so ten thousand clients that listen cost sockets and memory. `net.post` is false once the client has gone, or when the mailbox would hold more than it may, and the program then decides what to do with that client.
+
+```nexus
+import "std/net"
+import "std/net/http"
+import "std/sync"
+import "std/task"
+import "std/time"
+
+// The handler hands the sender of each stream to whoever has the news.
+fn prices(watchers: &Shared<sync.Channel<net.Sender>>, request: &mut http.Request) -> http.Response {
+    let box = net.mailbox(4096)
+    sync.send(&*watchers, net.sender(&box))
+    http.events(box)
+}
+
+// Another task: two prices for the first client, and no more.
+fn ticker(watchers: &Shared<sync.Channel<net.Sender>>) {
+    match sync.receive(&*watchers) {
+        Option.Some(to) => {
+            net.post(&to, http.event("price", &string_from("101.5")))
+            time.sleep(50 * time.MILLISECOND)
+            net.post(&to, http.event("price", &string_from("102")))
+            net.finish(&to)
+        },
+        Option.None => {},
+    }
+}
+
+struct Serving {
+    listener: Shared<sync.Channel<net.Listener>>,
+    watchers: Shared<sync.Channel<net.Sender>>,
+}
+
+fn serving(state: &Serving) {
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/prices", bind(clone(&state.watchers), prices))
+    match sync.receive(&*state.listener) {
+        Option.Some(listener) => http.run(listener, http.handler(router), http.limits()),
+        Option.None => {},
+    }
+}
+
+fn main() {
+    let listener = match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => return,
+    }
+    let mut url = string_from("http://127.0.0.1:")
+    string_push_int(&mut url, net.port(&listener) as i64)
+    string_push_str(&mut url, "/prices")
+    let hand: Shared<sync.Channel<net.Listener>> = shared_new(sync.channel(1))
+    sync.send(&*hand, listener)
+    let watchers: Shared<sync.Channel<net.Sender>> = shared_new(sync.channel(16))
+    let group = task.group()
+    task.start(&group, bind(Serving { listener: hand, watchers: clone(&watchers) }, serving))
+    task.start(&group, bind(clone(&watchers), ticker))
+
+    // The client of this module reads the stream to its end.
+    match http.get(&http.client(), &url) {
+        Result.Ok(response) => print(&response.body),
+        Result.Err(error) => print(&error.message),
+    }
+    net.stop()
+}
+```
+
+```text
+event: price
+data: 101.5
+
+event: price
+data: 102
+
+
+```
+
+A client that does not read is held to `write_time`, as for any answer. A quiet stream is not closed for being idle; one of `events` gets a comment line after `beat_time` of silence (30 seconds), so that a client that has gone is found and a proxy keeps the connection. `net.stop` cuts a stream off without its last chunk, so the client sees that it did not end. A client of HTTP/1.0 gets the body without chunks, ended by the end of the connection, and `HEAD` gets the head alone. A time limit of the middleware covers the handler, not the stream, and the access log has its line when the handler returns. Only `run` and `run_over` can send such an answer; `serve`, which has no loop, answers 500. A stream is a connection like any other for `connections` of the limits, which is 1024.
 
 ## `std/net/https`
 

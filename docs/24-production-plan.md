@@ -12,14 +12,14 @@ As of 2026-12-27. "Built" means the code is in this repository and its tests pas
 |---|---|---|---|
 | M0 | What the language needs for the rest | built | a common error type |
 | M1 | Encodings, hashes, `jwt` | built | `nexus get` of a package from a real git host, which has never been done; `jwt` in a repository of its own |
-| M2 | Time, files, network, HTTP/1.1 | built in part | gzip, an answer sent in parts |
+| M2 | Time, files, network, HTTP/1.1 | built in part | gzip |
 | M3 | SQL interface and SQLite | built | `sqlite` in a repository of its own |
 | M4 | Concurrency | built, three stages | a borrow held by any task of a group; tasks that are not threads are M11 |
 | M5 | TLS, PostgreSQL, MySQL | built | a review of the two protocols and of the use of OpenSSL by someone outside; `postgres` in a repository of its own |
 | M6 | HTTP/2 | not started | all of it |
 | M7 | HTTP/3 | not started | all of it, and only if a user needs it |
 | M8 | A failure that does not end the program | built, reviewed inside the project | a review from outside; what `26-failure-isolation.md`, section 17, lists as not covered |
-| M9 | A connection another task can write to | first of four stages built (`29-waiting-connections.md`) | HTTP answers in parts and server-sent events, the measurement, `when` and the inherited listener |
+| M9 | A connection another task can write to | two of four stages built (`29-waiting-connections.md`) | the measurement, `when` and the inherited listener |
 | M10 | WebSocket, publish and subscribe | not started | all of it |
 | M11 | Tasks that cost little | first item built: threads are kept | tasks that are not threads, which needs a design document and a kill criterion first |
 | M12 | Running it, several machines | not started | all of it |
@@ -119,7 +119,7 @@ Done when: `nexus get` fetches `jwt` from a real git host, which has never been 
 
 ### M2 — Time, files, the network, and HTTP/1.1 as a package
 
-**Done**, but for three things: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers about 132,000 requests a second with a JWT checked on each, 1.50 times the same service in Go (`benchmarks/results/service.md`). Not built: gzip and a response sent in parts. A limit on the time of a handler came with M8. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
+**Done**, but for gzip: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers about 132,000 requests a second with a JWT checked on each, 1.50 times the same service in Go (`benchmarks/results/service.md`). Not built: gzip. A limit on the time of a handler came with M8, and a response sent in parts with M9. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -243,7 +243,7 @@ A connection of `serve_turns` gets a turn when bytes come, when there is room to
 - an answer sent in parts (another of the things M2 left out; gzip, the last of them, is in section 7), and server-sent events on it;
 - in passing: `sync.when` and `task.join` that can say they were stopped, and a listener made from a socket that the parent program passed on, for a restart that drops no connection (`25-concurrency-threads.md`, section 10).
 
-Size: medium. The design is `29-waiting-connections.md`, with the owner's decisions of 2026-12-28. The first of its four stages is built: a mailbox of a connection of `net.serve_turns` that any task can post to.
+Size: medium. The design is `29-waiting-connections.md`, with the owner's decisions of 2026-12-28. Two of its four stages are built: a mailbox of a connection of `net.serve_turns` that any task can post to, and answers of `std/net/http` sent as they are made, server-sent events among them.
 
 Done when: one task sends a message to 10,000 connections that wait, with no thread for each, and the time until the last has it is measured beside Elixir.
 

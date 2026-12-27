@@ -1,0 +1,431 @@
+// Answers that are sent as they are made: `http.streamed` and
+// `http.events`, over real connections.
+
+import "std/net/http"
+import "std/net"
+import "std/io"
+import "std/sync"
+import "std/task"
+import "std/time"
+
+// What the handlers share: where the sender of a stream goes.
+struct Hall {
+    senders: Shared<sync.Channel<net.Sender>>,
+}
+
+fn hand_over(hall: &Hall, box: &net.Mailbox) {
+    assert(sync.send(&*hall.senders, net.sender(box)))
+}
+
+fn live(hall: &Hall, request: &mut http.Request) -> http.Response {
+    let box = net.mailbox(65536)
+    hand_over(hall, &box)
+    http.events(box)
+}
+
+fn raw(hall: &Hall, request: &mut http.Request) -> http.Response {
+    let box = net.mailbox(65536)
+    hand_over(hall, &box)
+    http.streamed(200, "text/plain", box)
+}
+
+// All of it is posted before the head is sent.
+fn done(request: &mut http.Request) -> http.Response {
+    let box = net.mailbox(1000)
+    let to = net.sender(&box)
+    assert(net.post(&to, string_from("one ")))
+    assert(net.post(&to, string_new()))
+    assert(net.post(&to, string_from("two ")))
+    net.finish(&to)
+    http.streamed(200, "text/plain", box)
+}
+
+fn plain(request: &mut http.Request) -> http.Response {
+    http.text(200, "plain")
+}
+
+fn stop(request: &mut http.Request) -> http.Response {
+    net.stop()
+    http.text(200, "stopping")
+}
+
+fn router(senders: &Shared<sync.Channel<net.Sender>>) -> http.Router {
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/events", bind(Hall { senders: clone(senders) }, live))
+    http.route(&mut router, "GET", "/raw", bind(Hall { senders: clone(senders) }, raw))
+    http.route(&mut router, "GET", "/done", bound(done))
+    http.route(&mut router, "GET", "/plain", bound(plain))
+    http.route(&mut router, "POST", "/stop", bound(stop))
+    router
+}
+
+struct Serving {
+    listener: Shared<sync.Channel<net.Listener>>,
+    senders: Shared<sync.Channel<net.Sender>>,
+    idle_time: i64,
+    write_time: i64,
+    beat_time: i64,
+}
+
+fn serve(state: &Serving) {
+    let mut limits = http.limits()
+    limits.head = 2000
+    limits.idle_time = state.idle_time
+    limits.write_time = state.write_time
+    limits.beat_time = state.beat_time
+    match sync.receive(&*state.listener) {
+        Option.Some(listener) => http.run(listener, http.handler(router(&state.senders)), limits),
+        Option.None => assert(false),
+    }
+}
+
+struct Running {
+    port: i32,
+    group: task.Group,
+    senders: Shared<sync.Channel<net.Sender>>,
+}
+
+fn listener() -> net.Listener {
+    match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+fn start_with(idle_time: i64, write_time: i64, beat_time: i64) -> Running {
+    let listener = listener()
+    let port = net.port(&listener)
+    let hand: Shared<sync.Channel<net.Listener>> = shared_new(sync.channel(1))
+    assert(sync.send(&*hand, listener))
+    let senders: Shared<sync.Channel<net.Sender>> = shared_new(sync.channel(300))
+    let group = task.group()
+    assert(task.start(&group, bind(Serving { listener: hand, senders: clone(&senders), idle_time: idle_time, write_time: write_time, beat_time: beat_time }, serve)))
+    Running { port: port, group: group, senders: senders }
+}
+
+fn start() -> Running {
+    start_with(10 * time.SECOND, 10 * time.SECOND, 30 * time.SECOND)
+}
+
+fn address(port: i32, path: str) -> String {
+    let mut url = string_from("http://127.0.0.1:")
+    string_push_int(&mut url, port as i64)
+    string_push_str(&mut url, path)
+    url
+}
+
+fn stop_server(server: &Running) {
+    match http.fetch(&http.client(), "POST", &address(server.port, "/stop"), &list_new(), &string_new()) {
+        Result.Ok(response) => assert(response.status == 200),
+        Result.Err(_) => assert(false),
+    }
+    task.wait(&server.group)
+}
+
+fn connected(port: i32) -> net.Conn {
+    match net.connect(&string_from("127.0.0.1"), port, 5 * time.SECOND) {
+        Result.Ok(conn) => conn,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+fn say(conn: &mut net.Conn, what: str) {
+    match conn.write(&string_from(what)) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+}
+
+// Where `part` starts in `text` at `from` or later, or -1.
+fn find(text: &String, part: str, from: i32) -> i32 {
+    let size = str_len(part)
+    for start in from..string_len(text) - size + 1 {
+        let mut same = true
+        for i in 0..size {
+            if string_byte(text, start + i) != str_byte(part, i) {
+                same = false
+                break
+            }
+        }
+        if same {
+            return start
+        }
+    }
+    -1
+}
+
+fn has(text: &String, part: str) -> bool {
+    find(text, part, 0) >= 0
+}
+
+// Reads until `text` holds `part`.
+fn read_to(conn: &mut net.Conn, text: &mut String, part: str) {
+    net.read_within(conn, 10 * time.SECOND)
+    while !has(text, part) {
+        match conn.read(text, 65536) {
+            Result.Ok(count) => assert(count > 0),
+            Result.Err(_) => assert(false),
+        }
+    }
+}
+
+// Reads until the server closes.
+fn read_all(conn: &mut net.Conn, text: &mut String) {
+    net.read_within(conn, 10 * time.SECOND)
+    loop {
+        match conn.read(text, 65536) {
+            Result.Ok(count) => if count == 0 {
+                return
+            },
+            Result.Err(_) => assert(false),
+        }
+    }
+}
+
+// Whether nothing comes within `wait`.
+fn quiet_for(conn: &mut net.Conn, wait: i64) -> bool {
+    net.read_within(conn, wait)
+    let mut text = string_new()
+    match conn.read(&mut text, 100) {
+        Result.Ok(_) => false,
+        Result.Err(error) => net.timed_out(&error),
+    }
+}
+
+// A client that has asked for a stream and has its head, and the sender
+// of the stream.
+struct Watching {
+    conn: net.Conn,
+    got: String,
+    to: net.Sender,
+}
+
+fn watch(server: &Running, request: str) -> Watching {
+    let mut conn = connected(server.port)
+    say(&mut conn, request)
+    let mut got = string_new()
+    read_to(&mut conn, &mut got, "\r\n\r\n")
+    match sync.receive(&*server.senders) {
+        Option.Some(to) => Watching { conn: conn, got: got, to: to },
+        Option.None => {
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+const EVENTS: str = "GET /events HTTP/1.1\r\nHost: a\r\n\r\n"
+const RAW: str = "GET /raw HTTP/1.1\r\nHost: a\r\n\r\n"
+
+// Waits, for at most five seconds, until the server has `open`
+// connections of which none has a thread.
+fn settled(open: i32) -> bool {
+    let end = time.steady() + 5 * time.SECOND
+    while time.steady() < end {
+        if net.open_connections() == open && net.busy_connections() == 0 {
+            return true
+        }
+        time.sleep(10 * time.MILLISECOND)
+    }
+    false
+}
+
+// Waits, for at most five seconds, until a post is refused.
+fn refused(to: &net.Sender) -> bool {
+    let end = time.steady() + 5 * time.SECOND
+    while time.steady() < end {
+        if !net.post(to, string_from("x")) {
+            return true
+        }
+        time.sleep(5 * time.MILLISECOND)
+    }
+    false
+}
+
+fn test_the_text_of_an_event() {
+    assert(string_eq(&http.event("price", &string_from("101.5")), &string_from("event: price\ndata: 101.5\n\n")))
+    assert(string_eq(&http.event("", &string_from("a\nb\r\nc\rd")), &string_from("data: a\ndata: b\ndata: c\ndata: d\n\n")))
+    // A name cannot start a line of its own.
+    assert(string_eq(&http.event("a\nretry: 0", &string_new()), &string_from("event: aretry: 0\ndata: \n\n")))
+}
+
+fn test_events_reach_a_client_as_they_are_posted() {
+    let server = start()
+    let mut one = watch(&server, EVENTS)
+    assert(has(&one.got, "HTTP/1.1 200 OK\r\n"))
+    assert(has(&one.got, "Content-Type: text/event-stream\r\n"))
+    assert(has(&one.got, "Cache-Control: no-cache\r\n"))
+    assert(has(&one.got, "Transfer-Encoding: chunked\r\n"))
+    assert(!has(&one.got, "Content-Length"))
+    assert(settled(1))
+    assert(net.post(&one.to, http.event("price", &string_from("1"))))
+    read_to(&mut one.conn, &mut one.got, "16\r\nevent: price\ndata: 1\n\n\r\n")
+    assert(settled(1))
+    assert(net.post(&one.to, http.event("price", &string_from("2"))))
+    read_to(&mut one.conn, &mut one.got, "data: 2\n\n\r\n")
+    net.finish(&one.to)
+    read_to(&mut one.conn, &mut one.got, "\r\n0\r\n\r\n")
+    // The connection goes on to its next request.
+    say(&mut one.conn, "GET /plain HTTP/1.1\r\nHost: a\r\n\r\n")
+    read_to(&mut one.conn, &mut one.got, "plain\n")
+    stop_server(&server)
+}
+
+// The client of this module takes the chunks apart.
+fn test_a_whole_stream_is_read_by_the_client() {
+    let server = start()
+    match http.get(&http.client(), &address(server.port, "/done")) {
+        Result.Ok(response) => assert(response.status == 200 && string_eq(&response.body, &string_from("one two "))),
+        Result.Err(_) => assert(false),
+    }
+    stop_server(&server)
+}
+
+fn test_an_old_client_gets_no_chunks() {
+    let server = start()
+    let mut conn = connected(server.port)
+    say(&mut conn, "GET /done HTTP/1.0\r\nHost: a\r\nConnection: keep-alive\r\n\r\n")
+    let mut got = string_new()
+    read_all(&mut conn, &mut got)
+    assert(!has(&got, "Transfer-Encoding") && !has(&got, "Content-Length"))
+    assert(has(&got, "Connection: close\r\n\r\none two "))
+    stop_server(&server)
+}
+
+fn test_head_gets_the_head_only() {
+    let server = start()
+    let mut one = watch(&server, "HEAD /events HTTP/1.1\r\nHost: a\r\n\r\n")
+    assert(has(&one.got, "text/event-stream"))
+    assert(refused(&one.to))
+    say(&mut one.conn, "GET /plain HTTP/1.1\r\nHost: a\r\n\r\n")
+    let mut got = string_new()
+    read_to(&mut one.conn, &mut got, "plain\n")
+    assert(find(&got, "HTTP/1.1 200", 0) == 0)
+    stop_server(&server)
+}
+
+// What a client asks while a stream runs is answered after it.
+fn test_a_request_waits_for_the_stream_to_end() {
+    let server = start()
+    let mut one = watch(&server, RAW)
+    say(&mut one.conn, "GET /plain HTTP/1.1\r\nHost: a\r\n\r\n")
+    assert(quiet_for(&mut one.conn, 200 * time.MILLISECOND))
+    assert(net.post(&one.to, string_from("last words")))
+    net.finish(&one.to)
+    read_to(&mut one.conn, &mut one.got, "plain\n")
+    let words = find(&one.got, "last words", 0)
+    let end = find(&one.got, "\r\n0\r\n\r\n", 0)
+    assert(words >= 0 && end > words && find(&one.got, "plain\n", 0) > end)
+    stop_server(&server)
+}
+
+fn test_a_client_that_leaves_closes_the_mailbox() {
+    let server = start()
+    let to = {
+        let one = watch(&server, EVENTS)
+        net.same(&one.to)
+    }
+    assert(refused(&to))
+    assert(settled(0))
+    stop_server(&server)
+}
+
+fn test_a_client_that_talks_on_while_answered_is_closed() {
+    let server = start()
+    let mut one = watch(&server, RAW)
+    let mut much = string_new()
+    for _ in 0..3000 {
+        string_push(&mut much, 'x')
+    }
+    match one.conn.write(&much) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    assert(refused(&one.to))
+    assert(settled(0))
+    stop_server(&server)
+}
+
+fn test_a_client_that_does_not_read_is_closed() {
+    let server = start_with(10 * time.SECOND, 500 * time.MILLISECOND, 30 * time.SECOND)
+    let mut one = watch(&server, RAW)
+    let mut part = string_new()
+    for _ in 0..16384 {
+        string_push(&mut part, 'x')
+    }
+    let end = time.steady() + 20 * time.SECOND
+    while net.open_connections() > 0 {
+        net.post(&one.to, string_clone(&part))
+        time.sleep(time.MILLISECOND)
+        assert(time.steady() < end)
+    }
+    assert(!net.post(&one.to, string_from("x")))
+    stop_server(&server)
+}
+
+// A quiet stream of events gets a comment line, and is not closed for
+// being idle; a stream of another kind gets nothing.
+fn test_a_quiet_stream() {
+    let server = start_with(300 * time.MILLISECOND, 10 * time.SECOND, 200 * time.MILLISECOND)
+    let mut events = watch(&server, EVENTS)
+    let mut raw = watch(&server, RAW)
+    read_to(&mut events.conn, &mut events.got, "3\r\n:\n\n\r\n3\r\n:\n\n\r\n")
+    assert(quiet_for(&mut raw.conn, 700 * time.MILLISECOND))
+    assert(net.post(&raw.to, string_from("still here")))
+    read_to(&mut raw.conn, &mut raw.got, "still here")
+    assert(net.post(&events.to, http.event("", &string_from("and here"))))
+    read_to(&mut events.conn, &mut events.got, "data: and here")
+    stop_server(&server)
+}
+
+// A stream that is cut ends without its last chunk.
+fn test_a_stop_cuts_a_stream() {
+    let server = start()
+    let mut one = watch(&server, EVENTS)
+    assert(settled(1))
+    stop_server(&server)
+    read_all(&mut one.conn, &mut one.got)
+    assert(!has(&one.got, "\r\n0\r\n\r\n"))
+    assert(!net.post(&one.to, string_from("x")))
+}
+
+fn test_one_event_reaches_many_clients() {
+    let server = start()
+    let mut all: List<Watching> = list_new()
+    for _ in 0..100 {
+        list_push(&mut all, watch(&server, EVENTS))
+    }
+    assert(settled(100))
+    let news = shared_new(http.event("news", &string_from("hello")))
+    for one in &all {
+        assert(net.post_shared(&one.to, &news))
+    }
+    for one in &mut all {
+        read_to(&mut one.conn, &mut one.got, "data: hello\n\n")
+    }
+    assert(net.busy_connections() == 0)
+    stop_server(&server)
+}
+
+// `serve` has no loop that a post could wake.
+fn test_serve_answers_500_to_a_stream() {
+    let listener = listener()
+    let mut client = connected(net.port(&listener))
+    say(&mut client, "GET /done HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+    match net.accept(&listener, 5 * time.SECOND) {
+        Result.Ok(conn) => {
+            let senders: Shared<sync.Channel<net.Sender>> = shared_new(sync.channel(1))
+            http.serve(conn, &http.handler(router(&senders)), &http.limits())
+        },
+        Result.Err(_) => assert(false),
+    }
+    let mut got = string_new()
+    read_all(&mut client, &mut got)
+    assert(find(&got, "HTTP/1.1 500 ", 0) == 0)
+}

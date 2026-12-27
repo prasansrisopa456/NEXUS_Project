@@ -19,8 +19,12 @@
 // A handler that fails, as by an index out of range, is answered with
 // 500, and the server goes on.
 //
+// An answer can also be sent as it is made: `streamed` and `events`
+// take a mailbox of `std/net`, and what tasks post to it goes to the
+// client while the connection waits with no thread.
+//
 // TLS is in `std/net/https`, so that a program without it needs no
-// OpenSSL. Not here: an answer that is sent as it is made, and HTTP/2.
+// OpenSSL. Not here: HTTP/2.
 
 import "std/net"
 import "std/io"
@@ -58,6 +62,10 @@ pub struct Response {
     status: i32,
     headers: List<Header>,
     body: String,
+    // The mailbox of an answer whose body is sent as it is posted.
+    private stream: Option<net.Mailbox>,
+    // Whether such an answer gets a comment line when it is quiet.
+    private beat: bool,
 }
 
 /// What clients can make a server use, and how long it waits for them.
@@ -83,12 +91,17 @@ pub struct Limits {
     write_time: i64,
     /// The most connections open at once; one more is closed at once.
     connections: i32,
+    /// How long an answer of `events` may be quiet before a comment
+    /// line is sent, so that a client that has gone is found and a proxy
+    /// keeps the connection; 0 or less sends none.
+    beat_time: i64,
 }
 
 /// 8 KiB of headers, 1 MiB of body, 10 seconds for the headers, 30 for
-/// the body, 60 between requests, 30 to write, 1024 connections.
+/// the body, 60 between requests, 30 to write, 1024 connections, and a
+/// comment line after 30 seconds of a quiet stream of events.
 pub fn limits() -> Limits {
-    Limits { head: 8 * 1024, body: 1024 * 1024, head_time: 10 * time.SECOND, body_time: 30 * time.SECOND, idle_time: 60 * time.SECOND, park_after: 5 * time.MILLISECOND, write_time: 30 * time.SECOND, connections: 1024 }
+    Limits { head: 8 * 1024, body: 1024 * 1024, head_time: 10 * time.SECOND, body_time: 30 * time.SECOND, idle_time: 60 * time.SECOND, park_after: 5 * time.MILLISECOND, write_time: 30 * time.SECOND, connections: 1024, beat_time: 30 * time.SECOND }
 }
 
 // The longest target of a request, such as `/hello?name=NEXUS`.
@@ -106,7 +119,7 @@ const PLAIN_TEXT: str = "text/plain; charset=utf-8"
 pub fn respond(status: i32, content_type: str, body: String) -> Response {
     let mut headers = list_new()
     list_push(&mut headers, Header { name: string_from("Content-Type"), value: string_from(content_type) })
-    Response { status: status, headers: headers, body: body }
+    Response { status: status, headers: headers, body: body, stream: Option.None, beat: false }
 }
 
 /// A response with a line of plain text.
@@ -124,6 +137,66 @@ pub fn status_only(status: i32) -> Response {
 /// A response with a JSON value as its body.
 pub fn json_response(status: i32, value: &json.Value) -> Response {
     respond(status, "application/json", json.write(value))
+}
+
+/// An answer whose body is sent as it is made. What is posted to a
+/// sender of `box` (`net.sender`) goes to the client, in the order of
+/// the posts, until `net.finish`, after which the connection goes on to
+/// its next request. No thread waits meanwhile.
+///
+///     let box = net.mailbox(64 * 1024)
+///     let to = net.sender(&box)      // for whoever posts
+///     http.streamed(200, "text/plain", box)
+///
+/// `net.post` is false once the client has gone, and a client that does
+/// not read is held to `write_time`. An HTTP/1.0 client gets the body
+/// without chunks, ended by the end of the connection. Only `run` and
+/// `run_over` can send one; `serve` answers 500.
+pub fn streamed(status: i32, content_type: str, box: net.Mailbox) -> Response {
+    let mut response = respond(status, content_type, string_new())
+    response.stream = Option.Some(box)
+    response
+}
+
+/// `streamed` for server-sent events, as a browser reads them with
+/// `EventSource`: each message is to be one `event`.
+pub fn events(box: net.Mailbox) -> Response {
+    let mut response = streamed(200, "text/event-stream", box)
+    add_header(&mut response, "Cache-Control", "no-cache")
+    response.beat = true
+    response
+}
+
+/// The text of one server-sent event: its name, which may be empty, and
+/// its data, each line of which is a line of the event.
+pub fn event(name: str, data: &String) -> String {
+    let mut out = string_new()
+    if str_len(name) > 0 {
+        string_push_str(&mut out, "event: ")
+        for i in 0..str_len(name) {
+            let byte = str_byte(name, i)
+            if byte != '\r' && byte != '\n' {
+                string_push(&mut out, byte)
+            }
+        }
+        string_push(&mut out, '\n')
+    }
+    string_push_str(&mut out, "data: ")
+    let length = string_len(data)
+    for i in 0..length {
+        let byte = string_byte(data, i)
+        // A line ends with CR, LF, or both.
+        if byte == '\r' && i + 1 < length && string_byte(data, i + 1) == '\n' {
+            continue
+        }
+        if byte == '\n' || byte == '\r' {
+            string_push_str(&mut out, "\ndata: ")
+        } else {
+            string_push(&mut out, byte)
+        }
+    }
+    string_push_str(&mut out, "\n\n")
+    out
 }
 
 /// Adds a header to a response.
@@ -211,6 +284,33 @@ fn push_header(out: &mut String, name: &String, value: &String) {
 /// open, and `with_body` is false for the answer to a `HEAD` request.
 /// An answer with status 204 or 304 is written without its body.
 pub fn write_response(response: &Response, keep: bool, with_body: bool) -> String {
+    let stream = &response.stream
+    let length = match stream {
+        Option.Some(_) => CHUNKED,
+        Option.None => string_len(&response.body) as i64,
+    }
+    let mut out = write_head(response, keep, length)
+    if with_body && !bodiless(response.status) {
+        string_append(&mut out, &response.body)
+    }
+    out
+}
+
+// An answer of these kinds has no body and says no length (RFC 9110,
+// 8.6 and 15.3.5): a client would wait for bytes that must not come,
+// or read them as the start of the next answer.
+fn bodiless(status: i32) -> bool {
+    status == 204 || status == 304 || status < 200
+}
+
+// How the end of a body is told, other than by its length.
+const CHUNKED: i64 = -1
+const AT_CLOSE: i64 = -2
+
+// The status line and the headers. `length` is that of the body, or
+// `CHUNKED`, or `AT_CLOSE` for a body that the end of the connection
+// ends.
+fn write_head(response: &Response, keep: bool, length: i64) -> String {
     let mut out = string_from("HTTP/1.1 ")
     string_push_int(&mut out, response.status as i64)
     string_push(&mut out, ' ')
@@ -222,23 +322,20 @@ pub fn write_response(response: &Response, keep: bool, with_body: bool) -> Strin
             push_header(&mut out, &header.name, &header.value)
         }
     }
-    // An answer of these kinds has no body and says no length
-    // (RFC 9110, 8.6 and 15.3.5): a client would wait for bytes that
-    // must not come, or read them as the start of the next answer.
-    let bodiless = response.status == 204 || response.status == 304 || response.status < 200
-    if !bodiless {
-        string_push_str(&mut out, "Content-Length: ")
-        string_push_int(&mut out, string_len(&response.body) as i64)
-        string_push_str(&mut out, "\r\n")
+    if !bodiless(response.status) {
+        if length == CHUNKED {
+            string_push_str(&mut out, "Transfer-Encoding: chunked\r\n")
+        } else if length >= 0 {
+            string_push_str(&mut out, "Content-Length: ")
+            string_push_int(&mut out, length)
+            string_push_str(&mut out, "\r\n")
+        }
     }
     string_push_str(&mut out, "Date: ")
     string_append(&mut out, &time.http_date(time.unix()))
     string_push_str(&mut out, "\r\nServer: nexus\r\nConnection: ")
     string_push_str(&mut out, if keep { "keep-alive" } else { "close" })
     string_push_str(&mut out, "\r\n\r\n")
-    if with_body && !bodiless {
-        string_append(&mut out, &response.body)
-    }
     out
 }
 
@@ -826,6 +923,14 @@ struct Progress {
     // the handshake of a layer on it must be done, if it has one.
     started: bool,
     settle_by: i64,
+    // While an answer is sent as it is posted: whether it is in chunks,
+    // whether it gets comment lines when quiet and when the next is
+    // due, and whether the connection ends after it.
+    streaming: bool,
+    chunked: bool,
+    beat: bool,
+    beat_at: i64,
+    last: bool,
 }
 
 struct Half {
@@ -838,7 +943,7 @@ struct Half {
 }
 
 fn progress() -> Progress {
-    Progress { buffer: string_new(), looked: 0, half: Option.None, by: 0, out: string_new(), sent: 0, out_by: 0, closing: false, remote: string_new(), read: false, started: false, settle_by: 0 }
+    Progress { buffer: string_new(), looked: 0, half: Option.None, by: 0, out: string_new(), sent: 0, out_by: 0, closing: false, remote: string_new(), read: false, started: false, settle_by: 0, streaming: false, chunked: false, beat: false, beat_at: 0, last: false }
 }
 
 // How long whoever has a connection waits for its client: for the
@@ -1053,6 +1158,109 @@ fn unfinished(conn: &mut net.Conn, progress: &mut Progress, code: i32, limits: &
     net.Turn.Close
 }
 
+// The size of a chunk, in base 16.
+fn push_size(out: &mut String, size: i32) {
+    let mut shift = 28
+    while shift > 0 && (size >> shift) == 0 {
+        shift -= 4
+    }
+    while shift >= 0 {
+        let digit = (size >> shift) & 15
+        string_push(out, if digit < 10 { '0' + digit } else { 'a' + digit - 10 })
+        shift -= 4
+    }
+}
+
+// What was posted, as a part of the body. A chunk of no bytes would end
+// the body, so an empty message is nothing.
+fn push_part(out: &mut String, part: &String, chunked: bool) {
+    if string_len(part) == 0 {
+        return
+    }
+    if chunked {
+        push_size(out, string_len(part))
+        string_push_str(out, "\r\n")
+    }
+    string_append(out, part)
+    if chunked {
+        string_push_str(out, "\r\n")
+    }
+}
+
+// Starts an answer whose body comes from `box`: its head is what is to
+// be sent first.
+fn begin_stream(conn: &mut net.Conn, progress: &mut Progress, response: &Response, box: net.Mailbox, keep: bool, with_body: bool, minor: i32, limits: &Limits) {
+    // HTTP/1.0 has no chunks: the body ends with the connection.
+    let chunked = minor >= 1
+    let keep = keep && chunked
+    let length = if chunked { CHUNKED } else { AT_CLOSE }
+    // For `HEAD`, or a status with no body, the mailbox ends here.
+    if !with_body || bodiless(response.status) {
+        progress.out = write_head(response, keep, length)
+        progress.closing = !keep
+        return
+    }
+    if !net.attach(conn, box) {
+        // `serve` has no loop that a post could wake.
+        let what = string_from("handler")
+        let why = string_from("an answer that is sent as it is made needs `http.run`")
+        unsafe { nxtask_report(string_cstr(&what), string_cstr(&why)) }
+        let failed = status_only(500)
+        progress.out = write_response(&failed, keep, with_body)
+        progress.closing = !keep
+        return
+    }
+    progress.out = write_head(response, keep, length)
+    progress.closing = false
+    progress.streaming = true
+    progress.chunked = chunked
+    progress.beat = response.beat
+    progress.beat_at = due(limits.beat_time)
+    progress.last = !keep
+}
+
+// Sends what was posted to a streamed answer, and watches for its
+// client to leave. Nothing when the answer has ended and the connection
+// goes on. What was to be sent before has gone.
+fn stream_on(conn: &mut net.Conn, progress: &mut Progress, limits: &Limits, patience: &Patience) -> Option<net.Turn> {
+    let mut out = string_new()
+    let posted = net.take_mail(conn)
+    for message in &posted {
+        push_part(&mut out, &*message, progress.chunked)
+    }
+    if net.mail_ended(conn) {
+        if progress.chunked {
+            string_push_str(&mut out, "0\r\n\r\n")
+        }
+        progress.streaming = false
+        progress.closing = progress.last
+        progress.out = out
+        return deliver(conn, progress, limits, patience.room)
+    }
+    if progress.beat && time.steady() >= progress.beat_at && string_len(&out) == 0 {
+        // A line that a reader of events takes no notice of.
+        push_part(&mut out, &string_from(":\n\n"), progress.chunked)
+    }
+    if string_len(&out) > 0 {
+        progress.out = out
+        progress.beat_at = due(limits.beat_time)
+        match deliver(conn, progress, limits, patience.room) {
+            Option.Some(turn) => return Option.Some(turn),
+            Option.None => {},
+        }
+    }
+    // A client says nothing while it is answered, unless it asks for the
+    // next thing early or goes.
+    net.read_within(conn, 1)
+    let count = more(conn, &mut progress.buffer)
+    if count == 0 || count == -2 || string_len(&progress.buffer) > limits.head {
+        return Option.Some(net.Turn.Close)
+    }
+    // With a time of its own, the connection is not closed for being
+    // idle.
+    Option.Some(net.Turn.WaitUntil(if progress.beat { progress.beat_at } else { 9223372036854775807 }))
+}
+
 // Serves the requests of a connection for as long as they come and go,
 // from where `progress` says the last turn got.
 fn turn(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut Request) -> Response>, limits: &Limits, patience: Patience) -> net.Turn {
@@ -1063,6 +1271,13 @@ fn turn(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut Re
                 Option.Some(turn) => return turn,
                 Option.None => {},
             }
+        }
+        if progress.streaming {
+            match stream_on(conn, progress, limits, &patience) {
+                Option.Some(turn) => return turn,
+                Option.None => {},
+            }
+            continue
         }
         let mut half = match exchange(&mut progress.half, Option.None) {
             Option.Some(half) => half,
@@ -1173,9 +1388,15 @@ fn turn(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut Re
         request.remote = string_clone(&progress.remote)
         let keep = keeps_open(&request)
         let with_body = !same_bytes(&request.method, "HEAD")
-        let response = answer_to(handler, &mut request)
-        progress.out = write_response(&response, keep, with_body)
-        progress.closing = !keep
+        let mut response = answer_to(handler, &mut request)
+        let stream = exchange(&mut response.stream, Option.None)
+        match stream {
+            Option.Some(box) => begin_stream(conn, progress, &response, box, keep, with_body, request.minor, limits),
+            Option.None => {
+                progress.out = write_response(&response, keep, with_body)
+                progress.closing = !keep
+            },
+        }
         match deliver(conn, progress, limits, patience.room) {
             Option.Some(turn) => return turn,
             Option.None => {},
@@ -1562,6 +1783,6 @@ fn read_response(conn: &mut net.Conn, head_only: bool, most: i32) -> Result<Resp
                 body = string_slice(&buffer, end, string_len(&buffer))
             }
         }
-        return Result.Ok(Response { status: status, headers: headers, body: body })
+        return Result.Ok(Response { status: status, headers: headers, body: body, stream: Option.None, beat: false })
     }
 }

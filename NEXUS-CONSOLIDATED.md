@@ -2968,14 +2968,14 @@ As of 2026-12-27. "Built" means the code is in this repository and its tests pas
 |---|---|---|---|
 | M0 | What the language needs for the rest | built | a common error type |
 | M1 | Encodings, hashes, `jwt` | built | `nexus get` of a package from a real git host, which has never been done; `jwt` in a repository of its own |
-| M2 | Time, files, network, HTTP/1.1 | built in part | gzip, an answer sent in parts |
+| M2 | Time, files, network, HTTP/1.1 | built in part | gzip |
 | M3 | SQL interface and SQLite | built | `sqlite` in a repository of its own |
 | M4 | Concurrency | built, three stages | a borrow held by any task of a group; tasks that are not threads are M11 |
 | M5 | TLS, PostgreSQL, MySQL | built | a review of the two protocols and of the use of OpenSSL by someone outside; `postgres` in a repository of its own |
 | M6 | HTTP/2 | not started | all of it |
 | M7 | HTTP/3 | not started | all of it, and only if a user needs it |
 | M8 | A failure that does not end the program | built, reviewed inside the project | a review from outside; what `26-failure-isolation.md`, section 17, lists as not covered |
-| M9 | A connection another task can write to | first of four stages built (`29-waiting-connections.md`) | HTTP answers in parts and server-sent events, the measurement, `when` and the inherited listener |
+| M9 | A connection another task can write to | two of four stages built (`29-waiting-connections.md`) | the measurement, `when` and the inherited listener |
 | M10 | WebSocket, publish and subscribe | not started | all of it |
 | M11 | Tasks that cost little | first item built: threads are kept | tasks that are not threads, which needs a design document and a kill criterion first |
 | M12 | Running it, several machines | not started | all of it |
@@ -3075,7 +3075,7 @@ Done when: `nexus get` fetches `jwt` from a real git host, which has never been 
 
 ### M2 — Time, files, the network, and HTTP/1.1 as a package
 
-**Done**, but for three things: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers about 132,000 requests a second with a JWT checked on each, 1.50 times the same service in Go (`benchmarks/results/service.md`). Not built: gzip and a response sent in parts. A limit on the time of a handler came with M8. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
+**Done**, but for gzip: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers about 132,000 requests a second with a JWT checked on each, 1.50 times the same service in Go (`benchmarks/results/service.md`). Not built: gzip. A limit on the time of a handler came with M8, and a response sent in parts with M9. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -3199,7 +3199,7 @@ A connection of `serve_turns` gets a turn when bytes come, when there is room to
 - an answer sent in parts (another of the things M2 left out; gzip, the last of them, is in section 7), and server-sent events on it;
 - in passing: `sync.when` and `task.join` that can say they were stopped, and a listener made from a socket that the parent program passed on, for a restart that drops no connection (`25-concurrency-threads.md`, section 10).
 
-Size: medium. The design is `29-waiting-connections.md`, with the owner's decisions of 2026-12-28. The first of its four stages is built: a mailbox of a connection of `net.serve_turns` that any task can post to.
+Size: medium. The design is `29-waiting-connections.md`, with the owner's decisions of 2026-12-28. Two of its four stages are built: a mailbox of a connection of `net.serve_turns` that any task can post to, and answers of `std/net/http` sent as they are made, server-sent events among them.
 
 Done when: one task sends a message to 10,000 connections that wait, with no thread for each, and the time until the last has it is measured beside Elixir.
 
@@ -4238,7 +4238,7 @@ This is not part of the first version. The specification asks for intelligence t
 
 # NEXUS — Sending to a Waiting Connection
 
-Status: proposed 2026-12-28, and the three points of section 9 decided by the owner the same day. Stage 1 of section 7 is built (section 11); the rest is not. This is the design of M9 in `24-production-plan.md`.
+Status: proposed 2026-12-28, and the three points of section 9 decided by the owner the same day. Stages 1 and 2 of section 7 are built (sections 11 and 12); the rest is not. This is the design of M9 in `24-production-plan.md`.
 
 ## 1. What cannot be written today
 
@@ -4273,10 +4273,10 @@ fn prices(feed: &Feed, request: &mut http.Request) -> http.Response {
 }
 
 // in any task
-net.post(&subscriber, http.event("price", "101.5"))
+net.post(&subscriber, http.event("price", &string_from("101.5")))
 ```
 
-`http.events(box)` is `http.streamed(status, headers, box)` with the headers of server-sent events. `http.event(name, data)` gives the text of one event.
+`http.events(box)` is `http.streamed(200, "text/event-stream", box)` with what server-sent events need. `http.event(name, data)` gives the text of one event.
 
 ## 3. How it works
 
@@ -4305,7 +4305,7 @@ net.post(&subscriber, http.event("price", "101.5"))
 | Matter | What happens |
 |---|---|
 | A client that does not read | `write_time` applies to what is being sent, as to any answer; then the connection is closed |
-| A quiet stream | it is not closed for being idle; `http.events` sends a comment line after 30 s of silence, so that a dead client is found and a proxy keeps the connection |
+| A quiet stream | it is not closed for being idle; `http.events` sends a comment line after `beat_time` of silence (30 s), so that a dead client is found and a proxy keeps the connection |
 | A client that closes | the read gives the end, or the write fails; the connection and its mailbox close |
 | A request sent while the stream runs | it waits in the buffer; beyond the limit of a head the connection is closed |
 | `net.stop` | the stream is closed without a last chunk, so the client sees that it was cut and may connect again |
@@ -4378,3 +4378,17 @@ The tests of `std`, of the packages, and of `tests/run` passed on macOS arm64 an
 **Cost.** The HTTP server, which does not use mail yet, answered 0.2% fewer requests a second on kept connections, within the 2% between two runs (macOS, 10 rounds in turns). Its figure for a new connection for each request varied too much between runs to say anything (47%). Not measured on Linux.
 
 **Not yet there.** No program outside the tests uses a mailbox, `std/net/http` does not know of one, and the broadcast to 10,000 connections has not been measured. That the ring leaves alone a connection that waits for its thread has no test of its own. A turn on the loop that is woken for a message runs on the loop, so one post to very many connections holds the loop until all their turns have run; how long that is comes with stage 3.
+
+## 12. Stage 2: answers in parts and server-sent events
+
+Done 2026-12-28, in `std/net/http.nx`.
+
+**As section 4 says**, with these differences. `streamed` takes a content type, as `respond` does, and not a list of headers; more are added with `add_header`. The silence before a comment line is a field of `Limits`, `beat_time`, so that it can be set, and tested. A program that writes all the fields of `Limits` itself would have to name it; none in the repository does. An empty message is not sent, because a chunk of no bytes ends a body. The example is in `std/README.md`, where the test suite runs it; `examples/service` was not extended.
+
+**Checked** by 13 tests in `std/net/stream_test.nx` and one in `https_test.nx`: the head and the chunks of a stream, and the next request after it; the client of the module reading a whole stream; HTTP/1.0; `HEAD`; a request sent while a stream runs; a client that leaves, one that talks on, and one that does not read; comment lines, and a stream that stays past the idle time; `net.stop`; one event to 100 clients; `serve`, which answers 500; and a stream over TLS that is posted after its handler has returned. `curl` read a stream of events over HTTP/1.1, over HTTP/1.0, and twice on one connection.
+
+The tests of `std`, of the packages, and of `tests/run` passed on macOS arm64 and Linux arm64, with the address and the thread sanitizer; on Linux the address sanitizer reports the same six programs as before. The three test files of the server were run 24 times each, eight at a time, under each sanitizer on both, with no failure.
+
+**Cost.** The server of `examples/http` answered 0.2% more requests a second on kept connections than before this stage, within the 2% between two runs (macOS, 10 rounds in turns); the figure for new connections varied too much to say anything (52%). Not measured on Linux.
+
+**Not yet there.** No browser has read a stream of these, only `curl` and programs in NEXUS. What a waiting stream costs in memory, and a broadcast to 10,000 of them, come with stage 3.
