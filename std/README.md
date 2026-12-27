@@ -21,7 +21,8 @@ Three things hold for every module:
 
 - **Bytes are a `String`.** A `String` holds any bytes, as a string does in Go; text is UTF-8 by convention. `string_byte` reads one byte and `string_push` adds one.
 - **What can fail returns an `Option` or a `Result`**, and `?` passes the failure on. Nothing here stops the program for bad input from outside. A function stops the program only for a mistake of the caller, and its comment says so.
-- **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `crypto/rand`, `task`, and `sync`, which also has the one place where a lock that is held is what makes a `&mut` borrow right. Everything else, HTTP and its middleware included, is NEXUS that the compiler checks.
+- **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `task`, and `sync`, which also has the one place where a lock that is held is what makes a `&mut` borrow right. Everything else, HTTP and its middleware included, is NEXUS that the compiler checks.
+- **Only TLS and the public keys need a library that the system may not have**: OpenSSL 3.0 or later with its header and `pkg-config`. A program that imports neither `crypto/tls`, `crypto/pkey`, nor what is built on them (`net/https`, `rsa`, `ecdsa`, `ed25519`, `x509`) is built without it.
 - **What holds something of the system gives it back by itself.** A file, a connection, and a listener are closed when their owner ends, on every way out of a function. This is the `Drop` trait of the language, which a program can use for its own types (see `docs/20-v0.1-scope.md`).
 
 Every example on this page is run by the test suite, with the output shown under it. `nexus doc std/<file>.nx` prints every public name of a module with its comment.
@@ -40,6 +41,8 @@ Every example on this page is run by the test suite, with the output shown under
 | [`std/crypto/pbkdf2`](#stdcryptopbkdf2) | a key from a password, for storing passwords |
 | [`std/crypto/mldsa`](#stdcryptomldsa) | ML-DSA, the post-quantum signature |
 | [`std/crypto/rand`](#stdcryptorand) | random bytes for keys |
+| [`std/crypto/tls`](#stdcryptotls) | TLS 1.2 and 1.3 on a connection, client and server |
+| [`std/crypto/pkey`](#stdcryptopkey-rsa-ecdsa-ed25519-x509), `rsa`, `ecdsa`, `ed25519`, `x509` | keys, signatures, and certificates |
 | [`std/io`](#stdio) | `Reader` and `Writer` |
 | [`std/fs`](#stdfs) | files and directories |
 | [`std/os`](#stdos) | arguments, the environment, `.env` files, exit |
@@ -50,6 +53,7 @@ Every example on this page is run by the test suite, with the output shown under
 | [`std/database/sql`](#stddatabasesql) | statements, parameters, rows, and transactions, for any SQL database |
 | [`std/net`](#stdnet) | TCP, UDP, and the addresses of a name |
 | [`std/net/http`](#stdnethttp) | an HTTP/1.1 server, a router, and a client |
+| [`std/net/https`](#stdnethttps) | that server and client over TLS |
 | [`std/net/http/middleware`](#stdnethttpmiddleware) | request id, access log, CORS, security headers, tokens, rate limit |
 
 ## `std/encoding/hex`
@@ -359,6 +363,58 @@ fn main() {
 
 ```text
 32
+true
+```
+
+## `std/crypto/tls`
+
+TLS 1.2 and 1.3 for a connection of `std/net`, by OpenSSL. The `Conn` stays what it was: it is read and written as before, the bytes cross the network encrypted, and it closes when its owner ends.
+
+A client checks the certificate of the server, and that it is for the name asked for. `client()` trusts the roots of the system; `add_root(&mut config, &pem)` also trusts those of a PEM text. `use_certificate(&mut config, &chain, &key)` shows one to a server that asks for it.
+
+    let settings = tls.client()
+    let mut conn = tls.dial(&string_from("example.com"), 443, &settings, 10 * time.SECOND)?
+    print(&tls.version(&conn))
+
+`connect(&mut conn, &name, &config, wait)` starts TLS on a connection that is open already, as a protocol does that asks for it in the clear first. A server makes its settings once with `server(&chain, &key)` and calls `accept(&mut conn, &config)` for each connection; the handshake is done by the reads and writes that follow. `protocols(&mut config, &names)` offers or chooses among protocols by ALPN, and `protocol(&conn)` says which was settled.
+
+A connection that ends without the closing message of TLS is an error, not an end: what was read may be cut short. `accept_any_certificate` stops the checking, which leaves a connection that whoever stands between can read; it is for a test.
+
+## `std/crypto/pkey`, `rsa`, `ecdsa`, `ed25519`, `x509`
+
+Signatures with a public key, by OpenSSL: RSA (PKCS #1 1.5 with SHA-256), ECDSA on P-256 with SHA-256, and Ed25519. `pkey` has the keys: `private_key(&pem)` and `public_key(&pem)` read them, `private_pem` and `public_pem` write them, and `generate_rsa(bits)`, `generate_p256()`, and `generate_ed25519()` make them. `rsa`, `ecdsa`, and `ed25519` sign and verify with one kind each and refuse a key of another; `rsa.verify` also refuses a key below 2048 bits. `x509` reads a certificate: whom it is of, who signed it, when it is valid, whether it is for a name, and its public key. It does not say whether to trust it, which `tls` does on a connection.
+
+```nexus
+import "std/crypto/pkey"
+import "std/crypto/ed25519"
+
+fn run() -> Result<i32, pkey.Error> {
+    let private = ed25519.generate()?
+    let public = pkey.public_of(&private)?
+    let message = string_from("pay Ann 10")
+    let signature = ed25519.sign(&private, &message)?
+    print(string_len(&signature))
+    print(ed25519.verify(&public, &message, &signature))
+    print(ed25519.verify(&public, &string_from("pay Ann 1000"), &signature))
+
+    // A public key is read from the text it is written as.
+    let read = pkey.public_key(&pkey.public_pem(&public))?
+    print(ed25519.verify(&read, &message, &signature))
+    Result.Ok(0)
+}
+
+fn main() {
+    match run() {
+        Result.Ok(_) => {},
+        Result.Err(error) => print(&error.message),
+    }
+}
+```
+
+```text
+64
+true
+false
 true
 ```
 
@@ -859,7 +915,7 @@ What a program needs from a SQL database, whichever one it is. A driver gives a 
 | `run`, `rows` | `execute` and `query` for a `Statement` |
 | `begin`, `commit`, `rollback` | a transaction by hand |
 | `transaction(&mut db, &work)` | runs `work` in a transaction, undone if it returns an error |
-| `Error { kind, code, message }` | `kind` is `Constraint`, `Busy`, or `Other`; `code` is the driver's |
+| `Error { kind, code, message }` | `kind` is `Constraint`, `Busy`, `Lost` (the connection to a server failed, or it is stopping or not ready), or `Other`; `code` is the driver's |
 
 **The text of a statement is a `str`**, text written in the source. The compiler refuses a `String`, so a statement cannot be built from what a user sent; that goes in a parameter. A `Statement` holds a list of `str`, so one that is put together at run time keeps the same promise. This is the rule the plan asked for, and the type system keeps it without a check at run time.
 
@@ -874,6 +930,8 @@ There is no driver chosen at run time: traits have static dispatch, so a functio
 Reading and writing wait without end unless a time is set: `read_within(conn, length)` gives all reads from now on that long together, after which a read fails with an error for which `timed_out(error)` is true. A server sets these, or a client that says nothing holds a thread for ever.
 
 `lookup(name)` gives the addresses of a name. `udp(host, port)`, `send_to`, and `receive` are for packets. `serve(listener, handler, most)` is what a server is built on: a thread for every connection, with a limit on how many are open. `handler` is a `Bound<fn(Conn)>`, and every thread is an owner of it: its state is only read, and what the connections change together is a `sync.Mutex` or a `sync.Atomic` in that state. The loop that accepts and the threads are NEXUS on `std/task`; `stop()` makes `serve` return once the open connections have ended.
+
+`quiet(conn)` says whether a connection that was kept for later can still be used: it is open and nothing has come that was not read. For a module that puts a layer on a connection, as `std/crypto/tls` does, there are `number`, `settling`, and `error_of`.
 
 `write_part(conn, bytes, from, wait)` writes what the connection takes of `bytes` from `from` on, after waiting at most `wait` nanoseconds for it to take any, and says how many that was. With a `wait` of 0 it never waits.
 
@@ -1015,9 +1073,21 @@ To serve, give the handler to `run` with a listener and the limits of the server
 
 The server reads bodies with a length or in chunks, answers `Expect: 100-continue`, keeps connections open, and takes requests that were sent before the answer to the one before. A request with both a length and chunks, with two lengths that differ, or with a line end that is not `\r\n` is refused: these are how one reader is made to see another request than the next. What a handler puts into a header cannot start a second header.
 
-The client: `get(client, url)`, `post_json(client, url, value)`, and `fetch(client, method, url, headers, body)` send one request over a connection of its own and give the response, whatever its status. `client()` waits 30 seconds for each step and takes answers of up to 16 MiB. Only `http://`: there is no TLS yet.
+The client: `get(client, url)`, `post_json(client, url, value)`, and `fetch(client, method, url, headers, body)` send one request over a connection of its own and give the response, whatever its status. `client()` waits 30 seconds for each step and takes answers of up to 16 MiB. This client takes only `http://`; that of `std/net/https` takes both.
 
-**What it does not do.** TLS and HTTP/2 (put a proxy in front; `deploy/Caddyfile` shows one). An answer that is sent while it is made. And an answer for a handler that fails: a NEXUS program that stops, stops whole, so one `assert` that fails or one index out of range in a handler ends the server. A handler returns a 500 itself for what it can foresee; a supervisor starts the server again for the rest.
+**What it does not do.** HTTP/2 (put a proxy in front; `deploy/Caddyfile` shows one). TLS is in `std/net/https`, below. An answer that is sent while it is made. And an answer for a handler that fails: a NEXUS program that stops, stops whole, so one `assert` that fails or one index out of range in a handler ends the server. A handler returns a 500 itself for what it can foresee; a supervisor starts the server again for the rest.
+
+## `std/net/https`
+
+The same server and client over TLS. It is a module of its own so that a program without it needs no OpenSSL. The server takes the listener, the handler, and the limits of `http.run`, and the settings that `tls.server` made:
+
+    let config = tls.server(&chain, &key)?
+    https.run(listener, http.handler(router), http.limits(), config)
+
+A connection waits without a thread as under `http.run`, and its handshake must be done within `head_time`. The client is `get(client, url)` and `fetch(client, method, url, headers, body)`, for a URL of `https://` or of `http://`; `fetch_with(&config, ...)` takes settings of its own, for a root that the system does not know.
+
+    let answer = https.get(&http.client(), &string_from("https://example.com/"))?
+    print(answer.status)
 
 ## `std/net/http/middleware`
 
@@ -1097,4 +1167,4 @@ Three things a reader may look for are not here. An answer for a handler that fa
 
 ## What is not here
 
-The plan in `docs/24-production-plan.md` has the order of what comes next: TLS, databases across a network, HTTP/2. Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, and no way to start another program.
+The plan in `docs/24-production-plan.md` has the order of what comes next: HTTP/2, then HTTP/3. Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, and no way to start another program.

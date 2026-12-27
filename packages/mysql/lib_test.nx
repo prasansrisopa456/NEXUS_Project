@@ -1,0 +1,611 @@
+// The driver against a MySQL server, and against servers of the test
+// that are not one.
+//
+// The tests with a server run when `NEXUS_TEST_MYSQL_PORT` is set, and
+// otherwise say that they were skipped. `scripts/test-databases.sh` sets
+// it, with a server in a container that takes only TLS.
+
+import "github.com/prasansrisopa456/NEXUS_Project/packages/mysql"
+import "std/database/sql"
+import "std/net"
+import "std/io"
+import "std/fs"
+import "std/os"
+import "std/task"
+import "std/time"
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+fn contains(text: &String, part: str) -> bool {
+    let wanted = string_from(part)
+    for start in 0..string_len(text) - string_len(&wanted) + 1 {
+        if string_eq(&string_slice(text, start, start + string_len(&wanted)), &wanted) {
+            return true
+        }
+    }
+    false
+}
+
+fn ok<T>(result: Result<T, sql.Error>) -> T {
+    match result {
+        Result.Ok(value) => value,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn failure<T>(result: Result<T, sql.Error>) -> sql.Error {
+    match result {
+        Result.Ok(_) => {
+            assert(false)
+            loop {}
+        },
+        Result.Err(error) => error,
+    }
+}
+
+// ---- without a server ----
+
+struct Fake {
+    listener: net.Listener,
+    answer: String,
+}
+
+fn pretend(fake: Fake) {
+    match net.accept(&fake.listener, 5 * time.SECOND) {
+        Result.Ok(conn) => {
+            let mut conn = conn
+            net.read_within(&mut conn, time.SECOND)
+            match conn.write(&fake.answer) {
+                Result.Ok(_) => {},
+                Result.Err(_) => {},
+            }
+            let mut heard = string_new()
+            match conn.read(&mut heard, 4096) {
+                Result.Ok(_) => {},
+                Result.Err(_) => {},
+            }
+        },
+        Result.Err(_) => {},
+    }
+}
+
+fn against(answer: String) -> String {
+    let listener = match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+    let mut config = mysql.config("127.0.0.1", "nexus", "secret", "nexus")
+    config.port = net.port(&listener)
+    config.wait = 5 * time.SECOND
+    let group = task.group()
+    assert(task.start_with(&group, Fake { listener: listener, answer: answer }, pretend))
+    let error = failure(mysql.connect(&config))
+    task.wait(&group)
+    error.message
+}
+
+// A greeting of a server that says it can do `high` << 16 | `low`.
+fn greeting(low: i32, high: i32) -> String {
+    let mut body = string_new()
+    string_push(&mut body, 10)
+    string_push_str(&mut body, "8.4.0")
+    string_push(&mut body, 0)
+    for i in 0..4 {
+        string_push(&mut body, 1)
+    }
+    string_push_str(&mut body, "abcdefgh")
+    string_push(&mut body, 0)
+    string_push(&mut body, low & 255)
+    string_push(&mut body, low >> 8)
+    string_push(&mut body, 45)
+    string_push(&mut body, 2)
+    string_push(&mut body, 0)
+    string_push(&mut body, high & 255)
+    string_push(&mut body, high >> 8)
+    string_push(&mut body, 21)
+    for i in 0..10 {
+        string_push(&mut body, 0)
+    }
+    string_push_str(&mut body, "ijklmnopqrst")
+    string_push(&mut body, 0)
+    string_push_str(&mut body, "caching_sha2_password")
+    string_push(&mut body, 0)
+    let mut packet = string_new()
+    string_push(&mut packet, string_len(&body))
+    string_push(&mut packet, 0)
+    string_push(&mut packet, 0)
+    string_push(&mut packet, 0)
+    string_append(&mut packet, &body)
+    packet
+}
+
+fn test_servers_that_are_not_one() {
+    // Protocol 4.1 with plugins and no TLS.
+    let plain = against(greeting(0x8200, 0x0108))
+    assert(contains(&plain, "no TLS"))
+    let other = against(string_from("HTTP/1.1 400 Bad Request\r\n\r\n"))
+    assert(contains(&other, "the server"))
+    let cut = against(greeting(0, 0))
+    assert(contains(&cut, "does not follow the protocol"))
+    let mut config = mysql.config("127.0.0.1", "nexus", "secret", "nexus")
+    config.port = 1
+    let error = failure(mysql.connect(&config))
+    assert(contains(&error.message, "the connection failed"))
+}
+
+// ---- with a server ----
+
+fn port() -> i32 {
+    match os.env("NEXUS_TEST_MYSQL_PORT") {
+        Option.Some(text) => match string_to_int(&text) {
+            Option.Some(port) => port as i32,
+            Option.None => 0,
+        },
+        Option.None => 0,
+    }
+}
+
+fn skip() -> bool {
+    if port() == 0 {
+        print("skipped: NEXUS_TEST_MYSQL_PORT is not set")
+        return true
+    }
+    false
+}
+
+fn untrusting() -> mysql.Config {
+    let mut config = mysql.config("127.0.0.1", "nexus", "", "nexus")
+    config.password = os.env_or("NEXUS_TEST_DB_PASSWORD", "")
+    config.port = port()
+    config
+}
+
+fn settings() -> mysql.Config {
+    let mut config = untrusting()
+    let path = os.env_or("NEXUS_TEST_DB_CA", "")
+    match fs.read_file(&path) {
+        Result.Ok(pem) => {
+            ok(mysql.trust(&mut config, &pem))
+        },
+        Result.Err(_) => assert(false),
+    }
+    config
+}
+
+fn database() -> mysql.Database {
+    ok(mysql.connect(&settings()))
+}
+
+// The user that may do anything, for what the other may not.
+fn root() -> mysql.Database {
+    let mut config = settings()
+    config.user = string_from("root")
+    ok(mysql.connect(&config))
+}
+
+fn exec(db: &mut mysql.Database, statement: str) -> sql.Done {
+    ok(db.execute(statement, &sql.params()))
+}
+
+fn number(db: &mut mysql.Database, statement: str, with: &sql.Params) -> i64 {
+    let rows = ok(db.query(statement, with))
+    assert(sql.count(&rows) == 1)
+    match sql.int_at(&rows, 0, 0) {
+        Option.Some(number) => number,
+        Option.None => {
+            assert(false)
+            0
+        }
+    }
+}
+
+fn one(value: i64) -> sql.Params {
+    let mut with = sql.params()
+    sql.int(&mut with, value)
+    with
+}
+
+fn has_text(rows: &sql.Rows, column: i32, expected: str) -> bool {
+    match sql.text_at(rows, 0, column) {
+        Option.Some(text) => {
+            if !is(text, expected) {
+                print(text)
+                return false
+            }
+            true
+        },
+        Option.None => false,
+    }
+}
+
+fn test_logging_in_over_tls() {
+    if skip() {
+        return
+    }
+    let mut db = database()
+    let rows = ok(db.query("SHOW STATUS LIKE 'Ssl_version'", &sql.params()))
+    assert(has_text(&rows, 1, "TLSv1.3"))
+
+    let mut wrong = settings()
+    wrong.password = string_from("not the password")
+    let refused = failure(mysql.connect(&wrong))
+    assert(refused.code == 1045 && contains(&refused.message, "Access denied"))
+    let unknown = failure(mysql.connect(&untrusting()))
+    assert(contains(&unknown.message, "certificate of the server is not accepted"))
+    // The server takes no connection in the clear.
+    let mut bare = settings()
+    mysql.without_tls(&mut bare)
+    let turned_away = failure(mysql.connect(&bare))
+    assert(turned_away.code != mysql.DRIVER || contains(&turned_away.message, "not sent without TLS"))
+}
+
+// Both ways a password is proved, and the whole of the one that keeps
+// what it has seen.
+fn test_both_ways_of_the_password() {
+    if skip() {
+        return
+    }
+    let mut admin = root()
+    exec(&mut admin, "DROP USER IF EXISTS 'old'@'%'")
+    let mut create = sql.statement("CREATE USER 'old'@'%' IDENTIFIED WITH mysql_native_password BY 'nexus-test-only'")
+    ok(sql.run(&mut admin, &create, &sql.params()))
+    exec(&mut admin, "GRANT SELECT ON nexus.* TO 'old'@'%'")
+    let mut old = settings()
+    old.user = string_from("old")
+    old.password = string_from("nexus-test-only")
+    // The greeting offers the other way, so the server asks to change.
+    let mut db = ok(mysql.connect(&old))
+    assert(number(&mut db, "SELECT 1", &sql.params()) == 1)
+
+    // With the cache of the server empty, the password itself goes over
+    // TLS once, and the next login takes the short way.
+    exec(&mut admin, "FLUSH PRIVILEGES")
+    let mut first = database()
+    let mut second = database()
+    assert(number(&mut first, "SELECT 2", &sql.params()) == 2)
+    assert(number(&mut second, "SELECT 3", &sql.params()) == 3)
+    exec(&mut admin, "DROP USER 'old'@'%'")
+}
+
+fn test_values_go_and_come_back() {
+    if skip() {
+        return
+    }
+    let mut db = database()
+    exec(&mut db, "CREATE TEMPORARY TABLE things (id int PRIMARY KEY AUTO_INCREMENT, name text, weight double, count bigint, bytes blob, nothing int, price decimal(10, 2), made date, seen datetime(6), took time, tiny tinyint, small smallint unsigned, big bigint unsigned, light float, flags bit(9), kind enum('a', 'b'), tags json, code varbinary(8))")
+
+    let mut all = string_new()
+    for byte in 0..256 {
+        string_push(&mut all, byte)
+    }
+    let mut with = sql.params()
+    sql.text(&mut with, &string_from("thé 'quoted'; DROP TABLE things; -- ?"))
+    sql.real(&mut with, -2.5)
+    sql.int(&mut with, -9000000000)
+    sql.blob(&mut with, &all)
+    sql.null(&mut with)
+    let done = ok(db.execute("INSERT INTO things (name, weight, count, bytes, nothing, price, made, seen, took, tiny, small, big, light, flags, kind, tags, code) VALUES (?, ?, ?, ?, ?, -12.50, '2026-12-27', '2026-12-27 08:05:09.000123', '-34:00:01', -128, 65535, 18446744073709551615, 1.5, b'100000001', 'b', '{\"a\": [1]}', x'00ff')", &with))
+    assert(done.changed == 1 && done.last_id == 1)
+
+    let rows = ok(db.query("SELECT name, weight, count, bytes, nothing, price, made, seen, took, tiny, small, big, light, flags, kind, tags, code, id FROM things", &sql.params()))
+    assert(sql.count(&rows) == 1 && sql.column(&rows, "weight") == 1)
+    assert(has_text(&rows, 0, "thé 'quoted'; DROP TABLE things; -- ?"))
+    match sql.real_at(&rows, 0, 1) {
+        Option.Some(weight) => assert(weight == -2.5),
+        Option.None => assert(false),
+    }
+    match sql.int_at(&rows, 0, 2) {
+        Option.Some(count) => assert(count == -9000000000),
+        Option.None => assert(false),
+    }
+    match sql.text_at(&rows, 0, 3) {
+        Option.Some(bytes) => assert(string_eq(bytes, &all)),
+        Option.None => assert(false),
+    }
+    assert(sql.is_null(&rows, 0, 4))
+    assert(has_text(&rows, 5, "-12.50"))
+    assert(has_text(&rows, 6, "2026-12-27"))
+    assert(has_text(&rows, 7, "2026-12-27 08:05:09.000123"))
+    assert(has_text(&rows, 8, "-34:00:01"))
+    match sql.int_at(&rows, 0, 9) {
+        Option.Some(tiny) => assert(tiny == -128),
+        Option.None => assert(false),
+    }
+    match sql.int_at(&rows, 0, 10) {
+        Option.Some(small) => assert(small == 65535),
+        Option.None => assert(false),
+    }
+    assert(has_text(&rows, 11, "18446744073709551615"))
+    match sql.real_at(&rows, 0, 12) {
+        Option.Some(light) => assert(light == 1.5),
+        Option.None => assert(false),
+    }
+    match sql.text_at(&rows, 0, 13) {
+        Option.Some(bits) => assert(string_len(bits) == 2 && string_byte(bits, 1) == 1),
+        Option.None => assert(false),
+    }
+    assert(has_text(&rows, 14, "b"))
+    assert(has_text(&rows, 15, "{\"a\": [1]}"))
+    match sql.text_at(&rows, 0, 16) {
+        Option.Some(code) => assert(string_len(code) == 2),
+        Option.None => assert(false),
+    }
+}
+
+fn double_of(db: &mut mysql.Database, value: f64) -> f64 {
+    let mut with = sql.params()
+    sql.real(&mut with, value)
+    exec(db, "DELETE FROM numbers")
+    ok(db.execute("INSERT INTO numbers VALUES (?)", &with))
+    let rows = ok(db.query("SELECT n FROM numbers", &sql.params()))
+    match sql.real_at(&rows, 0, 0) {
+        Option.Some(back) => back,
+        Option.None => {
+            assert(false)
+            0.0
+        }
+    }
+}
+
+// The binary protocol gives a double as its bits, which the driver
+// turns back into the number.
+fn test_numbers_with_a_fraction_come_back_exactly() {
+    if skip() {
+        return
+    }
+    let mut db = database()
+    exec(&mut db, "CREATE TEMPORARY TABLE numbers (n double)")
+    assert(double_of(&mut db, 0.0) == 0.0)
+    assert(double_of(&mut db, 0.1) == 0.1)
+    assert(double_of(&mut db, -1234567.875) == -1234567.875)
+    assert(double_of(&mut db, 1.7976931348623157e308) == 1.7976931348623157e308)
+    assert(double_of(&mut db, 2.2250738585072014e-308) == 2.2250738585072014e-308)
+    assert(double_of(&mut db, 3.0e-320) == 3.0e-320)
+    assert(double_of(&mut db, 9007199254740993.0) == 9007199254740993.0)
+}
+
+// A message of more than one packet of 16 MiB, each way.
+fn test_a_value_of_many_packets() {
+    if skip() {
+        return
+    }
+    let mut long = string_new()
+    for i in 0..600000 {
+        string_push_str(&mut long, "a line of thirty-two characters\n")
+    }
+    assert(string_len(&long) > 16777215)
+    let mut db = database()
+    let mut with = sql.params()
+    sql.blob(&mut with, &long)
+    let rows = ok(db.query("SELECT ?, 5", &with))
+    match sql.text_at(&rows, 0, 0) {
+        Option.Some(back) => assert(string_eq(back, &long)),
+        Option.None => assert(false),
+    }
+    assert(number(&mut db, "SELECT 9", &sql.params()) == 9)
+}
+
+fn test_what_fails_leaves_the_connection_usable() {
+    if skip() {
+        return
+    }
+    let mut db = database()
+    exec(&mut db, "CREATE TEMPORARY TABLE names (name varchar(20) PRIMARY KEY, age int NOT NULL CHECK (age > 0))")
+    exec(&mut db, "INSERT INTO names VALUES ('a', 1)")
+    let twice = failure(db.execute("INSERT INTO names VALUES ('a', 2)", &sql.params()))
+    assert(twice.code == 1062 && contains(&twice.message, "Duplicate entry") && contains(&twice.message, "(SQLSTATE 23000)"))
+    assert(constraint(&twice))
+    assert(constraint(&failure(db.execute("INSERT INTO names VALUES ('b', 0)", &sql.params()))))
+    let wrong = failure(db.execute("SELEC 1", &sql.params()))
+    assert(!constraint(&wrong) && contains(&wrong.message, "syntax"))
+    let two = failure(db.execute("SELECT 1; SELECT 2", &sql.params()))
+    assert(contains(&two.message, "syntax"))
+    let short = failure(db.execute("SELECT ?, ?", &one(1)))
+    assert(short.code == mysql.DRIVER && contains(&short.message, "another number of parameters"))
+    assert(mysql.usable(&db))
+    assert(number(&mut db, "SELECT count(*) FROM names", &sql.params()) == 1)
+    // Rows changed, not rows found: a row set to what it has is not
+    // counted.
+    assert(exec(&mut db, "UPDATE names SET age = 1").changed == 0)
+    assert(exec(&mut db, "UPDATE names SET age = 2").changed == 1)
+}
+
+fn constraint(error: &sql.Error) -> bool {
+    match error.kind {
+        sql.Kind.Constraint => true,
+        _ => false,
+    }
+}
+
+struct Sum {
+    total: i64,
+    stop_at: i64,
+}
+
+fn add(sum: &mut Sum, rows: &sql.Rows) -> bool {
+    match sql.int_at(rows, 0, 0) {
+        Option.Some(number) => sum.total += number,
+        Option.None => assert(false),
+    }
+    sum.stop_at == 0 || sum.total < sum.stop_at
+}
+
+fn many() -> sql.Statement {
+    sql.statement("WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000) SELECT a.i FROM n AS a, n AS b WHERE b.i <= 100")
+}
+
+fn test_rows_one_at_a_time() {
+    if skip() {
+        return
+    }
+    let mut db = database()
+    let mut sum = Sum { total: 0, stop_at: 0 }
+    let count = ok(sql.each(&mut db, &many(), &sql.params(), &mut sum, add))
+    assert(count == 100000 && sum.total == 50050000)
+    let mut sum = Sum { total: 0, stop_at: 1 }
+    assert(ok(sql.each(&mut db, &many(), &sql.params(), &mut sum, add)) == 1)
+    assert(number(&mut db, "SELECT 7", &sql.params()) == 7)
+    let none = ok(db.query("SELECT 1 AS n WHERE 1 = 0", &sql.params()))
+    assert(sql.count(&none) == 0 && sql.column(&none, "n") == 0)
+}
+
+fn test_statements_are_kept_and_a_call_gives_more_than_one_result() {
+    if skip() {
+        return
+    }
+    let mut db = database()
+    assert(mysql.kept(&db) == 0)
+    assert(number(&mut db, "SELECT ? + 1", &one(1)) == 2)
+    assert(number(&mut db, "SELECT ? + 1", &one(2)) == 3)
+    assert(mysql.kept(&db) == 1)
+    // More texts than are kept: the oldest goes.
+    let mut statement = sql.statement("SELECT 0")
+    for i in 0..40 {
+        sql.add(&mut statement, " + 0")
+        ok(sql.rows(&mut db, &statement, &sql.params()))
+    }
+    assert(mysql.kept(&db) == 32)
+
+    // A procedure is made as text, since it cannot be prepared, and
+    // gives rows and then an `OK`.
+    exec(&mut db, "DROP PROCEDURE IF EXISTS two_results")
+    exec(&mut db, "CREATE PROCEDURE two_results() BEGIN SELECT 1 AS first; SELECT 2 AS second; END")
+    let rows = ok(db.query("CALL two_results()", &sql.params()))
+    assert(sql.count(&rows) == 1 && sql.column(&rows, "first") == 0)
+    assert(number(&mut db, "SELECT 4", &sql.params()) == 4)
+    exec(&mut db, "DROP PROCEDURE two_results")
+}
+
+fn insert_two(unused: &i32, db: &mut mysql.Database) -> Result<i64, sql.Error> {
+    db.execute("INSERT INTO t VALUES (1)", &sql.params())?
+    db.execute("INSERT INTO t VALUES (2)", &sql.params())?
+    Result.Ok(2)
+}
+
+fn insert_then_fail(unused: &i32, db: &mut mysql.Database) -> Result<i64, sql.Error> {
+    db.execute("INSERT INTO t VALUES (3)", &sql.params())?
+    db.execute("INSERT INTO t VALUES (NULL)", &sql.params())?
+    Result.Ok(2)
+}
+
+fn test_transactions() {
+    if skip() {
+        return
+    }
+    let mut db = database()
+    exec(&mut db, "CREATE TEMPORARY TABLE t (n int NOT NULL)")
+    assert(ok(sql.transaction(&mut db, &bind(0, insert_two))) == 2)
+    failure(sql.transaction(&mut db, &bind(0, insert_then_fail)))
+    assert(number(&mut db, "SELECT CAST(sum(n) AS SIGNED) FROM t", &sql.params()) == 3)
+}
+
+fn test_a_statement_has_a_time() {
+    if skip() {
+        return
+    }
+    let mut config = settings()
+    config.wait = 500 * time.MILLISECOND
+    let mut db = ok(mysql.connect(&config))
+    let before = time.steady()
+    let late = failure(db.query("SELECT SLEEP(5)", &sql.params()))
+    assert(contains(&late.message, "the connection failed"))
+    assert(time.steady() - before < 3 * time.SECOND)
+    assert(!mysql.usable(&db))
+    let after = failure(db.execute("SELECT 1", &sql.params()))
+    assert(contains(&after.message, "broken"))
+}
+
+fn backend(db: &mut mysql.Database) -> i64 {
+    number(db, "SELECT CONNECTION_ID()", &sql.params())
+}
+
+fn give_back(db: mysql.Database) {
+}
+
+fn is_busy(error: &sql.Error) -> bool {
+    match error.kind {
+        sql.Kind.Busy => true,
+        _ => false,
+    }
+}
+
+fn test_a_pool() {
+    if skip() {
+        return
+    }
+    let mut config = settings()
+    config.wait = 2 * time.SECOND
+    let pool = mysql.pool(config, 2)
+    let mut first = ok(mysql.take(&pool))
+    let mut second = ok(mysql.take(&pool))
+    let ids = backend(&mut first)
+    assert(ids != backend(&mut second))
+    let busy = failure(mysql.take(&pool))
+    assert(is_busy(&busy))
+    give_back(first)
+    let mut again = ok(mysql.take(&pool))
+    assert(backend(&mut again) == ids)
+    exec(&mut again, "BEGIN")
+    give_back(again)
+    let mut fresh = ok(mysql.take(&pool))
+    assert(backend(&mut fresh) != ids)
+    give_back(fresh)
+    give_back(second)
+    assert(mysql.drain_pool(&pool) == 2)
+}
+
+fn is_lost(error: &sql.Error) -> bool {
+    match error.kind {
+        sql.Kind.Lost => true,
+        _ => false,
+    }
+}
+
+fn test_a_pool_after_the_server_ended_its_connections() {
+    if skip() {
+        return
+    }
+    let pool = mysql.pool(settings(), 4)
+    let mut ids: List<i64> = list_new()
+    let mut held: List<mysql.Database> = list_new()
+    for i in 0..3 {
+        let mut db = ok(mysql.take(&pool))
+        list_push(&mut ids, backend(&mut db))
+        list_push(&mut held, db)
+    }
+    while list_len(&held) > 0 {
+        give_back(list_pop(&mut held))
+    }
+    let mut admin = root()
+    for i in 0..3 {
+        let mut statement = sql.statement("KILL ?")
+        ok(sql.run(&mut admin, &statement, &one(ids[i])))
+    }
+    // The server closes them a moment after it was asked.
+    time.sleep(500 * time.MILLISECOND)
+    for i in 0..4 {
+        let mut db = ok(mysql.take(&pool))
+        let id = backend(&mut db)
+        assert(id != ids[0] && id != ids[1] && id != ids[2])
+        list_push(&mut held, db)
+    }
+    // One whose server ends it while it is held says that it is lost,
+    // and so does every statement after.
+    let mut mine = list_pop(&mut held)
+    let kill = sql.statement("KILL ?")
+    ok(sql.run(&mut admin, &kill, &one(backend(&mut mine))))
+    time.sleep(500 * time.MILLISECOND)
+    let first = failure(mine.query("SELECT 1", &sql.params()))
+    assert(is_lost(&first))
+    let second = failure(mine.query("SELECT 1", &sql.params()))
+    assert(is_lost(&second))
+}

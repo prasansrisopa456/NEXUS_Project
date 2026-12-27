@@ -28,6 +28,10 @@ extern "net.c" "pthread" fn nxnet_write(fd: i32, from: Ptr, count: i32, wait: i6
 extern "net.c" "pthread" fn nxnet_write_some(fd: i32, from: Ptr, count: i32, wait: i64) -> i32
 extern "net.c" "pthread" fn nxnet_end_writing(fd: i32) -> i32
 extern "net.c" "pthread" fn nxnet_close(fd: i32) -> i32
+extern "net.c" "pthread" fn nxnet_pending(fd: i32) -> i32
+extern "net.c" "pthread" fn nxnet_settling(fd: i32) -> i32
+extern "net.c" "pthread" fn nxnet_wants_write(fd: i32) -> i32
+extern "net.c" "pthread" fn nxnet_quiet(fd: i32) -> i32
 extern "net.c" "pthread" fn nxnet_peer(fd: i32, into: Ptr, room: i32) -> i32
 extern "net.c" "pthread" fn nxnet_lookup(name: Ptr, into: Ptr, room: i32) -> i32
 extern "net.c" "pthread" fn nxnet_send_to(fd: i32, from: Ptr, count: i32, host: Ptr, port: i32) -> i32
@@ -48,10 +52,17 @@ fn failure(result: i32) -> io.Error {
     let code = 0 - result
     let mut message = string_new()
     unsafe {
-        let length = nxnet_reason(code, string_spare(&mut message, 256), 256)
+        let length = nxnet_reason(code, string_spare(&mut message, 512), 512)
         string_added(&mut message, length)
     }
     io.Error { code: code, message: message }
+}
+
+/// The error that a result of `net.c`, or of a layer on a connection,
+/// below zero stands for. For a module that puts a layer on a
+/// connection.
+pub fn error_of(result: i32) -> io.Error {
+    failure(result)
 }
 
 /// Whether an error says that the time set for reading, writing, or
@@ -197,6 +208,26 @@ pub fn peer(conn: &Conn) -> Address {
         string_added(&mut text, length)
     }
     address_of(&text)
+}
+
+/// The number the system knows the connection by. For a module that
+/// puts a layer on the connection in C, as `std/crypto/tls` does.
+pub fn number(conn: &Conn) -> i32 {
+    conn.fd
+}
+
+/// Whether the connection is open and the other side has sent nothing
+/// that was not read: what a connection that was kept for later looks
+/// like if it can still be used. It does not wait.
+pub fn quiet(conn: &Conn) -> bool {
+    unsafe { nxnet_quiet(conn.fd) != 0 }
+}
+
+/// Whether a layer on the connection has not finished what it does
+/// before bytes can pass, as the handshake of TLS. `serve_turns` gives
+/// such a connection its turns on threads.
+pub fn settling(conn: &Conn) -> bool {
+    unsafe { nxnet_settling(conn.fd) != 0 }
 }
 
 /// Writes what the connection takes now of `bytes` from `from` on, after
@@ -497,7 +528,9 @@ fn park_and_watch<S>(parked: &mut List<Option<Parked<S>>>, parking: Parking<S>) 
     // The number it waits under, which is not the one it was taken
     // from if `turn` put another connection in the place of this one.
     let fd = parking.waiting.conn.fd
-    let writing = parking.waiting.writing
+    // A layer of the connection may wait for room to write although the
+    // turn waits to read.
+    let writing = parking.waiting.writing || unsafe { nxnet_wants_write(fd) != 0 }
     let poller = parking.poller
     park(parked, parking.waiting)
     unsafe { nxnet_poller_add(poller, fd, true, writing) }
@@ -599,9 +632,37 @@ fn give_turn<S>(turns: &Turns<S>, taken: Parked<S>, on: On) -> i32 {
         On.Thread => false,
     }
     let turn = &turns.turn
+    // What a layer does before bytes pass is work, which the thread
+    // that watches all the sockets must not do.
+    if on_loop && unsafe { nxnet_settling(waiting.conn.fd) != 0 } {
+        return into_table(turns, waiting)
+    }
     waiting.writing = false
     waiting.handed = false
-    match turn(&mut waiting.conn, &mut waiting.kept, on) {
+    let mut said = turn(&mut waiting.conn, &mut waiting.kept, on)
+    // What a layer of the connection has read from the socket and not
+    // yet given out does not wake the set, so a turn that would wait
+    // for the other side is followed by another while there is some and
+    // the turns take it.
+    loop {
+        let held = unsafe { nxnet_pending(waiting.conn.fd) }
+        if held == 0 {
+            break
+        }
+        let waits = match said {
+            Turn.Wait => true,
+            Turn.WaitUntil(_) => true,
+            _ => false,
+        }
+        if !waits {
+            break
+        }
+        said = turn(&mut waiting.conn, &mut waiting.kept, on)
+        if unsafe { nxnet_pending(waiting.conn.fd) } >= held {
+            break
+        }
+    }
+    match said {
         // The connection is closed with `waiting`, here.
         Turn.Close => {
             unsafe { nxnet_count(-1) }
@@ -616,18 +677,24 @@ fn give_turn<S>(turns: &Turns<S>, taken: Parked<S>, on: On) -> i32 {
         Turn.Thread => {
             waiting.until = 0
             if on_loop {
-                // Into the table for its thread to take, unwatched.
-                let fd = waiting.conn.fd
-                waiting.since = time.steady()
-                waiting.handed = true
-                sync.with(&turns.parked, waiting, park)
-                return fd
+                return into_table(turns, waiting)
             }
         },
     }
     waiting.since = time.steady()
     sync.with(&turns.parked, Parking { waiting: waiting, poller: turns.poller.fd }, park_and_watch)
     -1
+}
+
+// Puts a connection into the table, unwatched, for its thread to take.
+// The number it waits under.
+fn into_table<S>(turns: &Turns<S>, taken: Parked<S>) -> i32 {
+    let mut waiting = taken
+    let fd = waiting.conn.fd
+    waiting.since = time.steady()
+    waiting.handed = true
+    sync.with(&turns.parked, waiting, park)
+    fd
 }
 
 // The task of a connection that is to have a turn.

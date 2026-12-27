@@ -224,6 +224,7 @@ fn kind_number(result: Result<sql.Done, sql.Error>) -> i32 {
         Result.Err(error) => match error.kind {
             sql.Kind.Constraint => 1,
             sql.Kind.Busy => 2,
+            sql.Kind.Lost => 4,
             sql.Kind.Other => 3,
         },
     }

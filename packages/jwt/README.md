@@ -1,6 +1,6 @@
 # jwt
 
-JSON Web Tokens (RFC 7519) signed with HMAC (HS256, HS384, HS512) or with ML-DSA, the post-quantum signature (ML-DSA-44, ML-DSA-65, ML-DSA-87). Written in NEXUS on the standard library, with no `unsafe`.
+JSON Web Tokens (RFC 7519). `lib.nx` signs them with HMAC (HS256, HS384, HS512) or with ML-DSA, the post-quantum signature (ML-DSA-44, ML-DSA-65, ML-DSA-87), and is written in NEXUS on the standard library with no `unsafe`. `pk.nx` signs them with RS256, ES256, and EdDSA and reads key sets (JWKS); it uses `std/crypto/pkey`, which needs OpenSSL 3.0 or later.
 
 The package is in this repository until it has one of its own. A program that uses it has this in its `nexus.mod`, with the directory where this one is:
 
@@ -145,6 +145,67 @@ the signature is wrong
 
 Two tokens of the same claims differ, since each signature takes fresh random bytes. Tokens that OpenSSL 4.1 signs are taken, and it takes these. Signing has not been reviewed for what its timing tells about the seed (see `std/crypto/mldsa` in the guide of the standard library): sign on a machine where no one else measures time.
 
+## A public key: RS256, ES256, EdDSA
+
+These are what the providers of identity use. Import `jwt/pk` as well. The kind of the key is the algorithm: a key of RSA (2048 bits or more) signs RS256, one of P-256 ES256, an Ed25519 key EdDSA. `verify` takes a public key and refuses a token that names another algorithm, a token made with HMAC from the text of the public key among them.
+
+A key set (JWKS) is the JSON in which a provider publishes its public keys. `parse_set` reads it and leaves out the keys that this package cannot use; `verify_with_set` takes the key that the `kid` of the token names, or, for a token without one, the only key of its algorithm. Fetching the set, with `std/net/https`, and keeping it for a while is the program's part.
+
+```nexus
+import "github.com/prasansrisopa456/NEXUS_Project/packages/jwt"
+import "github.com/prasansrisopa456/NEXUS_Project/packages/jwt/pk"
+import "std/crypto/ed25519"
+import "std/crypto/pkey"
+import "std/encoding/json"
+
+fn run() -> Result<i32, jwt.Error> {
+    // The signer keeps the private key.
+    let private = match ed25519.generate() {
+        Result.Ok(key) => key,
+        Result.Err(_) => return Result.Err(jwt.Error.Key),
+    }
+    let public = match pkey.public_of(&private) {
+        Result.Ok(key) => key,
+        Result.Err(_) => return Result.Err(jwt.Error.Key),
+    }
+    let mut claims = json.object()
+    json.set(&mut claims, "sub", json.Value.Text(string_from("user-42")))
+    let token = pk.sign(&claims, &private, &string_from("key-1"))?
+
+    let rules = jwt.rules(jwt.Algorithm.EdDSA, 1900000000)
+    match pk.verify(&token, &public, &rules) {
+        Result.Ok(_) => print("accepted"),
+        Result.Err(error) => print(jwt.describe(&error)),
+    }
+
+    // What the signer publishes, and what a verifier reads.
+    let entry = pk.jwk(&public, &string_from("key-1"))?
+    let mut published = string_from("{\"keys\":[")
+    string_append(&mut published, &json.write(&entry))
+    string_push_str(&mut published, "]}")
+    let set = pk.parse_set(&published)?
+    print(pk.size(&set))
+    match pk.verify_with_set(&token, &set, &rules) {
+        Result.Ok(_) => print("accepted"),
+        Result.Err(error) => print(jwt.describe(&error)),
+    }
+    Result.Ok(0)
+}
+
+fn main() {
+    match run() {
+        Result.Ok(_) => {},
+        Result.Err(error) => print(jwt.describe(&error)),
+    }
+}
+```
+
+```text
+accepted
+1
+accepted
+```
+
 ## What it refuses, and why
 
 - **A token that names another algorithm than the rules**, `none` included. The one who verifies decides the algorithm; a token that could choose would choose the weakest.
@@ -157,13 +218,14 @@ Tell a client only that its token was refused. `describe(error)` is for the log.
 
 ## What it does not do
 
-- The older signatures with a public key (RS256, ES256, EdDSA) and key sets (JWKS). They wait for a TLS library in the standard library.
+- The other algorithms of RFC 7518: RS384, RS512, PS256 to PS512, ES384, ES512.
 - Encrypted tokens (JWE).
 - Taking a token back before it expires. A server that needs that keeps a list of the tokens it no longer takes, or signs tokens that live for minutes.
-- Choosing the key by the `kid` header.
+- Choosing an HMAC or ML-DSA key by the `kid` header; `jwt.key_id` reads it. Key sets of `jwt/pk` do choose by it.
+- Fetching a key set and keeping it.
 
 In a server, `bearer` of `std/net/http/middleware` takes the token from the `Authorization` header and gives it to a function of yours, which calls `verify`. `examples/service` is a whole service written that way.
 
 ## Tests
 
-`nexus test lib_test.nx` in this directory. The tokens it verifies were made by other code: the example of RFC 7515, the token that jwt.io shows, tokens signed with Python's `hmac`, and tokens signed with ML-DSA by OpenSSL 4.1.
+`nexus test lib_test.nx` and `nexus test pk_test.nx` in this directory. The tokens of RS256, ES256, and EdDSA, and their key sets, were made with OpenSSL. The tokens it verifies were made by other code: the example of RFC 7515, the token that jwt.io shows, tokens signed with Python's `hmac`, and tokens signed with ML-DSA by OpenSSL 4.1.

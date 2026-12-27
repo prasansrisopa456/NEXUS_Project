@@ -1,0 +1,302 @@
+// A server over TLS and its client over the loopback of this machine.
+// The certificates are those of `std/crypto/tls_test.nx`, made for the
+// tests and valid for a hundred years.
+
+import "std/net/https"
+import "std/net/http"
+import "std/net"
+import "std/io"
+import "std/task"
+import "std/time"
+import "std/crypto/tls"
+
+fn local() -> String {
+    string_from("127.0.0.1")
+}
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+fn hello(request: &mut http.Request) -> http.Response {
+    http.text(200, "hello")
+}
+
+fn echo(request: &mut http.Request) -> http.Response {
+    http.respond(200, "application/octet-stream", string_clone(&request.body))
+}
+
+fn router() -> http.Router {
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/hello", bound(hello))
+    http.route(&mut router, "POST", "/echo", bound(echo))
+    router
+}
+
+fn settings() -> tls.Config {
+    match tls.server(&server_certificate(), &server_key()) {
+        Result.Ok(config) => config,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn trusting() -> tls.Config {
+    let mut config = tls.client()
+    match tls.add_root(&mut config, &root()) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    config
+}
+
+struct Server {
+    listener: net.Listener,
+    limits: http.Limits,
+    config: tls.Config,
+}
+
+fn serve(server: Server) {
+    https.run(server.listener, http.handler(router()), server.limits, server.config)
+}
+
+struct Running {
+    port: i32,
+    group: task.Group,
+}
+
+fn start(limits: http.Limits) -> Running {
+    let listener = match net.listen(&local(), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+    let port = net.port(&listener)
+    let group = task.group()
+    assert(task.start_with(&group, Server { listener: listener, limits: limits, config: settings() }, serve))
+    Running { port: port, group: group }
+}
+
+fn finish(running: &Running) {
+    net.stop()
+    task.wait(&running.group)
+}
+
+fn address(scheme: str, port: i32, path: str) -> String {
+    let mut url = string_from(scheme)
+    string_push_str(&mut url, "://127.0.0.1:")
+    string_push_int(&mut url, port as i64)
+    string_push_str(&mut url, path)
+    url
+}
+
+fn test_requests_over_tls() {
+    let server = start(http.limits())
+    let config = trusting()
+    let client = http.client()
+    match https.fetch_with(&config, &client, "GET", &address("https", server.port, "/hello"), &list_new(), &string_new()) {
+        Result.Ok(response) => assert(response.status == 200 && is(&response.body, "hello\n")),
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+        }
+    }
+    // A body of more than one record each way.
+    let mut big = string_new()
+    for i in 0..20000 {
+        string_push_str(&mut big, "0123456789")
+    }
+    match https.fetch_with(&config, &client, "POST", &address("https", server.port, "/echo"), &list_new(), &big) {
+        Result.Ok(response) => assert(response.status == 200 && string_eq(&response.body, &big)),
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+        }
+    }
+    // The certificate of the test is not one the system knows.
+    match https.get(&client, &address("https", server.port, "/hello")) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    finish(&server)
+}
+
+// One request on a connection that stays, and its answer up to the end
+// of the body.
+fn ask(conn: &mut net.Conn) -> String {
+    match conn.write(&string_from("GET /hello HTTP/1.1\r\nHost: localhost\r\n\r\n")) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    let mut answer = string_new()
+    loop {
+        match conn.read(&mut answer, 4096) {
+            Result.Ok(count) => if count == 0 {
+                break
+            },
+            Result.Err(_) => {
+                assert(false)
+            }
+        }
+        let length = string_len(&answer)
+        if length > 6 && is(&string_slice(&answer, length - 6, length), "hello\n") {
+            break
+        }
+    }
+    answer
+}
+
+fn dialed(port: i32, config: &tls.Config) -> net.Conn {
+    match tls.dial(&local(), port, config, 5 * time.SECOND) {
+        Result.Ok(conn) => {
+            let mut conn = conn
+            net.read_within(&mut conn, 5 * time.SECOND)
+            conn
+        },
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+// Connections that are kept, and quiet between their requests, more of
+// them than a server with a thread for each could be said to have
+// parked.
+fn test_quiet_connections_hold_no_thread() {
+    let server = start(http.limits())
+    let config = trusting()
+    let mut conns: List<net.Conn> = list_new()
+    for i in 0..50 {
+        list_push(&mut conns, dialed(server.port, &config))
+    }
+    for round in 0..3 {
+        for i in 0..50 {
+            let answer = ask(&mut conns[i])
+            assert(string_len(&answer) > 6)
+        }
+        time.sleep(100 * time.MILLISECOND)
+        assert(net.open_connections() == 50 && net.busy_connections() == 0)
+    }
+    finish(&server)
+}
+
+// A client that connects and then says nothing, or a part of a hello,
+// is closed when the time for a head is over, and a client that speaks
+// no TLS is closed at once.
+fn test_a_handshake_has_a_time() {
+    let mut limits = http.limits()
+    limits.head_time = 300 * time.MILLISECOND
+    let server = start(limits)
+
+    let mut silent = plain(server.port)
+    let mut half = plain(server.port)
+    // The first five bytes of a record of a handshake, and no more.
+    let mut record = string_new()
+    string_push(&mut record, 22)
+    string_push(&mut record, 3)
+    string_push(&mut record, 1)
+    string_push(&mut record, 1)
+    string_push(&mut record, 0)
+    match half.write(&record) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    let before = time.steady()
+    assert(is_closed(&mut silent))
+    assert(is_closed(&mut half))
+    let took = time.steady() - before
+    assert(took >= 200 * time.MILLISECOND && took < 3 * time.SECOND)
+
+    let mut clear = plain(server.port)
+    match clear.write(&string_from("GET /hello HTTP/1.1\r\nHost: localhost\r\n\r\n")) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    let start = time.steady()
+    assert(is_closed(&mut clear))
+    assert(time.steady() - start < 250 * time.MILLISECOND)
+
+    // The server still answers.
+    let config = trusting()
+    let mut conn = dialed(server.port, &config)
+    let answer = ask(&mut conn)
+    assert(string_len(&answer) > 6)
+    finish(&server)
+}
+
+fn plain(port: i32) -> net.Conn {
+    match net.connect(&local(), port, 5 * time.SECOND) {
+        Result.Ok(conn) => {
+            let mut conn = conn
+            net.read_within(&mut conn, 5 * time.SECOND)
+            conn
+        },
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+// Whether the other side closes, without or with a last word.
+fn is_closed(conn: &mut net.Conn) -> bool {
+    let mut bytes = string_new()
+    loop {
+        match conn.read(&mut bytes, 4096) {
+            Result.Ok(count) => if count == 0 {
+                return true
+            },
+            Result.Err(error) => return !net.timed_out(&error),
+        }
+    }
+    false
+}
+
+fn root() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN CERTIFICATE-----\n")
+    string_push_str(&mut pem, "MIIBejCCASCgAwIBAgIUbsiV/pi2M674JK20s6j1o/LDu1wwCgYIKoZIzj0EAwIw\n")
+    string_push_str(&mut pem, "GjEYMBYGA1UEAwwPTkVYVVMgdGVzdCByb290MCAXDTI2MTIyNzAwMjUwNFoYDzIx\n")
+    string_push_str(&mut pem, "MjYxMjAzMDAyNTA0WjAaMRgwFgYDVQQDDA9ORVhVUyB0ZXN0IHJvb3QwWTATBgcq\n")
+    string_push_str(&mut pem, "hkjOPQIBBggqhkjOPQMBBwNCAASLW/jn53WpTscDgtJzRNCg8PGaXqYhNnDAnDpw\n")
+    string_push_str(&mut pem, "V3byM491f0GHq0SS8iDC24yRxBvHgOA9oEmpeoceTV3EzlOuo0IwQDAdBgNVHQ4E\n")
+    string_push_str(&mut pem, "FgQUEKNPeOm6FbiYZoCdfPfiBLFCywQwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8B\n")
+    string_push_str(&mut pem, "Af8EBAMCAQYwCgYIKoZIzj0EAwIDSAAwRQIhAIdwLShHpZMHfM55XFQ4yPdBNAnz\n")
+    string_push_str(&mut pem, "t0EmtMTJ9qxQoCJeAiBXMHO2OE/VgbyePTZ9FLDzNh1EklL1Egm52c6YulfRkQ==\n")
+    string_push_str(&mut pem, "-----END CERTIFICATE-----\n")
+    pem
+}
+
+fn server_certificate() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN CERTIFICATE-----\n")
+    string_push_str(&mut pem, "MIIBwjCCAWigAwIBAgIUOLVM7h4lPnrA4gsx51chxN28N5swCgYIKoZIzj0EAwIw\n")
+    string_push_str(&mut pem, "GjEYMBYGA1UEAwwPTkVYVVMgdGVzdCByb290MCAXDTI2MTIyNzAwMjUwNFoYDzIx\n")
+    string_push_str(&mut pem, "MjYxMjAzMDAyNTA0WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIB\n")
+    string_push_str(&mut pem, "BggqhkjOPQMBBwNCAATujvpnIsnzakKDdjHXvpcB8vhx7E+CaD8AGBPZYLu156K1\n")
+    string_push_str(&mut pem, "e07ZaIYvuN4YzFiSoGGrSpCMHQWZks8jm3OnLq3to4GPMIGMMBoGA1UdEQQTMBGC\n")
+    string_push_str(&mut pem, "CWxvY2FsaG9zdIcEfwAAATAJBgNVHRMEAjAAMBMGA1UdJQQMMAoGCCsGAQUFBwMB\n")
+    string_push_str(&mut pem, "MA4GA1UdDwEB/wQEAwIHgDAdBgNVHQ4EFgQUOwvGdAN27ALpJKPc4eeVcYhzqRYw\n")
+    string_push_str(&mut pem, "HwYDVR0jBBgwFoAUEKNPeOm6FbiYZoCdfPfiBLFCywQwCgYIKoZIzj0EAwIDSAAw\n")
+    string_push_str(&mut pem, "RQIgbSXbX7FxN2A4ubIs3GPBq1NB/cNVOLrYf0BPBS+5jV8CIQD1Z568yPRqqXQV\n")
+    string_push_str(&mut pem, "jWU19s7nO0K2XgbHrIWBkXMehp1ZPA==\n")
+    string_push_str(&mut pem, "-----END CERTIFICATE-----\n")
+    pem
+}
+
+fn server_key() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN PRIVATE KEY-----\n")
+    string_push_str(&mut pem, "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgkLxS9C1x5sLgeQGH\n")
+    string_push_str(&mut pem, "sh3MPhFXHQZCY7qixUeGwaNIYb+hRANCAATujvpnIsnzakKDdjHXvpcB8vhx7E+C\n")
+    string_push_str(&mut pem, "aD8AGBPZYLu156K1e07ZaIYvuN4YzFiSoGGrSpCMHQWZks8jm3OnLq3t\n")
+    string_push_str(&mut pem, "-----END PRIVATE KEY-----\n")
+    pem
+}

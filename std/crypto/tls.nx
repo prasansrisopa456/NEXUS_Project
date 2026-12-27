@@ -1,0 +1,163 @@
+// TLS 1.2 and 1.3, by OpenSSL: a client and a server on the connections
+// of `std/net`. After `connect` or `accept` what is written to the
+// connection is encrypted and what is read from it is decrypted, with
+// the same `read`, `write`, times, and errors as before, so what works
+// on a `net.Conn` works on it: a database driver, a server of
+// `net.serve_turns`.
+//
+//     let config = tls.client()
+//     let mut conn = tls.dial(&string_from("example.com"), 443, &config, 5 * time.SECOND)?
+//
+// A client checks the certificate of the server against the roots the
+// system trusts, and against the name it asked for. A program that uses
+// this module needs OpenSSL 3 or later to build, found by `pkg-config`.
+
+import "std/io"
+import "std/net"
+
+extern "tls.c" "pkg:openssl" fn nxtls_client() -> Ptr
+extern "tls.c" "pkg:openssl" fn nxtls_server() -> Ptr
+extern "tls.c" "pkg:openssl" fn nxtls_free(ctx: Ptr)
+extern "tls.c" "pkg:openssl" fn nxtls_add_root(ctx: Ptr, pem: Ptr, length: i32) -> i32
+extern "tls.c" "pkg:openssl" fn nxtls_accept_any(ctx: Ptr)
+extern "tls.c" "pkg:openssl" fn nxtls_certificate(ctx: Ptr, chain: Ptr, chain_length: i32, key: Ptr, key_length: i32) -> i32
+extern "tls.c" "pkg:openssl" fn nxtls_protocols(ctx: Ptr, names: Ptr, length: i32) -> i32
+extern "tls.c" "pkg:openssl" fn nxtls_accept(ctx: Ptr, fd: i32) -> i32
+extern "tls.c" "pkg:openssl" fn nxtls_connect(ctx: Ptr, fd: i32, name: Ptr, wait: i64) -> i32
+extern "tls.c" "pkg:openssl" fn nxtls_version(fd: i32, into: Ptr, room: i32) -> i32
+extern "tls.c" "pkg:openssl" fn nxtls_protocol(fd: i32, into: Ptr, room: i32) -> i32
+
+/// What one side of TLS goes by: for a client the roots it trusts, for
+/// a server its certificate and key. It is made once and used for any
+/// number of connections, also from several threads at once.
+pub struct Config {
+    private ctx: Ptr,
+    private serves: bool,
+}
+
+impl Drop for Config {
+    fn drop(self: &mut Config) {
+        if !ptr_is_null(self.ctx) {
+            unsafe { nxtls_free(self.ctx) }
+            self.ctx = ptr_null()
+        }
+    }
+}
+
+fn refused(message: str) -> io.Error {
+    io.Error { code: 20000, message: string_from(message) }
+}
+
+/// The settings of a client that trusts the roots of the system.
+pub fn client() -> Config {
+    let ctx = unsafe { nxtls_client() }
+    // Only without memory.
+    assert(!ptr_is_null(ctx))
+    Config { ctx: ctx, serves: false }
+}
+
+/// Also trusts the certificates of `pem` as roots, for servers whose
+/// certificates the system does not know. Says how many it read, which
+/// is an error if it is none.
+pub fn add_root(config: &mut Config, pem: &String) -> Result<i32, io.Error> {
+    let count = unsafe { nxtls_add_root(config.ctx, string_ptr(pem), string_len(pem)) }
+    if count <= 0 {
+        return Result.Err(refused("the text holds no certificate"))
+    }
+    Result.Ok(count)
+}
+
+/// Stops checking the certificate of the server: the connection is
+/// encrypted, and whoever answers is believed to be the server. For a
+/// program that talks to itself in a test, and nowhere else.
+pub fn accept_any_certificate(config: &mut Config) {
+    unsafe { nxtls_accept_any(config.ctx) }
+}
+
+/// Shows a certificate to the other side: what a server does always,
+/// and a client of a server that asks for one. `chain` is the
+/// certificate and then those between it and its root, and `key` is the
+/// private key of the first, both as PEM.
+pub fn use_certificate(config: &mut Config, chain: &String, key: &String) -> Result<i32, io.Error> {
+    let code = unsafe { nxtls_certificate(config.ctx, string_ptr(chain), string_len(chain), string_ptr(key), string_len(key)) }
+    if code < 0 {
+        return Result.Err(net.error_of(code))
+    }
+    Result.Ok(0)
+}
+
+/// The settings of a server with a certificate and its key, as for
+/// `use_certificate`.
+pub fn server(chain: &String, key: &String) -> Result<Config, io.Error> {
+    let ctx = unsafe { nxtls_server() }
+    assert(!ptr_is_null(ctx))
+    let mut config = Config { ctx: ctx, serves: true }
+    use_certificate(&mut config, chain, key)?
+    Result.Ok(config)
+}
+
+/// The protocols of ALPN, separated by commas, such as `h2,http/1.1`. A
+/// client offers them; a server takes the first of its own that the
+/// client offers, and refuses a client that offers only others.
+pub fn protocols(config: &mut Config, names: &String) {
+    unsafe { nxtls_protocols(config.ctx, string_ptr(names), string_len(names)) }
+}
+
+/// Starts TLS on a connection as the server, which `server` made the
+/// settings for. The handshake is done by the reads and writes that
+/// follow, so this never waits.
+pub fn accept(conn: &mut net.Conn, config: &Config) -> Result<i32, io.Error> {
+    if !config.serves {
+        return Result.Err(refused("these settings are those of a client"))
+    }
+    let code = unsafe { nxtls_accept(config.ctx, net.number(conn)) }
+    if code < 0 {
+        return Result.Err(net.error_of(code))
+    }
+    Result.Ok(0)
+}
+
+/// Starts TLS on a connection as the client, and does the handshake.
+/// The certificate of the server must be one for `name`, a name or an
+/// address. `wait` is how long the handshake may take, in nanoseconds;
+/// below zero waits without end. After an error the connection is of no
+/// use.
+pub fn connect(conn: &mut net.Conn, name: &String, config: &Config, wait: i64) -> Result<i32, io.Error> {
+    if config.serves {
+        return Result.Err(refused("these settings are those of a server"))
+    }
+    let code = unsafe { nxtls_connect(config.ctx, net.number(conn), string_cstr(name), wait) }
+    if code < 0 {
+        return Result.Err(net.error_of(code))
+    }
+    Result.Ok(0)
+}
+
+/// A connection to `port` of `host` with TLS on it. `wait` is the time
+/// for connecting, and again for the handshake.
+pub fn dial(host: &String, port: i32, config: &Config, wait: i64) -> Result<net.Conn, io.Error> {
+    let mut conn = net.connect(host, port, wait)?
+    connect(&mut conn, host, config, wait)?
+    Result.Ok(conn)
+}
+
+/// The version of TLS that the connection uses, such as `TLSv1.3`.
+/// Empty without TLS, and before the handshake is done.
+pub fn version(conn: &net.Conn) -> String {
+    let mut text = string_new()
+    unsafe {
+        let length = nxtls_version(net.number(conn), string_spare(&mut text, 32), 32)
+        string_added(&mut text, length)
+    }
+    text
+}
+
+/// The protocol that ALPN settled, or empty.
+pub fn protocol(conn: &net.Conn) -> String {
+    let mut text = string_new()
+    unsafe {
+        let length = nxtls_protocol(net.number(conn), string_spare(&mut text, 256), 256)
+        string_added(&mut text, length)
+    }
+    text
+}

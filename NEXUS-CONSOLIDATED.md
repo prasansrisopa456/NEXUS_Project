@@ -906,12 +906,12 @@ Built so far, in `std/` of this repository; `std/README.md` is the guide, with a
 | `time` | `std/time`: two clocks, `sleep`, durations, dates, RFC 3339 and HTTP dates. No timer |
 | `io` and `fs` | `std/io`, `std/fs`: files, directories |
 | `net` | `std/net`: TCP, UDP, name lookup, time limits |
-| `http` | `std/net/http` with a router and a client, and `std/net/http/middleware`. HTTP/1.1 only, no TLS |
-| `crypto` | `std/crypto/sha1`, `sha256`, `sha512`, `sha3`, `hmac`, `pbkdf2`, `rand`, `mldsa` |
+| `http` | `std/net/http` with a router and a client, `std/net/http/middleware`, and `std/net/https` for TLS. HTTP/1.1 only |
+| `crypto` | `std/crypto/sha1`, `sha256`, `sha512`, `sha3`, `hmac`, `pbkdf2`, `rand`, `mldsa`; and on OpenSSL, `tls`, `pkey`, `rsa`, `ecdsa`, `ed25519`, `x509` |
 | `encoding` | `std/encoding/hex`, `base64`, `json` |
 | `process` | `std/os`: arguments, environment, `.env` files, exit. No child processes |
 | `testing` | `nexus test` runs `fn test_...`; there is no module of assertions |
-| not in the list | `std/log`; `std/database/sql`, the interface of a SQL database, with SQLite as a driver in `packages/sqlite` |
+| not in the list | `std/log`; `std/database/sql`, the interface of a SQL database, with drivers for SQLite, PostgreSQL, and MySQL in `packages/` |
 
 Not started: `string` beyond what the compiler has, `math`, `async`, `sync`, `actor`, `reflect`.
 
@@ -919,7 +919,7 @@ Not started: `string` beyond what the compiler has, `math`, `async`, `sync`, `ac
 
 Cryptography should use reviewed implementations or bindings to established libraries initially. Do not invent cryptographic algorithms. API design should make secure defaults easy and insecure choices explicit.
 
-Where the code stands against this: the hashes, HMAC, PBKDF2, and ML-DSA in `std/crypto` are written in NEXUS and checked against published values and against OpenSSL. They are standard algorithms, not new ones, but they are not reviewed implementations, and the signing of ML-DSA has not been checked for timing that depends on the key. Random bytes come from the system.
+Where the code stands against this: the hashes, HMAC, PBKDF2, and ML-DSA in `std/crypto` are written in NEXUS and checked against published values and against OpenSSL. They are standard algorithms, not new ones, but they are not reviewed implementations, and the signing of ML-DSA has not been checked for timing that depends on the key. TLS, RSA, ECDSA, Ed25519, and certificates are those of OpenSSL. Random bytes come from the system.
 
 ---
 
@@ -1724,7 +1724,7 @@ What writing it showed about the language, as the server was first written:
 The four gaps are closed, and the server now uses what closed them. The next section says how.
 
 Limits:
-- a body sent in chunks is not read; the answer is 501. There is no TLS, no compression, and no HTTP/2;
+- a body sent in chunks is not read; the answer is 501. There is no TLS, no compression, and no HTTP/2 (since then: chunked bodies in the third part, TLS in the eighth);
 - the server listens on this machine only (127.0.0.1), with IPv4;
 - the number of threads is not limited, and the only timeout is the 5 seconds of silence. This is a server for a test, not for the open internet;
 - a run-time error in the code of one connection, such as an integer overflow, ends the whole server;
@@ -2079,7 +2079,7 @@ What it showed:
 - **`jwt.verify` takes the time from the caller.** It is right for tests, and one more thing to get wrong in a server; a `verify_now` waits for a decision on whether a package may read the clock by itself.
 - still true from the first part: a `Hasher` builds its table when it is made, so an HMAC builds two; nothing closes a file (closed in the third part, below).
 
-Not done: tokens signed with a public key, which wait for TLS in M5; a struct filled from JSON by its field names; a common error type across modules.
+Not done: tokens signed with a public key, which wait for TLS in M5 (since then: the eighth part); a struct filled from JSON by its field names; a common error type across modules.
 
 - Tests: 45 in `std/` and 8 in `packages/jwt`, and 13 examples in the two guides, run by two tests of the suite. The suite has 250, 512, and 67 programs, and 20 and 16 tests. Every test of `std` and of `jwt` runs under the sanitizers without a report.
 
@@ -2161,7 +2161,7 @@ Not checked when this was written: the new C code on Linux, and the service unde
 
 `std/database/sql` is the interface, `packages/sqlite` the first driver, and `examples/service` keeps its users and their notes in a SQLite file.
 
-**The interface.** A driver gives a type with the trait `Connection`: `execute(statement, &params)` for a statement that gives no rows and `query(statement, &params)` for one that does. `Params` holds the parameters in the order of the `?` marks; `Rows` holds every row, read before `query` returns; a value is `Null`, `Int`, `Real`, `Text`, or `Blob`, and each function that reads one gives an `Option`, so a null is never a zero. `begin`, `commit`, `rollback`, and `transaction(&mut db, &work)` are generic over the driver. An `Error` has a `kind` (`Constraint`, `Busy`, `Other`), the code of the driver, and its message.
+**The interface.** A driver gives a type with the trait `Connection`: `execute(statement, &params)` for a statement that gives no rows and `query(statement, &params)` for one that does. `Params` holds the parameters in the order of the `?` marks; `Rows` holds every row, read before `query` returns; a value is `Null`, `Int`, `Real`, `Text`, or `Blob`, and each function that reads one gives an `Option`, so a null is never a zero. `begin`, `commit`, `rollback`, and `transaction(&mut db, &work)` are generic over the driver. An `Error` has a `kind` (`Constraint`, `Busy`, `Other`; since then, also `Lost`), the code of the driver, and its message.
 
 Two questions of the plan are answered by it:
 
@@ -2204,7 +2204,7 @@ What it found outside the database:
 Not done, and why:
 
 - rows one at a time, and statements kept prepared between calls. (Both done since; see "continued", below.)
-- a driver for a database across a network. That is M5, after TLS;
+- a driver for a database across a network. That is M5, after TLS (since then: the eighth part);
 - `nexus get` of `sqlite` from a git host: like `jwt`, it is in this repository;
 - migrations of a schema. The service makes its tables with `IF NOT EXISTS`.
 
@@ -2301,6 +2301,42 @@ Three limits that the second stage recorded. The design and the measurements are
 
 - Tests: 160 in `std/`, 13 in `packages/jwt`, 23 in `packages/sqlite`. The suite has 266, 553, and 70 programs, and 20 and 15 tests.
 
+
+### The production plan, eighth part: M5, TLS and the databases across a network
+
+**Built.**
+
+- `std/crypto/tls`: TLS 1.2 and 1.3, client and server, on OpenSSL 3.0 or later, with certificates, the check of the name, and ALPN. It is a layer under `net.Conn`, so what reads and writes a connection did not change, and only a program that imports it is linked with OpenSSL. A connection that ends without the closing message of TLS is an error.
+- `std/crypto/pkey`, `rsa`, `ecdsa`, `ed25519`, `x509`: keys, signatures, and certificates of the same library. `pkey.c` and `tls.c` are the C; every `unsafe` block is a call of them.
+- `std/net/https`: the server and the client of `std/net/http` over TLS. A handshake must be done within the time for the headers.
+- `packages/jwt/pk`: RS256, ES256, EdDSA, and key sets.
+- `packages/postgres` and `packages/mysql`: the two protocols written in NEXUS, with no `unsafe`. SCRAM-SHA-256, where the server has to prove that it knows the password too; `caching_sha2_password` and `mysql_native_password`; parameters sent apart from the text; TLS unless it is turned off; a pool.
+- `sql.Kind.Lost`: the connection failed, or the server is stopping or not ready. The statement may or may not have taken effect.
+- `examples/service` runs on SQLite, PostgreSQL, or MySQL, chosen by `DATABASE_KIND`.
+- `scripts/test-databases.sh`: both servers in containers that take only TLS from the network, the tests of the two drivers, and `service-restart.py`, which restarts each database under load. CI runs it on Linux.
+
+**How it was checked.**
+
+| What | Against |
+|---|---|
+| `tls`, `https` | a client and a server of `std` against each other: the name, the root, ALPN, a plaintext client, a handshake that never ends, and 50 quiet connections that hold no thread |
+| `pkey` and what is on it, `jwt/pk` | keys, signatures, tokens, and key sets made with the `openssl` command; test 1 of RFC 8032; HS256 made from the text of a public key, refused |
+| the drivers | PostgreSQL 17 and MySQL 8.4 over TLS, and servers that answer with what is not the protocol; connections that the server ended, idle and in use |
+| the service | 16 clients adding and reading notes while the database is restarted |
+| every test of `std` and of the packages | the address and undefined-behavior sanitizers and the leak check, on Linux arm64 with OpenSSL 3.0; the tests of the drivers against the servers from there too. The suite itself also on macOS with OpenSSL 4.1, in both modes of the cache, and the tests of TLS and of the drivers with OpenSSL 3.5 |
+
+The last one is the "done when" of the plan. On an Apple M4 Max, PostgreSQL was away for 0.2 seconds and 48 requests got 503; MySQL was away for 3.6 to 3.8 seconds and about 2,000 did. No request went unanswered, none failed from two seconds after the database was back, every note answered with 201 was there, and the service held 16 connections of the 20 it may. It did the same built with the address and undefined-behavior sanitizers. With connections that failed returned to the pool on purpose, the test fails.
+
+**What it showed.**
+
+- **A bug of the compiler.** A function of the main file with the name of a method of a trait, `execute` say, made `value.execute(...)` in other modules call an unknown function. It is fixed, with a test in `tests/modules`.
+- **Bytes that TLS has taken from a socket do not wake a set that watches the socket.** The loop of `net.serve_turns` asks the layer for what it holds (`25-concurrency-threads.md`, section 7); without that, a test of quiet connections times out.
+- **The pool recovers from a restart even without looking first.** A connection that the server closed fails at its first use and is not returned. Looking when it is taken saves that one request.
+- **A fault older than this stage, not fixed.** The runtime calls destructors through a pointer of another type than theirs, `void (*)(void *)`. `clang` 18 on Linux reports it as undefined behavior in `std/task` and in the middleware, with the code of the commit before M5 too. The sanitizer run above has that one check off (`-fno-sanitize=function`).
+- **Not run:** Linux x86-64 with this code, which CI does when it is pushed.
+- **Not built:** statements kept prepared in `postgres`; rows of PostgreSQL types beyond numbers, `bool`, and `bytea` as anything but text; `COPY`; a client certificate from files; MySQL authentication by the public key of the server; a fuzzer; a review by anyone outside the project.
+
+- Tests: 176 in `std/`, 17 in `packages/jwt`, 23 in `packages/sqlite`, 10 in `packages/postgres`, 13 in `packages/mysql`, and 35 examples in the six guides. The suite has 266, 553, and 71 programs, and 20 and 15 tests.
 
 ---
 
@@ -2833,7 +2869,7 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M3 are built, M2 without four things named under it; nothing else is. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 are built, M2 without four things named under it; M6 and M7 are not. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -2844,13 +2880,14 @@ It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that 
 | A compiler for macOS Apple Silicon and Linux x86-64, with ownership, borrows, arenas, generics, traits with static dispatch, `Option`/`Result`, `for`, C FFI, operators on bits, and a destructor (`Drop`) | Tasks that are not threads. Since M4 there are threads owned by a group and asked to stop by it, a mutex that owns its value, an atomic number, a channel, and connections that wait without a thread (`std/task`, `std/sync`, `std/net`, `25-concurrency-threads.md`) |
 | Packages: `nexus.mod`, `nexus get`, `nexus.sum`, `nexus doc`, `nexus serve` | A package fetched from a real git host. `jwt` is in this repository, without a tag |
 | A standard library, `std/`, that a program imports without a `require`: encodings, JSON, a hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random bytes, `io`, `fs`, `os`, `time`, `log` | Bytes as a type, a common error type, a struct filled from JSON by its field names |
-| `std/net` and `std/net/http`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client | TLS, HTTP/2, HTTP/3, gzip, recovery from a handler that fails |
-| `packages/jwt`: HS256, HS384, HS512, and ML-DSA-44, 65, 87 | RS256, ES256, EdDSA, JWKS. A review of the ML-DSA code by anyone outside the project |
-| `std/database/sql`, a database interface, and `packages/sqlite`, a driver with a pool of connections | A driver for a database across a network; migrations |
-| `examples/service`: a REST service with JSON, JWT, and its data in SQLite, measured against Go | A value that the threads of the service change together: a cache, a session |
+| `std/net`, `std/net/http`, and `std/net/https`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client; TLS 1.2 and 1.3 for both | HTTP/2, HTTP/3, gzip, recovery from a handler that fails |
+| `std/crypto/tls`, `rsa`, `ecdsa`, `ed25519`, `x509`, on OpenSSL | |
+| `packages/jwt`: HS256, HS384, HS512, ML-DSA-44, 65, 87, RS256, ES256, EdDSA, JWKS | A review of the ML-DSA code by anyone outside the project |
+| `std/database/sql`, a database interface, and drivers with pools: `packages/sqlite`, `packages/postgres`, `packages/mysql` | Migrations |
+| `examples/service`: a REST service with JSON, JWT, and its data in SQLite, PostgreSQL, or MySQL, measured against Go on SQLite | A value that the threads of the service change together: a cache, a session |
 | A test runner (`nexus test`), and guides whose examples the suite runs | |
 
-This table was written with the plan and brought up to date after M3.
+This table was written with the plan and brought up to date after M5.
 
 ## 2. The target
 
@@ -2965,6 +3002,8 @@ Done when: the HTTP server has no thread in C, a connection pool is written in s
 
 ### M5 — TLS, and the databases across a network
 
+**Done.** `examples/service` runs on PostgreSQL 17 and on MySQL 8.4 over TLS with a pool of at most 20 connections, and `scripts/test-databases.sh` restarts each database under the load of 16 clients: the answers are 503 while it is away, every request succeeds again within two seconds of its return, and every note answered with 201 is there. Not as planned: the library is OpenSSL (question 3 of section 11); HTTPS is `std/net/https` and not a part of `std/net/http`, so that plain HTTP needs no OpenSSL; the signatures with a public key are `jwt/pk`, beside `jwt`, for the same reason; `postgres` and `mysql` are in `packages/` and not in repositories of their own, like `jwt` and `sqlite`; and `postgres` prepares each statement as it sends it and keeps none, where `mysql` keeps 32. Nobody outside the project has reviewed the two protocols or the use of OpenSSL, and no fuzzer has run against them. See "The production plan, eighth part" in `20-v0.1-scope.md`.
+
 | Package | Contents | Write or wrap |
 |---|---|---|
 | `std/crypto/tls` | client and server, certificates, ALPN, TLS 1.2 and 1.3 only | wrap OpenSSL or BoringSSL |
@@ -2998,7 +3037,7 @@ Plan: wrap a C library (`ngtcp2` with `nghttp3`, or `quiche`, or `msquic`), afte
 
 ### What works for all three versions before M5
 
-A reverse proxy in front. Caddy, nginx, or a cloud load balancer speaks TLS, HTTP/2, and HTTP/3 to clients and HTTP/1.1 to the service on the same machine. `deploy/Caddyfile` does this for `nexus serve`. Most services in production in any language run this way, so after M2 a NEXUS service can be reached over all three versions, and M6 and M7 are about ending those protocols in the process itself.
+A reverse proxy in front. Caddy, nginx, or a cloud load balancer speaks TLS, HTTP/2, and HTTP/3 to clients and HTTP/1.1 to the service on the same machine. `deploy/Caddyfile` does this for `nexus serve`. Most services in production in any language run this way, so after M2 a NEXUS service can be reached over all three versions, and M6 and M7 are about ending those protocols in the process itself. Since M5 the process can end TLS itself, with `std/net/https`; HTTP/2 and HTTP/3 are still the proxy's.
 
 ## 6. Order and what depends on what
 
@@ -3064,7 +3103,7 @@ M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of
 
 1. Is the service of section 2 the right target, or is there a real service waiting that should be the target instead?
 2. `std` shipped with the compiler, and drivers outside it: accepted?
-3. OpenSSL or BoringSSL for TLS?
+3. OpenSSL or BoringSSL for TLS? M5 took OpenSSL 3.0 or later, which systems already have; the owner has not confirmed it.
 4. HTTP/2: write it, or wrap `nghttp2`?
 5. Does M4 wait for Go developers to try the tutorial, as section 3 proposes?
 
@@ -3218,6 +3257,8 @@ The first design gave a group one pipe that all its tasks polled. The benchmark 
 A turn says what is to become of the connection: `Wait`, `WaitUntil(time)`, `WaitToWrite(time)`, `Thread`, or `Close`. One that waits is put into a table behind a mutex and its socket into the set, for one event. Ten times a second the loop closes those that waited longer than the time allowed, and gives a turn to those whose own time has come.
 
 `std/net/http` is built on it, and its turn is one function for both places. A connection that sends nothing for `park_after` (5 milliseconds) after an answer is set aside. A request that has come in part is set aside at once, with the head that was read, how far the chunks have been taken, and the time by which the rest must be here. The loop reads what arrives for such a request, once for each arrival, and gives it a thread only when it is whole, for the handler; or when 4,096 bytes came with more behind them, so that a large upload is not the loop's work. An answer that the socket does not take is kept with the connection and sent as room appears, under `write_time`; the handler's thread waits for room `park_after` at a time first. So a client that sends or reads slowly holds no thread, and a byte now and then does not begin its time again.
+
+**With a layer such as TLS (M5).** A connection whose handshake is not done gets its turn on a thread and not on the loop, because the steps of a handshake are work, and the handshake must be done within `head_time`. A layer can hold bytes that it has already taken from the socket, and the set does not wake for those, so after a turn that says to wait the loop gives another while the layer still has bytes and each turn takes some. A layer can also have to write before it can read; the socket is then watched for room as well.
 
 This is not a scheduler of green threads. A handler that waits, for a database or another server, holds its thread while it does. What is taken away is the cost of the connections that say nothing, or say or take it slowly.
 

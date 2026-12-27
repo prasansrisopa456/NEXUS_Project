@@ -1,0 +1,43 @@
+// Certificates (X.509): reading one, and what it says. Checking that a
+// certificate is signed by a root that is trusted is the work of
+// `std/crypto/tls`, which does it for every connection of a client.
+//
+//     let certificate = x509.parse(&pem)?
+//     print(&x509.subject(&certificate))
+
+import "std/crypto/pkey"
+
+/// The first certificate in a PEM text.
+pub fn parse(pem: &String) -> Result<pkey.Certificate, pkey.Error> {
+    pkey.certificate(pem)
+}
+
+/// Whom it is of, such as `CN=localhost`.
+pub fn subject(certificate: &pkey.Certificate) -> String {
+    pkey.subject(certificate)
+}
+
+/// Who signed it.
+pub fn issuer(certificate: &pkey.Certificate) -> String {
+    pkey.issuer(certificate)
+}
+
+/// The first second it is valid for, since 1970.
+pub fn not_before(certificate: &pkey.Certificate) -> i64 {
+    pkey.not_before(certificate)
+}
+
+/// The last second it is valid for.
+pub fn not_after(certificate: &pkey.Certificate) -> i64 {
+    pkey.not_after(certificate)
+}
+
+/// Whether it is for this name or address.
+pub fn is_for(certificate: &pkey.Certificate, host: &String) -> bool {
+    pkey.is_for(certificate, host)
+}
+
+/// Its public key, which verifies what its owner signs.
+pub fn public_key(certificate: &pkey.Certificate) -> Result<pkey.PublicKey, pkey.Error> {
+    pkey.certificate_key(certificate)
+}

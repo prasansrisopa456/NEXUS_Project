@@ -375,7 +375,11 @@ fn url(text: str) -> String {
     match http.parse_url(&string_from(text)) {
         Option.None => string_from("(none)"),
         Option.Some(url) => {
-            let mut line = string_clone(&url.host)
+            let mut line = string_new()
+            if url.secure {
+                string_push_str(&mut line, "secure ")
+            }
+            string_append(&mut line, &url.host)
             string_push(&mut line, ' ')
             string_push_int(&mut line, url.port as i64)
             string_push(&mut line, ' ')
@@ -393,7 +397,10 @@ fn test_urls() {
     assert(is(&url("http://127.0.0.1:1/x"), "127.0.0.1 1 /x"))
     assert(is(&url("http://[::1]:8080/x"), "::1 8080 /x"))
     assert(is(&url("http://[::1]/x"), "::1 80 /x"))
-    assert(is(&url("https://example.com/"), "(none)"))
+    assert(is(&url("https://example.com/"), "secure example.com 443 /"))
+    assert(is(&url("HTTPS://[::1]:8443/x?y=1"), "secure ::1 8443 /x?y=1"))
+    assert(is(&url("https://"), "(none)"))
+    assert(is(&url("ftp://example.com/"), "(none)"))
     assert(is(&url("example.com/"), "(none)"))
     assert(is(&url("http://"), "(none)"))
     assert(is(&url("http:///path"), "(none)"))
@@ -609,9 +616,10 @@ fn test_the_client_asks_the_server() {
         Result.Ok(response) => assert(response.status == 405),
         Result.Err(_) => assert(false),
     }
+    // Never sent in the clear.
     match http.get(&client, &string_from("https://127.0.0.1/")) {
         Result.Ok(_) => assert(false),
-        Result.Err(error) => assert(error.code == 0),
+        Result.Err(error) => assert(is(&error.message, "a URL of `https://` is fetched with `std/net/https`")),
     }
     match http.fetch(&client, "GE T", &address(port, "/x"), &list_new(), &string_new()) {
         Result.Ok(_) => assert(false),

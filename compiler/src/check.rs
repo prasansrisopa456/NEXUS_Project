@@ -3434,11 +3434,17 @@ impl<'a> Checker<'a> {
                 }
                 // `value.function(args)` is `function(value, args)`. The
                 // value is borrowed the way the first parameter asks for.
-                let method = self.types.names.full(self.module, &variant, callee.span, "function")?;
                 // A method of a trait that the type has comes before a
                 // function of that name, which may only be there because
-                // a module that was imported has one.
+                // a module that was imported has one. The name of such a
+                // method is not looked up as a function: a function of
+                // the main file with that name is not one that another
+                // module can see.
                 let is_method = self.has_trait_method(&variant, &base)?;
+                let method = match is_method {
+                    true => String::new(),
+                    false => self.types.names.full(self.module, &variant, callee.span, "function")?,
+                };
                 let mode = match (is_method, self.types.generic_fns.get(&method), self.types.fns.get(&method)) {
                     (false, Some(decl), _) => decl.params.first().map(|param| param.mode),
                     (false, None, Some(sig)) => sig.modes.first().copied(),

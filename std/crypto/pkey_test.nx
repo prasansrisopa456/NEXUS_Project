@@ -1,0 +1,337 @@
+// Keys, signatures, and certificates. The keys and the signatures of
+// the first tests were made with the `openssl` command, so what is
+// checked is that another program and this library agree.
+
+import "std/crypto/pkey"
+import "std/crypto/rsa"
+import "std/crypto/ecdsa"
+import "std/crypto/ed25519"
+import "std/crypto/x509"
+import "std/encoding/hex"
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+fn unhex(text: str) -> String {
+    match hex.decode(&string_from(text)) {
+        Option.Some(bytes) => bytes,
+        Option.None => {
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn public(pem: &String) -> pkey.PublicKey {
+    match pkey.public_key(pem) {
+        Result.Ok(key) => key,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn private(pem: &String) -> pkey.PrivateKey {
+    match pkey.private_key(pem) {
+        Result.Ok(key) => key,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn made(key: Result<pkey.PublicKey, pkey.Error>) -> pkey.PublicKey {
+    match key {
+        Result.Ok(key) => key,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn signed(signature: Result<String, pkey.Error>) -> String {
+    match signature {
+        Result.Ok(bytes) => bytes,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn message() -> String {
+    string_from("signed by another program")
+}
+
+fn test_rsa_agrees_with_openssl() {
+    let key = private(&rsa_private())
+    let other = public(&rsa_public())
+    let theirs = unhex("4401a8b890ec0c309396b12121e2423af56a28adcf35d80bb364cac864aaec207968b11a678cde33226fa7fb80bb2143800f17e69cede264f2e3053c345695b1fe38ac27ca8edf25d253b16cd184b3a0876ce20fc5df4699fa1b55b4fdec54fdc45599c2ef44044e7ae389d4c3c2ccec2a4ac3e1d573b4b5c835cabfd8b0e8e964857031c7538e3224b8e5458573589cad83e1cb391db996f571ae1916ca85589ccb9234c7843d198d6f129b03ea61cb3f3caf01f8be1997e3eba2c29b248d65f2a49abcf269a108046de09b9e76b364810986df04486eaed7d1fc21a4580b603ff8eec85004123018bd37f8c7db4a3e8f900321f0c79342d169962fe4bf318e")
+    // PKCS #1 1.5 gives one signature for a message, so the two are the
+    // same bytes.
+    let ours = signed(rsa.sign(&key, &message()))
+    assert(string_eq(&ours, &theirs))
+    assert(rsa.verify(&other, &message(), &theirs))
+    assert(!rsa.verify(&other, &string_from("signed by another programme"), &theirs))
+    let n = pkey.modulus(&other)
+    let e = pkey.exponent(&other)
+    assert(string_len(&n) == 256 && string_len(&e) == 3 && pkey.bits(&other) == 2048)
+    let rebuilt = made(pkey.rsa_public(&n, &e))
+    assert(rsa.verify(&rebuilt, &message(), &theirs))
+    let written = pkey.public_pem(&rebuilt)
+    assert(string_eq(&written, &rsa_public()))
+}
+
+fn test_ecdsa_agrees_with_openssl() {
+    let key = private(&ec_private())
+    let other = public(&ec_public())
+    let theirs = unhex("304502207c1b161fdc1694b82c984fd470ef987a650374831d1ba770a3935022a3408b29022100bd39f9d7b14741cea962908b794626fb5a7134ba67fa427fa5a91fecc49feb42")
+    assert(ecdsa.verify(&other, &message(), &theirs))
+    let ours = signed(ecdsa.sign(&key, &message()))
+    assert(ecdsa.verify(&other, &message(), &ours))
+    let fixed = signed(ecdsa.sign_fixed(&key, &message()))
+    assert(string_len(&fixed) == 64 && ecdsa.verify_fixed(&other, &message(), &fixed))
+    assert(!ecdsa.verify_fixed(&other, &string_from("another"), &fixed))
+    assert(!ecdsa.verify_fixed(&other, &message(), &string_from("short")))
+    let rebuilt = made(pkey.p256_public(&pkey.x(&other), &pkey.y(&other)))
+    assert(ecdsa.verify(&rebuilt, &message(), &theirs))
+}
+
+fn test_ed25519_agrees_with_openssl() {
+    let key = private(&ed_private())
+    let other = public(&ed_public())
+    let theirs = unhex("4a5d3e9ed257e9813c721fdc5ad0b80f8857a0cf7d801bb975f695b0622da1ef8c1ee873cc63893c0582cf97010095705d618c7be7dd2480f1eb927a72749704")
+    let ours = signed(ed25519.sign(&key, &message()))
+    assert(string_eq(&ours, &theirs))
+    assert(ed25519.verify(&other, &message(), &theirs))
+    let raw = pkey.bytes(&other)
+    assert(string_len(&raw) == 32)
+    let rebuilt = made(pkey.ed25519_public(&raw))
+    assert(ed25519.verify(&rebuilt, &message(), &theirs))
+}
+
+// RFC 8032, section 7.1, test 1: an empty message.
+fn test_ed25519_of_the_rfc() {
+    let seed = unhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    let key = match pkey.ed25519_private(&seed) {
+        Result.Ok(key) => key,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+    let public = made(pkey.public_of(&key))
+    let raw = pkey.bytes(&public)
+    assert(is(&hex.encode(&raw), "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"))
+    let signature = signed(ed25519.sign(&key, &string_new()))
+    assert(is(&hex.encode(&signature), "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"))
+}
+
+// A key of one kind does nothing for another, and no key is made of
+// bytes that are none.
+fn test_what_does_not_fit_is_refused() {
+    let rsa_key = private(&rsa_private())
+    let ec_key = private(&ec_private())
+    match ecdsa.sign(&rsa_key, &message()) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    match rsa.sign(&ec_key, &message()) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    match ed25519.sign(&ec_key, &message()) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    let signature = unhex("4401a8b890ec0c309396b12121e2423af56a28adcf35d80bb364cac864aaec207968b11a678cde33226fa7fb80bb2143800f17e69cede264f2e3053c345695b1fe38ac27ca8edf25d253b16cd184b3a0876ce20fc5df4699fa1b55b4fdec54fdc45599c2ef44044e7ae389d4c3c2ccec2a4ac3e1d573b4b5c835cabfd8b0e8e964857031c7538e3224b8e5458573589cad83e1cb391db996f571ae1916ca85589ccb9234c7843d198d6f129b03ea61cb3f3caf01f8be1997e3eba2c29b248d65f2a49abcf269a108046de09b9e76b364810986df04486eaed7d1fc21a4580b603ff8eec85004123018bd37f8c7db4a3e8f900321f0c79342d169962fe4bf318e")
+    assert(!ecdsa.verify(&public(&rsa_public()), &message(), &signature))
+    assert(!rsa.verify(&public(&ec_public()), &message(), &signature))
+    match pkey.public_key(&string_from("nonsense")) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    match pkey.private_key(&rsa_public()) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    let zeros = unhex("0000000000000000000000000000000000000000000000000000000000000000")
+    match pkey.p256_public(&zeros, &zeros) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    // An exponent of 1 would make a message its own signature.
+    match pkey.rsa_public(&pkey.modulus(&public(&rsa_public())), &unhex("01")) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    match pkey.generate_rsa(1024) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+}
+
+fn test_new_keys_sign_and_verify() {
+    let made_rsa = match rsa.generate(2048) {
+        Result.Ok(key) => key,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+    let signature = signed(rsa.sign(&made_rsa, &message()))
+    assert(rsa.verify(&made(pkey.public_of(&made_rsa)), &message(), &signature))
+    let made_ec = match ecdsa.generate() {
+        Result.Ok(key) => key,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+    // A private key written and read again signs for the same public key.
+    let again = private(&pkey.private_pem(&made_ec))
+    let second = signed(ecdsa.sign(&again, &message()))
+    assert(ecdsa.verify(&made(pkey.public_of(&made_ec)), &message(), &second))
+    let made_ed = match ed25519.generate() {
+        Result.Ok(key) => key,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+    let third = signed(ed25519.sign(&made_ed, &message()))
+    assert(ed25519.verify(&made(pkey.public_of(&made_ed)), &message(), &third))
+}
+
+fn test_what_a_certificate_says() {
+    let certificate = match x509.parse(&server_certificate()) {
+        Result.Ok(certificate) => certificate,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+    assert(is(&x509.subject(&certificate), "CN=localhost"))
+    assert(is(&x509.issuer(&certificate), "CN=NEXUS test root"))
+    // The day it was made, and a hundred years on.
+    let start = x509.not_before(&certificate)
+    let end = x509.not_after(&certificate)
+    assert(end - start == 36500 as i64 * 86400)
+    assert(start > 1700000000)
+    assert(x509.is_for(&certificate, &string_from("localhost")))
+    assert(x509.is_for(&certificate, &string_from("127.0.0.1")))
+    assert(!x509.is_for(&certificate, &string_from("example.com")))
+    assert(!x509.is_for(&certificate, &string_from("127.0.0.2")))
+    // The key of a certificate is its public key, which the text of the
+    // certificate gives as well.
+    let key = made(x509.public_key(&certificate))
+    let same = public(&server_certificate())
+    assert(string_eq(&pkey.public_pem(&key), &pkey.public_pem(&same)))
+}
+
+fn rsa_private() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN PRIVATE KEY-----\n")
+    string_push_str(&mut pem, "MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCuV8ngAq4KLWQ4\n")
+    string_push_str(&mut pem, "MCWehxoQu4/Ksz988sabGqfC/R1sM8Ks0oHgosqQrxY+UpkQARqGmSpq1yQbcYHx\n")
+    string_push_str(&mut pem, "ON8H2zi7G7EOHgV393mrS8i7c3gnrAhGRW8WKp3lb5mnaBQDwK8J1TTuMPg4FNKR\n")
+    string_push_str(&mut pem, "7nib7PeZYBdedkZkKVf0m3sL28GqeLTVaz4lIclHP1YzP9wJOqAcSXxmRx4qUsFO\n")
+    string_push_str(&mut pem, "dVD6PyL3QS8M9Lcfz55llG5krCFarg25yTB6DrlnZqg3T4VXqgirAjosA4Z+/JMX\n")
+    string_push_str(&mut pem, "V4XJJlHRwSB/xF3ptrLTKnXbWM6Zlpzx+KHD7F2A+QJaWFRl/A0AX1nGmdIg8PEO\n")
+    string_push_str(&mut pem, "b/FnlOxtAgMBAAECggEAGlaE1uSmFOov6RUiTxqrOLqSdIAz0n/Sun0tDutc1eB+\n")
+    string_push_str(&mut pem, "mSE2zGWLeI7FgNDK8tIChzGoaM+WUtcJAb93t3YffJTTC1uZs+VHv4sJXi2Jig9r\n")
+    string_push_str(&mut pem, "3eyAuwvhIqzYvPj03RmaLUAaaPQuQOVUZ7DBDmf0LSWJIj93+YsNZen/OBa7i9xv\n")
+    string_push_str(&mut pem, "LlnsLn+OzC6AeRqolAmb9sJ94e7MXRoNyGdRsT9NM98NEjv4F+UdU7pl0ww6+NcZ\n")
+    string_push_str(&mut pem, "uBN93z6MEvijvhhye6jJ8wrfuyO7+DpmJyLxqcuuVK0RdBkfTkduD8bdm6T+OyZm\n")
+    string_push_str(&mut pem, "h8FiafBUM7GfD81OnZMGsQN3gAuUAFgDstUqaGYMOQKBgQDbuY2BpC2USlRRHGBG\n")
+    string_push_str(&mut pem, "P627VsxsGakmXykIvaDRvi9ElUMfpOkifOIllHh9gOh4zHMwqtBVg/DbcC+FzQhU\n")
+    string_push_str(&mut pem, "Jga+KPsgjsMKNm+5OBW+1XrZjXdLoHRdM+a5T5/ZPk6o2iYqr1DBZIygwr2L1y4e\n")
+    string_push_str(&mut pem, "qwtHhhggxZ73xQZOtKg8NjDhLwKBgQDLIDdO00nzAg5J9wXg8Zs8S8KM3diRsjV9\n")
+    string_push_str(&mut pem, "IoffQJZLn5yA+I7fieJbO2e2jcNUlFAjSiuSD39LyJXspfw6EZOzbBAGykYcX2pU\n")
+    string_push_str(&mut pem, "uKrbHkgXDZLZEMDORTZx9VJzCig/f13sgevKFY8wh4p/E8gDFGoaIcZWwHcNAYmv\n")
+    string_push_str(&mut pem, "6Yn/nsVNIwKBgGIsW9+K3ZqeQ2IiTZnVpehIdfnu1TcB2bHAGHTehvwbvOwMoOX5\n")
+    string_push_str(&mut pem, "6olj9xoMWNJwdx9NktxCoYFKdNFRtOD0RJr+cIYxg0+y1uRo/L5RYByIKr8tqBBk\n")
+    string_push_str(&mut pem, "ujgeLYvBXR/wqJD12B0wsey6Vjp/IGovflCsx2cNJWQLMjBEY87TX6+dAoGADKk8\n")
+    string_push_str(&mut pem, "aVBoOpp1M40PM787kt2SCd/GIQa/qMYfO/41oA8Z3TwhA7P/hPpF864Qb9QyzpBP\n")
+    string_push_str(&mut pem, "+PG4WIvvNGoAN8pir3tb4GB5UEluQkukcrYHflBdR+RwcCsGQsIs2njWm2af/x72\n")
+    string_push_str(&mut pem, "CImhfD/mlRcxj2eVWX2jdELY6NmgsHNZI7LMz4sCgYBS+24VHOc/riHjBCxeJFas\n")
+    string_push_str(&mut pem, "PbYMHsILaBpfxJtDHWuMLARvWlzANr7M9nI40ItcpsU0GJ/I93jkVGhjZrPzkyTf\n")
+    string_push_str(&mut pem, "I9w9hasj7JS5z4vsomgNWG1XPxE3AVKClbWhY5uiwjUubK/fAqnEwUA3E3L0Tqbi\n")
+    string_push_str(&mut pem, "saxU/hKitqOrzQUplaIuPQ==\n")
+    string_push_str(&mut pem, "-----END PRIVATE KEY-----\n")
+    pem
+}
+
+fn rsa_public() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN PUBLIC KEY-----\n")
+    string_push_str(&mut pem, "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArlfJ4AKuCi1kODAlnoca\n")
+    string_push_str(&mut pem, "ELuPyrM/fPLGmxqnwv0dbDPCrNKB4KLKkK8WPlKZEAEahpkqatckG3GB8TjfB9s4\n")
+    string_push_str(&mut pem, "uxuxDh4Fd/d5q0vIu3N4J6wIRkVvFiqd5W+Zp2gUA8CvCdU07jD4OBTSke54m+z3\n")
+    string_push_str(&mut pem, "mWAXXnZGZClX9Jt7C9vBqni01Ws+JSHJRz9WMz/cCTqgHEl8ZkceKlLBTnVQ+j8i\n")
+    string_push_str(&mut pem, "90EvDPS3H8+eZZRuZKwhWq4Nuckweg65Z2aoN0+FV6oIqwI6LAOGfvyTF1eFySZR\n")
+    string_push_str(&mut pem, "0cEgf8Rd6bay0yp121jOmZac8fihw+xdgPkCWlhUZfwNAF9ZxpnSIPDxDm/xZ5Ts\n")
+    string_push_str(&mut pem, "bQIDAQAB\n")
+    string_push_str(&mut pem, "-----END PUBLIC KEY-----\n")
+    pem
+}
+
+fn ec_private() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN PRIVATE KEY-----\n")
+    string_push_str(&mut pem, "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgXXhrmhSbsQzhn+GD\n")
+    string_push_str(&mut pem, "B/8QtTS+HMngSH0bK7dzGbMJEsWhRANCAAR3w0ztCCngA3+qQW+6cVwGM7J31b2b\n")
+    string_push_str(&mut pem, "m+49qiOj3d2QONST9/EakdAGqU0TX+1+dWqSXm1ayVHnosWCl7C9QHxJ\n")
+    string_push_str(&mut pem, "-----END PRIVATE KEY-----\n")
+    pem
+}
+
+fn ec_public() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN PUBLIC KEY-----\n")
+    string_push_str(&mut pem, "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEd8NM7Qgp4AN/qkFvunFcBjOyd9W9\n")
+    string_push_str(&mut pem, "m5vuPaojo93dkDjUk/fxGpHQBqlNE1/tfnVqkl5tWslR56LFgpewvUB8SQ==\n")
+    string_push_str(&mut pem, "-----END PUBLIC KEY-----\n")
+    pem
+}
+
+fn ed_private() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN PRIVATE KEY-----\n")
+    string_push_str(&mut pem, "MC4CAQAwBQYDK2VwBCIEILWnDSb9VXqmGcYY6cxJWoWDcmQp1iUkTREXruAu/yfm\n")
+    string_push_str(&mut pem, "-----END PRIVATE KEY-----\n")
+    pem
+}
+
+fn ed_public() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN PUBLIC KEY-----\n")
+    string_push_str(&mut pem, "MCowBQYDK2VwAyEAwNwmRBOHX1wRy9QJxstlc72jP6BZSi8dsRxLY75p4K8=\n")
+    string_push_str(&mut pem, "-----END PUBLIC KEY-----\n")
+    pem
+}
+
+fn server_certificate() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN CERTIFICATE-----\n")
+    string_push_str(&mut pem, "MIIBwjCCAWigAwIBAgIUOLVM7h4lPnrA4gsx51chxN28N5swCgYIKoZIzj0EAwIw\n")
+    string_push_str(&mut pem, "GjEYMBYGA1UEAwwPTkVYVVMgdGVzdCByb290MCAXDTI2MTIyNzAwMjUwNFoYDzIx\n")
+    string_push_str(&mut pem, "MjYxMjAzMDAyNTA0WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIB\n")
+    string_push_str(&mut pem, "BggqhkjOPQMBBwNCAATujvpnIsnzakKDdjHXvpcB8vhx7E+CaD8AGBPZYLu156K1\n")
+    string_push_str(&mut pem, "e07ZaIYvuN4YzFiSoGGrSpCMHQWZks8jm3OnLq3to4GPMIGMMBoGA1UdEQQTMBGC\n")
+    string_push_str(&mut pem, "CWxvY2FsaG9zdIcEfwAAATAJBgNVHRMEAjAAMBMGA1UdJQQMMAoGCCsGAQUFBwMB\n")
+    string_push_str(&mut pem, "MA4GA1UdDwEB/wQEAwIHgDAdBgNVHQ4EFgQUOwvGdAN27ALpJKPc4eeVcYhzqRYw\n")
+    string_push_str(&mut pem, "HwYDVR0jBBgwFoAUEKNPeOm6FbiYZoCdfPfiBLFCywQwCgYIKoZIzj0EAwIDSAAw\n")
+    string_push_str(&mut pem, "RQIgbSXbX7FxN2A4ubIs3GPBq1NB/cNVOLrYf0BPBS+5jV8CIQD1Z568yPRqqXQV\n")
+    string_push_str(&mut pem, "jWU19s7nO0K2XgbHrIWBkXMehp1ZPA==\n")
+    string_push_str(&mut pem, "-----END CERTIFICATE-----\n")
+    pem
+}

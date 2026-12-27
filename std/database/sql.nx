@@ -30,6 +30,10 @@ pub enum Kind {
     /// Another connection holds the database; the same statement may
     /// work later.
     Busy,
+    /// The connection to a server of a database failed, or the server
+    /// is stopping or not ready. The same statement may work later,
+    /// but whether this one took effect is not known.
+    Lost,
     /// Everything else: a statement that is wrong, a file that cannot
     /// be opened, a disk that is full.
     Other,

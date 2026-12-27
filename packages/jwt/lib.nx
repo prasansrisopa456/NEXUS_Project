@@ -16,8 +16,9 @@
 // is a seed of 32 bytes, and the key that verifies is its public key,
 // `mldsa.public_key(level, &seed)`, which anyone may have.
 //
-// Not here: the older signatures with a public key (RS256, ES256,
-// EdDSA), which need a library for them, and encrypted tokens (JWE).
+// RS256, ES256, and EdDSA are in `jwt/pk`, apart, so that only a
+// program that uses them needs OpenSSL to build. Not here: encrypted
+// tokens (JWE).
 
 import "std/encoding/json"
 import "std/encoding/base64"
@@ -35,6 +36,12 @@ pub enum Algorithm {
     MLDSA44,
     MLDSA65,
     MLDSA87,
+    /// RSA with SHA-256, ECDSA on P-256, and Ed25519. These are signed
+    /// and verified by `jwt/pk`, whose keys are not bytes; `sign` and
+    /// `verify` here do not take them.
+    RS256,
+    ES256,
+    EdDSA,
 }
 
 /// Why a token was refused. A server tells its client only that the
@@ -56,7 +63,7 @@ pub enum Error {
     Issuer,
     /// `aud` does not name the audience the rules name.
     Audience,
-    /// The key is empty, or is not a public key of the algorithm.
+    /// The key is empty, or is not one of the algorithm of the rules.
     Key,
 }
 
@@ -80,7 +87,8 @@ pub fn rules(algorithm: Algorithm, now: i64) -> Rules {
     Rules { algorithm: algorithm, now: now, leeway: 0, issuer: string_new(), audience: string_new() }
 }
 
-fn name_of(algorithm: &Algorithm) -> str {
+/// The name of an algorithm as the header of a token has it.
+pub fn name_of(algorithm: &Algorithm) -> str {
     match algorithm {
         Algorithm.HS256 => "HS256",
         Algorithm.HS384 => "HS384",
@@ -88,6 +96,9 @@ fn name_of(algorithm: &Algorithm) -> str {
         Algorithm.MLDSA44 => "ML-DSA-44",
         Algorithm.MLDSA65 => "ML-DSA-65",
         Algorithm.MLDSA87 => "ML-DSA-87",
+        Algorithm.RS256 => "RS256",
+        Algorithm.ES256 => "ES256",
+        Algorithm.EdDSA => "EdDSA",
     }
 }
 
@@ -110,6 +121,11 @@ fn signature(algorithm: &Algorithm, key: &String, signed: &String) -> String {
         Algorithm.MLDSA44 => mldsa.sign(mldsa.Level.L44, key, signed, &string_new(), &rand.bytes(32)),
         Algorithm.MLDSA65 => mldsa.sign(mldsa.Level.L65, key, signed, &string_new(), &rand.bytes(32)),
         Algorithm.MLDSA87 => mldsa.sign(mldsa.Level.L87, key, signed, &string_new(), &rand.bytes(32)),
+        // A mistake of the caller: these are signed by `jwt/pk`.
+        _ => {
+            assert(false)
+            string_new()
+        },
     }
 }
 
@@ -131,6 +147,22 @@ fn signed_by(algorithm: &Algorithm, key: &String, signed: &String, given: &Strin
 /// then differ, since ML-DSA signs with fresh random bytes.
 pub fn sign(claims: &json.Value, key: &String, algorithm: Algorithm) -> String {
     assert(string_len(key) > 0)
+    sign_by(claims, &string_new(), algorithm, &Secret { algorithm: algorithm, key: string_clone(key) }, signed_with_secret)
+}
+
+struct Secret {
+    algorithm: Algorithm,
+    key: String,
+}
+
+fn signed_with_secret(secret: &Secret, signed: &String) -> String {
+    signature(&secret.algorithm, &secret.key, signed)
+}
+
+/// A token whose signature `signer` makes from `key` and the text to be
+/// signed, for an algorithm whose keys are not bytes; `jwt/pk` is
+/// written on it. `kid` names the key in the header, or is empty.
+pub fn sign_by<K>(claims: &json.Value, kid: &String, algorithm: Algorithm, key: &K, signer: fn(&K, &String) -> String) -> String {
     match claims {
         json.Value.Object(_) => {},
         _ => assert(false),
@@ -138,13 +170,29 @@ pub fn sign(claims: &json.Value, key: &String, algorithm: Algorithm) -> String {
     let mut header = json.object()
     json.set(&mut header, "alg", json.text(name_of(&algorithm)))
     json.set(&mut header, "typ", json.text("JWT"))
+    if string_len(kid) > 0 {
+        json.set(&mut header, "kid", json.Value.Text(string_clone(kid)))
+    }
     let mut token = base64.encode_url(&json.write(&header))
     string_push(&mut token, '.')
     string_append(&mut token, &base64.encode_url(&json.write(claims)))
-    let sum = signature(&algorithm, key, &token)
+    let sum = signer(key, &token)
     string_push(&mut token, '.')
     string_append(&mut token, &base64.encode_url(&sum))
     token
+}
+
+/// What the header of a token says the key is, before anything of the
+/// token is checked: only for choosing which key to verify it with.
+pub fn key_id(token: &String) -> Option<String> {
+    let mut end = 0
+    while end < string_len(token) && string_byte(token, end) != '.' {
+        end += 1
+    }
+    match object_in(&string_slice(token, 0, end)) {
+        Result.Ok(header) => json.text_at(&header, "kid"),
+        Result.Err(_) => Option.None,
+    }
 }
 
 // The JSON object in a part of a token.
@@ -197,11 +245,17 @@ fn names(claims: &json.Value, audience: &String) -> bool {
 }
 
 /// The claims of `token`, if it was signed with `key` and meets
-/// `rules`. For ML-DSA `key` is the public key of the signer. Nothing of the claims is read before the signature has
-/// been found right.
+/// `rules`. For ML-DSA `key` is the public key of the signer. Nothing of
+/// the claims is read before the signature has been found right.
 pub fn verify(token: &String, key: &String, rules: &Rules) -> Result<json.Value, Error> {
     if string_len(key) == 0 {
         return Result.Err(Error.Key)
+    }
+    match rules.algorithm {
+        Algorithm.RS256 => return Result.Err(Error.Key),
+        Algorithm.ES256 => return Result.Err(Error.Key),
+        Algorithm.EdDSA => return Result.Err(Error.Key),
+        _ => {},
     }
     match level_of(&rules.algorithm) {
         Option.Some(level) => {
@@ -211,6 +265,17 @@ pub fn verify(token: &String, key: &String, rules: &Rules) -> Result<json.Value,
         }
         Option.None => {},
     }
+    verify_by(token, rules, &Secret { algorithm: rules.algorithm, key: string_clone(key) }, checked_with_secret)
+}
+
+fn checked_with_secret(secret: &Secret, signed: &String, given: &String) -> bool {
+    signed_by(&secret.algorithm, &secret.key, signed, given)
+}
+
+/// `verify` for an algorithm whose keys are not bytes: `signed_by` says
+/// whether a signature is that of a text under `key`. It is called only
+/// for a token that names the algorithm of `rules`.
+pub fn verify_by<K>(token: &String, rules: &Rules, key: &K, signed_by: fn(&K, &String, &String) -> bool) -> Result<json.Value, Error> {
     // Exactly two dots.
     let length = string_len(token)
     let mut first = -1
@@ -246,7 +311,7 @@ pub fn verify(token: &String, key: &String, rules: &Rules) -> Result<json.Value,
     }
 
     let given = ok_or(base64.decode_url(&string_slice(token, second + 1, length)), Error.Malformed)?
-    if !signed_by(&rules.algorithm, key, &string_slice(token, 0, second), &given) {
+    if !signed_by(key, &string_slice(token, 0, second), &given) {
         return Result.Err(Error.Signature)
     }
 
@@ -295,6 +360,6 @@ pub fn describe(error: &Error) -> str {
         Error.NotYet => "the token is not valid yet",
         Error.Issuer => "the token is from another issuer",
         Error.Audience => "the token is for another audience",
-        Error.Key => "the key is empty or of the wrong length",
+        Error.Key => "the key is not one for the algorithm",
     }
 }

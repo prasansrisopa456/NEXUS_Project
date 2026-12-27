@@ -1,8 +1,8 @@
 # service
 
-A small REST service on the standard library: JSON in and out, tokens signed as JWT, users and their notes in a SQLite file, settings from the environment or a `.env` file, and a log line for every request. It is the service that `docs/24-production-plan.md` aims at, as far as the third milestone: it speaks HTTP/1.1 without TLS.
+A small REST service on the standard library: JSON in and out, tokens signed as JWT, users and their notes in SQLite, PostgreSQL, or MySQL, settings from the environment or a `.env` file, and a log line for every request. It is the service that `docs/24-production-plan.md` aims at: it speaks HTTP/1.1 to a proxy that speaks TLS in front of it, and TLS to its database.
 
-`main.nx` is the routes; `store.nx` is everything that touches the database. It needs the SQLite of the system with its header (`libsqlite3-dev` on Debian or Ubuntu).
+`main.nx` is the routes; `store.nx` is everything that touches the database. It has the three drivers in it, whichever it uses, so building it needs the SQLite of the system with its header and OpenSSL 3.0 or later with its header and `pkg-config` (`libsqlite3-dev`, `libssl-dev`, and `pkg-config` on Debian or Ubuntu).
 
 ## Run it
 
@@ -10,6 +10,15 @@ A small REST service on the standard library: JSON in and out, tokens signed as 
 cd examples/service
 JWT_KEY=$(openssl rand -base64 32) SERVICE_USER=ann SERVICE_PASSWORD=pw nexus run
 ```
+
+On a server of a database, with the certificate of its root if the system does not know it:
+
+```sh
+DATABASE_KIND=postgres DB_HOST=db.example.com DB_USER=app DB_PASSWORD=... DB_NAME=app DB_CA=root.pem \
+    JWT_KEY=... SERVICE_USER=ann SERVICE_PASSWORD=pw nexus run
+```
+
+The tables are made if they are not there, so the user of the database needs the right to make them the first time.
 
 Or copy `env.example` to `.env` and fill it in. A name set in the environment wins over the file. Without `JWT_KEY` or `JWT_SEED` the service says what is missing and exits with 2.
 
@@ -42,7 +51,12 @@ curl -s -X DELETE localhost:8080/notes/1 -H "Authorization: Bearer <token>"
 | Name | Meaning |
 |---|---|
 | `PORT` | the port, 8080 if not set |
-| `DATABASE` | the file of the database, `service.db` if not set; made if it is not there |
+| `DATABASE_KIND` | `sqlite` (if not set), `postgres`, or `mysql` |
+| `DATABASE` | for SQLite, the file of the database, `service.db` if not set; made if it is not there |
+| `DB_HOST`, `DB_PORT` | for a server, where it is: `127.0.0.1` and the usual port of its kind if not set |
+| `DB_USER`, `DB_PASSWORD`, `DB_NAME` | who asks the server, and for which database |
+| `DB_CA` | a PEM file with the certificate of a root to trust besides those of the system |
+| `DB_TLS` | `off` sends everything to the database in the clear, for one on the same machine |
 | `SERVICE_USER`, `SERVICE_PASSWORD` | the one user who can log in. The database keeps a salt and a key made from the password with PBKDF2, not the password; it is stored again when the password here changes |
 | `PASSWORD_ROUNDS` | rounds of PBKDF2 for that key, 600,000 if not set: about 0.2 seconds a login |
 | `JWT_KEY` | the key for HS256, at least 32 bytes |
@@ -56,8 +70,8 @@ curl -s -X DELETE localhost:8080/notes/1 -H "Authorization: Bearer <token>"
 
 ## What it is not
 
-- It keeps nothing in memory between requests but the counts of the rate limit and the connections of the pool, each in a `sync.Mutex`. There is no session and no cache; what lasts is in the database. There is one user, from the settings, and no route to add another.
+- It keeps nothing in memory between requests but the counts of the rate limit and the connections of the pool, each in a `sync.Mutex`. The pool of a server of a database has at most 20 connections; a request that finds them all in use waits for one, and gets 503 after 5 seconds. While the database is away, as when it is restarted, the answer is 503, and the service goes on by itself when it is back. There is no session and no cache; what lasts is in the database. There is one user, from the settings, and no route to add another.
 - Every statement is text written in `store.nx`. The compiler refuses a statement that the program built, so nothing a client sends can become SQL; `packages/sqlite/README.md` says what that costs.
-- It speaks HTTP without TLS. Put it behind a reverse proxy.
+- It speaks HTTP without TLS to its clients. Put it behind a reverse proxy, or serve it with `std/net/https`.
 - A handler that panics ends the service.
 - The ML-DSA signature is written in this project and has not been reviewed for timing. Read `packages/jwt/README.md` before a key that matters is used with it.

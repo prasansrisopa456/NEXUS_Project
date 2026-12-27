@@ -224,17 +224,19 @@ fn the_standard_library_is_imported_and_passes_its_tests() {
     std::fs::remove_dir_all(&scratch).unwrap();
 }
 
-/// The packages `jwt` and `sqlite` pass their tests, and every example
-/// in the guide of the standard library and in those of the packages
-/// prints what the guide shows under it. `sqlite` needs the SQLite of
-/// the system, with its header.
+/// The packages pass their tests, and every example in the guide of
+/// the standard library and in those of the packages prints what the
+/// guide shows under it. `sqlite` needs the SQLite of the system, and
+/// `postgres`, `mysql`, and the public keys of `jwt` need OpenSSL, each
+/// with its header. The tests of `postgres` and `mysql` that need a
+/// server are skipped here; `scripts/test-databases.sh` runs them.
 #[test]
 fn packages_pass_their_tests_and_the_guides_show_what_runs() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let (output, code) = nexus_in(&root.join("packages/jwt"), &["test", "lib_test.nx"]);
-    assert!(code == 0 && output.contains(" passed, 0 failed"), "the tests of jwt: {output}");
-    let (output, code) = nexus_in(&root.join("packages/sqlite"), &["test", "lib_test.nx"]);
-    assert!(code == 0 && output.contains(" passed, 0 failed"), "the tests of sqlite: {output}");
+    for (package, file) in [("jwt", "lib_test.nx"), ("jwt", "pk_test.nx"), ("sqlite", "lib_test.nx"), ("postgres", "lib_test.nx"), ("mysql", "lib_test.nx")] {
+        let (output, code) = nexus_in(&root.join("packages").join(package), &["test", file]);
+        assert!(code == 0 && output.contains(" passed, 0 failed"), "{file} of {package}: {output}");
+    }
 
     // The examples run two directories below the root, so that a
     // `require` can name the package by a path without the root in it.
@@ -244,6 +246,8 @@ fn packages_pass_their_tests_and_the_guides_show_what_runs() {
         ("std/README.md", ""),
         ("packages/jwt/README.md", "require github.com/prasansrisopa456/NEXUS_Project/packages/jwt ../../packages/jwt\n"),
         ("packages/sqlite/README.md", "require github.com/prasansrisopa456/NEXUS_Project/packages/sqlite ../../packages/sqlite\n"),
+        ("packages/postgres/README.md", "require github.com/prasansrisopa456/NEXUS_Project/packages/postgres ../../packages/postgres\n"),
+        ("packages/mysql/README.md", "require github.com/prasansrisopa456/NEXUS_Project/packages/mysql ../../packages/mysql\n"),
     ];
     for (guide, requires) in guides {
         let text = std::fs::read_to_string(root.join(guide)).unwrap();

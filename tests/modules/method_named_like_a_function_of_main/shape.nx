@@ -1,0 +1,7 @@
+pub trait Named {
+    fn name(self: &Self) -> i32
+}
+
+pub fn twice<T: Named>(value: &T) -> i32 {
+    value.name() + value.name()
+}

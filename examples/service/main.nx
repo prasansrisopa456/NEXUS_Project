@@ -11,13 +11,16 @@
 //     curl -s localhost:8080/notes -H "Authorization: Bearer <token>" -d '{"text":"milk"}'
 //     curl -s localhost:8080/notes -H "Authorization: Bearer <token>"
 //
-// What it keeps, users and their notes, is in a SQLite file, and
-// `store.nx` has every statement. In memory it keeps nothing between
+// What it keeps, users and their notes, is in a SQLite file, or in
+// PostgreSQL or MySQL (`DATABASE_KIND`), and `store.nx` has every
+// statement. In memory it keeps nothing between
 // requests: a NEXUS program has no value yet that its threads can
 // change together.
 
 import "github.com/prasansrisopa456/NEXUS_Project/packages/jwt"
 import store
+import "github.com/prasansrisopa456/NEXUS_Project/packages/postgres"
+import "github.com/prasansrisopa456/NEXUS_Project/packages/mysql"
 import "std/database/sql"
 import "std/net/http"
 import "std/net/http/middleware"
@@ -70,7 +73,8 @@ fn problem(status: i32, message: str) -> http.Response {
 }
 
 // The answer when the database failed: the reason goes to the log,
-// not to the client.
+// not to the client. When the connection is lost, as while the database
+// is restarted, the client may try again.
 fn failed(logger: &log.Logger, error: &sql.Error) -> http.Response {
     let mut fields = log.fields()
     log.int(&mut fields, "code", error.code as i64)
@@ -78,6 +82,7 @@ fn failed(logger: &log.Logger, error: &sql.Error) -> http.Response {
     log.error_with(logger, "the database failed", &fields)
     match error.kind {
         sql.Kind.Busy => problem(503, "busy, try again"),
+        sql.Kind.Lost => problem(503, "the database cannot be reached, try again"),
         _ => problem(500, "the service failed"),
     }
 }
@@ -283,8 +288,80 @@ fn same_keys(keys: &Keys) -> Keys {
     Keys { post_quantum: keys.post_quantum, sign_key: string_clone(&keys.sign_key), verify_key: string_clone(&keys.verify_key) }
 }
 
-fn prepared(path: &String, rounds: i32, user: &String, password: &String) -> Result<store.Store, sql.Error> {
-    let data = store.open(path, rounds)?
+// A setting of the database that cannot be used.
+fn unusable(reason: &String) -> sql.Error {
+    sql.Error { kind: sql.Kind.Other, code: 0, message: string_clone(reason) }
+}
+
+// The certificate of the root of the server of the database, from the
+// file that `DB_CA` names, or nothing if it is not set.
+fn root_certificate() -> Result<String, sql.Error> {
+    let path = os.env_or("DB_CA", "")
+    if string_len(&path) == 0 {
+        return Result.Ok(string_new())
+    }
+    match fs.read_file(&path) {
+        Result.Ok(pem) => Result.Ok(pem),
+        Result.Err(error) => Result.Err(unusable(&error.message)),
+    }
+}
+
+// The store on the database that the settings name. A server of a
+// database is at `DB_HOST` and `DB_PORT`, asked as `DB_USER` with
+// `DB_PASSWORD` for `DB_NAME`, over TLS unless `DB_TLS` is `off`.
+fn open_store(kind: &String, path: &String, rounds: i32) -> Result<store.Store, sql.Error> {
+    if string_eq(kind, &string_from("sqlite")) {
+        return store.open_sqlite(path, rounds)
+    }
+    let host = os.env_or("DB_HOST", "127.0.0.1")
+    let user = os.env_or("DB_USER", "")
+    let password = os.env_or("DB_PASSWORD", "")
+    let name = os.env_or("DB_NAME", "")
+    let port = match string_to_int(&os.env_or("DB_PORT", "0")) {
+        Option.Some(port) => port as i32,
+        Option.None => 0,
+    }
+    let plain = string_eq(&os.env_or("DB_TLS", "on"), &string_from("off"))
+    let root = root_certificate()?
+    if string_eq(kind, &string_from("postgres")) {
+        let mut config = postgres.config("", "", "", "")
+        config.host = host
+        config.user = user
+        config.password = password
+        config.database = name
+        if port > 0 {
+            config.port = port
+        }
+        config.wait = 5 * time.SECOND
+        if plain {
+            postgres.without_tls(&mut config)
+        } else if string_len(&root) > 0 {
+            postgres.trust(&mut config, &root)?
+        }
+        return store.open_postgres(config, rounds)
+    }
+    if string_eq(kind, &string_from("mysql")) {
+        let mut config = mysql.config("", "", "", "")
+        config.host = host
+        config.user = user
+        config.password = password
+        config.database = name
+        if port > 0 {
+            config.port = port
+        }
+        config.wait = 5 * time.SECOND
+        if plain {
+            mysql.without_tls(&mut config)
+        } else if string_len(&root) > 0 {
+            mysql.trust(&mut config, &root)?
+        }
+        return store.open_mysql(config, rounds)
+    }
+    Result.Err(unusable(&string_from("DATABASE_KIND is `sqlite`, `postgres`, or `mysql`")))
+}
+
+fn prepared(kind: &String, path: &String, rounds: i32, user: &String, password: &String) -> Result<store.Store, sql.Error> {
+    let data = open_store(kind, path, rounds)?
     // Stored again only if it changed: every start would otherwise
     // give the file a new salt and key for the same password.
     if !store.password_is(&data, user, password)? {
@@ -335,12 +412,15 @@ fn main() -> i32 {
         log.error(&logger, "PASSWORD_ROUNDS must be 1000 or more")
         return 2
     }
+    let kind = os.env_or("DATABASE_KIND", "sqlite")
     let path = os.env_or("DATABASE", "service.db")
-    let data = match prepared(&path, rounds, &user, &password) {
+    // What the log names the database: the file of SQLite, or the kind.
+    let database = if string_eq(&kind, &string_from("sqlite")) { string_clone(&path) } else { string_clone(&kind) }
+    let data = match prepared(&kind, &path, rounds, &user, &password) {
         Result.Ok(data) => data,
         Result.Err(error) => {
             let mut fields = log.fields()
-            log.text(&mut fields, "path", &path)
+            log.text(&mut fields, "database", &database)
             log.text(&mut fields, "reason", &error.message)
             log.error_with(&logger, "cannot open the database", &fields)
             return 1
@@ -382,7 +462,7 @@ fn main() -> i32 {
             let mut fields = log.fields()
             log.int(&mut fields, "port", net.port(&listener) as i64)
             log.text(&mut fields, "tokens", &string_from(if keys.post_quantum { "ML-DSA-65" } else { "HS256" }))
-            log.text(&mut fields, "database", &path)
+            log.text(&mut fields, "database", &database)
             log.info_with(&logger, "listening", &fields)
             // A request of this service is small.
             let mut limits = http.limits()

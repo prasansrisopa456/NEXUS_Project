@@ -1,0 +1,288 @@
+// Tokens signed with a key pair: RS256, ES256, and EdDSA, and the sets
+// of keys that are published for them (JWKS, RFC 7517). Apart from
+// `jwt` because it needs OpenSSL.
+//
+//     let token = pk.sign(&claims, &private_key, &string_from("2026-12"))?
+//     let claims = pk.verify(&token, &public_key, &jwt.rules(jwt.Algorithm.ES256, time.unix()))?
+//
+// The algorithm of a signature follows from the key: an RSA key gives
+// RS256, one of P-256 ES256, one of Ed25519 EdDSA. The one who verifies
+// names the algorithm in the rules, and a token that names another, or a
+// key that is of another kind, is refused.
+
+import "github.com/prasansrisopa456/NEXUS_Project/packages/jwt"
+import "std/crypto/pkey"
+import "std/crypto/rsa"
+import "std/crypto/ecdsa"
+import "std/crypto/ed25519"
+import "std/encoding/json"
+import "std/encoding/base64"
+
+// The algorithm that a key signs with, if it is one of these three.
+fn algorithm_of(kind: pkey.Kind) -> Option<jwt.Algorithm> {
+    match kind {
+        pkey.Kind.Rsa => Option.Some(jwt.Algorithm.RS256),
+        pkey.Kind.P256 => Option.Some(jwt.Algorithm.ES256),
+        pkey.Kind.Ed25519 => Option.Some(jwt.Algorithm.EdDSA),
+        pkey.Kind.Other => Option.None,
+    }
+}
+
+// Whether a public key is one of the algorithm, and strong enough.
+fn fits(key: &pkey.PublicKey, algorithm: &jwt.Algorithm) -> bool {
+    match algorithm_of(pkey.kind(key)) {
+        Option.Some(own) => {
+            let same = same_name(jwt.name_of(&own), jwt.name_of(algorithm))
+            let weak = match own {
+                jwt.Algorithm.RS256 => pkey.bits(key) < 2048,
+                _ => false,
+            }
+            same && !weak
+        },
+        Option.None => false,
+    }
+}
+
+fn same_name(a: str, b: str) -> bool {
+    let one = string_from(a)
+    let other = string_from(b)
+    string_eq(&one, &other)
+}
+
+fn signed_with_rsa(key: &pkey.PrivateKey, signed: &String) -> String {
+    made(rsa.sign(key, signed))
+}
+
+fn signed_with_p256(key: &pkey.PrivateKey, signed: &String) -> String {
+    made(ecdsa.sign_fixed(key, signed))
+}
+
+fn signed_with_ed25519(key: &pkey.PrivateKey, signed: &String) -> String {
+    made(ed25519.sign(key, signed))
+}
+
+fn made(signature: Result<String, pkey.Error>) -> String {
+    match signature {
+        Result.Ok(bytes) => bytes,
+        Result.Err(_) => string_new(),
+    }
+}
+
+/// A token with the claims `claims`, a JSON object, signed with `key`.
+/// `kid` names the key in the header, so that whoever has a set of keys
+/// picks the right one; it may be empty. The error is for a key of a
+/// kind that signs no tokens.
+pub fn sign(claims: &json.Value, key: &pkey.PrivateKey, kid: &String) -> Result<String, jwt.Error> {
+    let token = match pkey.private_kind(key) {
+        pkey.Kind.Rsa => jwt.sign_by(claims, kid, jwt.Algorithm.RS256, key, signed_with_rsa),
+        pkey.Kind.P256 => jwt.sign_by(claims, kid, jwt.Algorithm.ES256, key, signed_with_p256),
+        pkey.Kind.Ed25519 => jwt.sign_by(claims, kid, jwt.Algorithm.EdDSA, key, signed_with_ed25519),
+        pkey.Kind.Other => return Result.Err(jwt.Error.Key),
+    }
+    // A key that could not sign, as an RSA key too short, leaves the
+    // token without its last part.
+    if string_byte(&token, string_len(&token) - 1) == '.' {
+        return Result.Err(jwt.Error.Key)
+    }
+    Result.Ok(token)
+}
+
+fn checked(key: &pkey.PublicKey, signed: &String, given: &String) -> bool {
+    match pkey.kind(key) {
+        pkey.Kind.Rsa => rsa.verify(key, signed, given),
+        pkey.Kind.P256 => ecdsa.verify_fixed(key, signed, given),
+        pkey.Kind.Ed25519 => ed25519.verify(key, signed, given),
+        pkey.Kind.Other => false,
+    }
+}
+
+/// The claims of `token`, if it was signed by the private half of `key`
+/// and meets `rules`, whose algorithm is RS256, ES256, or EdDSA and is
+/// that of the key.
+pub fn verify(token: &String, key: &pkey.PublicKey, rules: &jwt.Rules) -> Result<json.Value, jwt.Error> {
+    if !fits(key, &rules.algorithm) {
+        return Result.Err(jwt.Error.Key)
+    }
+    jwt.verify_by(token, rules, key, checked)
+}
+
+// ---- sets of keys ----
+
+struct Member {
+    kid: String,
+    key: pkey.PublicKey,
+}
+
+/// The public keys of a JWKS document.
+pub struct Set {
+    members: List<Member>,
+}
+
+/// How many keys of the document can be used.
+pub fn size(set: &Set) -> i32 {
+    list_len(&set.members)
+}
+
+// The bytes of a member in base 64 for URLs.
+fn bytes_at(jwk: &json.Value, name: str) -> Option<String> {
+    match json.text_at(jwk, name) {
+        Option.Some(text) => base64.decode_url(&text),
+        Option.None => Option.None,
+    }
+}
+
+fn is(value: &json.Value, name: str, expected: str) -> bool {
+    match json.text_at(value, name) {
+        Option.Some(text) => {
+            let wanted = string_from(expected)
+            string_eq(&text, &wanted)
+        },
+        Option.None => false,
+    }
+}
+
+fn has(value: &json.Value, name: str) -> bool {
+    match json.at(value, name) {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+}
+
+// The key of one member of a set, if it is one for signatures of a kind
+// known here.
+fn key_of(jwk: &json.Value) -> Option<pkey.PublicKey> {
+    if has(jwk, "use") && !is(jwk, "use", "sig") {
+        return Option.None
+    }
+    let made = if is(jwk, "kty", "RSA") {
+        match bytes_at(jwk, "n") {
+            Option.Some(n) => match bytes_at(jwk, "e") {
+                Option.Some(e) => pkey.rsa_public(&n, &e),
+                Option.None => return Option.None,
+            },
+            Option.None => return Option.None,
+        }
+    } else if is(jwk, "kty", "EC") && is(jwk, "crv", "P-256") {
+        match bytes_at(jwk, "x") {
+            Option.Some(x) => match bytes_at(jwk, "y") {
+                Option.Some(y) => pkey.p256_public(&x, &y),
+                Option.None => return Option.None,
+            },
+            Option.None => return Option.None,
+        }
+    } else if is(jwk, "kty", "OKP") && is(jwk, "crv", "Ed25519") {
+        match bytes_at(jwk, "x") {
+            Option.Some(x) => pkey.ed25519_public(&x),
+            Option.None => return Option.None,
+        }
+    } else {
+        return Option.None
+    }
+    match made {
+        Result.Ok(key) => {
+            // A key that says what it is for must be of that kind.
+            let fits_name = match algorithm_of(pkey.kind(&key)) {
+                Option.Some(own) => !has(jwk, "alg") || is(jwk, "alg", jwt.name_of(&own)),
+                Option.None => false,
+            }
+            if fits_name { Option.Some(key) } else { Option.None }
+        },
+        Result.Err(_) => Option.None,
+    }
+}
+
+/// Reads a JWKS document, `{"keys": [...]}`. A key in it of a kind that
+/// this module does not use, or one that is wrong, is left out; the
+/// error is for a text that is not such a document.
+pub fn parse_set(text: &String) -> Result<Set, jwt.Error> {
+    let document = match json.parse(text) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(jwt.Error.Malformed),
+    }
+    let mut set = Set { members: list_new() }
+    match json.at(&document, "keys") {
+        Option.Some(keys) => match keys {
+            json.Value.Array(items) => for item in &items {
+                match key_of(item) {
+                    Option.Some(key) => {
+                        let kid = match json.text_at(item, "kid") {
+                            Option.Some(kid) => kid,
+                            Option.None => string_new(),
+                        }
+                        list_push(&mut set.members, Member { kid: kid, key: key })
+                    },
+                    Option.None => {},
+                }
+            },
+            _ => return Result.Err(jwt.Error.Malformed),
+        },
+        Option.None => return Result.Err(jwt.Error.Malformed),
+    }
+    Result.Ok(set)
+}
+
+/// `verify` with the key of the set that the token names with `kid`. A
+/// token that names none is taken if the set has one key of the
+/// algorithm and no more.
+pub fn verify_with_set(token: &String, set: &Set, rules: &jwt.Rules) -> Result<json.Value, jwt.Error> {
+    let named = jwt.key_id(token)
+    let mut found = -1
+    let mut count = 0
+    for i in 0..list_len(&set.members) {
+        let member = &set.members[i]
+        if !fits(&member.key, &rules.algorithm) {
+            continue
+        }
+        let name = &named
+        let wanted = match name {
+            Option.Some(kid) => string_eq(&member.kid, kid),
+            Option.None => true,
+        }
+        if wanted {
+            found = i
+            count += 1
+        }
+    }
+    if count != 1 {
+        return Result.Err(jwt.Error.Key)
+    }
+    let member = &set.members[found]
+    jwt.verify_by(token, rules, &member.key, checked)
+}
+
+fn put_bytes(jwk: &mut json.Value, name: str, bytes: &String) {
+    json.set(jwk, name, json.Value.Text(base64.encode_url(bytes)))
+}
+
+/// A public key as a member of a JWKS document, named `kid`: what a
+/// server that signs tokens publishes so that others can verify them.
+pub fn jwk(key: &pkey.PublicKey, kid: &String) -> Result<json.Value, jwt.Error> {
+    let mut jwk = json.object()
+    match pkey.kind(key) {
+        pkey.Kind.Rsa => {
+            json.set(&mut jwk, "kty", json.text("RSA"))
+            json.set(&mut jwk, "alg", json.text("RS256"))
+            put_bytes(&mut jwk, "n", &pkey.modulus(key))
+            put_bytes(&mut jwk, "e", &pkey.exponent(key))
+        },
+        pkey.Kind.P256 => {
+            json.set(&mut jwk, "kty", json.text("EC"))
+            json.set(&mut jwk, "crv", json.text("P-256"))
+            json.set(&mut jwk, "alg", json.text("ES256"))
+            put_bytes(&mut jwk, "x", &pkey.x(key))
+            put_bytes(&mut jwk, "y", &pkey.y(key))
+        },
+        pkey.Kind.Ed25519 => {
+            json.set(&mut jwk, "kty", json.text("OKP"))
+            json.set(&mut jwk, "crv", json.text("Ed25519"))
+            json.set(&mut jwk, "alg", json.text("EdDSA"))
+            put_bytes(&mut jwk, "x", &pkey.bytes(key))
+        },
+        pkey.Kind.Other => return Result.Err(jwt.Error.Key),
+    }
+    json.set(&mut jwk, "use", json.text("sig"))
+    if string_len(kid) > 0 {
+        json.set(&mut jwk, "kid", json.Value.Text(string_clone(kid)))
+    }
+    Result.Ok(jwk)
+}

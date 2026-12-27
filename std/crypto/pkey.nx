@@ -1,0 +1,364 @@
+// Keys for signatures: RSA, ECDSA on the curve P-256, and Ed25519, by
+// OpenSSL. A key is read from PEM, or made, and `std/crypto/rsa`,
+// `ecdsa`, and `ed25519` say what is particular to each kind. A program
+// that uses this module needs OpenSSL 3 or later to build.
+//
+//     let key = pkey.private_key(&pem)?
+//     let signature = pkey.sign(&key, &message)?
+//     pkey.verify(&pkey.public_of(&key)?, &message, &signature)
+//
+// A private key is not shown by anything here but `private_pem`.
+
+extern "pkey.c" "pkg:openssl" fn nxpk_kind(key: Ptr) -> i32
+extern "pkey.c" "pkg:openssl" fn nxpk_bits(key: Ptr) -> i32
+extern "pkey.c" "pkg:openssl" fn nxpk_free(key: Ptr)
+extern "pkey.c" "pkg:openssl" fn nxpk_public_from_pem(pem: Ptr, length: i32) -> Ptr
+extern "pkey.c" "pkg:openssl" fn nxpk_private_from_pem(pem: Ptr, length: i32) -> Ptr
+extern "pkey.c" "pkg:openssl" fn nxpk_public_pem(key: Ptr, into: Ptr, room: i32) -> i32
+extern "pkey.c" "pkg:openssl" fn nxpk_private_pem(key: Ptr, into: Ptr, room: i32) -> i32
+extern "pkey.c" "pkg:openssl" fn nxpk_generate(kind: i32, bits: i32) -> Ptr
+extern "pkey.c" "pkg:openssl" fn nxpk_rsa_public(modulus: Ptr, modulus_length: i32, exponent: Ptr, exponent_length: i32) -> Ptr
+extern "pkey.c" "pkg:openssl" fn nxpk_p256_public(x: Ptr, y: Ptr) -> Ptr
+extern "pkey.c" "pkg:openssl" fn nxpk_ed25519_public(bytes: Ptr) -> Ptr
+extern "pkey.c" "pkg:openssl" fn nxpk_ed25519_private(seed: Ptr) -> Ptr
+extern "pkey.c" "pkg:openssl" fn nxpk_part(key: Ptr, which: i32, into: Ptr, room: i32) -> i32
+extern "pkey.c" "pkg:openssl" fn nxpk_sign(key: Ptr, message: Ptr, length: i32, into: Ptr, room: i32) -> i32
+extern "pkey.c" "pkg:openssl" fn nxpk_verify(key: Ptr, message: Ptr, length: i32, signature: Ptr, signature_length: i32) -> bool
+extern "pkey.c" "pkg:openssl" fn nxpk_to_fixed(der: Ptr, length: i32, into: Ptr) -> i32
+extern "pkey.c" "pkg:openssl" fn nxpk_from_fixed(fixed: Ptr, into: Ptr, room: i32) -> i32
+extern "pkey.c" "pkg:openssl" fn nxpk_certificate(pem: Ptr, length: i32) -> Ptr
+extern "pkey.c" "pkg:openssl" fn nxpk_certificate_free(certificate: Ptr)
+extern "pkey.c" "pkg:openssl" fn nxpk_certificate_key(certificate: Ptr) -> Ptr
+extern "pkey.c" "pkg:openssl" fn nxpk_certificate_name(certificate: Ptr, which: i32, into: Ptr, room: i32) -> i32
+extern "pkey.c" "pkg:openssl" fn nxpk_certificate_time(certificate: Ptr, which: i32) -> i64
+extern "pkey.c" "pkg:openssl" fn nxpk_certificate_for(certificate: Ptr, host: Ptr) -> bool
+
+// Enough for the PEM of a key of RSA of 8192 bits, and its signatures.
+const ROOM: i32 = 16384
+
+/// What a key is of.
+pub enum Kind {
+    Rsa,
+    /// ECDSA on the curve P-256.
+    P256,
+    Ed25519,
+    /// A key that this module can read and cannot use as one of the
+    /// others: another curve, say.
+    Other,
+}
+
+/// Why a key, a signature, or a certificate could not be made or read.
+pub struct Error {
+    message: String,
+}
+
+/// A public key, which verifies.
+pub struct PublicKey {
+    private handle: Ptr,
+}
+
+/// A private key, which signs.
+pub struct PrivateKey {
+    private handle: Ptr,
+}
+
+/// A certificate (X.509).
+pub struct Certificate {
+    private handle: Ptr,
+}
+
+impl Drop for PublicKey {
+    fn drop(self: &mut PublicKey) {
+        if !ptr_is_null(self.handle) {
+            unsafe { nxpk_free(self.handle) }
+            self.handle = ptr_null()
+        }
+    }
+}
+
+impl Drop for PrivateKey {
+    fn drop(self: &mut PrivateKey) {
+        if !ptr_is_null(self.handle) {
+            unsafe { nxpk_free(self.handle) }
+            self.handle = ptr_null()
+        }
+    }
+}
+
+impl Drop for Certificate {
+    fn drop(self: &mut Certificate) {
+        if !ptr_is_null(self.handle) {
+            unsafe { nxpk_certificate_free(self.handle) }
+            self.handle = ptr_null()
+        }
+    }
+}
+
+fn error(message: str) -> Error {
+    Error { message: string_from(message) }
+}
+
+fn public_from(handle: Ptr, otherwise: str) -> Result<PublicKey, Error> {
+    if ptr_is_null(handle) {
+        return Result.Err(error(otherwise))
+    }
+    Result.Ok(PublicKey { handle: handle })
+}
+
+fn private_from(handle: Ptr, otherwise: str) -> Result<PrivateKey, Error> {
+    if ptr_is_null(handle) {
+        return Result.Err(error(otherwise))
+    }
+    Result.Ok(PrivateKey { handle: handle })
+}
+
+/// The public key in a PEM text: a `PUBLIC KEY`, or that of a
+/// `CERTIFICATE`.
+pub fn public_key(pem: &String) -> Result<PublicKey, Error> {
+    public_from(unsafe { nxpk_public_from_pem(string_ptr(pem), string_len(pem)) }, "the text holds no public key")
+}
+
+/// The private key in a PEM text, which has no password.
+pub fn private_key(pem: &String) -> Result<PrivateKey, Error> {
+    private_from(unsafe { nxpk_private_from_pem(string_ptr(pem), string_len(pem)) }, "the text holds no private key that can be read without a password")
+}
+
+/// The public key as PEM.
+pub fn public_pem(key: &PublicKey) -> String {
+    pem_of_public(key.handle)
+}
+
+/// The private key as PEM (PKCS #8), without a password: whoever reads
+/// it can sign as its owner.
+pub fn private_pem(key: &PrivateKey) -> String {
+    let mut out = string_new()
+    unsafe {
+        let length = nxpk_private_pem(key.handle, string_spare(&mut out, ROOM), ROOM)
+        string_added(&mut out, if length < 0 { 0 } else { length })
+    }
+    out
+}
+
+/// The public half of a private key.
+pub fn public_of(key: &PrivateKey) -> Result<PublicKey, Error> {
+    public_key(&pem_of_public(key.handle))
+}
+
+// The public half of a key of either kind.
+fn pem_of_public(handle: Ptr) -> String {
+    let mut out = string_new()
+    unsafe {
+        let length = nxpk_public_pem(handle, string_spare(&mut out, ROOM), ROOM)
+        string_added(&mut out, if length < 0 { 0 } else { length })
+    }
+    out
+}
+
+fn kind_of(handle: Ptr) -> Kind {
+    let kind = unsafe { nxpk_kind(handle) }
+    if kind == 1 {
+        return Kind.Rsa
+    }
+    if kind == 2 {
+        return Kind.P256
+    }
+    if kind == 3 {
+        return Kind.Ed25519
+    }
+    Kind.Other
+}
+
+pub fn kind(key: &PublicKey) -> Kind {
+    kind_of(key.handle)
+}
+
+pub fn private_kind(key: &PrivateKey) -> Kind {
+    kind_of(key.handle)
+}
+
+/// The size of the key in bits: 2048 or more for a key of RSA that is
+/// fit for use.
+pub fn bits(key: &PublicKey) -> i32 {
+    unsafe { nxpk_bits(key.handle) }
+}
+
+/// A new RSA key of `size` bits, from 2048 to 8192. It takes a moment.
+pub fn generate_rsa(size: i32) -> Result<PrivateKey, Error> {
+    if size < 2048 || size > 8192 {
+        return Result.Err(error("a key of RSA has from 2048 to 8192 bits"))
+    }
+    private_from(unsafe { nxpk_generate(1, size) }, "the key could not be made")
+}
+
+/// A new key of P-256.
+pub fn generate_p256() -> Result<PrivateKey, Error> {
+    private_from(unsafe { nxpk_generate(2, 0) }, "the key could not be made")
+}
+
+/// A new Ed25519 key.
+pub fn generate_ed25519() -> Result<PrivateKey, Error> {
+    private_from(unsafe { nxpk_generate(3, 0) }, "the key could not be made")
+}
+
+/// An RSA public key from its modulus and exponent, the bytes of each
+/// with the largest first.
+pub fn rsa_public(modulus: &String, exponent: &String) -> Result<PublicKey, Error> {
+    public_from(unsafe { nxpk_rsa_public(string_ptr(modulus), string_len(modulus), string_ptr(exponent), string_len(exponent)) }, "these are not the parts of a key of RSA")
+}
+
+/// A P-256 public key from the coordinates of its point, 32 bytes each.
+pub fn p256_public(x: &String, y: &String) -> Result<PublicKey, Error> {
+    if string_len(x) != 32 || string_len(y) != 32 {
+        return Result.Err(error("a coordinate of P-256 has 32 bytes"))
+    }
+    public_from(unsafe { nxpk_p256_public(string_ptr(x), string_ptr(y)) }, "the point is not on the curve")
+}
+
+/// An Ed25519 public key from its 32 bytes.
+pub fn ed25519_public(bytes: &String) -> Result<PublicKey, Error> {
+    if string_len(bytes) != 32 {
+        return Result.Err(error("a public key of Ed25519 has 32 bytes"))
+    }
+    public_from(unsafe { nxpk_ed25519_public(string_ptr(bytes)) }, "these are not the bytes of a key")
+}
+
+/// An Ed25519 private key from the 32 bytes it is made of, which must
+/// be random and secret.
+pub fn ed25519_private(seed: &String) -> Result<PrivateKey, Error> {
+    if string_len(seed) != 32 {
+        return Result.Err(error("a private key of Ed25519 is made of 32 bytes"))
+    }
+    private_from(unsafe { nxpk_ed25519_private(string_ptr(seed)) }, "the key could not be made")
+}
+
+fn part(key: &PublicKey, which: i32) -> String {
+    let mut out = string_new()
+    unsafe {
+        let length = nxpk_part(key.handle, which, string_spare(&mut out, 2048), 2048)
+        string_added(&mut out, if length < 0 { 0 } else { length })
+    }
+    out
+}
+
+/// The modulus of an RSA key; empty for another.
+pub fn modulus(key: &PublicKey) -> String {
+    part(key, 0)
+}
+
+/// The exponent of an RSA key; empty for another.
+pub fn exponent(key: &PublicKey) -> String {
+    part(key, 1)
+}
+
+/// The first coordinate of the point of a P-256 key; empty for another.
+pub fn x(key: &PublicKey) -> String {
+    part(key, 2)
+}
+
+/// The second coordinate.
+pub fn y(key: &PublicKey) -> String {
+    part(key, 3)
+}
+
+/// The 32 bytes of an Ed25519 key; empty for another.
+pub fn bytes(key: &PublicKey) -> String {
+    part(key, 4)
+}
+
+/// The signature of `message`: for RSA that of PKCS #1 1.5 with SHA-256,
+/// for P-256 that of ECDSA with SHA-256 as DER, for Ed25519 its own.
+pub fn sign(key: &PrivateKey, message: &String) -> Result<String, Error> {
+    let mut out = string_new()
+    unsafe {
+        let length = nxpk_sign(key.handle, string_ptr(message), string_len(message), string_spare(&mut out, ROOM), ROOM)
+        if length < 0 {
+            return Result.Err(error("the message could not be signed with this key"))
+        }
+        string_added(&mut out, length)
+    }
+    Result.Ok(out)
+}
+
+/// Whether `signature` is that of `message` under the key, as `sign`
+/// writes it.
+pub fn verify(key: &PublicKey, message: &String, signature: &String) -> bool {
+    unsafe { nxpk_verify(key.handle, string_ptr(message), string_len(message), string_ptr(signature), string_len(signature)) }
+}
+
+/// An ECDSA signature of P-256 as DER, turned into its two numbers of
+/// 32 bytes one after the other, which is what tokens carry.
+pub fn to_fixed(der: &String) -> Option<String> {
+    let mut out = string_new()
+    unsafe {
+        let length = nxpk_to_fixed(string_ptr(der), string_len(der), string_spare(&mut out, 64))
+        if length != 64 {
+            return Option.None
+        }
+        string_added(&mut out, 64)
+    }
+    Option.Some(out)
+}
+
+/// The other way.
+pub fn from_fixed(fixed: &String) -> Option<String> {
+    if string_len(fixed) != 64 {
+        return Option.None
+    }
+    let mut out = string_new()
+    unsafe {
+        let length = nxpk_from_fixed(string_ptr(fixed), string_spare(&mut out, 80), 80)
+        if length < 0 {
+            return Option.None
+        }
+        string_added(&mut out, length)
+    }
+    Option.Some(out)
+}
+
+/// The first certificate in a PEM text.
+pub fn certificate(pem: &String) -> Result<Certificate, Error> {
+    let handle = unsafe { nxpk_certificate(string_ptr(pem), string_len(pem)) }
+    if ptr_is_null(handle) {
+        return Result.Err(error("the text holds no certificate"))
+    }
+    Result.Ok(Certificate { handle: handle })
+}
+
+/// The public key that a certificate is for.
+pub fn certificate_key(certificate: &Certificate) -> Result<PublicKey, Error> {
+    public_from(unsafe { nxpk_certificate_key(certificate.handle) }, "the key of the certificate cannot be read")
+}
+
+fn name(certificate: &Certificate, which: i32) -> String {
+    let mut out = string_new()
+    unsafe {
+        let length = nxpk_certificate_name(certificate.handle, which, string_spare(&mut out, 4096), 4096)
+        string_added(&mut out, if length < 0 { 0 } else { length })
+    }
+    out
+}
+
+/// Whom a certificate is of, such as `CN=localhost`.
+pub fn subject(certificate: &Certificate) -> String {
+    name(certificate, 0)
+}
+
+/// Who signed it.
+pub fn issuer(certificate: &Certificate) -> String {
+    name(certificate, 1)
+}
+
+/// The first and the last second it is valid for, since 1970.
+pub fn not_before(certificate: &Certificate) -> i64 {
+    unsafe { nxpk_certificate_time(certificate.handle, 0) }
+}
+
+pub fn not_after(certificate: &Certificate) -> i64 {
+    unsafe { nxpk_certificate_time(certificate.handle, 1) }
+}
+
+/// Whether the certificate is for this name or address. It says nothing
+/// about who signed it, which `std/crypto/tls` checks on a connection.
+pub fn is_for(certificate: &Certificate, host: &String) -> bool {
+    unsafe { nxpk_certificate_for(certificate.handle, string_cstr(host)) }
+}

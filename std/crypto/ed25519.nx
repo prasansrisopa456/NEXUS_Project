@@ -1,0 +1,26 @@
+// Ed25519 signatures (RFC 8032), which is `EdDSA` in a token. Keys are
+// those of `std/crypto/pkey`: a private key is made of 32 random bytes
+// (`pkey.ed25519_private`), a public key is 32 bytes
+// (`pkey.ed25519_public`, `pkey.bytes`), and a signature is 64.
+
+import "std/crypto/pkey"
+
+/// A new key.
+pub fn generate() -> Result<pkey.PrivateKey, pkey.Error> {
+    pkey.generate_ed25519()
+}
+
+/// The signature of `message`: the same every time.
+pub fn sign(key: &pkey.PrivateKey, message: &String) -> Result<String, pkey.Error> {
+    match pkey.private_kind(key) {
+        pkey.Kind.Ed25519 => pkey.sign(key, message),
+        _ => Result.Err(pkey.Error { message: string_from("the key is not one of Ed25519") }),
+    }
+}
+
+pub fn verify(key: &pkey.PublicKey, message: &String, signature: &String) -> bool {
+    match pkey.kind(key) {
+        pkey.Kind.Ed25519 => pkey.verify(key, message, signature),
+        _ => false,
+    }
+}

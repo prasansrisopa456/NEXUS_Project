@@ -1,0 +1,524 @@
+// The driver against a PostgreSQL server, and against servers of the
+// test that are not one.
+//
+// The tests with a server run when `NEXUS_TEST_POSTGRES_PORT` is set,
+// and otherwise say that they were skipped.
+// `scripts/test-databases.sh` sets it, with a server in a container
+// that takes only TLS from the network.
+
+import "github.com/prasansrisopa456/NEXUS_Project/packages/postgres"
+import "std/database/sql"
+import "std/net"
+import "std/io"
+import "std/fs"
+import "std/os"
+import "std/task"
+import "std/time"
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+fn contains(text: &String, part: str) -> bool {
+    let wanted = string_from(part)
+    for start in 0..string_len(text) - string_len(&wanted) + 1 {
+        if string_eq(&string_slice(text, start, start + string_len(&wanted)), &wanted) {
+            return true
+        }
+    }
+    false
+}
+
+fn ok<T>(result: Result<T, sql.Error>) -> T {
+    match result {
+        Result.Ok(value) => value,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn failure<T>(result: Result<T, sql.Error>) -> sql.Error {
+    match result {
+        Result.Ok(_) => {
+            assert(false)
+            loop {}
+        },
+        Result.Err(error) => error,
+    }
+}
+
+// ---- without a server ----
+
+// A server that takes one connection, reads what comes first, and says
+// `answer`.
+struct Fake {
+    listener: net.Listener,
+    answer: String,
+}
+
+fn pretend(fake: Fake) {
+    match net.accept(&fake.listener, 5 * time.SECOND) {
+        Result.Ok(conn) => {
+            let mut conn = conn
+            net.read_within(&mut conn, time.SECOND)
+            let mut heard = string_new()
+            match conn.read(&mut heard, 4096) {
+                Result.Ok(_) => {},
+                Result.Err(_) => {},
+            }
+            match conn.write(&fake.answer) {
+                Result.Ok(_) => {},
+                Result.Err(_) => {},
+            }
+            match conn.read(&mut heard, 4096) {
+                Result.Ok(_) => {},
+                Result.Err(_) => {},
+            }
+        },
+        Result.Err(_) => {},
+    }
+}
+
+// What a connection to such a server says.
+fn against(answer: String, secure: bool) -> String {
+    let listener = match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+    let mut config = postgres.config("127.0.0.1", "nexus", "secret", "nexus")
+    config.port = net.port(&listener)
+    config.wait = 5 * time.SECOND
+    if !secure {
+        postgres.without_tls(&mut config)
+    }
+    let group = task.group()
+    assert(task.start_with(&group, Fake { listener: listener, answer: answer }, pretend))
+    let error = failure(postgres.connect(&config))
+    task.wait(&group)
+    error.message
+}
+
+// The bytes of a message `R`, which asks for the password.
+fn asks(method: i32) -> String {
+    let mut bytes = string_from("R")
+    for byte in 0..3 {
+        string_push(&mut bytes, 0)
+    }
+    string_push(&mut bytes, 8)
+    for byte in 0..3 {
+        string_push(&mut bytes, 0)
+    }
+    string_push(&mut bytes, method)
+    bytes
+}
+
+fn test_servers_that_are_not_one() {
+    let plain = against(string_from("N"), true)
+    assert(contains(&plain, "no TLS"))
+    // Text in the place of the messages of the protocol.
+    let other = against(string_from("HTTP/1.1 400 Bad Request\r\n\r\n"), false)
+    assert(contains(&other, "does not follow the protocol") || contains(&other, "closed the connection"))
+    // The password itself is not sent in the clear, and MD5 is not
+    // spoken.
+    let clear = against(asks(3), false)
+    assert(contains(&clear, "not sent without TLS"))
+    let old = against(asks(5), false)
+    assert(contains(&old, "not SCRAM-SHA-256"))
+    // Nothing listens.
+    let mut config = postgres.config("127.0.0.1", "nexus", "secret", "nexus")
+    config.port = 1
+    let error = failure(postgres.connect(&config))
+    assert(contains(&error.message, "the connection failed"))
+}
+
+// ---- with a server ----
+
+fn port() -> i32 {
+    match os.env("NEXUS_TEST_POSTGRES_PORT") {
+        Option.Some(text) => match string_to_int(&text) {
+            Option.Some(port) => port as i32,
+            Option.None => 0,
+        },
+        Option.None => 0,
+    }
+}
+
+fn skip() -> bool {
+    if port() == 0 {
+        print("skipped: NEXUS_TEST_POSTGRES_PORT is not set")
+        return true
+    }
+    false
+}
+
+fn password() -> String {
+    os.env_or("NEXUS_TEST_DB_PASSWORD", "")
+}
+
+fn untrusting() -> postgres.Config {
+    let mut config = postgres.config("127.0.0.1", "nexus", "", "nexus")
+    config.password = password()
+    config.port = port()
+    config
+}
+
+fn settings() -> postgres.Config {
+    let mut config = untrusting()
+    let path = os.env_or("NEXUS_TEST_DB_CA", "")
+    match fs.read_file(&path) {
+        Result.Ok(pem) => {
+            ok(postgres.trust(&mut config, &pem))
+        },
+        Result.Err(_) => assert(false),
+    }
+    config
+}
+
+fn database() -> postgres.Database {
+    ok(postgres.connect(&settings()))
+}
+
+fn exec(db: &mut postgres.Database, statement: str) -> sql.Done {
+    ok(db.execute(statement, &sql.params()))
+}
+
+// The one whole number that a statement gives.
+fn number(db: &mut postgres.Database, statement: str, with: &sql.Params) -> i64 {
+    let rows = ok(db.query(statement, with))
+    assert(sql.count(&rows) == 1)
+    match sql.int_at(&rows, 0, 0) {
+        Option.Some(number) => number,
+        Option.None => {
+            assert(false)
+            0
+        }
+    }
+}
+
+fn one(value: i64) -> sql.Params {
+    let mut with = sql.params()
+    sql.int(&mut with, value)
+    with
+}
+
+fn test_logging_in_over_tls() {
+    if skip() {
+        return
+    }
+    let mut db = database()
+    assert(number(&mut db, "SELECT count(*) FROM pg_stat_ssl WHERE pid = pg_backend_pid() AND ssl", &sql.params()) == 1)
+
+    let mut wrong = settings()
+    wrong.password = string_from("not the password")
+    let refused = failure(postgres.connect(&wrong))
+    assert(refused.code == 0 && contains(&refused.message, "password authentication failed"))
+    // A certificate of a root that is not trusted.
+    let unknown = failure(postgres.connect(&untrusting()))
+    assert(contains(&unknown.message, "certificate of the server is not accepted"))
+    // The server takes no password in the clear.
+    let mut bare = settings()
+    postgres.without_tls(&mut bare)
+    let turned_away = failure(postgres.connect(&bare))
+    assert(contains(&turned_away.message, "no encryption"))
+}
+
+fn test_values_go_and_come_back() {
+    if skip() {
+        return
+    }
+    let mut db = database()
+    exec(&mut db, "CREATE TEMP TABLE things (id serial PRIMARY KEY, name text, weight double precision, count bigint, bytes bytea, ok boolean, price numeric(10, 2), made date)")
+
+    let mut all = string_new()
+    for byte in 0..256 {
+        string_push(&mut all, byte)
+    }
+    let mut with = sql.params()
+    sql.text(&mut with, &string_from("thé 'quoted'; DROP TABLE things; -- ?"))
+    sql.real(&mut with, 2.5)
+    sql.int(&mut with, -9000000000)
+    sql.blob(&mut with, &all)
+    sql.null(&mut with)
+    let done = ok(db.execute("INSERT INTO things (name, weight, count, bytes, ok, price, made) VALUES (?, ?, ?, ?, ?, 12.50, '2026-12-27')", &with))
+    assert(done.changed == 1)
+
+    let rows = ok(db.query("SELECT name, weight, count, bytes, ok, price, made, id, true FROM things", &sql.params()))
+    assert(sql.count(&rows) == 1)
+    assert(sql.column(&rows, "weight") == 1 && sql.column(&rows, "made") == 6)
+    match sql.text_at(&rows, 0, 0) {
+        Option.Some(name) => assert(is(name, "thé 'quoted'; DROP TABLE things; -- ?")),
+        Option.None => assert(false),
+    }
+    match sql.real_at(&rows, 0, 1) {
+        Option.Some(weight) => assert(weight == 2.5),
+        Option.None => assert(false),
+    }
+    match sql.int_at(&rows, 0, 2) {
+        Option.Some(count) => assert(count == -9000000000),
+        Option.None => assert(false),
+    }
+    match sql.text_at(&rows, 0, 3) {
+        Option.Some(bytes) => assert(string_eq(bytes, &all)),
+        Option.None => assert(false),
+    }
+    assert(sql.is_null(&rows, 0, 4))
+    // A number with a fixed point and a date are text.
+    match sql.text_at(&rows, 0, 5) {
+        Option.Some(price) => assert(is(price, "12.50")),
+        Option.None => assert(false),
+    }
+    match sql.text_at(&rows, 0, 6) {
+        Option.Some(made) => assert(is(made, "2026-12-27")),
+        Option.None => assert(false),
+    }
+    match sql.int_at(&rows, 0, 7) {
+        Option.Some(id) => assert(id == 1),
+        Option.None => assert(false),
+    }
+    match sql.int_at(&rows, 0, 8) {
+        Option.Some(yes) => assert(yes == 1),
+        Option.None => assert(false),
+    }
+
+    // The same bytes and a search by them.
+    let mut with = sql.params()
+    sql.blob(&mut with, &all)
+    assert(number(&mut db, "SELECT count(*) FROM things WHERE bytes = ?", &with) == 1)
+    // A value of 3 MiB each way.
+    let mut long = string_new()
+    for i in 0..100000 {
+        string_push_str(&mut long, "a line of thirty-two characters\n")
+    }
+    let mut with = sql.params()
+    sql.text(&mut with, &long)
+    let rows = ok(db.query("SELECT ?::text", &with))
+    match sql.text_at(&rows, 0, 0) {
+        Option.Some(back) => assert(string_eq(back, &long)),
+        Option.None => assert(false),
+    }
+}
+
+fn test_marks_are_parameters_only_outside_quotes_and_comments() {
+    if skip() {
+        return
+    }
+    let mut db = database()
+    let rows = ok(db.query("SELECT '?' || \"a?\" || $$?$$ || $t$ ? $t$ || E'\\'?' || ?::text /* ? /* ? */ ? */ -- ?\n FROM (SELECT '-' AS \"a?\") AS s", &marked()))
+    match sql.text_at(&rows, 0, 0) {
+        Option.Some(text) => assert(is(text, "?-? ? '?!")),
+        Option.None => assert(false),
+    }
+    // `??` is the operator of `jsonb`, and a cast after a mark stays.
+    assert(number(&mut db, "SELECT CASE WHEN '{\"a\": 1}'::jsonb ?? ?::text THEN 1 ELSE 0 END", &named()) == 1)
+}
+
+fn marked() -> sql.Params {
+    let mut with = sql.params()
+    sql.text(&mut with, &string_from("!"))
+    with
+}
+
+fn named() -> sql.Params {
+    let mut with = sql.params()
+    sql.text(&mut with, &string_from("a"))
+    with
+}
+
+fn test_what_fails_leaves_the_connection_usable() {
+    if skip() {
+        return
+    }
+    let mut db = database()
+    exec(&mut db, "CREATE TEMP TABLE names (name text PRIMARY KEY, age int NOT NULL CHECK (age > 0))")
+    exec(&mut db, "INSERT INTO names VALUES ('a', 1)")
+    let twice = failure(db.execute("INSERT INTO names VALUES ('a', 2)", &sql.params()))
+    assert(twice.code == 23505 && contains(&twice.message, "duplicate key") && contains(&twice.message, "(SQLSTATE 23505)"))
+    assert(constraint(&twice))
+    assert(constraint(&failure(db.execute("INSERT INTO names VALUES ('b', 0)", &sql.params()))))
+    let wrong = failure(db.execute("SELEC 1", &sql.params()))
+    assert(!constraint(&wrong) && contains(&wrong.message, "syntax error"))
+    let two = failure(db.execute("SELECT 1; SELECT 2", &sql.params()))
+    assert(contains(&two.message, "multiple commands"))
+    let short = failure(db.execute("SELECT ?, ?", &one(1)))
+    assert(short.code == postgres.DRIVER && contains(&short.message, "another number of parameters"))
+    let copy = failure(db.execute("COPY names FROM STDIN", &sql.params()))
+    assert(contains(&copy.message, "sends no rows of COPY"))
+    // An error after some rows have come.
+    let halfway = failure(db.query("SELECT 10 / (3 - n) FROM generate_series(1, 5) AS n", &sql.params()))
+    assert(contains(&halfway.message, "division by zero"))
+    assert(postgres.usable(&db))
+    assert(number(&mut db, "SELECT count(*) FROM names", &sql.params()) == 1)
+}
+
+fn constraint(error: &sql.Error) -> bool {
+    match error.kind {
+        sql.Kind.Constraint => true,
+        _ => false,
+    }
+}
+
+struct Sum {
+    total: i64,
+    stop_at: i64,
+}
+
+fn add(sum: &mut Sum, rows: &sql.Rows) -> bool {
+    match sql.int_at(rows, 0, 0) {
+        Option.Some(number) => sum.total += number,
+        Option.None => assert(false),
+    }
+    sum.stop_at == 0 || sum.total < sum.stop_at
+}
+
+fn test_rows_one_at_a_time() {
+    if skip() {
+        return
+    }
+    let mut db = database()
+    let mut sum = Sum { total: 0, stop_at: 0 }
+    let count = ok(sql.each(&mut db, &sql.statement("SELECT n FROM generate_series(1, 200000) AS n"), &sql.params(), &mut sum, add))
+    assert(count == 200000 && sum.total == 20000100000)
+    // Stopped early: the rest is thrown away, and the connection goes
+    // on.
+    let mut sum = Sum { total: 0, stop_at: 6 }
+    let count = ok(sql.each(&mut db, &sql.statement("SELECT n FROM generate_series(1, 200000) AS n"), &sql.params(), &mut sum, add))
+    assert(count == 3)
+    assert(number(&mut db, "SELECT 7", &sql.params()) == 7)
+    let none = ok(db.query("SELECT n FROM generate_series(1, 0) AS n", &sql.params()))
+    assert(sql.count(&none) == 0 && sql.column(&none, "n") == 0)
+}
+
+fn insert_two(unused: &i32, db: &mut postgres.Database) -> Result<i64, sql.Error> {
+    db.execute("INSERT INTO t VALUES (1)", &sql.params())?
+    db.execute("INSERT INTO t VALUES (2)", &sql.params())?
+    Result.Ok(2)
+}
+
+fn insert_then_fail(unused: &i32, db: &mut postgres.Database) -> Result<i64, sql.Error> {
+    db.execute("INSERT INTO t VALUES (3)", &sql.params())?
+    db.execute("INSERT INTO t VALUES (NULL)", &sql.params())?
+    Result.Ok(2)
+}
+
+fn test_transactions() {
+    if skip() {
+        return
+    }
+    let mut db = database()
+    exec(&mut db, "CREATE TEMP TABLE t (n int NOT NULL)")
+    assert(ok(sql.transaction(&mut db, &bind(0, insert_two))) == 2)
+    failure(sql.transaction(&mut db, &bind(0, insert_then_fail)))
+    assert(number(&mut db, "SELECT sum(n) FROM t", &sql.params()) == 3)
+}
+
+fn test_a_statement_has_a_time() {
+    if skip() {
+        return
+    }
+    let mut config = settings()
+    config.wait = 500 * time.MILLISECOND
+    let mut db = ok(postgres.connect(&config))
+    let before = time.steady()
+    let late = failure(db.execute("SELECT pg_sleep(5)", &sql.params()))
+    assert(contains(&late.message, "the connection failed"))
+    assert(time.steady() - before < 3 * time.SECOND)
+    // What is still on the way would be taken for the answer to the
+    // next statement, so there is no next.
+    assert(!postgres.usable(&db))
+    let after = failure(db.execute("SELECT 1", &sql.params()))
+    assert(contains(&after.message, "broken"))
+}
+
+fn backend(db: &mut postgres.Database) -> i64 {
+    number(db, "SELECT pg_backend_pid()", &sql.params())
+}
+
+fn test_a_pool() {
+    if skip() {
+        return
+    }
+    let mut config = settings()
+    config.wait = 2 * time.SECOND
+    let pool = postgres.pool(config, 2)
+    let mut first = ok(postgres.take(&pool))
+    let mut second = ok(postgres.take(&pool))
+    let ids = backend(&mut first)
+    assert(ids != backend(&mut second))
+    // Both are in use.
+    let busy = failure(postgres.take(&pool))
+    assert(is_busy(&busy))
+    give_back(first)
+    let mut again = ok(postgres.take(&pool))
+    assert(backend(&mut again) == ids)
+    // One left in a transaction is closed, which undoes it.
+    exec(&mut again, "BEGIN")
+    give_back(again)
+    let mut fresh = ok(postgres.take(&pool))
+    assert(backend(&mut fresh) != ids)
+    give_back(fresh)
+    give_back(second)
+    assert(postgres.drain_pool(&pool) == 2)
+}
+
+fn give_back(db: postgres.Database) {
+}
+
+fn is_busy(error: &sql.Error) -> bool {
+    match error.kind {
+        sql.Kind.Busy => true,
+        _ => false,
+    }
+}
+
+fn is_lost(error: &sql.Error) -> bool {
+    match error.kind {
+        sql.Kind.Lost => true,
+        _ => false,
+    }
+}
+
+// What a restart of the database does to a pool: the server ends the
+// connections that wait in it.
+fn test_a_pool_after_the_server_ended_its_connections() {
+    if skip() {
+        return
+    }
+    let pool = postgres.pool(settings(), 4)
+    let mut ids: List<i64> = list_new()
+    let mut held: List<postgres.Database> = list_new()
+    for i in 0..3 {
+        let mut db = ok(postgres.take(&pool))
+        list_push(&mut ids, backend(&mut db))
+        list_push(&mut held, db)
+    }
+    while list_len(&held) > 0 {
+        give_back(list_pop(&mut held))
+    }
+    let mut other = database()
+    for i in 0..3 {
+        assert(number(&mut other, "SELECT CASE WHEN pg_terminate_backend(?, 5000) THEN 1 ELSE 0 END", &one(ids[i])) == 1)
+    }
+    // Every connection that waited is gone, and none of them is handed
+    // out.
+    for i in 0..4 {
+        let mut db = ok(postgres.take(&pool))
+        let id = backend(&mut db)
+        assert(id != ids[0] && id != ids[1] && id != ids[2])
+        list_push(&mut held, db)
+    }
+    // One whose server ends it while it is held says that it is lost,
+    // and so does every statement after.
+    let mut mine = list_pop(&mut held)
+    let id = backend(&mut mine)
+    assert(number(&mut other, "SELECT CASE WHEN pg_terminate_backend(?, 5000) THEN 1 ELSE 0 END", &one(id)) == 1)
+    let first = failure(mine.query("SELECT 1", &sql.params()))
+    assert(is_lost(&first))
+    let second = failure(mine.query("SELECT 1", &sql.params()))
+    assert(is_lost(&second))
+}

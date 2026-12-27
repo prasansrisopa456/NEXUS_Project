@@ -29,14 +29,84 @@
 #include <sys/event.h>
 #endif
 
+#include "net_layer.h"
+
 static int32_t lookup_error(int code) {
     return code == EAI_SYSTEM ? -errno : -(10000 + (code < 0 ? -code : code));
+}
+
+// ---- layers ----
+
+// The layer of each socket that has one, by the number of the socket:
+// pages of 1024, made when first needed and kept. A socket has one
+// owner, so a slot is written only by it; the pages are shared.
+#define LAYER_PAGE 1024
+#define LAYER_PAGES 4096
+static _Atomic(_Atomic(struct nx_layer *) *) layer_pages[LAYER_PAGES];
+
+static _Atomic(struct nx_layer *) *layer_slot(int32_t fd, bool make) {
+    if (fd < 0 || fd / LAYER_PAGE >= LAYER_PAGES) return NULL;
+    _Atomic(struct nx_layer *) *page = atomic_load(&layer_pages[fd / LAYER_PAGE]);
+    if (page == NULL) {
+        if (!make) return NULL;
+        _Atomic(struct nx_layer *) *fresh = calloc(LAYER_PAGE, sizeof *fresh);
+        if (fresh == NULL) return NULL;
+        if (atomic_compare_exchange_strong(&layer_pages[fd / LAYER_PAGE], &page, fresh)) {
+            page = fresh;
+        } else {
+            free(fresh);
+        }
+    }
+    return &page[fd % LAYER_PAGE];
+}
+
+struct nx_layer *nxnet_layer(int32_t fd) {
+    _Atomic(struct nx_layer *) *slot = layer_slot(fd, false);
+    return slot == NULL ? NULL : atomic_load(slot);
+}
+
+int32_t nxnet_set_layer(int32_t fd, struct nx_layer *layer) {
+    _Atomic(struct nx_layer *) *slot = layer_slot(fd, true);
+    if (slot == NULL) return -ENOMEM;
+    struct nx_layer *none = NULL;
+    return atomic_compare_exchange_strong(slot, &none, layer) ? 0 : -EISCONN;
+}
+
+static _Thread_local char layer_reason[512];
+
+void nxnet_set_reason(const char *text) { snprintf(layer_reason, sizeof layer_reason, "%s", text); }
+
+// Whether a socket has bytes that a layer holds ready.
+int32_t nxnet_pending(int32_t fd) {
+    struct nx_layer *layer = nxnet_layer(fd);
+    return layer == NULL ? 0 : layer->ops->pending(layer);
+}
+
+int32_t nxnet_settling(int32_t fd) {
+    struct nx_layer *layer = nxnet_layer(fd);
+    return layer == NULL ? 0 : layer->ops->settling(layer);
+}
+
+int32_t nxnet_wants_write(int32_t fd) {
+    struct nx_layer *layer = nxnet_layer(fd);
+    return layer == NULL ? 0 : layer->ops->wants_write(layer);
+}
+
+// Whether the connection is open and has nothing to say: what a
+// connection that was kept for later looks like if it is still good.
+int32_t nxnet_quiet(int32_t fd) {
+    if (nxnet_pending(fd) > 0) return 0;
+    char byte;
+    ssize_t count = recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+    return count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
 }
 
 // The reason for an error code in words. Returns its length.
 int32_t nxnet_reason(int32_t code, char *into, int32_t room) {
     const char *text = strerror(code);
-    if (code >= 10000) {
+    if (code >= NX_LAYER_ERROR) {
+        text = layer_reason;
+    } else if (code >= 10000) {
         // The numbers of lookup errors are below zero on Linux and
         // above on macOS.
         const char *above = gai_strerror(code - 10000);
@@ -195,6 +265,8 @@ int32_t nxnet_connect(const char *host, int32_t port, int64_t wait) {
 // Reads up to `room` bytes: how many, or 0 if the other side closed
 // the connection.
 int32_t nxnet_read(int32_t fd, char *into, int32_t room, int64_t wait) {
+    struct nx_layer *layer = nxnet_layer(fd);
+    if (layer != NULL) return layer->ops->read(layer, into, room, wait);
     for (;;) {
         // What is there already is taken without asking the system to
         // wait first.
@@ -209,6 +281,8 @@ int32_t nxnet_read(int32_t fd, char *into, int32_t room, int64_t wait) {
 
 // Writes all `count` bytes, or fails. `wait` is for all of them.
 int32_t nxnet_write(int32_t fd, const char *from, int32_t count, int64_t wait) {
+    struct nx_layer *layer = nxnet_layer(fd);
+    if (layer != NULL) return layer->ops->write(layer, from, count, wait);
     int64_t end = wait < 0 ? 0 : now_nanos() + wait;
     int32_t done = 0;
     while (done < count) {
@@ -231,6 +305,8 @@ int32_t nxnet_write(int32_t fd, const char *from, int32_t count, int64_t wait) {
 // `wait` nanoseconds for it to take any: how many, or 0 if it took
 // none. With a `wait` of 0 it never waits.
 int32_t nxnet_write_some(int32_t fd, const char *from, int32_t count, int64_t wait) {
+    struct nx_layer *layer = nxnet_layer(fd);
+    if (layer != NULL) return layer->ops->write_some(layer, from, count, wait);
     int64_t end = 0;
     for (;;) {
         ssize_t wrote = send(fd, from, (size_t)count, MSG_DONTWAIT);
@@ -252,9 +328,22 @@ int32_t nxnet_write_some(int32_t fd, const char *from, int32_t count, int64_t wa
 
 // Says that nothing more will be written, so that the other side
 // reads the end; what it sends can still be read.
-int32_t nxnet_end_writing(int32_t fd) { return shutdown(fd, SHUT_WR) < 0 ? -errno : 0; }
+int32_t nxnet_end_writing(int32_t fd) {
+    struct nx_layer *layer = nxnet_layer(fd);
+    if (layer != NULL) layer->ops->end_writing(layer);
+    return shutdown(fd, SHUT_WR) < 0 ? -errno : 0;
+}
 
-int32_t nxnet_close(int32_t fd) { return close(fd) < 0 ? -errno : 0; }
+// Every socket is closed here, so that its layer goes with it, before
+// the number can be given to another socket.
+int32_t nxnet_close(int32_t fd) {
+    _Atomic(struct nx_layer *) *slot = layer_slot(fd, false);
+    if (slot != NULL) {
+        struct nx_layer *layer = atomic_exchange(slot, NULL);
+        if (layer != NULL) layer->ops->close(layer);
+    }
+    return close(fd) < 0 ? -errno : 0;
+}
 
 // An address as text, then a space, then the port. Returns the length.
 static int32_t address_text(const struct sockaddr *address, char *into, int32_t room) {

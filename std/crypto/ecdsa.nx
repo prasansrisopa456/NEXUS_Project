@@ -1,0 +1,53 @@
+// ECDSA on the curve P-256 with SHA-256, which is `ES256` in a token.
+// Keys are those of `std/crypto/pkey`.
+//
+// There are two forms of a signature. `sign` and `verify` use DER, as
+// OpenSSL and X.509 do. `sign_fixed` and `verify_fixed` use the two
+// numbers of 32 bytes one after the other, as tokens do.
+
+import "std/crypto/pkey"
+
+fn wrong() -> pkey.Error {
+    pkey.Error { message: string_from("the key is not one of P-256") }
+}
+
+fn fits(key: &pkey.PublicKey) -> bool {
+    match pkey.kind(key) {
+        pkey.Kind.P256 => true,
+        _ => false,
+    }
+}
+
+/// A new key.
+pub fn generate() -> Result<pkey.PrivateKey, pkey.Error> {
+    pkey.generate_p256()
+}
+
+/// The signature of `message` as DER. Two signatures of one message
+/// differ.
+pub fn sign(key: &pkey.PrivateKey, message: &String) -> Result<String, pkey.Error> {
+    match pkey.private_kind(key) {
+        pkey.Kind.P256 => pkey.sign(key, message),
+        _ => Result.Err(wrong()),
+    }
+}
+
+pub fn verify(key: &pkey.PublicKey, message: &String, signature: &String) -> bool {
+    fits(key) && pkey.verify(key, message, signature)
+}
+
+/// The signature of `message` as 64 bytes.
+pub fn sign_fixed(key: &pkey.PrivateKey, message: &String) -> Result<String, pkey.Error> {
+    let der = sign(key, message)?
+    match pkey.to_fixed(&der) {
+        Option.Some(fixed) => Result.Ok(fixed),
+        Option.None => Result.Err(wrong()),
+    }
+}
+
+pub fn verify_fixed(key: &pkey.PublicKey, message: &String, signature: &String) -> bool {
+    match pkey.from_fixed(signature) {
+        Option.Some(der) => verify(key, message, &der),
+        Option.None => false,
+    }
+}

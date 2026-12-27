@@ -1,0 +1,399 @@
+// TLS over the loopback of this machine: a server on a task of the
+// test and a client in the test itself. The certificates were made
+// with the `openssl` command for this file only and are valid for a
+// hundred years: a root, and a certificate of that root for
+// `localhost` and `127.0.0.1`.
+
+import "std/crypto/tls"
+import "std/net"
+import "std/io"
+import "std/sync"
+import "std/task"
+import "std/time"
+
+fn local() -> String {
+    string_from("127.0.0.1")
+}
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+fn contains(text: &String, part: str) -> bool {
+    let wanted = string_from(part)
+    for start in 0..string_len(text) - string_len(&wanted) + 1 {
+        if string_eq(&string_slice(text, start, start + string_len(&wanted)), &wanted) {
+            return true
+        }
+    }
+    false
+}
+
+fn listener() -> net.Listener {
+    match net.listen(&local(), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn settings() -> tls.Config {
+    match tls.server(&server_certificate(), &server_key()) {
+        Result.Ok(config) => config,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+// A client that trusts the root of the test.
+fn trusting() -> tls.Config {
+    let mut config = tls.client()
+    match tls.add_root(&mut config, &root()) {
+        Result.Ok(count) => assert(count == 1),
+        Result.Err(_) => assert(false),
+    }
+    config
+}
+
+// A server for one connection after the other: it sends back what it
+// reads, until the client says goodbye, and then says goodbye itself.
+struct Echo {
+    listener: net.Listener,
+    config: tls.Config,
+    // How many connections it takes before it ends.
+    connections: i32,
+}
+
+fn echo(server: Echo) {
+    for n in 0..server.connections {
+        let mut conn = match net.accept(&server.listener, 5 * time.SECOND) {
+            Result.Ok(conn) => conn,
+            Result.Err(_) => return,
+        }
+        match tls.accept(&mut conn, &server.config) {
+            Result.Ok(_) => {},
+            Result.Err(_) => assert(false),
+        }
+        net.read_within(&mut conn, 5 * time.SECOND)
+        net.write_within(&mut conn, 5 * time.SECOND)
+        loop {
+            let mut bytes = string_new()
+            match conn.read(&mut bytes, 4096) {
+                Result.Ok(count) => if count == 0 {
+                    break
+                },
+                Result.Err(_) => break,
+            }
+            match conn.write(&bytes) {
+                Result.Ok(_) => {},
+                Result.Err(_) => break,
+            }
+        }
+    }
+}
+
+struct Running {
+    port: i32,
+    group: task.Group,
+}
+
+fn start_echo(config: tls.Config, connections: i32) -> Running {
+    let listener = listener()
+    let port = net.port(&listener)
+    let group = task.group()
+    assert(task.start_with(&group, Echo { listener: listener, config: config, connections: connections }, echo))
+    Running { port: port, group: group }
+}
+
+fn dialed(port: i32, config: &tls.Config) -> net.Conn {
+    match tls.dial(&local(), port, config, 5 * time.SECOND) {
+        Result.Ok(conn) => conn,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn send(conn: &mut net.Conn, bytes: &String) {
+    match conn.write(bytes) {
+        Result.Ok(count) => assert(count == string_len(bytes)),
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+        }
+    }
+}
+
+// Reads until `count` bytes have come.
+fn take(conn: &mut net.Conn, count: i32) -> String {
+    let mut got = string_new()
+    while string_len(&got) < count {
+        match conn.read(&mut got, count - string_len(&got)) {
+            Result.Ok(n) => if n == 0 {
+                break
+            },
+            Result.Err(error) => {
+                print(&error.message)
+                assert(false)
+            }
+        }
+    }
+    got
+}
+
+fn test_what_is_written_comes_back_through_tls() {
+    let server = start_echo(settings(), 1)
+    let config = trusting()
+    let mut conn = dialed(server.port, &config)
+    assert(is(&tls.version(&conn), "TLSv1.3"))
+    assert(string_len(&tls.protocol(&conn)) == 0)
+    send(&mut conn, &string_from("hello"))
+    let answer = take(&mut conn, 5)
+    assert(is(&answer, "hello"))
+
+    // More than the buffers of the two sockets hold, in records of TLS
+    // that are read in parts.
+    let mut big = string_new()
+    for i in 0..3000 {
+        string_push_str(&mut big, "0123456789abcdefghijklmnopqrstuvwxyz\n")
+    }
+    send(&mut conn, &big)
+    let back = take(&mut conn, string_len(&big))
+    assert(string_eq(&back, &big))
+
+    // A read with nothing to read ends when its time is over, and the
+    // connection can still be used after.
+    net.read_within(&mut conn, 50 * time.MILLISECOND)
+    let mut nothing = string_new()
+    match conn.read(&mut nothing, 100) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(net.timed_out(&error)),
+    }
+    net.read_within(&mut conn, 5 * time.SECOND)
+    assert(net.quiet(&conn))
+    send(&mut conn, &string_from("again"))
+    let again = take(&mut conn, 5)
+    assert(is(&again, "again"))
+
+    // The server answers the goodbye with its own, and a read sees the
+    // end.
+    match net.end_writing(&mut conn) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    match conn.read(&mut nothing, 100) {
+        Result.Ok(count) => assert(count == 0),
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+        }
+    }
+    task.wait(&server.group)
+}
+
+// What a dial says went wrong, or empty if it did not.
+fn refusal(host: str, port: i32, config: &tls.Config) -> String {
+    match tls.dial(&string_from(host), port, config, 5 * time.SECOND) {
+        Result.Ok(_) => string_new(),
+        Result.Err(error) => error.message,
+    }
+}
+
+fn test_a_certificate_that_is_not_accepted() {
+    let server = start_echo(settings(), 4)
+    // A root the client does not know.
+    let strict = tls.client()
+    let why = refusal("127.0.0.1", server.port, &strict)
+    assert(contains(&why, "certificate of the server is not accepted"))
+
+    // A known root, and another name than the one asked for.
+    let config = trusting()
+    let mut conn = match net.connect(&local(), server.port, 5 * time.SECOND) {
+        Result.Ok(conn) => conn,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+    match tls.connect(&mut conn, &string_from("example.com"), &config, 5 * time.SECOND) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(contains(&error.message, "not accepted: hostname mismatch")),
+    }
+
+    // The name of the certificate, which the address answers to.
+    let named = refusal("localhost", server.port, &config)
+    assert(string_len(&named) == 0)
+
+    // And the client that checks nothing takes it.
+    let mut careless = tls.client()
+    tls.accept_any_certificate(&mut careless)
+    let unchecked = refusal("127.0.0.1", server.port, &careless)
+    assert(string_len(&unchecked) == 0)
+    task.wait(&server.group)
+}
+
+fn test_settings_that_cannot_be() {
+    match tls.server(&server_certificate(), &root()) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(contains(&error.message, "no private key")),
+    }
+    match tls.server(&string_from("nonsense"), &server_key()) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(contains(&error.message, "no certificate")),
+    }
+    let mut client = tls.client()
+    match tls.add_root(&mut client, &string_new()) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+}
+
+fn test_the_protocol_is_settled_by_alpn() {
+    let mut served = settings()
+    tls.protocols(&mut served, &string_from("h2,http/1.1"))
+    let server = start_echo(served, 1)
+    let mut config = trusting()
+    tls.protocols(&mut config, &string_from("http/1.1,h2"))
+    let conn = dialed(server.port, &config)
+    // The order of the server decides.
+    assert(is(&tls.protocol(&conn), "h2"))
+}
+
+// A server that answers in the clear.
+fn answer_plainly(listener: net.Listener) {
+    match net.accept(&listener, 5 * time.SECOND) {
+        Result.Ok(conn) => {
+            let mut conn = conn
+            match conn.write(&string_from("HTTP/1.1 400 Bad Request\r\n\r\n")) {
+                Result.Ok(_) => {},
+                Result.Err(_) => {},
+            }
+        },
+        Result.Err(_) => {},
+    }
+}
+
+fn test_a_server_that_does_not_speak_tls() {
+    let listener = listener()
+    let port = net.port(&listener)
+    let group = task.group()
+    assert(task.start_with(&group, listener, answer_plainly))
+    let why = refusal("127.0.0.1", port, &trusting())
+    assert(contains(&why, "the handshake failed") || contains(&why, "Connection reset"))
+    task.wait(&group)
+}
+
+// A connection of a server of turns that takes four bytes at a turn, so
+// that most of a record of TLS is left in the layer after each.
+struct Slow {
+    config: Shared<tls.Config>,
+}
+
+fn slowly(state: &Slow, conn: &mut net.Conn, started: &mut bool, on: net.On) -> net.Turn {
+    if !started {
+        started = true
+        match tls.accept(conn, &*state.config) {
+            Result.Ok(_) => {},
+            Result.Err(_) => return net.Turn.Close,
+        }
+    }
+    net.read_within(conn, 1)
+    let mut bytes = string_new()
+    match conn.read(&mut bytes, 4) {
+        Result.Ok(count) => if count == 0 {
+            return net.Turn.Close
+        },
+        Result.Err(error) => return if net.timed_out(&error) { net.Turn.Wait } else { net.Turn.Close },
+    }
+    match conn.write(&bytes) {
+        Result.Ok(_) => net.Turn.Wait,
+        Result.Err(_) => net.Turn.Close,
+    }
+}
+
+fn no() -> bool {
+    false
+}
+
+struct Turning {
+    listener: net.Listener,
+    state: Slow,
+}
+
+fn serve_slowly(turning: Turning) {
+    net.serve_turns(turning.listener, bind(turning.state, slowly), no, 8, 30 * time.SECOND)
+}
+
+fn test_a_server_whose_quiet_connections_hold_no_thread() {
+    let listener = listener()
+    let port = net.port(&listener)
+    let group = task.group()
+    assert(task.start_with(&group, Turning { listener: listener, state: Slow { config: shared_new(settings()) } }, serve_slowly))
+
+    let config = trusting()
+    let mut conn = dialed(port, &config)
+    net.read_within(&mut conn, 5 * time.SECOND)
+    let mut line = string_new()
+    for i in 0..100 {
+        string_push_str(&mut line, "0123456789")
+    }
+    // Twice, with the connection quiet between them.
+    for round in 0..2 {
+        send(&mut conn, &line)
+        let back = take(&mut conn, string_len(&line))
+        assert(string_eq(&back, &line))
+        time.sleep(100 * time.MILLISECOND)
+    }
+    assert(net.busy_connections() == 0)
+    net.stop()
+    task.wait(&group)
+}
+
+fn root() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN CERTIFICATE-----\n")
+    string_push_str(&mut pem, "MIIBejCCASCgAwIBAgIUbsiV/pi2M674JK20s6j1o/LDu1wwCgYIKoZIzj0EAwIw\n")
+    string_push_str(&mut pem, "GjEYMBYGA1UEAwwPTkVYVVMgdGVzdCByb290MCAXDTI2MTIyNzAwMjUwNFoYDzIx\n")
+    string_push_str(&mut pem, "MjYxMjAzMDAyNTA0WjAaMRgwFgYDVQQDDA9ORVhVUyB0ZXN0IHJvb3QwWTATBgcq\n")
+    string_push_str(&mut pem, "hkjOPQIBBggqhkjOPQMBBwNCAASLW/jn53WpTscDgtJzRNCg8PGaXqYhNnDAnDpw\n")
+    string_push_str(&mut pem, "V3byM491f0GHq0SS8iDC24yRxBvHgOA9oEmpeoceTV3EzlOuo0IwQDAdBgNVHQ4E\n")
+    string_push_str(&mut pem, "FgQUEKNPeOm6FbiYZoCdfPfiBLFCywQwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8B\n")
+    string_push_str(&mut pem, "Af8EBAMCAQYwCgYIKoZIzj0EAwIDSAAwRQIhAIdwLShHpZMHfM55XFQ4yPdBNAnz\n")
+    string_push_str(&mut pem, "t0EmtMTJ9qxQoCJeAiBXMHO2OE/VgbyePTZ9FLDzNh1EklL1Egm52c6YulfRkQ==\n")
+    string_push_str(&mut pem, "-----END CERTIFICATE-----\n")
+    pem
+}
+
+fn server_certificate() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN CERTIFICATE-----\n")
+    string_push_str(&mut pem, "MIIBwjCCAWigAwIBAgIUOLVM7h4lPnrA4gsx51chxN28N5swCgYIKoZIzj0EAwIw\n")
+    string_push_str(&mut pem, "GjEYMBYGA1UEAwwPTkVYVVMgdGVzdCByb290MCAXDTI2MTIyNzAwMjUwNFoYDzIx\n")
+    string_push_str(&mut pem, "MjYxMjAzMDAyNTA0WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIB\n")
+    string_push_str(&mut pem, "BggqhkjOPQMBBwNCAATujvpnIsnzakKDdjHXvpcB8vhx7E+CaD8AGBPZYLu156K1\n")
+    string_push_str(&mut pem, "e07ZaIYvuN4YzFiSoGGrSpCMHQWZks8jm3OnLq3to4GPMIGMMBoGA1UdEQQTMBGC\n")
+    string_push_str(&mut pem, "CWxvY2FsaG9zdIcEfwAAATAJBgNVHRMEAjAAMBMGA1UdJQQMMAoGCCsGAQUFBwMB\n")
+    string_push_str(&mut pem, "MA4GA1UdDwEB/wQEAwIHgDAdBgNVHQ4EFgQUOwvGdAN27ALpJKPc4eeVcYhzqRYw\n")
+    string_push_str(&mut pem, "HwYDVR0jBBgwFoAUEKNPeOm6FbiYZoCdfPfiBLFCywQwCgYIKoZIzj0EAwIDSAAw\n")
+    string_push_str(&mut pem, "RQIgbSXbX7FxN2A4ubIs3GPBq1NB/cNVOLrYf0BPBS+5jV8CIQD1Z568yPRqqXQV\n")
+    string_push_str(&mut pem, "jWU19s7nO0K2XgbHrIWBkXMehp1ZPA==\n")
+    string_push_str(&mut pem, "-----END CERTIFICATE-----\n")
+    pem
+}
+
+fn server_key() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN PRIVATE KEY-----\n")
+    string_push_str(&mut pem, "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgkLxS9C1x5sLgeQGH\n")
+    string_push_str(&mut pem, "sh3MPhFXHQZCY7qixUeGwaNIYb+hRANCAATujvpnIsnzakKDdjHXvpcB8vhx7E+C\n")
+    string_push_str(&mut pem, "aD8AGBPZYLu156K1e07ZaIYvuN4YzFiSoGGrSpCMHQWZks8jm3OnLq3t\n")
+    string_push_str(&mut pem, "-----END PRIVATE KEY-----\n")
+    pem
+}

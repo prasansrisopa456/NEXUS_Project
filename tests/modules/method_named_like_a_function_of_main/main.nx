@@ -1,0 +1,25 @@
+// expect: 4
+// expect: 9
+// A method of a trait is called inside another module although the main
+// file has a function of the same name.
+import shape
+
+struct A {
+    n: i32,
+}
+
+impl shape.Named for A {
+    fn name(self: &A) -> i32 {
+        self.n
+    }
+}
+
+fn name(a: i32) -> i32 {
+    a
+}
+
+fn main() {
+    let a = A { n: 2 }
+    print(shape.twice(&a))
+    print(name(9))
+}

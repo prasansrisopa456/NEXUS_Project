@@ -1,0 +1,293 @@
+// Tokens signed with key pairs. The first tokens and the set of keys
+// were made with the `openssl` command, so what is checked is that
+// another program and this package agree.
+
+import "github.com/prasansrisopa456/NEXUS_Project/packages/jwt"
+import "github.com/prasansrisopa456/NEXUS_Project/packages/jwt/pk"
+import "std/crypto/pkey"
+import "std/encoding/json"
+
+const NOW: i64 = 1800000000
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+fn private(pem: &String) -> pkey.PrivateKey {
+    match pkey.private_key(pem) {
+        Result.Ok(key) => key,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn public(pem: &String) -> pkey.PublicKey {
+    match pkey.public_key(pem) {
+        Result.Ok(key) => key,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+// The `sub` of a token that is accepted, or why it is not.
+fn outcome(result: Result<json.Value, jwt.Error>) -> String {
+    match result {
+        Result.Ok(claims) => match json.text_at(&claims, "sub") {
+            Option.Some(sub) => sub,
+            Option.None => string_from("no sub"),
+        },
+        Result.Err(error) => string_from(jwt.describe(&error)),
+    }
+}
+
+fn set_of(text: &String) -> pk.Set {
+    match pk.parse_set(text) {
+        Result.Ok(set) => set,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn claims() -> json.Value {
+    let mut claims = json.object()
+    json.set(&mut claims, "sub", json.text("7"))
+    claims
+}
+
+fn signed(token: Result<String, jwt.Error>) -> String {
+    match token {
+        Result.Ok(token) => token,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn test_tokens_of_openssl_are_accepted() {
+    let rs = outcome(pk.verify(&rs_token(), &public(&rsa_public()), &jwt.rules(jwt.Algorithm.RS256, NOW)))
+    assert(is(&rs, "42"))
+    let es = outcome(pk.verify(&es_token(), &public(&ec_public()), &jwt.rules(jwt.Algorithm.ES256, NOW)))
+    assert(is(&es, "42"))
+    let ed = outcome(pk.verify(&ed_token(), &public(&ed_public()), &jwt.rules(jwt.Algorithm.EdDSA, NOW)))
+    assert(is(&ed, "42"))
+}
+
+fn test_a_set_of_keys() {
+    let set = set_of(&key_set())
+    // The key for encryption, the secret, and the other curve are left
+    // out.
+    assert(pk.size(&set) == 3)
+    let rs = outcome(pk.verify_with_set(&rs_token(), &set, &jwt.rules(jwt.Algorithm.RS256, NOW)))
+    assert(is(&rs, "42"))
+    let es = outcome(pk.verify_with_set(&es_token(), &set, &jwt.rules(jwt.Algorithm.ES256, NOW)))
+    assert(is(&es, "42"))
+    let ed = outcome(pk.verify_with_set(&ed_token(), &set, &jwt.rules(jwt.Algorithm.EdDSA, NOW)))
+    assert(is(&ed, "42"))
+    // The token is for another algorithm than the caller expects.
+    let other = outcome(pk.verify_with_set(&rs_token(), &set, &jwt.rules(jwt.Algorithm.ES256, NOW)))
+    assert(is(&other, "the key is not one for the algorithm"))
+    // A `kid` that no key of the set has.
+    let key = private(&ec_private())
+    let strange = signed(pk.sign(&claims(), &key, &string_from("nobody")))
+    let unknown = outcome(pk.verify_with_set(&strange, &set, &jwt.rules(jwt.Algorithm.ES256, NOW)))
+    assert(is(&unknown, "the key is not one for the algorithm"))
+    // No `kid`, and one key of the algorithm.
+    let bare = signed(pk.sign(&claims(), &key, &string_new()))
+    let taken = outcome(pk.verify_with_set(&bare, &set, &jwt.rules(jwt.Algorithm.ES256, NOW)))
+    assert(is(&taken, "7"))
+    match pk.parse_set(&string_from("{\"keys\": 3}")) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    match pk.parse_set(&string_from("not JSON")) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+}
+
+fn test_what_is_signed_here_is_accepted_and_published() {
+    let rsa = private(&rsa_private())
+    let token = signed(pk.sign(&claims(), &rsa, &string_from("mine")))
+    let ours = outcome(pk.verify(&token, &public(&rsa_public()), &jwt.rules(jwt.Algorithm.RS256, NOW)))
+    assert(is(&ours, "7"))
+    // The public key as a set of one, written and read again.
+    let member = match pk.jwk(&public(&rsa_public()), &string_from("mine")) {
+        Result.Ok(member) => member,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+    let mut members: List<json.Value> = list_new()
+    list_push(&mut members, member)
+    let mut document = json.object()
+    json.set(&mut document, "keys", json.Value.Array(members))
+    let set = set_of(&json.write(&document))
+    let through = outcome(pk.verify_with_set(&token, &set, &jwt.rules(jwt.Algorithm.RS256, NOW)))
+    assert(is(&through, "7"))
+
+    let ec = signed(pk.sign(&claims(), &private(&ec_private()), &string_new()))
+    let second = outcome(pk.verify(&ec, &public(&ec_public()), &jwt.rules(jwt.Algorithm.ES256, NOW)))
+    assert(is(&second, "7"))
+    let ed = signed(pk.sign(&claims(), &private(&ed_private()), &string_new()))
+    let third = outcome(pk.verify(&ed, &public(&ed_public()), &jwt.rules(jwt.Algorithm.EdDSA, NOW)))
+    assert(is(&third, "7"))
+}
+
+fn test_what_is_refused() {
+    let key = public(&rsa_public())
+    let rules = jwt.rules(jwt.Algorithm.RS256, NOW)
+    // A token signed with HMAC, the public key as its secret, which is
+    // the known confusion of the two.
+    let forged = jwt.sign(&claims(), &rsa_public(), jwt.Algorithm.HS256)
+    let confused = outcome(pk.verify(&forged, &key, &rules))
+    assert(is(&confused, "the token names another algorithm"))
+    // The same token where HMAC is expected, with the rules of RS256.
+    let plain = outcome(jwt.verify(&rs_token(), &rsa_public(), &rules))
+    assert(is(&plain, "the key is not one for the algorithm"))
+    // Another key of the same kind.
+    let other = match pkey.generate_rsa(2048) {
+        Result.Ok(other) => other,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+    let theirs = signed(pk.sign(&claims(), &other, &string_new()))
+    let wrong = outcome(pk.verify(&theirs, &key, &rules))
+    assert(is(&wrong, "the signature is wrong"))
+    // The claims are still checked.
+    let late = outcome(pk.verify(&rs_token(), &key, &jwt.rules(jwt.Algorithm.RS256, 4100000000)))
+    assert(is(&late, "the token has expired"))
+}
+
+fn rsa_private() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN PRIVATE KEY-----\n")
+    string_push_str(&mut pem, "MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCuV8ngAq4KLWQ4\n")
+    string_push_str(&mut pem, "MCWehxoQu4/Ksz988sabGqfC/R1sM8Ks0oHgosqQrxY+UpkQARqGmSpq1yQbcYHx\n")
+    string_push_str(&mut pem, "ON8H2zi7G7EOHgV393mrS8i7c3gnrAhGRW8WKp3lb5mnaBQDwK8J1TTuMPg4FNKR\n")
+    string_push_str(&mut pem, "7nib7PeZYBdedkZkKVf0m3sL28GqeLTVaz4lIclHP1YzP9wJOqAcSXxmRx4qUsFO\n")
+    string_push_str(&mut pem, "dVD6PyL3QS8M9Lcfz55llG5krCFarg25yTB6DrlnZqg3T4VXqgirAjosA4Z+/JMX\n")
+    string_push_str(&mut pem, "V4XJJlHRwSB/xF3ptrLTKnXbWM6Zlpzx+KHD7F2A+QJaWFRl/A0AX1nGmdIg8PEO\n")
+    string_push_str(&mut pem, "b/FnlOxtAgMBAAECggEAGlaE1uSmFOov6RUiTxqrOLqSdIAz0n/Sun0tDutc1eB+\n")
+    string_push_str(&mut pem, "mSE2zGWLeI7FgNDK8tIChzGoaM+WUtcJAb93t3YffJTTC1uZs+VHv4sJXi2Jig9r\n")
+    string_push_str(&mut pem, "3eyAuwvhIqzYvPj03RmaLUAaaPQuQOVUZ7DBDmf0LSWJIj93+YsNZen/OBa7i9xv\n")
+    string_push_str(&mut pem, "LlnsLn+OzC6AeRqolAmb9sJ94e7MXRoNyGdRsT9NM98NEjv4F+UdU7pl0ww6+NcZ\n")
+    string_push_str(&mut pem, "uBN93z6MEvijvhhye6jJ8wrfuyO7+DpmJyLxqcuuVK0RdBkfTkduD8bdm6T+OyZm\n")
+    string_push_str(&mut pem, "h8FiafBUM7GfD81OnZMGsQN3gAuUAFgDstUqaGYMOQKBgQDbuY2BpC2USlRRHGBG\n")
+    string_push_str(&mut pem, "P627VsxsGakmXykIvaDRvi9ElUMfpOkifOIllHh9gOh4zHMwqtBVg/DbcC+FzQhU\n")
+    string_push_str(&mut pem, "Jga+KPsgjsMKNm+5OBW+1XrZjXdLoHRdM+a5T5/ZPk6o2iYqr1DBZIygwr2L1y4e\n")
+    string_push_str(&mut pem, "qwtHhhggxZ73xQZOtKg8NjDhLwKBgQDLIDdO00nzAg5J9wXg8Zs8S8KM3diRsjV9\n")
+    string_push_str(&mut pem, "IoffQJZLn5yA+I7fieJbO2e2jcNUlFAjSiuSD39LyJXspfw6EZOzbBAGykYcX2pU\n")
+    string_push_str(&mut pem, "uKrbHkgXDZLZEMDORTZx9VJzCig/f13sgevKFY8wh4p/E8gDFGoaIcZWwHcNAYmv\n")
+    string_push_str(&mut pem, "6Yn/nsVNIwKBgGIsW9+K3ZqeQ2IiTZnVpehIdfnu1TcB2bHAGHTehvwbvOwMoOX5\n")
+    string_push_str(&mut pem, "6olj9xoMWNJwdx9NktxCoYFKdNFRtOD0RJr+cIYxg0+y1uRo/L5RYByIKr8tqBBk\n")
+    string_push_str(&mut pem, "ujgeLYvBXR/wqJD12B0wsey6Vjp/IGovflCsx2cNJWQLMjBEY87TX6+dAoGADKk8\n")
+    string_push_str(&mut pem, "aVBoOpp1M40PM787kt2SCd/GIQa/qMYfO/41oA8Z3TwhA7P/hPpF864Qb9QyzpBP\n")
+    string_push_str(&mut pem, "+PG4WIvvNGoAN8pir3tb4GB5UEluQkukcrYHflBdR+RwcCsGQsIs2njWm2af/x72\n")
+    string_push_str(&mut pem, "CImhfD/mlRcxj2eVWX2jdELY6NmgsHNZI7LMz4sCgYBS+24VHOc/riHjBCxeJFas\n")
+    string_push_str(&mut pem, "PbYMHsILaBpfxJtDHWuMLARvWlzANr7M9nI40ItcpsU0GJ/I93jkVGhjZrPzkyTf\n")
+    string_push_str(&mut pem, "I9w9hasj7JS5z4vsomgNWG1XPxE3AVKClbWhY5uiwjUubK/fAqnEwUA3E3L0Tqbi\n")
+    string_push_str(&mut pem, "saxU/hKitqOrzQUplaIuPQ==\n")
+    string_push_str(&mut pem, "-----END PRIVATE KEY-----\n")
+    pem
+}
+
+fn rsa_public() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN PUBLIC KEY-----\n")
+    string_push_str(&mut pem, "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArlfJ4AKuCi1kODAlnoca\n")
+    string_push_str(&mut pem, "ELuPyrM/fPLGmxqnwv0dbDPCrNKB4KLKkK8WPlKZEAEahpkqatckG3GB8TjfB9s4\n")
+    string_push_str(&mut pem, "uxuxDh4Fd/d5q0vIu3N4J6wIRkVvFiqd5W+Zp2gUA8CvCdU07jD4OBTSke54m+z3\n")
+    string_push_str(&mut pem, "mWAXXnZGZClX9Jt7C9vBqni01Ws+JSHJRz9WMz/cCTqgHEl8ZkceKlLBTnVQ+j8i\n")
+    string_push_str(&mut pem, "90EvDPS3H8+eZZRuZKwhWq4Nuckweg65Z2aoN0+FV6oIqwI6LAOGfvyTF1eFySZR\n")
+    string_push_str(&mut pem, "0cEgf8Rd6bay0yp121jOmZac8fihw+xdgPkCWlhUZfwNAF9ZxpnSIPDxDm/xZ5Ts\n")
+    string_push_str(&mut pem, "bQIDAQAB\n")
+    string_push_str(&mut pem, "-----END PUBLIC KEY-----\n")
+    pem
+}
+
+fn ec_private() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN PRIVATE KEY-----\n")
+    string_push_str(&mut pem, "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgXXhrmhSbsQzhn+GD\n")
+    string_push_str(&mut pem, "B/8QtTS+HMngSH0bK7dzGbMJEsWhRANCAAR3w0ztCCngA3+qQW+6cVwGM7J31b2b\n")
+    string_push_str(&mut pem, "m+49qiOj3d2QONST9/EakdAGqU0TX+1+dWqSXm1ayVHnosWCl7C9QHxJ\n")
+    string_push_str(&mut pem, "-----END PRIVATE KEY-----\n")
+    pem
+}
+
+fn ec_public() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN PUBLIC KEY-----\n")
+    string_push_str(&mut pem, "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEd8NM7Qgp4AN/qkFvunFcBjOyd9W9\n")
+    string_push_str(&mut pem, "m5vuPaojo93dkDjUk/fxGpHQBqlNE1/tfnVqkl5tWslR56LFgpewvUB8SQ==\n")
+    string_push_str(&mut pem, "-----END PUBLIC KEY-----\n")
+    pem
+}
+
+fn ed_private() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN PRIVATE KEY-----\n")
+    string_push_str(&mut pem, "MC4CAQAwBQYDK2VwBCIEILWnDSb9VXqmGcYY6cxJWoWDcmQp1iUkTREXruAu/yfm\n")
+    string_push_str(&mut pem, "-----END PRIVATE KEY-----\n")
+    pem
+}
+
+fn ed_public() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN PUBLIC KEY-----\n")
+    string_push_str(&mut pem, "MCowBQYDK2VwAyEAwNwmRBOHX1wRy9QJxstlc72jP6BZSi8dsRxLY75p4K8=\n")
+    string_push_str(&mut pem, "-----END PUBLIC KEY-----\n")
+    pem
+}
+fn rs_token() -> String {
+    let mut text = string_new()
+    string_push_str(&mut text, "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InIxIn0.eyJzdWIiOiI0MiIsIm5hbWUiOiJtYWRlIGJ5IG9wZW5zc2wi")
+    string_push_str(&mut text, "LCJleHAiOjQwMDAwMDAwMDB9.Bir2RYC-HXy9pLtzE1Etv-6twK0rLaJ9MFGadbFE1SXeXYS3q9Tm1oLNKOcwk5t8YYIc3BdyhAH")
+    string_push_str(&mut text, "ZIxmShXp2C15BIlEvj-25gPs5ygOuC3yeiIWg8COBB6IcZnqKJWD6ABoYH9LYMup9nOJbiU7QOqx6gxwrX8Cg8-P-uAVKXyep1yl")
+    string_push_str(&mut text, "6PMfSXW_IM6cVevMUUBzNmQE_Src9MXL-T2Tp-Yt7eREv7l4XjXS7loMpNxfFa8HOV_MqpOSZCmpN4KFUrRtA7yW4SvusE8kQq4f")
+    string_push_str(&mut text, "gCyDLM82dj_pHjQ0b9IRcYH5sXyDbRogx1Q9iViTdzlQ-qSFFSiCc4Bedm3ihFll8NA")
+    text
+}
+
+fn es_token() -> String {
+    let mut text = string_new()
+    string_push_str(&mut text, "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImUxIn0.eyJzdWIiOiI0MiIsIm5hbWUiOiJtYWRlIGJ5IG9wZW5zc2wi")
+    string_push_str(&mut text, "LCJleHAiOjQwMDAwMDAwMDB9.QFsneAthSDs5cuwqYZKd4OZPVLshlEvvbLULOQrEGBMCqptbFnV8srOTkfQ3SmK6Fg3ZFHkmxeC")
+    string_push_str(&mut text, "YBG2L6EtT8w")
+    text
+}
+
+fn ed_token() -> String {
+    let mut text = string_new()
+    string_push_str(&mut text, "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImQxIn0.eyJzdWIiOiI0MiIsIm5hbWUiOiJtYWRlIGJ5IG9wZW5zc2wi")
+    string_push_str(&mut text, "LCJleHAiOjQwMDAwMDAwMDB9.aGC0HiTFWJ2s1avgdapFecgvy-o6p2mqOak2QRe10zdBM89oSZ9YqJpo3ifrQzge75Q2LNGdkGy")
+    string_push_str(&mut text, "DopdtGY29CQ")
+    text
+}
+
+fn key_set() -> String {
+    let mut text = string_new()
+    string_push_str(&mut text, "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"r1\",\"use\":\"sig\",\"alg\":\"RS256\",\"n\":\"rlfJ4AKuCi1kODAlnocaELuPyrM_fPLGmxqn")
+    string_push_str(&mut text, "wv0dbDPCrNKB4KLKkK8WPlKZEAEahpkqatckG3GB8TjfB9s4uxuxDh4Fd_d5q0vIu3N4J6wIRkVvFiqd5W-Zp2gUA8CvCdU07jD4")
+    string_push_str(&mut text, "OBTSke54m-z3mWAXXnZGZClX9Jt7C9vBqni01Ws-JSHJRz9WMz_cCTqgHEl8ZkceKlLBTnVQ-j8i90EvDPS3H8-eZZRuZKwhWq4N")
+    string_push_str(&mut text, "uckweg65Z2aoN0-FV6oIqwI6LAOGfvyTF1eFySZR0cEgf8Rd6bay0yp121jOmZac8fihw-xdgPkCWlhUZfwNAF9ZxpnSIPDxDm_x")
+    string_push_str(&mut text, "Z5TsbQ\",\"e\":\"AQAB\"},{\"kty\":\"EC\",\"kid\":\"e1\",\"crv\":\"P-256\",\"x\":\"d8NM7Qgp4AN_qkFvunFcBjOyd9W9m5vuPaojo9")
+    string_push_str(&mut text, "3dkDg\",\"y\":\"1JP38RqR0AapTRNf7X51apJebVrJUeeixYKXsL1AfEk\"},{\"kty\":\"OKP\",\"kid\":\"d1\",\"crv\":\"Ed25519\",\"x")
+    string_push_str(&mut text, "\":\"wNwmRBOHX1wRy9QJxstlc72jP6BZSi8dsRxLY75p4K8\"},{\"kty\":\"RSA\",\"kid\":\"for-encryption\",\"use\":\"enc\",\"n\"")
+    string_push_str(&mut text, ":\"rlfJ4AKuCi1kODAlnocaELuPyrM_fPLGmxqnwv0dbDPCrNKB4KLKkK8WPlKZEAEahpkqatckG3GB8TjfB9s4uxuxDh4Fd_d5q0")
+    string_push_str(&mut text, "vIu3N4J6wIRkVvFiqd5W-Zp2gUA8CvCdU07jD4OBTSke54m-z3mWAXXnZGZClX9Jt7C9vBqni01Ws-JSHJRz9WMz_cCTqgHEl8Zk")
+    string_push_str(&mut text, "ceKlLBTnVQ-j8i90EvDPS3H8-eZZRuZKwhWq4Nuckweg65Z2aoN0-FV6oIqwI6LAOGfvyTF1eFySZR0cEgf8Rd6bay0yp121jOmZ")
+    string_push_str(&mut text, "ac8fihw-xdgPkCWlhUZfwNAF9ZxpnSIPDxDm_xZ5TsbQ\",\"e\":\"AQAB\"},{\"kty\":\"oct\",\"kid\":\"secret\",\"k\":\"c2VjcmV0\"")
+    string_push_str(&mut text, "},{\"kty\":\"EC\",\"kid\":\"other-curve\",\"crv\":\"P-384\",\"x\":\"AA\",\"y\":\"AA\"}]}")
+    text
+}

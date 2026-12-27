@@ -1,0 +1,57 @@
+// HTTP over TLS: the server of `std/net/http` and its client, with
+// `std/crypto/tls` on the connections. It is apart from
+// `std/net/http` so that only a program that speaks TLS needs OpenSSL
+// to build.
+//
+//     let config = tls.server(&certificate, &key)?
+//     https.run(listener, http.handler(router), http.limits(), config)
+//
+//     let answer = https.get(&http.client(), &string_from("https://example.com/"))?
+
+import "std/net"
+import "std/net/http"
+import "std/io"
+import "std/crypto/tls"
+
+fn start(config: &tls.Config, conn: &mut net.Conn) -> bool {
+    match tls.accept(conn, config) {
+        Result.Ok(_) => true,
+        Result.Err(_) => false,
+    }
+}
+
+/// `http.run` over TLS, with the certificate and key of `config`, which
+/// `tls.server` made. A connection waits without a thread as under
+/// `http.run`, and its handshake must be done within `head_time`.
+pub fn run(listener: net.Listener, handler: Bound<fn(&mut http.Request) -> http.Response>, limits: http.Limits, config: tls.Config) {
+    http.run_over(listener, handler, limits, bind(config, start))
+}
+
+fn failed(message: str) -> io.Error {
+    io.Error { code: 0, message: string_from(message) }
+}
+
+/// Sends one request to a URL of `https://` or `http://` and reads the
+/// answer, as `http.fetch` does. The certificate of the server is
+/// checked as `config` says, which `tls.client` made.
+pub fn fetch_with(config: &tls.Config, client: &http.Client, method: str, url: &String, headers: &List<http.Header>, body: &String) -> Result<http.Response, io.Error> {
+    let url = match http.parse_url(url) {
+        Option.Some(url) => url,
+        Option.None => return Result.Err(failed("the URL is not one of `https://` or `http://`")),
+    }
+    let mut conn = net.connect(&url.host, url.port, client.wait)?
+    if url.secure {
+        tls.connect(&mut conn, &url.host, config, client.wait)?
+    }
+    http.send_over(&mut conn, client, method, &url, headers, body)
+}
+
+/// `fetch_with` for servers with a certificate that the system knows.
+pub fn fetch(client: &http.Client, method: str, url: &String, headers: &List<http.Header>, body: &String) -> Result<http.Response, io.Error> {
+    fetch_with(&tls.client(), client, method, url, headers, body)
+}
+
+/// The answer to `GET url`.
+pub fn get(client: &http.Client, url: &String) -> Result<http.Response, io.Error> {
+    fetch(client, "GET", url, &list_new(), &string_new())
+}

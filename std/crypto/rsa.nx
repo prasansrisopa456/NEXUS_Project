@@ -1,0 +1,34 @@
+// RSA signatures: PKCS #1 1.5 with SHA-256, which is `RS256` in a
+// token. Keys are those of `std/crypto/pkey`.
+
+import "std/crypto/pkey"
+
+fn wrong() -> pkey.Error {
+    pkey.Error { message: string_from("the key is not one of RSA with 2048 bits or more") }
+}
+
+fn fits(key: &pkey.PublicKey) -> bool {
+    match pkey.kind(key) {
+        pkey.Kind.Rsa => pkey.bits(key) >= 2048,
+        _ => false,
+    }
+}
+
+/// A new key of `size` bits, from 2048 to 8192.
+pub fn generate(size: i32) -> Result<pkey.PrivateKey, pkey.Error> {
+    pkey.generate_rsa(size)
+}
+
+/// The signature of `message`, as many bytes as the modulus of the key.
+pub fn sign(key: &pkey.PrivateKey, message: &String) -> Result<String, pkey.Error> {
+    match pkey.private_kind(key) {
+        pkey.Kind.Rsa => pkey.sign(key, message),
+        _ => Result.Err(wrong()),
+    }
+}
+
+/// Whether `signature` is that of `message`. A key that is not of RSA,
+/// or is shorter than 2048 bits, verifies nothing.
+pub fn verify(key: &pkey.PublicKey, message: &String, signature: &String) -> bool {
+    fits(key) && pkey.verify(key, message, signature)
+}

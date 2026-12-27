@@ -1,21 +1,34 @@
 // What the service keeps, and every statement it sends to its
 // database. The rest of the program knows users and notes, not SQL.
 //
+// The database is SQLite, PostgreSQL, or MySQL. Most statements are
+// the same text for all three, and are written once, for any
+// `sql.Connection`; where a database differs, the statement is chosen
+// here.
+//
 // A function here takes a connection from the pool, uses it, and lets
 // it go back. The threads of the server share nothing in NEXUS, so each
-// request has its own connection while it runs; SQLite lets them read
-// at once and makes writers wait their turn.
+// request has its own connection while it runs.
 
 import "github.com/prasansrisopa456/NEXUS_Project/packages/sqlite"
+import "github.com/prasansrisopa456/NEXUS_Project/packages/postgres"
+import "github.com/prasansrisopa456/NEXUS_Project/packages/mysql"
 import "std/database/sql"
 import "std/crypto/pbkdf2"
 import "std/crypto/rand"
 import "std/crypto/hmac"
 import "std/time"
 
+/// The database, by the pool of its connections.
+pub enum Backend {
+    Sqlite(sqlite.Pool),
+    Postgres(postgres.Pool),
+    Mysql(mysql.Pool),
+}
+
 /// Where the database is, and how hard a password is made to guess.
 pub struct Store {
-    pool: sqlite.Pool,
+    backend: Backend,
     // Rounds of PBKDF2 for a password that is set from now on. One
     // that is stored keeps the count it was made with.
     rounds: i32,
@@ -31,47 +44,110 @@ pub struct Note {
 /// The most notes one answer lists.
 pub const MOST_LISTED: i64 = 100
 
+// Connections the pool of SQLite keeps open while nobody uses them. The
+// server has a thread for every client, so more than this can be in
+// use.
+const KEPT_OPEN: i32 = 32
+// The most connections to a server of a database. A request that finds
+// them all in use waits for one.
+const MOST_CONNECTIONS: i32 = 20
+
 pub fn copy(store: &Store) -> Store {
-    Store { pool: sqlite.same(&store.pool), rounds: store.rounds }
+    let backend = &store.backend
+    let same = match backend {
+        Backend.Sqlite(pool) => Backend.Sqlite(sqlite.same(pool)),
+        Backend.Postgres(pool) => Backend.Postgres(postgres.same(pool)),
+        Backend.Mysql(pool) => Backend.Mysql(mysql.same(pool)),
+    }
+    Store { backend: same, rounds: store.rounds }
 }
 
-// Connections the pool keeps open while nobody uses them. The server
-// has a thread for every client, so more than this can be in use.
-const KEPT_OPEN: i32 = 32
+// ---- opening ----
+
+fn execute<C: sql.Connection>(db: &mut C, statement: str) -> Result<sql.Done, sql.Error> {
+    db.execute(statement, &sql.params())
+}
 
 /// Makes the file at `path` and its tables if they are not there, and
-/// gives the store on it. Run once, before the server takes requests.
-pub fn open(path: &String, rounds: i32) -> Result<Store, sql.Error> {
+/// gives the store on it. Run once, before the server takes requests,
+/// as the two below are.
+pub fn open_sqlite(path: &String, rounds: i32) -> Result<Store, sql.Error> {
     let mut db = sqlite.open(path)?
     // Readers do not wait for a writer in this mode. The file keeps
     // the setting.
-    db.execute("PRAGMA journal_mode = WAL", &sql.params())?
-    db.execute("CREATE TABLE IF NOT EXISTS users (name TEXT PRIMARY KEY, salt BLOB NOT NULL, key BLOB NOT NULL, rounds INTEGER NOT NULL) WITHOUT ROWID", &sql.params())?
-    db.execute("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL REFERENCES users (name), text TEXT NOT NULL, created INTEGER NOT NULL)", &sql.params())?
-    db.execute("CREATE INDEX IF NOT EXISTS notes_of_owner ON notes (owner, id)", &sql.params())?
-    Result.Ok(Store { pool: sqlite.pool(path, KEPT_OPEN), rounds: rounds })
+    execute(&mut db, "PRAGMA journal_mode = WAL")?
+    execute(&mut db, "CREATE TABLE IF NOT EXISTS users (name TEXT PRIMARY KEY, salt BLOB NOT NULL, key BLOB NOT NULL, rounds INTEGER NOT NULL) WITHOUT ROWID")?
+    execute(&mut db, "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL REFERENCES users (name), text TEXT NOT NULL, created INTEGER NOT NULL)")?
+    execute(&mut db, "CREATE INDEX IF NOT EXISTS notes_of_owner ON notes (owner, id)")?
+    Result.Ok(Store { backend: Backend.Sqlite(sqlite.pool(path, KEPT_OPEN)), rounds: rounds })
 }
 
-fn connect(store: &Store) -> Result<sqlite.Database, sql.Error> {
-    let mut db = sqlite.take(&store.pool)?
+/// The same on a server of PostgreSQL.
+pub fn open_postgres(config: postgres.Config, rounds: i32) -> Result<Store, sql.Error> {
+    let pool = postgres.pool(config, MOST_CONNECTIONS)
+    let mut db = postgres.take(&pool)?
+    execute(&mut db, "CREATE TABLE IF NOT EXISTS users (name text PRIMARY KEY, salt bytea NOT NULL, key bytea NOT NULL, rounds integer NOT NULL)")?
+    execute(&mut db, "CREATE TABLE IF NOT EXISTS notes (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, owner text NOT NULL REFERENCES users (name), text text NOT NULL, created bigint NOT NULL)")?
+    execute(&mut db, "CREATE INDEX IF NOT EXISTS notes_of_owner ON notes (owner, id)")?
+    Result.Ok(Store { backend: Backend.Postgres(postgres.same(&pool)), rounds: rounds })
+}
+
+/// The same on a server of MySQL. A name is compared byte for byte, so
+/// that `Ann` is not `ann`, as in the other two.
+pub fn open_mysql(config: mysql.Config, rounds: i32) -> Result<Store, sql.Error> {
+    let pool = mysql.pool(config, MOST_CONNECTIONS)
+    let mut db = mysql.take(&pool)?
+    execute(&mut db, "CREATE TABLE IF NOT EXISTS users (name varchar(190) COLLATE utf8mb4_bin PRIMARY KEY, salt varbinary(64) NOT NULL, `key` varbinary(64) NOT NULL, rounds integer NOT NULL)")?
+    execute(&mut db, "CREATE TABLE IF NOT EXISTS notes (id bigint AUTO_INCREMENT PRIMARY KEY, owner varchar(190) COLLATE utf8mb4_bin NOT NULL, text text NOT NULL, created bigint NOT NULL, INDEX notes_of_owner (owner, id), FOREIGN KEY (owner) REFERENCES users (name))")?
+    Result.Ok(Store { backend: Backend.Mysql(mysql.same(&pool)), rounds: rounds })
+}
+
+fn sqlite_connection(pool: &sqlite.Pool) -> Result<sqlite.Database, sql.Error> {
+    let mut db = sqlite.take(pool)?
     // A note cannot name a user that is not there. SQLite checks this
     // only where a connection asks for it.
-    db.execute("PRAGMA foreign_keys = ON", &sql.params())?
+    execute(&mut db, "PRAGMA foreign_keys = ON")?
     // What was written is safe from a crash of the program; the last
     // moments can be lost if the machine loses power. SQLite names
     // this setting for a file in the WAL mode.
-    db.execute("PRAGMA synchronous = NORMAL", &sql.params())?
+    execute(&mut db, "PRAGMA synchronous = NORMAL")?
     Result.Ok(db)
+}
+
+// ---- users ----
+
+fn find_user<C: sql.Connection>(db: &mut C, statement: str, user: &String) -> Result<sql.Rows, sql.Error> {
+    let mut with = sql.params()
+    sql.text(&mut with, user)
+    db.query(statement, &with)
+}
+
+fn user_row(store: &Store, user: &String) -> Result<sql.Rows, sql.Error> {
+    let usual: str = "SELECT salt, key, rounds FROM users WHERE name = ?"
+    let backend = &store.backend
+    match backend {
+        Backend.Sqlite(pool) => {
+            let mut db = sqlite_connection(pool)?
+            find_user(&mut db, usual, user)
+        },
+        Backend.Postgres(pool) => {
+            let mut db = postgres.take(pool)?
+            find_user(&mut db, usual, user)
+        },
+        Backend.Mysql(pool) => {
+            // `key` is a word of MySQL.
+            let mut db = mysql.take(pool)?
+            find_user(&mut db, "SELECT salt, `key`, rounds FROM users WHERE name = ?", user)
+        },
+    }
 }
 
 /// Whether `password` is the one stored for `user`. A user that is not
 /// there costs the same work as one that is, so the time of the answer
 /// does not tell which names exist.
 pub fn password_is(store: &Store, user: &String, password: &String) -> Result<bool, sql.Error> {
-    let mut db = connect(store)?
-    let mut with = sql.params()
-    sql.text(&mut with, user)
-    let rows = db.query("SELECT salt, key, rounds FROM users WHERE name = ?", &with)?
+    // The connection is back in the pool before the slow part starts.
+    let rows = user_row(store, user)?
     if sql.count(&rows) == 0 {
         pbkdf2.sha256(password, &string_from("no such user, 16"), store.rounds, 32)
         return Result.Ok(false)
@@ -91,6 +167,10 @@ pub fn password_is(store: &Store, user: &String, password: &String) -> Result<bo
     }
 }
 
+fn change<C: sql.Connection>(db: &mut C, statement: str, with: &sql.Params) -> Result<sql.Done, sql.Error> {
+    db.execute(statement, with)
+}
+
 /// Stores `password` for `user`, who is added if not there. The
 /// password itself is not kept: a salt, and a key made from both.
 pub fn set_password(store: &Store, user: &String, password: &String) -> Result<i32, sql.Error> {
@@ -101,10 +181,26 @@ pub fn set_password(store: &Store, user: &String, password: &String) -> Result<i
     sql.blob(&mut with, &salt)
     sql.blob(&mut with, &key)
     sql.int(&mut with, store.rounds as i64)
-    let mut db = connect(store)?
-    db.execute("INSERT INTO users (name, salt, key, rounds) VALUES (?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET salt = excluded.salt, key = excluded.key, rounds = excluded.rounds", &with)?
+    let usual: str = "INSERT INTO users (name, salt, key, rounds) VALUES (?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET salt = excluded.salt, key = excluded.key, rounds = excluded.rounds"
+    let backend = &store.backend
+    match backend {
+        Backend.Sqlite(pool) => {
+            let mut db = sqlite_connection(pool)?
+            change(&mut db, usual, &with)?
+        },
+        Backend.Postgres(pool) => {
+            let mut db = postgres.take(pool)?
+            change(&mut db, usual, &with)?
+        },
+        Backend.Mysql(pool) => {
+            let mut db = mysql.take(pool)?
+            change(&mut db, "INSERT INTO users (name, salt, `key`, rounds) VALUES (?, ?, ?, ?) AS fresh ON DUPLICATE KEY UPDATE salt = fresh.salt, `key` = fresh.`key`, rounds = fresh.rounds", &with)?
+        },
+    }
     Result.Ok(0)
 }
+
+// ---- notes ----
 
 fn note_at(rows: &sql.Rows, row: i32) -> Note {
     let id = match sql.int_at(rows, row, 0) {
@@ -122,6 +218,12 @@ fn note_at(rows: &sql.Rows, row: i32) -> Note {
     Note { id: id, text: text, created: created }
 }
 
+// Inserts a note and gives its number, where the driver knows it.
+fn insert<C: sql.Connection>(db: &mut C, with: &sql.Params) -> Result<i64, sql.Error> {
+    let done = db.execute("INSERT INTO notes (owner, text, created) VALUES (?, ?, ?)", with)?
+    Result.Ok(done.last_id)
+}
+
 /// Adds a note of `owner` and gives it back with its number.
 pub fn add_note(store: &Store, owner: &String, text: &String) -> Result<Note, sql.Error> {
     let created = time.unix()
@@ -129,14 +231,38 @@ pub fn add_note(store: &Store, owner: &String, text: &String) -> Result<Note, sq
     sql.text(&mut with, owner)
     sql.text(&mut with, text)
     sql.int(&mut with, created)
-    let mut db = connect(store)?
-    let done = db.execute("INSERT INTO notes (owner, text, created) VALUES (?, ?, ?)", &with)?
-    Result.Ok(Note { id: done.last_id, text: string_clone(text), created: created })
+    let backend = &store.backend
+    let id = match backend {
+        Backend.Sqlite(pool) => {
+            let mut db = sqlite_connection(pool)?
+            insert(&mut db, &with)?
+        },
+        Backend.Postgres(pool) => {
+            // PostgreSQL gives the number back as a row.
+            let mut db = postgres.take(pool)?
+            let rows = db.query("INSERT INTO notes (owner, text, created) VALUES (?, ?, ?) RETURNING id", &with)?
+            match sql.int_at(&rows, 0, 0) {
+                Option.Some(id) => id,
+                Option.None => 0,
+            }
+        },
+        Backend.Mysql(pool) => {
+            let mut db = mysql.take(pool)?
+            insert(&mut db, &with)?
+        },
+    }
+    Result.Ok(Note { id: id, text: string_clone(text), created: created })
 }
 
 fn keep_note(all: &mut List<Note>, row: &sql.Rows) -> bool {
     list_push(all, note_at(row, 0))
     true
+}
+
+fn collect<C: sql.Connection>(db: &mut C, find: &sql.Statement, with: &sql.Params) -> Result<List<Note>, sql.Error> {
+    let mut all: List<Note> = list_new()
+    sql.each(db, find, with, &mut all, keep_note)?
+    Result.Ok(all)
 }
 
 /// The notes of `owner`, the newest first, at most `MOST_LISTED`. With
@@ -154,10 +280,29 @@ pub fn notes(store: &Store, owner: &String, before: i64) -> Result<List<Note>, s
     }
     sql.add(&mut find, " ORDER BY id DESC LIMIT ?")
     sql.int(&mut with, MOST_LISTED)
-    let mut db = connect(store)?
-    let mut all: List<Note> = list_new()
-    sql.each(&mut db, &find, &with, &mut all, keep_note)?
-    Result.Ok(all)
+    let backend = &store.backend
+    match backend {
+        Backend.Sqlite(pool) => {
+            let mut db = sqlite_connection(pool)?
+            collect(&mut db, &find, &with)
+        },
+        Backend.Postgres(pool) => {
+            let mut db = postgres.take(pool)?
+            collect(&mut db, &find, &with)
+        },
+        Backend.Mysql(pool) => {
+            let mut db = mysql.take(pool)?
+            collect(&mut db, &find, &with)
+        },
+    }
+}
+
+fn find_note<C: sql.Connection>(db: &mut C, with: &sql.Params) -> Result<Option<Note>, sql.Error> {
+    let rows = db.query("SELECT id, text, created FROM notes WHERE id = ? AND owner = ?", with)?
+    if sql.count(&rows) == 0 {
+        return Result.Ok(Option.None)
+    }
+    Result.Ok(Option.Some(note_at(&rows, 0)))
 }
 
 /// The note with this number, if `owner` has one. The note of another
@@ -166,12 +311,21 @@ pub fn note(store: &Store, owner: &String, id: i64) -> Result<Option<Note>, sql.
     let mut with = sql.params()
     sql.int(&mut with, id)
     sql.text(&mut with, owner)
-    let mut db = connect(store)?
-    let rows = db.query("SELECT id, text, created FROM notes WHERE id = ? AND owner = ?", &with)?
-    if sql.count(&rows) == 0 {
-        return Result.Ok(Option.None)
+    let backend = &store.backend
+    match backend {
+        Backend.Sqlite(pool) => {
+            let mut db = sqlite_connection(pool)?
+            find_note(&mut db, &with)
+        },
+        Backend.Postgres(pool) => {
+            let mut db = postgres.take(pool)?
+            find_note(&mut db, &with)
+        },
+        Backend.Mysql(pool) => {
+            let mut db = mysql.take(pool)?
+            find_note(&mut db, &with)
+        },
     }
-    Result.Ok(Option.Some(note_at(&rows, 0)))
 }
 
 /// Removes the note with this number, and says whether `owner` had it.
@@ -179,7 +333,21 @@ pub fn remove_note(store: &Store, owner: &String, id: i64) -> Result<bool, sql.E
     let mut with = sql.params()
     sql.int(&mut with, id)
     sql.text(&mut with, owner)
-    let mut db = connect(store)?
-    let done = db.execute("DELETE FROM notes WHERE id = ? AND owner = ?", &with)?
+    let remove: str = "DELETE FROM notes WHERE id = ? AND owner = ?"
+    let backend = &store.backend
+    let done = match backend {
+        Backend.Sqlite(pool) => {
+            let mut db = sqlite_connection(pool)?
+            change(&mut db, remove, &with)?
+        },
+        Backend.Postgres(pool) => {
+            let mut db = postgres.take(pool)?
+            change(&mut db, remove, &with)?
+        },
+        Backend.Mysql(pool) => {
+            let mut db = mysql.take(pool)?
+            change(&mut db, remove, &with)?
+        },
+    }
     Result.Ok(done.changed == 1)
 }

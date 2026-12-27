@@ -1,0 +1,1191 @@
+// PostgreSQL as a driver of `std/database/sql`, written in NEXUS over
+// `std/net`: the protocol of version 3, over TLS unless that is turned
+// off, with SCRAM-SHA-256 for the password.
+//
+//     let mut config = postgres.config("db.example.com", "app", "secret", "shop")
+//     postgres.trust(&mut config, &certificate_of_the_root)?
+//     let pool = postgres.pool(config, 20)
+//     let mut db = postgres.take(&pool)?
+//
+// A `Database` is one connection, for one thread. A server takes one
+// from a `Pool` for each request.
+//
+// The parameters of a statement are `?`, as with every driver of
+// `std/database/sql`, and are sent apart from the text. A `?` that is
+// meant for PostgreSQL itself, such as the operator of `jsonb`, is
+// written `??`. PostgreSQL has no key of the last row added: a
+// statement that needs it says `RETURNING id` and is run with `query`.
+
+import "std/database/sql"
+import "std/net"
+import "std/io"
+import "std/sync"
+import "std/time"
+import "std/crypto/tls"
+import "std/crypto/sha256"
+import "std/crypto/hmac"
+import "std/crypto/pbkdf2"
+import "std/crypto/rand"
+import "std/encoding/base64"
+import "std/encoding/hex"
+
+/// The code of an error of this driver that is not one of the server: a
+/// connection that failed, an answer that does not follow the protocol,
+/// a wrong use.
+pub const DRIVER: i32 = -1
+
+// The longest message that is taken from a server.
+const MOST_MESSAGE: i32 = 256 * 1024 * 1024
+// The most rounds of SCRAM that a server can ask a client to work.
+const MOST_ROUNDS: i64 = 2000000
+
+/// Where a server is and who asks it.
+pub struct Config {
+    host: String,
+    port: i32,
+    user: String,
+    password: String,
+    database: String,
+    /// The most time without an answer: for connecting, and then for
+    /// each read and write. In nanoseconds, as in `std/time`.
+    wait: i64,
+    // Whether the connection is made with TLS, and with which settings.
+    private secure: bool,
+    private tls: Shared<tls.Config>,
+}
+
+/// Settings for port 5432 with TLS, the certificate of the server
+/// checked, and 30 seconds of waiting.
+pub fn config(host: str, user: str, password: str, database: str) -> Config {
+    Config { host: string_from(host), port: 5432, user: string_from(user), password: string_from(password), database: string_from(database), wait: 30 * time.SECOND, secure: true, tls: shared_new(tls.client()) }
+}
+
+/// Also trusts the certificates of `pem`, for a server whose
+/// certificate the system does not know.
+pub fn trust(config: &mut Config, pem: &String) -> Result<i32, sql.Error> {
+    let mut settings = tls.client()
+    match tls.add_root(&mut settings, pem) {
+        Result.Ok(count) => {
+            config.tls = shared_new(settings)
+            Result.Ok(count)
+        },
+        Result.Err(error) => Result.Err(lost(&error)),
+    }
+}
+
+/// Uses these settings of TLS, for a client certificate, say.
+pub fn use_tls(config: &mut Config, settings: tls.Config) {
+    config.secure = true
+    config.tls = shared_new(settings)
+}
+
+/// No TLS: the statements, the rows, and what proves the password cross
+/// the network in the clear. For a server on the same machine.
+pub fn without_tls(config: &mut Config) {
+    config.secure = false
+}
+
+fn same_config(of: &Config) -> Config {
+    Config { host: string_clone(&of.host), port: of.port, user: string_clone(&of.user), password: string_clone(&of.password), database: string_clone(&of.database), wait: of.wait, secure: of.secure, tls: clone(&of.tls) }
+}
+
+fn refused(reason: str) -> sql.Error {
+    sql.Error { kind: sql.Kind.Other, code: DRIVER, message: string_from(reason) }
+}
+
+fn lost(error: &io.Error) -> sql.Error {
+    let mut message = string_from("the connection failed: ")
+    string_append(&mut message, &error.message)
+    sql.Error { kind: sql.Kind.Lost, code: DRIVER, message: message }
+}
+
+// The connection is not there to use.
+fn gone(reason: str) -> sql.Error {
+    sql.Error { kind: sql.Kind.Lost, code: DRIVER, message: string_from(reason) }
+}
+
+// ---- messages ----
+
+// A connection that is logged in, and what has been read from it and
+// not yet used.
+struct Link {
+    conn: net.Conn,
+    input: String,
+    at: i32,
+    wait: i64,
+    // Nothing more can be sent or read that makes sense.
+    broken: bool,
+    // What the last `ReadyForQuery` said: `I` outside a transaction.
+    status: i32,
+}
+
+impl Drop for Link {
+    fn drop(self: &mut Link) {
+        // The goodbye, if the connection is in a state to say it.
+        if !self.broken {
+            let mut out = string_new()
+            end_message(&mut out, begin_message(&mut out, 'X'))
+            send(self, &out)
+        }
+    }
+}
+
+fn put_i16(out: &mut String, value: i32) {
+    string_push(out, (value >> 8) & 255)
+    string_push(out, value & 255)
+}
+
+fn put_i32(out: &mut String, value: i32) {
+    string_push(out, (value >> 24) & 255)
+    string_push(out, (value >> 16) & 255)
+    string_push(out, (value >> 8) & 255)
+    string_push(out, value & 255)
+}
+
+// Text that ends with a zero byte.
+fn put_text(out: &mut String, text: &String) {
+    string_append(out, text)
+    string_push(out, 0)
+}
+
+// Starts a message of a kind, and says where its length goes.
+fn begin_message(out: &mut String, kind: i32) -> i32 {
+    string_push(out, kind)
+    let at = string_len(out)
+    put_i32(out, 0)
+    at
+}
+
+// Writes the length of the message that started at `at`: of all that
+// follows its kind.
+fn end_message(out: &mut String, at: i32) {
+    let length = string_len(out) - at
+    let mut done = string_slice(out, 0, at)
+    put_i32(&mut done, length)
+    string_append(&mut done, &out[at + 4..string_len(out)])
+    exchange(out, done)
+}
+
+// A whole message: its length is known before it is written.
+fn message(out: &mut String, kind: i32, body: &String) {
+    string_push(out, kind)
+    put_i32(out, string_len(body) + 4)
+    string_append(out, body)
+}
+
+fn send(link: &mut Link, bytes: &String) -> bool {
+    net.write_within(&mut link.conn, link.wait)
+    match link.conn.write(bytes) {
+        Result.Ok(_) => true,
+        Result.Err(_) => {
+            link.broken = true
+            false
+        },
+    }
+}
+
+fn send_all(link: &mut Link, bytes: &String) -> Result<i32, sql.Error> {
+    net.write_within(&mut link.conn, link.wait)
+    match link.conn.write(bytes) {
+        Result.Ok(count) => Result.Ok(count),
+        Result.Err(error) => {
+            link.broken = true
+            Result.Err(lost(&error))
+        },
+    }
+}
+
+// Reads until `need` bytes that are not used are there.
+fn fill(link: &mut Link, need: i32) -> Result<i32, sql.Error> {
+    if string_len(&link.input) - link.at >= need {
+        return Result.Ok(need)
+    }
+    // What was used goes, so that the buffer does not grow for ever.
+    if link.at > 0 {
+        let rest = string_slice(&link.input, link.at, string_len(&link.input))
+        link.input = rest
+        link.at = 0
+    }
+    while string_len(&link.input) < need {
+        net.read_within(&mut link.conn, link.wait)
+        let want = need - string_len(&link.input)
+        let most = if want < 16384 { 16384 } else if want > 1048576 { 1048576 } else { want }
+        match link.conn.read(&mut link.input, most) {
+            Result.Ok(count) => if count == 0 {
+                link.broken = true
+                return Result.Err(gone("the server closed the connection"))
+            },
+            Result.Err(error) => {
+                link.broken = true
+                return Result.Err(lost(&error))
+            },
+        }
+    }
+    Result.Ok(need)
+}
+
+fn byte_at(bytes: &String, at: i32) -> i32 {
+    string_byte(bytes, at) & 255
+}
+
+fn i16_at(bytes: &String, at: i32) -> i32 {
+    let value = byte_at(bytes, at) << 8 | byte_at(bytes, at + 1)
+    if value >= 32768 { value - 65536 } else { value }
+}
+
+fn i32_at(bytes: &String, at: i32) -> i32 {
+    byte_at(bytes, at) << 24 | byte_at(bytes, at + 1) << 16 | byte_at(bytes, at + 2) << 8 | byte_at(bytes, at + 3)
+}
+
+struct Message {
+    kind: i32,
+    body: String,
+}
+
+fn broke(link: &mut Link) -> sql.Error {
+    link.broken = true
+    refused("the server sent what does not follow the protocol")
+}
+
+// The next message, those that can come at any time left out.
+fn read_message(link: &mut Link) -> Result<Message, sql.Error> {
+    loop {
+        fill(link, 5)?
+        let kind = byte_at(&link.input, link.at)
+        let length = i32_at(&link.input, link.at + 1)
+        if length < 4 || length > MOST_MESSAGE {
+            return Result.Err(broke(link))
+        }
+        fill(link, length + 1)?
+        let body = string_slice(&link.input, link.at + 5, link.at + 1 + length)
+        link.at += length + 1
+        // A notice, a setting that changed, a notification of `LISTEN`.
+        if kind == 'N' || kind == 'S' || kind == 'A' {
+            continue
+        }
+        return Result.Ok(Message { kind: kind, body: body })
+    }
+}
+
+// The text from `at` to the next zero byte.
+fn text_from(bytes: &String, at: i32) -> String {
+    let mut end = at
+    while end < string_len(bytes) && string_byte(bytes, end) != 0 {
+        end += 1
+    }
+    string_slice(bytes, at, end)
+}
+
+// What the body of an `ErrorResponse` says: fields of one letter and a
+// text each, with `C` the code of SQLSTATE and `M` the message.
+fn server_error(body: &String) -> sql.Error {
+    let mut state = string_new()
+    let mut message = string_new()
+    let mut at = 0
+    while at < string_len(body) && string_byte(body, at) != 0 {
+        let field = string_byte(body, at)
+        let text = text_from(body, at + 1)
+        at += string_len(&text) + 2
+        if field == 'C' {
+            state = text
+        } else if field == 'M' {
+            message = text
+        }
+    }
+    // Class 23 is a rule of a table; the next named are a statement
+    // that lost to another and may work if run again; class 08 and
+    // the states of 57P are a server that is stopping or starting.
+    let kind = if starts_with(&state, "23") {
+        sql.Kind.Constraint
+    } else if is(&state, "40001") || is(&state, "40P01") || is(&state, "55P03") {
+        sql.Kind.Busy
+    } else if starts_with(&state, "08") || starts_with(&state, "57P") {
+        sql.Kind.Lost
+    } else {
+        sql.Kind.Other
+    }
+    let code = match string_to_int(&state) {
+        Option.Some(number) => number as i32,
+        Option.None => 0,
+    }
+    string_push_str(&mut message, " (SQLSTATE ")
+    string_append(&mut message, &state)
+    string_push(&mut message, ')')
+    sql.Error { kind: kind, code: code, message: message }
+}
+
+fn is(text: &String, expected: str) -> bool {
+    if string_len(text) != str_len(expected) {
+        return false
+    }
+    starts_with(text, expected)
+}
+
+fn starts_with(text: &String, start: str) -> bool {
+    if string_len(text) < str_len(start) {
+        return false
+    }
+    for i in 0..str_len(start) {
+        if string_byte(text, i) != str_byte(start, i) {
+            return false
+        }
+    }
+    true
+}
+
+// ---- logging in ----
+
+fn open_link(config: &Config) -> Result<Link, sql.Error> {
+    let conn = match net.connect(&config.host, config.port, config.wait) {
+        Result.Ok(conn) => conn,
+        Result.Err(error) => return Result.Err(lost(&error)),
+    }
+    // Broken until it is logged in: no goodbye is owed before.
+    let mut link = Link { conn: conn, input: string_new(), at: 0, wait: config.wait, broken: true, status: 'I' }
+    if config.secure {
+        secure(&mut link, config)?
+    }
+
+    let mut hello = string_new()
+    let mut body = string_new()
+    // Version 3.0.
+    put_i32(&mut body, 196608)
+    put_text(&mut body, &string_from("user"))
+    put_text(&mut body, &config.user)
+    put_text(&mut body, &string_from("database"))
+    put_text(&mut body, &config.database)
+    put_text(&mut body, &string_from("client_encoding"))
+    put_text(&mut body, &string_from("UTF8"))
+    string_push(&mut body, 0)
+    put_i32(&mut hello, string_len(&body) + 4)
+    string_append(&mut hello, &body)
+    send_all(&mut link, &hello)?
+
+    authenticate(&mut link, config)?
+    loop {
+        let answer = read_message(&mut link)?
+        if answer.kind == 'Z' {
+            link.broken = false
+            return Result.Ok(link)
+        }
+        if answer.kind == 'E' {
+            return Result.Err(server_error(&answer.body))
+        }
+        // `BackendKeyData` is for cancelling, which is not done here.
+        if answer.kind != 'K' {
+            return Result.Err(broke(&mut link))
+        }
+    }
+}
+
+// Asks for TLS, which the server answers with one byte, and starts it.
+fn secure(link: &mut Link, config: &Config) -> Result<i32, sql.Error> {
+    let mut ask = string_new()
+    put_i32(&mut ask, 8)
+    put_i32(&mut ask, 80877103)
+    send_all(link, &ask)?
+    let mut answer = string_new()
+    net.read_within(&mut link.conn, link.wait)
+    // One byte and no more: what follows it is for TLS, and anything
+    // read here would be taken as if it had come through TLS.
+    match link.conn.read(&mut answer, 1) {
+        Result.Ok(count) => if count != 1 {
+            return Result.Err(gone("the server closed the connection"))
+        },
+        Result.Err(error) => return Result.Err(lost(&error)),
+    }
+    if string_byte(&answer, 0) != 'S' {
+        return Result.Err(refused("the server has no TLS; see `without_tls`"))
+    }
+    match tls.connect(&mut link.conn, &config.host, &*config.tls, config.wait) {
+        Result.Ok(_) => Result.Ok(0),
+        Result.Err(error) => Result.Err(lost(&error)),
+    }
+}
+
+// The next message of the exchange that proves the password.
+fn auth_message(link: &mut Link) -> Result<String, sql.Error> {
+    let answer = read_message(link)?
+    if answer.kind == 'E' {
+        return Result.Err(server_error(&answer.body))
+    }
+    if answer.kind != 'R' || string_len(&answer.body) < 4 {
+        return Result.Err(broke(link))
+    }
+    Result.Ok(answer.body)
+}
+
+fn authenticate(link: &mut Link, config: &Config) -> Result<i32, sql.Error> {
+    let body = auth_message(link)?
+    let method = i32_at(&body, 0)
+    // Trusted without a password.
+    if method == 0 {
+        return Result.Ok(0)
+    }
+    if method == 3 {
+        if !config.secure {
+            return Result.Err(refused("the server asks for the password itself, which is not sent without TLS"))
+        }
+        let mut password = string_new()
+        put_text(&mut password, &config.password)
+        let mut out = string_new()
+        message(&mut out, 'p', &password)
+        send_all(link, &out)?
+    } else if method == 10 {
+        scram(link, config, &body)?
+    } else {
+        return Result.Err(refused("the server asks for a way of proving the password that is not SCRAM-SHA-256"))
+    }
+    let done = auth_message(link)?
+    if i32_at(&done, 0) != 0 {
+        return Result.Err(broke(link))
+    }
+    Result.Ok(0)
+}
+
+// The value of `name=` in a message of SCRAM, whose parts are separated
+// by commas.
+fn attribute(message: &String, name: i32) -> Option<String> {
+    let mut start = 0
+    while start + 1 < string_len(message) {
+        let mut end = start
+        while end < string_len(message) && string_byte(message, end) != ',' {
+            end += 1
+        }
+        if string_byte(message, start) == name && string_byte(message, start + 1) == '=' {
+            return Option.Some(string_slice(message, start + 2, end))
+        }
+        start = end + 1
+    }
+    Option.None
+}
+
+// Whether the server offers SCRAM-SHA-256 among the names that follow
+// the number of the method.
+fn offers_scram(body: &String) -> bool {
+    let mut at = 4
+    while at < string_len(body) && string_byte(body, at) != 0 {
+        let name = text_from(body, at)
+        if is(&name, "SCRAM-SHA-256") {
+            return true
+        }
+        at += string_len(&name) + 1
+    }
+    false
+}
+
+fn mixed(a: &String, b: &String) -> String {
+    let mut out = string_new()
+    for i in 0..string_len(a) {
+        string_push(&mut out, (string_byte(a, i) ^ string_byte(b, i)) & 255)
+    }
+    out
+}
+
+// SCRAM-SHA-256 (RFC 5802 and 7677): each side proves that it knows the
+// password, and the password itself is not sent.
+fn scram(link: &mut Link, config: &Config, offered: &String) -> Result<i32, sql.Error> {
+    if !offers_scram(offered) {
+        return Result.Err(refused("the server offers no SCRAM-SHA-256"))
+    }
+    let nonce = base64.encode(&rand.bytes(18))
+    // The user is the one of the start; PostgreSQL reads no name here.
+    let mut first = string_from("n=,r=")
+    string_append(&mut first, &nonce)
+    let mut body = string_new()
+    put_text(&mut body, &string_from("SCRAM-SHA-256"))
+    put_i32(&mut body, string_len(&first) + 3)
+    string_push_str(&mut body, "n,,")
+    string_append(&mut body, &first)
+    let mut out = string_new()
+    message(&mut out, 'p', &body)
+    send_all(link, &out)?
+
+    let answer = auth_message(link)?
+    if i32_at(&answer, 0) != 11 {
+        return Result.Err(broke(link))
+    }
+    let server_first = string_slice(&answer, 4, string_len(&answer))
+    let joined = match attribute(&server_first, 'r') {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(broke(link)),
+    }
+    let salt = match attribute(&server_first, 's') {
+        Option.Some(value) => match base64.decode(&value) {
+            Option.Some(salt) => salt,
+            Option.None => return Result.Err(broke(link)),
+        },
+        Option.None => return Result.Err(broke(link)),
+    }
+    let rounds = match attribute(&server_first, 'i') {
+        Option.Some(value) => match string_to_int(&value) {
+            Option.Some(rounds) => rounds,
+            Option.None => return Result.Err(broke(link)),
+        },
+        Option.None => return Result.Err(broke(link)),
+    }
+    // The nonce of the server starts with the one of the client, or the
+    // answer is not one to this exchange.
+    if string_len(&joined) <= string_len(&nonce) || !string_eq(&string_slice(&joined, 0, string_len(&nonce)), &nonce) || rounds < 1 || rounds > MOST_ROUNDS {
+        return Result.Err(broke(link))
+    }
+
+    let salted = pbkdf2.sha256(&config.password, &salt, rounds as i32, 32)
+    let client_key = hmac.sum_sha256(&salted, &string_from("Client Key"))
+    let stored_key = sha256.sum(&client_key)
+    let mut last = string_from("c=biws,r=")
+    string_append(&mut last, &joined)
+    let mut all = string_clone(&first)
+    string_push(&mut all, ',')
+    string_append(&mut all, &server_first)
+    string_push(&mut all, ',')
+    string_append(&mut all, &last)
+    let proof = mixed(&client_key, &hmac.sum_sha256(&stored_key, &all))
+    string_push_str(&mut last, ",p=")
+    string_append(&mut last, &base64.encode(&proof))
+    let mut out = string_new()
+    message(&mut out, 'p', &last)
+    send_all(link, &out)?
+
+    let answer = auth_message(link)?
+    if i32_at(&answer, 0) != 12 {
+        return Result.Err(broke(link))
+    }
+    // The server proves that it knows the password too, so a server
+    // that only pretends to be the one is found out.
+    let server_key = hmac.sum_sha256(&salted, &string_from("Server Key"))
+    let expected = base64.encode(&hmac.sum_sha256(&server_key, &all))
+    let given = match attribute(&string_slice(&answer, 4, string_len(&answer)), 'v') {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(broke(link)),
+    }
+    if !hmac.equal(&given, &expected) {
+        link.broken = true
+        return Result.Err(refused("the server did not prove that it knows the password"))
+    }
+    Result.Ok(0)
+}
+
+// ---- statements ----
+
+// The end of a part of a statement that starts at `at` with `quote` and
+// ends with it: after it, or the end of the text. Two quotes are one
+// quote inside; with `escapes`, a `\` takes the next byte with it.
+fn skip_quoted(text: &String, at: i32, quote: i32, escapes: bool) -> i32 {
+    let length = string_len(text)
+    let mut i = at + 1
+    while i < length {
+        let byte = string_byte(text, i)
+        if escapes && byte == '\\' {
+            i += 2
+        } else if byte == quote {
+            if i + 1 < length && string_byte(text, i + 1) == quote {
+                i += 2
+            } else {
+                return i + 1
+            }
+        } else {
+            i += 1
+        }
+    }
+    length
+}
+
+fn is_word(byte: i32) -> bool {
+    byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9' || byte == '_' || byte > 127 || byte < 0
+}
+
+// The end of `$tag$ ... $tag$` that starts at `at`, or -1 if what is
+// there is not the start of one.
+fn skip_dollar(text: &String, at: i32) -> i32 {
+    let length = string_len(text)
+    let mut end = at + 1
+    while end < length && is_word(string_byte(text, end)) {
+        end += 1
+    }
+    if end >= length || string_byte(text, end) != '$' {
+        return -1
+    }
+    // A tag does not start with a digit: `$1` is a parameter.
+    if end > at + 1 && string_byte(text, at + 1) >= '0' && string_byte(text, at + 1) <= '9' {
+        return -1
+    }
+    let tag = string_slice(text, at, end + 1)
+    let size = string_len(&tag)
+    let mut i = end + 1
+    while i + size <= length {
+        if string_eq(&string_slice(text, i, i + size), &tag) {
+            return i + size
+        }
+        i += 1
+    }
+    length
+}
+
+struct Numbered {
+    text: String,
+    count: i32,
+}
+
+// The statement with `$1`, `$2`, ... in place of its `?` marks. A `?`
+// in quotes or in a comment is not a mark, and `??` is one `?`.
+fn number_marks(text: &String) -> Numbered {
+    let length = string_len(text)
+    let mut out = string_new()
+    let mut count = 0
+    let mut i = 0
+    while i < length {
+        let byte = string_byte(text, i)
+        let next = if i + 1 < length { string_byte(text, i + 1) } else { 0 }
+        let mut end = i + 1
+        if byte == '\'' {
+            // `E'...'` has escapes with a backslash.
+            let escapes = i > 0 && (string_byte(text, i - 1) == 'E' || string_byte(text, i - 1) == 'e') && (i < 2 || !is_word(string_byte(text, i - 2)))
+            end = skip_quoted(text, i, '\'', escapes)
+        } else if byte == '"' {
+            end = skip_quoted(text, i, '"', false)
+        } else if byte == '-' && next == '-' {
+            while end < length && string_byte(text, end) != '\n' {
+                end += 1
+            }
+        } else if byte == '/' && next == '*' {
+            // These comments nest.
+            let mut depth = 0
+            end = i
+            while end < length {
+                let pair = if end + 1 < length { string_byte(text, end + 1) } else { 0 }
+                if string_byte(text, end) == '/' && pair == '*' {
+                    depth += 1
+                    end += 2
+                } else if string_byte(text, end) == '*' && pair == '/' {
+                    depth -= 1
+                    end += 2
+                    if depth == 0 {
+                        break
+                    }
+                } else {
+                    end += 1
+                }
+            }
+        } else if byte == '$' && (i == 0 || !is_word(string_byte(text, i - 1))) {
+            let after = skip_dollar(text, i)
+            if after >= 0 {
+                end = after
+            }
+        } else if byte == '?' {
+            if next == '?' {
+                string_push(&mut out, '?')
+            } else {
+                count += 1
+                string_push(&mut out, '$')
+                string_push_int(&mut out, count as i64)
+            }
+            i += if next == '?' { 2 } else { 1 }
+            continue
+        }
+        string_append(&mut out, &text[i..end])
+        i = end
+    }
+    Numbered { text: out, count: count }
+}
+
+// A parameter as it is sent: its length, which is -1 for a null, and
+// its bytes.
+fn put_value(out: &mut String, value: &sql.Value) {
+    match value {
+        sql.Value.Null => put_i32(out, -1),
+        sql.Value.Int(number) => {
+            let mut text = string_new()
+            string_push_int(&mut text, number)
+            put_i32(out, string_len(&text))
+            string_append(out, &text)
+        },
+        sql.Value.Real(number) => {
+            let mut text = string_new()
+            string_push_float(&mut text, number)
+            put_i32(out, string_len(&text))
+            string_append(out, &text)
+        },
+        sql.Value.Text(text) => {
+            put_i32(out, string_len(text))
+            string_append(out, text)
+        },
+        sql.Value.Blob(bytes) => {
+            put_i32(out, string_len(bytes))
+            string_append(out, bytes)
+        },
+    }
+}
+
+fn is_blob(value: &sql.Value) -> bool {
+    match value {
+        sql.Value.Blob(_) => true,
+        _ => false,
+    }
+}
+
+// The five messages that run a statement, to be sent in one write:
+// read it, give it its parameters, ask what its columns are, run it,
+// and end.
+fn request(text: &String, with: &sql.Params) -> String {
+    let count = list_len(&with.values)
+    let mut out = string_new()
+
+    // `Parse`, with no name. The server infers the type of each
+    // parameter from where it stands, but for bytes.
+    let mut body = string_new()
+    string_push(&mut body, 0)
+    put_text(&mut body, text)
+    put_i16(&mut body, count)
+    for i in 0..count {
+        put_i32(&mut body, if is_blob(&with.values[i]) { 17 } else { 0 })
+    }
+    message(&mut out, 'P', &body)
+
+    // `Bind`: bytes go as they are, the rest as text; rows come as text.
+    let mut body = string_new()
+    string_push(&mut body, 0)
+    string_push(&mut body, 0)
+    put_i16(&mut body, count)
+    for i in 0..count {
+        put_i16(&mut body, if is_blob(&with.values[i]) { 1 } else { 0 })
+    }
+    put_i16(&mut body, count)
+    for i in 0..count {
+        put_value(&mut body, &with.values[i])
+    }
+    put_i16(&mut body, 0)
+    message(&mut out, 'B', &body)
+
+    let mut body = string_from("P")
+    string_push(&mut body, 0)
+    message(&mut out, 'D', &body)
+
+    let mut body = string_new()
+    string_push(&mut body, 0)
+    put_i32(&mut body, 0)
+    message(&mut out, 'E', &body)
+
+    message(&mut out, 'S', &string_new())
+    out
+}
+
+// What a statement that is running has given so far.
+struct Running {
+    columns: List<String>,
+    // The type of each column, by its number in PostgreSQL.
+    types: List<i32>,
+    // Whether the server has said all it has to say.
+    done: bool,
+    changed: i64,
+}
+
+fn idle_running() -> Running {
+    Running { columns: list_new(), types: list_new(), done: true, changed: 0 }
+}
+
+/// A connection to a database. When its owner ends it is closed, or,
+/// if it came from a `Pool`, given back to it.
+pub struct Database {
+    private link: Option<Link>,
+    private running: Running,
+    // The pool it goes back to.
+    private pool: Option<Shared<sync.Mutex<Shelf>>>,
+}
+
+/// Connects and logs in.
+pub fn connect(config: &Config) -> Result<Database, sql.Error> {
+    let link = open_link(config)?
+    Result.Ok(Database { link: Option.Some(link), running: idle_running(), pool: Option.None })
+}
+
+/// Whether the connection can still be used. After a failure of the
+/// network it cannot, and every statement fails.
+pub fn usable(db: &Database) -> bool {
+    let link = &db.link
+    match link {
+        Option.Some(link) => !link.broken,
+        Option.None => false,
+    }
+}
+
+// Takes what a `CommandComplete` says was changed: the last number of
+// `INSERT 0 5`, `UPDATE 3`, and their like.
+fn changed_by(tag: &String) -> i64 {
+    if !starts_with(tag, "INSERT") && !starts_with(tag, "UPDATE") && !starts_with(tag, "DELETE") && !starts_with(tag, "MERGE") {
+        return 0
+    }
+    let mut at = string_len(tag)
+    while at > 0 && string_byte(tag, at - 1) != ' ' {
+        at -= 1
+    }
+    match string_to_int(&string_slice(tag, at, string_len(tag))) {
+        Option.Some(number) => number,
+        Option.None => 0,
+    }
+}
+
+fn columns_of(body: &String, into: &mut Running) -> bool {
+    if string_len(body) < 2 {
+        return false
+    }
+    let count = i16_at(body, 0)
+    let mut at = 2
+    for i in 0..count {
+        let name = text_from(body, at)
+        at += string_len(&name) + 1
+        if at + 18 > string_len(body) {
+            return false
+        }
+        // The table, the column in it, the type, its size, its
+        // modifier, and the format.
+        list_push(&mut into.types, i32_at(body, at + 6))
+        list_push(&mut into.columns, name)
+        at += 18
+    }
+    true
+}
+
+// Reads until the server is ready for the next statement, throwing
+// away what comes.
+fn drain(link: &mut Link, running: &mut Running) -> Result<i32, sql.Error> {
+    while !running.done {
+        let answer = read_message(link)?
+        if answer.kind == 'Z' {
+            link.status = if string_len(&answer.body) > 0 { string_byte(&answer.body, 0) } else { 'E' }
+            running.done = true
+        } else if answer.kind == 'C' {
+            running.changed = changed_by(&text_from(&answer.body, 0))
+        } else if answer.kind == 'G' {
+            // `COPY ... FROM STDIN` waits for rows, which are not sent.
+            refuse_copy(link)?
+        }
+    }
+    Result.Ok(0)
+}
+
+fn refuse_copy(link: &mut Link) -> Result<i32, sql.Error> {
+    let mut reason = string_new()
+    put_text(&mut reason, &string_from("this driver sends no rows of COPY"))
+    let mut out = string_new()
+    message(&mut out, 'f', &reason)
+    // The `Sync` sent with the statement was read as part of the copy.
+    message(&mut out, 'S', &string_new())
+    send_all(link, &out)
+}
+
+// Ends a statement that failed, so that the connection is ready again,
+// and gives the failure.
+fn after_error(link: &mut Link, running: &mut Running, body: &String) -> sql.Error {
+    let error = server_error(body)
+    match drain(link, running) {
+        // The first failure is the one to tell.
+        _ => {},
+    }
+    error
+}
+
+fn started(link: &mut Link, running: &mut Running, text: &String, with: &sql.Params) -> Result<sql.Cursor, sql.Error> {
+    if link.broken {
+        return Result.Err(gone("the connection is broken"))
+    }
+    // A statement that was never ended is ended first.
+    drain(link, running)?
+    let numbered = number_marks(text)
+    if numbered.count != list_len(&with.values) {
+        return Result.Err(refused("the statement has another number of parameters than were given"))
+    }
+    if numbered.count > 65535 {
+        return Result.Err(refused("a statement takes at most 65535 parameters"))
+    }
+    for i in 0..string_len(&numbered.text) {
+        if string_byte(&numbered.text, i) == 0 {
+            return Result.Err(refused("the statement has a zero byte"))
+        }
+    }
+    send_all(link, &request(&numbered.text, with))?
+    let mut fresh = idle_running()
+    fresh.done = false
+    exchange(running, fresh)
+
+    // Up to the columns: an error of the statement comes here.
+    loop {
+        let answer = read_message(link)?
+        // `ParseComplete` and `BindComplete`.
+        if answer.kind == '1' || answer.kind == '2' {
+            continue
+        }
+        if answer.kind == 'E' {
+            return Result.Err(after_error(link, running, &answer.body))
+        }
+        // `NoData`: the statement gives no rows.
+        if answer.kind == 'n' {
+            return Result.Ok(sql.cursor(ptr_null()))
+        }
+        if answer.kind == 'T' && columns_of(&answer.body, running) {
+            return Result.Ok(sql.cursor(ptr_null()))
+        }
+        return Result.Err(broke(link))
+    }
+}
+
+// A value from its text, by the type of its column.
+fn value_of(text: String, kind: i32) -> sql.Value {
+    // `bool` is one of the two letters.
+    if kind == 16 {
+        return sql.Value.Int(if string_len(&text) > 0 && string_byte(&text, 0) == 't' { 1 as i64 } else { 0 })
+    }
+    // `int2`, `int4`, `int8`, `oid`.
+    if kind == 21 || kind == 23 || kind == 20 || kind == 26 {
+        match string_to_int(&text) {
+            Option.Some(number) => return sql.Value.Int(number),
+            Option.None => return sql.Value.Text(text),
+        }
+    }
+    // `float4`, `float8`.
+    if kind == 700 || kind == 701 {
+        match string_to_float(&text) {
+            Option.Some(number) => return sql.Value.Real(number),
+            Option.None => return sql.Value.Text(text),
+        }
+    }
+    // `bytea`, written as `\x` and base 16.
+    if kind == 17 && starts_with(&text, "\\x") {
+        match hex.decode(&string_slice(&text, 2, string_len(&text))) {
+            Option.Some(bytes) => return sql.Value.Blob(bytes),
+            Option.None => return sql.Value.Text(text),
+        }
+    }
+    sql.Value.Text(text)
+}
+
+fn row_of(body: &String, running: &Running, into: &mut List<sql.Value>) -> bool {
+    if string_len(body) < 2 {
+        return false
+    }
+    let count = i16_at(body, 0)
+    if count != list_len(&running.types) {
+        return false
+    }
+    let mut at = 2
+    for i in 0..count {
+        if at + 4 > string_len(body) {
+            return false
+        }
+        let length = i32_at(body, at)
+        at += 4
+        if length < 0 {
+            list_push(into, sql.Value.Null)
+            continue
+        }
+        if length > string_len(body) - at {
+            return false
+        }
+        list_push(into, value_of(string_slice(body, at, at + length), running.types[i]))
+        at += length
+    }
+    true
+}
+
+fn step(link: &mut Link, running: &mut Running, into: &mut List<sql.Value>) -> Result<bool, sql.Error> {
+    while list_len(into) > 0 {
+        list_pop(into)
+    }
+    while !running.done {
+        let answer = read_message(link)?
+        if answer.kind == 'D' {
+            if !row_of(&answer.body, running, into) {
+                return Result.Err(broke(link))
+            }
+            return Result.Ok(true)
+        }
+        if answer.kind == 'E' {
+            return Result.Err(after_error(link, running, &answer.body))
+        }
+        if answer.kind == 'C' {
+            running.changed = changed_by(&text_from(&answer.body, 0))
+        } else if answer.kind == 'Z' {
+            link.status = if string_len(&answer.body) > 0 { string_byte(&answer.body, 0) } else { 'E' }
+            running.done = true
+        } else if answer.kind == 'G' {
+            refuse_copy(link)?
+        } else if answer.kind != 'I' && answer.kind != 'H' && answer.kind != 'd' && answer.kind != 'c' {
+            return Result.Err(broke(link))
+        }
+    }
+    Result.Ok(false)
+}
+
+impl sql.Connection for Database {
+    fn execute(self: &mut Database, statement: str, with: &sql.Params) -> Result<sql.Done, sql.Error> {
+        sql.run(self, &sql.statement(statement), with)
+    }
+
+    fn query(self: &mut Database, statement: str, with: &sql.Params) -> Result<sql.Rows, sql.Error> {
+        sql.rows(self, &sql.statement(statement), with)
+    }
+
+    fn start(self: &mut Database, statement: &sql.Statement, with: &sql.Params) -> Result<sql.Cursor, sql.Error> {
+        let cell = &mut self.link
+        match cell {
+            Option.Some(link) => started(link, &mut self.running, &sql.text_of(statement), with),
+            Option.None => Result.Err(gone("the connection is closed")),
+        }
+    }
+
+    fn columns(self: &mut Database, cursor: &sql.Cursor) -> List<String> {
+        let mut names: List<String> = list_new()
+        for name in &self.running.columns {
+            list_push(&mut names, string_clone(name))
+        }
+        names
+    }
+
+    fn next(self: &mut Database, cursor: &sql.Cursor, into: &mut List<sql.Value>) -> Result<bool, sql.Error> {
+        let cell = &mut self.link
+        match cell {
+            Option.Some(link) => step(link, &mut self.running, into),
+            Option.None => Result.Err(gone("the connection is closed")),
+        }
+    }
+
+    fn end(self: &mut Database, cursor: sql.Cursor) -> sql.Done {
+        let cell = &mut self.link
+        match cell {
+            // A failure to read the rest leaves the connection broken,
+            // which the next statement says.
+            Option.Some(link) => match drain(link, &mut self.running) {
+                _ => {},
+            },
+            Option.None => {},
+        }
+        sql.Done { changed: self.running.changed, last_id: 0 }
+    }
+}
+
+// ---- a pool ----
+
+// The connections of a pool that wait for their next user, and how many
+// there are with those in use.
+struct Shelf {
+    idle: List<Link>,
+    open: i32,
+    most: i32,
+}
+
+/// Connections to one database, kept open between their users. A server
+/// has one pool, and each request takes a connection from it. The pool
+/// has at most as many connections as it was made with; a request that
+/// finds them all in use waits for one.
+///
+/// A connection that the server has closed, as when the database is
+/// restarted, is noticed when it is taken, and another is made.
+pub struct Pool {
+    private shelf: Shared<sync.Mutex<Shelf>>,
+    private config: Shared<Config>,
+}
+
+/// A pool of at most `most` connections. None is made until one is
+/// taken.
+pub fn pool(config: Config, most: i32) -> Pool {
+    let most = if most < 1 { 1 } else { most }
+    Pool { shelf: shared_new(sync.mutex(Shelf { idle: list_new(), open: 0, most: most })), config: shared_new(config) }
+}
+
+/// The same pool, for another owner.
+pub fn same(pool: &Pool) -> Pool {
+    Pool { shelf: clone(&pool.shelf), config: clone(&pool.config) }
+}
+
+fn has_one(shelf: &Shelf) -> bool {
+    list_len(&shelf.idle) > 0 || shelf.open < shelf.most
+}
+
+// A connection that waits, or leave to make one.
+fn claim(shelf: &mut Shelf, unused: i32) -> Option<Link> {
+    if list_len(&shelf.idle) > 0 {
+        return Option.Some(list_pop(&mut shelf.idle))
+    }
+    shelf.open += 1
+    Option.None
+}
+
+fn keep(shelf: &mut Shelf, link: Link) {
+    list_push(&mut shelf.idle, link)
+}
+
+fn forget(shelf: &mut Shelf, count: i32) {
+    shelf.open -= count
+}
+
+/// A connection of the pool: one that waits, or a new one. It goes back
+/// when its owner ends, unless it is broken or in a transaction, which
+/// is then undone by closing it. With every connection in use, this
+/// waits for one for at most the `wait` of the settings, and is then an
+/// error of kind `Busy`.
+pub fn take(pool: &Pool) -> Result<Database, sql.Error> {
+    loop {
+        let claimed = sync.when_within(&*pool.shelf, has_one, pool.config.wait, 0, claim)
+        match claimed {
+            Option.None => return Result.Err(sql.Error { kind: sql.Kind.Busy, code: DRIVER, message: string_from("every connection of the pool is in use") }),
+            Option.Some(waiting) => match waiting {
+                Option.Some(link) => {
+                    // The server closed it, or sent something that was
+                    // not asked for: it is let go, and the next tried.
+                    if !net.quiet(&link.conn) {
+                        let mut gone = link
+                        gone.broken = true
+                        sync.with(&*pool.shelf, 1, forget)
+                        continue
+                    }
+                    return Result.Ok(Database { link: Option.Some(link), running: idle_running(), pool: Option.Some(clone(&pool.shelf)) })
+                },
+                Option.None => match open_link(&*pool.config) {
+                    Result.Ok(link) => return Result.Ok(Database { link: Option.Some(link), running: idle_running(), pool: Option.Some(clone(&pool.shelf)) }),
+                    Result.Err(error) => {
+                        sync.with(&*pool.shelf, 1, forget)
+                        return Result.Err(error)
+                    },
+                },
+            },
+        }
+    }
+}
+
+fn close_idle(shelf: &mut Shelf, unused: i32) -> i32 {
+    let mut closed = 0
+    while list_len(&shelf.idle) > 0 {
+        list_pop(&mut shelf.idle)
+        closed += 1
+    }
+    shelf.open -= closed
+    closed
+}
+
+/// Closes the connections that nobody uses, and says how many there
+/// were.
+pub fn drain_pool(pool: &Pool) -> i32 {
+    sync.with(&*pool.shelf, 0, close_idle)
+}
+
+impl Drop for Database {
+    fn drop(self: &mut Database) {
+        let taken = exchange(&mut self.link, Option.None)
+        match taken {
+            Option.Some(link) => {
+                let pool = &self.pool
+                match pool {
+                    Option.Some(shelf) => {
+                        if !link.broken && self.running.done && link.status == 'I' {
+                            sync.with(&*shelf, link, keep)
+                        } else {
+                            sync.with(&*shelf, 1, forget)
+                        }
+                    },
+                    Option.None => {},
+                }
+            },
+            Option.None => {},
+        }
+    }
+}

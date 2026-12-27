@@ -16,8 +16,9 @@
 // part of a request must have come. The client: one request over a
 // connection of its own.
 //
-// Not here: TLS (put a proxy in front, or wait for `crypto/tls`), an
-// answer that is sent as it is made, HTTP/2, and a handler that fails:
+// TLS is in `std/net/https`, so that a program without it needs no
+// OpenSSL. Not here: an answer that is sent as it is made, HTTP/2, and
+// a handler that fails:
 // a NEXUS program that stops, stops whole, so a handler returns a 500
 // itself for what it can foresee.
 
@@ -766,6 +767,8 @@ fn more(conn: &mut net.Conn, buffer: &mut String) -> i32 {
 struct Server {
     handler: Bound<fn(&mut Request) -> Response>,
     limits: Limits,
+    // What is done with a new connection before its first request.
+    start: Bound<fn(&mut net.Conn) -> bool>,
 }
 
 /// Accepts connections until `net.stop` is called, and answers every
@@ -776,9 +779,21 @@ struct Server {
 /// on the way out. Every thread is an owner of the handler: its state
 /// is shared and cannot be changed.
 pub fn run(listener: net.Listener, handler: Bound<fn(&mut Request) -> Response>, limits: Limits) {
+    run_over(listener, handler, limits, bound(plain))
+}
+
+fn plain(conn: &mut net.Conn) -> bool {
+    true
+}
+
+/// `run`, with `start` called for each new connection before anything
+/// is read from it: it puts a layer such as TLS on the connection, which
+/// `std/net/https` does. A connection for which it returns false is
+/// closed. It runs on a thread and must not wait.
+pub fn run_over(listener: net.Listener, handler: Bound<fn(&mut Request) -> Response>, limits: Limits, start: Bound<fn(&mut net.Conn) -> bool>) {
     let most = limits.connections
     let idle = limits.idle_time
-    net.serve_turns(listener, bind(Server { handler: handler, limits: limits }, on_turn), progress, most, idle)
+    net.serve_turns(listener, bind(Server { handler: handler, limits: limits, start: start }, on_turn), progress, most, idle)
 }
 
 // What a connection holds between two turns.
@@ -804,6 +819,10 @@ struct Progress {
     remote: String,
     // On the loop: whether this turn has read once already.
     read: bool,
+    // Whether the connection has been started, and the time by which
+    // the handshake of a layer on it must be done, if it has one.
+    started: bool,
+    settle_by: i64,
 }
 
 struct Half {
@@ -816,7 +835,7 @@ struct Half {
 }
 
 fn progress() -> Progress {
-    Progress { buffer: string_new(), looked: 0, half: Option.None, by: 0, out: string_new(), sent: 0, out_by: 0, closing: false, remote: string_new(), read: false }
+    Progress { buffer: string_new(), looked: 0, half: Option.None, by: 0, out: string_new(), sent: 0, out_by: 0, closing: false, remote: string_new(), read: false, started: false, settle_by: 0 }
 }
 
 // How long whoever has a connection waits for its client: for the
@@ -844,7 +863,28 @@ fn on_turn(server: &Server, conn: &mut net.Conn, progress: &mut Progress, on: ne
         net.On.Thread => Patience { next: quiet, rest: 1, room: quiet, on_loop: false },
     }
     progress.read = false
-    turn(conn, progress, &server.handler, &server.limits, patience)
+    if !progress.started {
+        progress.started = true
+        let start = &server.start
+        if !start(conn) {
+            return net.Turn.Close
+        }
+        // A handshake is the start of the first request, and is held to
+        // the time of its head.
+        if net.settling(conn) {
+            progress.settle_by = due(server.limits.head_time)
+        }
+    } else if progress.settle_by != 0 && net.settling(conn) && time.steady() >= progress.settle_by {
+        return net.Turn.Close
+    }
+    let said = turn(conn, progress, &server.handler, &server.limits, patience)
+    if progress.settle_by != 0 && net.settling(conn) {
+        match said {
+            net.Turn.Wait => return net.Turn.WaitUntil(progress.settle_by),
+            _ => {},
+        }
+    }
+    said
 }
 
 /// Serves the requests of one connection, one after the other, until
@@ -1267,43 +1307,48 @@ pub fn client() -> Client {
 
 /// Where a request goes.
 pub struct Url {
+    /// Whether it is one of `https://`.
+    secure: bool,
     host: String,
     port: i32,
     /// The path and the query, as they are sent: `/a?b=1`.
     target: String,
 }
 
-/// The parts of a URL such as `http://example.com:8080/a?b=1`. Nothing
-/// for a URL that is not `http://`, has no host, has a port that is
-/// none, or holds a space or a control byte. What follows `#` is not
-/// sent.
+/// The parts of a URL such as `http://example.com:8080/a?b=1` or
+/// `https://example.com/`. Nothing for a URL of another kind, with no
+/// host, with a port that is none, or with a space or a control byte.
+/// What follows `#` is not sent.
 pub fn parse_url(url: &String) -> Option<Url> {
     let length = string_len(url)
-    if length < 8 || !same_name(&url[..7], "http://") {
+    let secure = length >= 9 && same_name(&url[..8], "https://")
+    if !secure && (length < 8 || !same_name(&url[..7], "http://")) {
         return Option.None
     }
+    // Where the host starts.
+    let first = if secure { 8 } else { 7 }
     for i in 0..length {
         if string_byte(url, i) <= ' ' || string_byte(url, i) >= 127 {
             return Option.None
         }
     }
-    let mut end = 7
+    let mut end = first
     while end < length && string_byte(url, end) != '/' && string_byte(url, end) != '?' && string_byte(url, end) != '#' {
         end += 1
     }
     // The host, which is in `[` and `]` if it is an address of version 6.
     let mut host_end = end
-    let mut port = 80
-    let mut host_start = 7
-    if string_byte(url, 7) == '[' {
-        let mut close = 8
+    let mut port = if secure { 443 } else { 80 }
+    let mut host_start = first
+    if string_byte(url, first) == '[' {
+        let mut close = first + 1
         while close < end && string_byte(url, close) != ']' {
             close += 1
         }
         if close >= end {
             return Option.None
         }
-        host_start = 8
+        host_start = first + 1
         host_end = close
         if close + 1 < end {
             if string_byte(url, close + 1) != ':' {
@@ -1315,7 +1360,7 @@ pub fn parse_url(url: &String) -> Option<Url> {
             }
         }
     } else {
-        let mut colon = 7
+        let mut colon = first
         while colon < end && string_byte(url, colon) != ':' {
             colon += 1
         }
@@ -1339,7 +1384,7 @@ pub fn parse_url(url: &String) -> Option<Url> {
         string_push(&mut target, '/')
     }
     string_append(&mut target, &url[end..target_end])
-    Option.Some(Url { host: string_slice(url, host_start, host_end), port: port, target: target })
+    Option.Some(Url { secure: secure, host: string_slice(url, host_start, host_end), port: port, target: target })
 }
 
 fn failed(message: str) -> io.Error {
@@ -1363,12 +1408,24 @@ pub fn post_json(client: &Client, url: &String, value: &json.Value) -> Result<Re
 /// `headers` are what else to send. An answer with any status is an
 /// answer: the error is for a URL that is wrong (see `parse_url`), a
 /// server that cannot be reached, time that ran out, and an answer
-/// that is not HTTP or is too long. A redirect is not followed.
+/// that is not HTTP or is too long. A redirect is not followed. A URL
+/// of `https://` is for `std/net/https`.
 pub fn fetch(client: &Client, method: str, url: &String, headers: &List<Header>, body: &String) -> Result<Response, io.Error> {
     let url = match parse_url(url) {
         Option.Some(url) => url,
         Option.None => return Result.Err(failed("the URL is not one of `http://`")),
     }
+    // Never sent in the clear what was to be sent encrypted.
+    if url.secure {
+        return Result.Err(failed("a URL of `https://` is fetched with `std/net/https`"))
+    }
+    let mut conn = net.connect(&url.host, url.port, client.wait)?
+    send_over(&mut conn, client, method, &url, headers, body)
+}
+
+/// Sends one request on a connection that is already to the host of
+/// `url`, and reads the answer: `fetch` without the connecting.
+pub fn send_over(conn: &mut net.Conn, client: &Client, method: str, url: &Url, headers: &List<Header>, body: &String) -> Result<Response, io.Error> {
     for i in 0..str_len(method) {
         if !is_token(str_byte(method, i)) {
             return Result.Err(failed("the method is not a word"))
@@ -1379,7 +1436,7 @@ pub fn fetch(client: &Client, method: str, url: &String, headers: &List<Header>,
     string_append(&mut out, &url.target)
     string_push_str(&mut out, " HTTP/1.1\r\n")
     let mut host = string_clone(&url.host)
-    if url.port != 80 {
+    if url.port != (if url.secure { 443 } else { 80 }) {
         string_push(&mut host, ':')
         string_push_int(&mut host, url.port as i64)
     }
@@ -1397,11 +1454,10 @@ pub fn fetch(client: &Client, method: str, url: &String, headers: &List<Header>,
     string_push_str(&mut out, "Connection: close\r\n\r\n")
     string_append(&mut out, body)
 
-    let mut conn = net.connect(&url.host, url.port, client.wait)?
-    net.write_within(&mut conn, client.wait)
+    net.write_within(conn, client.wait)
     conn.write(&out)?
-    net.read_within(&mut conn, client.wait)
-    read_response(&mut conn, same_bytes(&string_from(method), "HEAD"), client.most)
+    net.read_within(conn, client.wait)
+    read_response(conn, same_bytes(&string_from(method), "HEAD"), client.most)
 }
 
 // Reads one answer. `head_only` is true for the answer to `HEAD`,

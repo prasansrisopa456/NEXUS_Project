@@ -33,12 +33,12 @@ Built so far, in `std/` of this repository; `std/README.md` is the guide, with a
 | `time` | `std/time`: two clocks, `sleep`, durations, dates, RFC 3339 and HTTP dates. No timer |
 | `io` and `fs` | `std/io`, `std/fs`: files, directories |
 | `net` | `std/net`: TCP, UDP, name lookup, time limits |
-| `http` | `std/net/http` with a router and a client, and `std/net/http/middleware`. HTTP/1.1 only, no TLS |
-| `crypto` | `std/crypto/sha1`, `sha256`, `sha512`, `sha3`, `hmac`, `pbkdf2`, `rand`, `mldsa` |
+| `http` | `std/net/http` with a router and a client, `std/net/http/middleware`, and `std/net/https` for TLS. HTTP/1.1 only |
+| `crypto` | `std/crypto/sha1`, `sha256`, `sha512`, `sha3`, `hmac`, `pbkdf2`, `rand`, `mldsa`; and on OpenSSL, `tls`, `pkey`, `rsa`, `ecdsa`, `ed25519`, `x509` |
 | `encoding` | `std/encoding/hex`, `base64`, `json` |
 | `process` | `std/os`: arguments, environment, `.env` files, exit. No child processes |
 | `testing` | `nexus test` runs `fn test_...`; there is no module of assertions |
-| not in the list | `std/log`; `std/database/sql`, the interface of a SQL database, with SQLite as a driver in `packages/sqlite` |
+| not in the list | `std/log`; `std/database/sql`, the interface of a SQL database, with drivers for SQLite, PostgreSQL, and MySQL in `packages/` |
 
 Not started: `string` beyond what the compiler has, `math`, `async`, `sync`, `actor`, `reflect`.
 
@@ -46,4 +46,4 @@ Not started: `string` beyond what the compiler has, `math`, `async`, `sync`, `ac
 
 Cryptography should use reviewed implementations or bindings to established libraries initially. Do not invent cryptographic algorithms. API design should make secure defaults easy and insecure choices explicit.
 
-Where the code stands against this: the hashes, HMAC, PBKDF2, and ML-DSA in `std/crypto` are written in NEXUS and checked against published values and against OpenSSL. They are standard algorithms, not new ones, but they are not reviewed implementations, and the signing of ML-DSA has not been checked for timing that depends on the key. Random bytes come from the system.
+Where the code stands against this: the hashes, HMAC, PBKDF2, and ML-DSA in `std/crypto` are written in NEXUS and checked against published values and against OpenSSL. They are standard algorithms, not new ones, but they are not reviewed implementations, and the signing of ML-DSA has not been checked for timing that depends on the key. TLS, RSA, ECDSA, Ed25519, and certificates are those of OpenSSL. Random bytes come from the system.
