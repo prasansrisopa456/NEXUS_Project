@@ -555,6 +555,12 @@ fn open_link(config: &Config) -> Result<Link, sql.Error> {
     // Broken until it is logged in: no goodbye is owed before.
     let mut link = Link { conn: conn, input: string_new(), at: 0, wait: config.wait, broken: true, sequence: 0, capabilities: 0, status: 0, prepared: list_new() }
     let server = greeting(&mut link)?
+    // A server waits for the client before TLS. What came with the
+    // greeting is from someone on the way, and would be read later as
+    // if the server had sent it through TLS.
+    if config.secure && link.at != string_len(&link.input) {
+        return Result.Err(refused("the server sent more than its greeting before TLS"))
+    }
 
     let mut wanted = LONG_PASSWORD | LONG_FLAG | PROTOCOL_41 | TRANSACTIONS | SECURE_CONNECTION | MULTI_RESULTS | PLUGIN_AUTH | LENGTH_OF_AUTH | DEPRECATE_EOF
     if string_len(&config.database) > 0 {

@@ -226,6 +226,17 @@ fn test_servers_that_are_not_one() {
     assert(contains(&error.message, "the connection failed"))
 }
 
+// What is sent with the greeting, before TLS starts, is from anyone on
+// the way to the server, and is not read as if it had come through TLS.
+fn test_bytes_before_tls() {
+    // A greeting of a server with TLS, and after it an answer that says
+    // the client is logged in.
+    let mut answer = greeting(0x8a00, 0x0108)
+    add_hex(&mut answer, "0700000300000002000000")
+    let message = against(answer)
+    assert(contains(&message, "before TLS"))
+}
+
 // ---- with a server ----
 
 fn port() -> i32 {
