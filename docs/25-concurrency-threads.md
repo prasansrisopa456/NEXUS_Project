@@ -46,7 +46,7 @@ To change a value that several threads hold, the value goes into a `sync.Mutex`,
 }   // the end of the group waits for both
 ```
 
-`Group` has a `Drop` that waits until its count of running tasks is zero. So structure comes from ownership and needs no syntax of its own: the tasks of a group have ended when the block that holds the group ends, on every path out, a `?` included. A task takes itself off the count after its state has ended, so a group that has waited finds every file, connection, and `Shared` of its tasks released.
+`Group` has a `Drop` that waits until its count of running tasks is zero. So structure comes from ownership and needs no syntax of its own: the tasks of a group have ended when the block that holds the group ends, on every path out, a `?` included. A task takes itself off the count after its state has ended, so a group that has waited finds every file, connection, and `Shared` of its tasks released. A group that ends also waits until every task has let go of its share of the group itself.
 
 What runs is a `Bound<fn()>`: no arguments, no result. Three functions are built on it in NEXUS, with no `unsafe` of their own:
 

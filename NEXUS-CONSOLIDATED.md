@@ -2361,7 +2361,7 @@ The last one is the "done when" of the plan. On an Apple M4 Max, PostgreSQL was 
 
   The first two were in the drivers that the eighth part added.
 - Two more failures were faults of the targets themselves: they read a column that the result did not have.
-- **A fault older than this stage, not fixed.** A task takes itself off the count of its group before it releases its share of what the group holds, so `wait` can return, and a program that ends right then can fail the leak check with one block not released. With `NEXUS_LEAK_CHECK` set, two tests of `std/task` did so once each, in some hundreds of runs under the address sanitizer. A sleep after the count, in a copy of `std`, made 15 of its tests fail that way.
+- **A fault older than this stage.** A task takes itself off the count of its group before it releases its share of what the group holds, so `wait` could return, the group could end, and a program that ended right then could fail the leak check with one block not released. With `NEXUS_LEAK_CHECK` set, two tests of `std/task` did so once each, in some hundreds of runs under the address sanitizer. CI on Linux x86-64 failed on it too, in a test of `std/sync`, at the commit of this stage. Fixed after that commit: a group that ends waits until it is the only owner. A sleep after the count, in a copy of `std` and the packages, made tests of nine test files fail the leak check before the fix, all 21 of `std/task` among them, and none after it.
 
 **How far it goes.** Five minutes for each target on an Apple M4 Max, 4.4 million inputs in all, ended with no failure. That is a short time for a fuzzer, and a target reaches a part of what is linked into it, not all. The server side of `std/net/http` is run only as far as the functions that read a request, without a socket. SQLite, TLS, and the certificates are libraries in C that are not fuzzed here.
 
@@ -3186,7 +3186,7 @@ To change a value that several threads hold, the value goes into a `sync.Mutex`,
 }   // the end of the group waits for both
 ```
 
-`Group` has a `Drop` that waits until its count of running tasks is zero. So structure comes from ownership and needs no syntax of its own: the tasks of a group have ended when the block that holds the group ends, on every path out, a `?` included. A task takes itself off the count after its state has ended, so a group that has waited finds every file, connection, and `Shared` of its tasks released.
+`Group` has a `Drop` that waits until its count of running tasks is zero. So structure comes from ownership and needs no syntax of its own: the tasks of a group have ended when the block that holds the group ends, on every path out, a `?` included. A task takes itself off the count after its state has ended, so a group that has waited finds every file, connection, and `Shared` of its tasks released. A group that ends also waits until every task has let go of its share of the group itself.
 
 What runs is a `Bound<fn()>`: no arguments, no result. Three functions are built on it in NEXUS, with no `unsafe` of their own:
 

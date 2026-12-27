@@ -29,6 +29,7 @@ extern "task.c" "pthread" fn nxtask_stop_by(stop: Ptr, wait: i64)
 extern "task.c" "pthread" fn nxtask_stop_enter(stop: Ptr)
 extern "task.c" "pthread" fn nxtask_stop_asked(stop: Ptr) -> bool
 extern "task.c" "pthread" fn nxtask_stopped() -> bool
+extern "task.c" "pthread" fn nxtask_yield()
 
 // The request to stop, which the runtime keeps so that every wait can
 // see it.
@@ -57,6 +58,12 @@ pub struct Group {
 impl Drop for Group {
     fn drop(self: &mut Group) {
         sync.when(&self.core.running, none_left, 0, nothing)
+        // A task takes itself off the count, and only then lets go of
+        // its share of `core`. The group is the last to let go, so
+        // nothing of it is left once it has ended.
+        while shared_count(&self.core) > 1 {
+            unsafe { nxtask_yield() }
+        }
     }
 }
 

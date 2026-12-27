@@ -1,6 +1,7 @@
 // What `task.nx` needs from the system: a thread.
 
 #include <pthread.h>
+#include <sched.h>
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -23,6 +24,10 @@ void nxtask_stop_by(void *stop, int64_t wait) { nxrt_stop_by(stop, wait); }
 void nxtask_stop_enter(void *stop) { nxrt_stop_enter(stop); }
 int32_t nxtask_stop_asked(void *stop) { return nxrt_stop_asked(stop); }
 int32_t nxtask_stopped(void) { return nxrt_stopped(); }
+
+// Lets another thread run, for a wait that is over in a few instructions
+// of that thread.
+void nxtask_yield(void) { sched_yield(); }
 
 struct start {
     void (*entry)(void *);
