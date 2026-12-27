@@ -1,0 +1,172 @@
+// A failure inside a mutex marks it: who locks it next fails too, until
+// the value is repaired. A waiter is woken and told. A failure in the
+// function that only reads, to see whether to go on, marks nothing.
+//
+// expect: assertion failed (line 33)
+// expect: a call that held this mutex failed, so its value may be half changed: assertion failed (line 33)
+// expect: a call that held this mutex failed, so its value may be half changed: assertion failed (line 33)
+// expect: the waiter was told
+// expect: true
+// expect: 0
+// expect: false
+// expect: 1
+// expect: assertion failed (line 52)
+// expect: 1
+// expect: a function that holds a mutex asked for the same mutex again
+// expect: a call that held this mutex failed, so its value may be half changed: a function that holds a mutex asked for the same mutex again
+// expect: a call that held this mutex failed, so its value may be half changed: assertion failed (line 33)
+// expect: assertion failed (line 33)
+// expect: list index out of range (line 60)
+// expect: a call that held this mutex failed, so its value may be half changed: assertion failed (line 33)
+
+import "std/sync"
+import "std/task"
+import "std/time"
+
+struct Account {
+    value: sync.Mutex<i32>,
+    told: sync.Atomic,
+}
+
+fn break_it(value: &mut i32, by: i32) -> i32 {
+    value += by
+    assert(false)
+    value
+}
+
+fn add(value: &mut i32, by: i32) -> i32 {
+    value += by
+    value
+}
+
+fn set(value: &mut i32, to: i32) -> i32 {
+    value = to
+    value
+}
+
+fn never(value: &i32) -> bool {
+    value == 1000
+}
+
+fn cannot_say(value: &i32) -> bool {
+    assert(value < 0)
+    true
+}
+
+fn badly(value: &mut i32, at: i32) -> i32 {
+    let none: List<i32> = list_new()
+    value += 1
+    none[at]
+}
+
+fn mending(account: &Shared<Account>) -> i32 {
+    match sync.repair(&account.value, 0, badly) {
+        Option.Some(value) => value,
+        Option.None => 0,
+    }
+}
+
+fn breaking(account: &Shared<Account>) -> i32 {
+    sync.with(&account.value, 5, break_it)
+}
+
+fn adding(account: &Shared<Account>) -> i32 {
+    sync.with(&account.value, 1, add)
+}
+
+fn waiting(account: &Shared<Account>) -> i32 {
+    sync.when(&account.value, never, 1, add)
+}
+
+fn waiter(account: &Shared<Account>) {
+    match task.attempt(account, waiting) {
+        Result.Ok(_) => {},
+        Result.Err(_) => sync.add(&account.told, 1),
+    }
+}
+
+fn asking(value: &sync.Mutex<i32>) -> i32 {
+    sync.when(value, cannot_say, 1, add)
+}
+
+fn again(value: &mut i32, mutex: Shared<sync.Mutex<i32>>) -> i32 {
+    value += 1
+    sync.with(&*mutex, 1, add)
+}
+
+fn twice(mutex: &Shared<sync.Mutex<i32>>) -> i32 {
+    sync.with(&*mutex, clone(mutex), again)
+}
+
+fn once(mutex: &Shared<sync.Mutex<i32>>) -> i32 {
+    sync.with(&*mutex, 1, add)
+}
+
+fn taking(unused: &i32) -> i32 {
+    sync.into_value(broken_one())
+}
+
+fn broken(value: &sync.Mutex<i32>) -> i32 {
+    sync.with(value, 1, break_it)
+}
+
+fn broken_one() -> sync.Mutex<i32> {
+    let mutex = sync.mutex(0)
+    match task.attempt(&mutex, broken) {
+        Result.Ok(_) => {},
+        Result.Err(_) => {},
+    }
+    mutex
+}
+
+fn say(result: &Result<i32, task.Failure>) {
+    match result {
+        Result.Ok(value) => print(value),
+        Result.Err(failure) => print(&failure.message),
+    }
+}
+
+fn main() {
+    let account = shared_new(Account { value: sync.mutex(0), told: sync.atomic(0) })
+    {
+        let group = task.group()
+        task.start(&group, bind(clone(&account), waiter))
+        time.sleep(20 * time.MILLISECOND)
+        say(&task.attempt(&account, breaking))
+        say(&task.attempt(&account, adding))
+        say(&task.attempt(&account, adding))
+    }
+    if sync.load(&account.told) == 1 {
+        print("the waiter was told")
+    }
+
+    let repaired = sync.repair(&account.value, 0, set)
+    match repaired {
+        Option.Some(value) => {
+            print(true)
+            print(value)
+        },
+        Option.None => print(false),
+    }
+    match sync.repair(&account.value, 7, set) {
+        Option.Some(_) => print(true),
+        Option.None => print(false),
+    }
+    say(&task.attempt(&account, adding))
+
+    let asked = sync.mutex(0)
+    say(&task.attempt(&asked, asking))
+    print(sync.with(&asked, 1, add))
+
+    let mutex = shared_new(sync.mutex(0))
+    say(&task.attempt(&mutex, twice))
+    say(&task.attempt(&mutex, once))
+
+    let one = 1
+    say(&task.attempt(&one, taking))
+
+    // A repair that fails leaves the mark, with the first reason.
+    say(&task.attempt(&account, breaking))
+    say(&task.attempt(&account, mending))
+    say(&task.attempt(&account, adding))
+}

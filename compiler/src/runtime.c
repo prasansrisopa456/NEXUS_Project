@@ -78,7 +78,10 @@ static _Thread_local struct _Unwind_Exception unwinding;
 
 static void write_reason(char *out, size_t size, const char *message, int32_t line) {
     int32_t file = line / 1000000;
-    if (file > 0) {
+    if (line <= 0) {
+        // The C of the library has no line of the program to name.
+        snprintf(out, size, "%s", message);
+    } else if (file > 0) {
         snprintf(out, size, "%s (%s, line %d)", message, nxrt_files[file], line % 1000000);
     } else {
         snprintf(out, size, "%s (line %d)", message, line);
@@ -118,6 +121,12 @@ static _Unwind_Reason_Code stop_at_boundary(int version, _Unwind_Action actions,
         _longjmp(boundary->back, 1);
     }
     return _URC_NO_REASON;
+}
+
+// Why the failure that is on its way out happened: what a `Drop` that
+// runs on the way can note.
+const char *nxrt_failure_reason(void) {
+    return boundary != NULL ? boundary->reason : "";
 }
 
 _Noreturn void nxrt_panic(const char *message, int32_t line) {

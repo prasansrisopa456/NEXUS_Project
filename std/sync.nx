@@ -15,8 +15,13 @@
 extern "sync.c" "pthread" fn nxsync_lock_new() -> Ptr
 extern "sync.c" "pthread" fn nxsync_lock_free(lock: Ptr)
 extern "sync.c" "pthread" fn nxsync_acquire(lock: Ptr)
+extern "sync.c" "pthread" fn nxsync_take(lock: Ptr)
 extern "sync.c" "pthread" fn nxsync_release(lock: Ptr)
 extern "sync.c" "pthread" fn nxsync_wait(lock: Ptr, until: i64, stoppable: bool) -> bool
+extern "sync.c" "pthread" fn nxsync_mark(lock: Ptr)
+extern "sync.c" "pthread" fn nxsync_sound(lock: Ptr)
+extern "sync.c" "pthread" fn nxsync_marked(lock: Ptr) -> bool
+extern "sync.c" "pthread" fn nxsync_mend(lock: Ptr)
 extern "sync.c" "pthread" fn nxsync_clock() -> i64
 extern "sync.c" "pthread" fn nxsync_atomic_new(value: i64) -> Ptr
 extern "sync.c" "pthread" fn nxsync_atomic_free(cell: Ptr)
@@ -42,20 +47,26 @@ impl Drop for Lock {
 /// putting it in a `Shared`, or in the state of a function made with
 /// `bind`; change it with `with`.
 // Holds a lock until it goes out of scope, which is also the case when
-// the function that holds it fails.
+// the function that holds it fails. If it goes while `work` runs, `work`
+// failed, and the lock is marked before it is let go.
 struct Held {
     handle: Ptr,
+    working: bool,
 }
 
 impl Drop for Held {
     fn drop(self: &mut Held) {
+        if self.working {
+            unsafe { nxsync_mark(self.handle) }
+        }
         unsafe { nxsync_release(self.handle) }
     }
 }
 
+// Locks a mutex that is not marked; a marked one fails.
 fn hold(lock: &Lock) -> Held {
-    unsafe { nxsync_acquire(lock.handle) }
-    Held { handle: lock.handle }
+    unsafe { nxsync_take(lock.handle) }
+    Held { handle: lock.handle, working: false }
 }
 
 pub struct Mutex<T> {
@@ -79,10 +90,13 @@ pub fn mutex<T>(value: T) -> Mutex<T> {
 /// second mutex taken inside `work` can stop two threads for ever if
 /// another thread takes the two in the other order.
 pub fn with<T, A, R>(mutex: &Mutex<T>, with: A, work: fn(&mut T, A) -> R) -> R {
-    let held = hold(&mutex.lock)
+    let mut held = hold(&mutex.lock)
+    held.working = true
     // The lock is held, so this is the only borrow of the value there
     // is until `held` releases it.
-    unsafe { work(mut_of(&mutex.value), with) }
+    let result = unsafe { work(mut_of(&mutex.value), with) }
+    held.working = false
+    result
 }
 
 /// `with`, once `ready` says that the value is as `work` needs it: a
@@ -91,11 +105,16 @@ pub fn with<T, A, R>(mutex: &Mutex<T>, with: A, work: fn(&mut T, A) -> R) -> R {
 /// inside the mutex. This wait does not end when the task is asked to
 /// stop, since it has no way to say so; `when_within` does.
 pub fn when<T, A, R>(mutex: &Mutex<T>, ready: fn(&T) -> bool, with: A, work: fn(&mut T, A) -> R) -> R {
-    let held = hold(&mutex.lock)
+    let mut held = hold(&mutex.lock)
     while !ready(&mutex.value) {
         unsafe { nxsync_wait(mutex.lock.handle, -1, false) }
+        // Another call may have failed with the value meanwhile.
+        unsafe { nxsync_sound(held.handle) }
     }
-    unsafe { work(mut_of(&mutex.value), with) }
+    held.working = true
+    let result = unsafe { work(mut_of(&mutex.value), with) }
+    held.working = false
+    result
 }
 
 /// `when`, but for at most `wait` nanoseconds: if the value is not
@@ -104,9 +123,11 @@ pub fn when<T, A, R>(mutex: &Mutex<T>, ready: fn(&T) -> bool, with: A, work: fn(
 /// milliseconds, with nothing unless the value is ready.
 pub fn when_within<T, A, R>(mutex: &Mutex<T>, ready: fn(&T) -> bool, wait: i64, with: A, work: fn(&mut T, A) -> R) -> Option<R> {
     let until = end_of(wait)
-    let held = hold(&mutex.lock)
+    let mut held = hold(&mutex.lock)
     while !ready(&mutex.value) {
-        if !unsafe { nxsync_wait(mutex.lock.handle, until, true) } {
+        let woken = unsafe { nxsync_wait(mutex.lock.handle, until, true) }
+        unsafe { nxsync_sound(held.handle) }
+        if !woken {
             // Out of time, but the value may have become ready in the
             // same moment.
             if ready(&mutex.value) {
@@ -115,7 +136,9 @@ pub fn when_within<T, A, R>(mutex: &Mutex<T>, ready: fn(&T) -> bool, wait: i64, 
             return Option.None
         }
     }
+    held.working = true
     let result = unsafe { work(mut_of(&mutex.value), with) }
+    held.working = false
     Option.Some(result)
 }
 
@@ -132,8 +155,27 @@ fn end_of(wait: i64) -> i64 {
     now + wait
 }
 
+/// A call that fails while it holds a mutex (`task.attempt`) marks it:
+/// the value may be half changed, so every later `with`, `when`,
+/// `when_within`, and `into_value` fails, naming the first failure.
+/// `repair` is how the mark goes: `work` is given the value to put
+/// right, and if it returns, the mutex is as before. `Option.None`, with
+/// `work` not called, if the mutex is not marked.
+pub fn repair<T, A, R>(mutex: &Mutex<T>, with: A, work: fn(&mut T, A) -> R) -> Option<R> {
+    unsafe { nxsync_acquire(mutex.lock.handle) }
+    let held = Held { handle: mutex.lock.handle, working: false }
+    if !unsafe { nxsync_marked(held.handle) } {
+        return Option.None
+    }
+    // A failure here leaves the mark, with the first reason.
+    let result = unsafe { work(mut_of(&mutex.value), with) }
+    unsafe { nxsync_mend(held.handle) }
+    Option.Some(result)
+}
+
 /// Takes the value out of a mutex that has no other owner.
 pub fn into_value<T>(mutex: Mutex<T>) -> T {
+    unsafe { nxsync_sound(mutex.lock.handle) }
     mutex.value
 }
 

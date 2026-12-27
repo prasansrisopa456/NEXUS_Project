@@ -106,6 +106,8 @@ Trying to get at the list by another way is refused or harmless: moving it into 
 
 **Private fields.** One thing was missing for this to hold: every field of a struct could be read from any module, so `mutex.value` read the value with the lock not held. A field can now be declared `private name: T`, and then only the module of the struct names it: reading, writing, borrowing, and making the struct with a literal are refused elsewhere. The functions that the language writes for every type (`equal`, `hash`, `compare`, `to_string` and so `print`, `clone`, and the copy that a write through a `Shared` makes) read every field, so they are refused for a type that holds a struct with a private field. `Mutex.value`, `Atomic.cell`, `Channel.line`, `Group.core`, and `Pool.idle` are private, and so is every field that holds something of the system: the number of a file, a socket, or a listener, the handle of a database connection, and the handle of a cursor. A second owner of one of those could be written out as a literal before, in safe code.
 
+A call that fails inside `task.attempt` while it holds a mutex marks it, and the next to lock it fails until the value is repaired (`26-failure-isolation.md`, section 4).
+
 The lock is a `pthread` mutex that reports a thread taking it twice, and the program stops with a message. Without that, `work` calling `with` on the same mutex would wait for itself for ever, or, with a lock that allows it, would hold two `&mut` borrows of one value.
 
 ## 5. What moved from C to NEXUS

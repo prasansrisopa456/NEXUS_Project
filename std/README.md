@@ -704,12 +704,15 @@ Values that threads share and change. A NEXUS value has one owner and a `&` borr
 | `when(&mutex, ready, argument, work)` | the same, once `ready(&value)` is true; until then the thread waits |
 | `when_within(&mutex, ready, wait, argument, work)` | the same for at most `wait` nanoseconds; `Option.None` if the value was not ready by then |
 | `into_value(mutex)` | the value, from a mutex that has no other owner |
+| `repair(&mutex, argument, work)` | for a mutex that a failed call marked: calls `work` as `with` does and takes the mark away; `Option.None`, with `work` not called, if there is none |
 | `atomic(number)`, `load`, `store`, `add`, `swap_if` | an `i64` that threads change without a lock |
 | `channel(room)`, `send`, `receive`, `receive_within`, `close` | a queue between threads that holds at most `room` values |
 
 In a task that was asked to stop (`task.stop`), `when_within`, `receive`, and `receive_within` give nothing instead of waiting longer, and `send` to a full channel gives false, within 20 milliseconds. `when` waits on, since it has no way to say that it did not run `work`.
 
 The value of a `Mutex` is a private field: no code outside `std/sync` can name it, so the only way to it is `with` and its kin, which hold the lock. `work` is a plain function and gets what it needs from outside as `argument`, moved in. It cannot hand out a borrow of the value, since a borrow cannot be stored or returned past the call.
+
+A `work` that fails inside `task.attempt` may leave the value half changed. The mutex lets go of its lock and is marked: every later `with`, `when`, `when_within`, and `into_value`, and every thread that was waiting in `when`, fails too, and says why the first one failed. `repair` puts the value right and takes the mark away. A failure in `ready`, which only reads, marks nothing. `send` and `receive` of a channel lock a mutex in the same way.
 
 ```nexus
 import "std/sync"
@@ -926,7 +929,7 @@ list index out of range (line 6)
 120
 ```
 
-What still ends the program: out of memory, a stack that overflows, a failure inside a `Drop`, a failure in a function that C called, and a failure outside every `attempt`, in `main` or in a task. `work` is given its state to read only, so what it changes and leaves behind is behind a `sync.Mutex`, an `Atomic`, or a `Channel`. The lock of a mutex is let go, and the value in it may be half changed: nothing says so to the next one yet. A handle of C that is held as a bare `Ptr`, with no struct with a `Drop` around it, is not released. The server of `std/net/http` does not put `attempt` around a handler yet.
+What still ends the program: out of memory, a stack that overflows, a failure inside a `Drop`, a failure in a function that C called, and a failure outside every `attempt`, in `main` or in a task. `work` is given its state to read only, so what it changes and leaves behind is behind a `sync.Mutex`, an `Atomic`, or a `Channel`. A mutex whose `work` failed is marked, so that the next to lock it is told (`std/sync`, `repair`). A handle of C that is held as a bare `Ptr`, with no struct with a `Drop` around it, is not released. The server of `std/net/http` does not put `attempt` around a handler yet.
 
 A task is a thread of the system: starting one and waiting for it takes about 12 microseconds on an Apple M4 Max, against 8 nanoseconds for a `with` on a mutex that nobody else wants and 1 for `add` on an atomic. A server on `net.serve_turns`, as that of `std/net/http` is, holds a thread for a connection only while there is work for it; `net.serve` holds one for as long as the connection is open. A failed `assert`, or any other stop, in a task stops the whole program unless it is inside `task.attempt`. A task ends only when its function returns; `stop` is what tells it to.
 

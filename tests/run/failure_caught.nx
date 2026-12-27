@@ -93,7 +93,12 @@ fn main() {
     told(&task.attempt(&text, nested))
     let shared = sync.mutex(5)
     told(&task.attempt(&shared, inside_lock))
-    print(sync.with(&shared, 0, read))
+    // The mutex is marked (`failure_marks_mutex.nx`), so the value that
+    // the failed call left is read with `repair`.
+    match sync.repair(&shared, 0, read) {
+        Option.Some(value) => print(value),
+        Option.None => print("not marked"),
+    }
     let mut i = 0
     let mut failed = 0
     while i < 1000 {

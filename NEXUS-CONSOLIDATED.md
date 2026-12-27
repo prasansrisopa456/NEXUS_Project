@@ -3393,6 +3393,8 @@ Trying to get at the list by another way is refused or harmless: moving it into 
 
 **Private fields.** One thing was missing for this to hold: every field of a struct could be read from any module, so `mutex.value` read the value with the lock not held. A field can now be declared `private name: T`, and then only the module of the struct names it: reading, writing, borrowing, and making the struct with a literal are refused elsewhere. The functions that the language writes for every type (`equal`, `hash`, `compare`, `to_string` and so `print`, `clone`, and the copy that a write through a `Shared` makes) read every field, so they are refused for a type that holds a struct with a private field. `Mutex.value`, `Atomic.cell`, `Channel.line`, `Group.core`, and `Pool.idle` are private, and so is every field that holds something of the system: the number of a file, a socket, or a listener, the handle of a database connection, and the handle of a cursor. A second owner of one of those could be written out as a literal before, in safe code.
 
+A call that fails inside `task.attempt` while it holds a mutex marks it, and the next to lock it fails until the value is repaired (`26-failure-isolation.md`, section 4).
+
 The lock is a `pthread` mutex that reports a thread taking it twice, and the program stops with a message. Without that, `work` calling `with` on the same mutex would wait for itself for ever, or, with a lock that allows it, would hold two `&mut` borrows of one value.
 
 ## 5. What moved from C to NEXUS
@@ -3547,7 +3549,7 @@ A second, softer criterion: if a server written this way is slower than the one 
 
 # 26 — A failure that does not end the program (M8)
 
-Status: written 2026-12-27; the owner has answered its two questions (section 7). Stages 1 to 3 are done (sections 9 to 11): `task.attempt` works. Tasks, the server, and the mark on a mutex are not done. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
+Status: written 2026-12-27; the owner has answered its two questions (section 7). Stages 1 to 4 are done (sections 9 to 12): `task.attempt` works, and a mutex held by a call that failed is marked. Tasks and the server are not done. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
 
 ## 1. What happens today
 
@@ -3707,3 +3709,18 @@ Not guarded yet, and reached only above any boundary a program can set: the coun
 | HTTP server | -0.5% | +0.6% |
 
 Runs of the same build differ by 4 to 18%. None is beyond section 8. The HTTP server is 5% larger on macOS and 2% on Linux.
+
+## 12. Stage 4: the mark on a mutex
+
+Done 2026-12-27.
+
+- A failure while `work` runs marks the mutex with its reason, the first one only. The guard of `with`, `when`, and `when_within` does it, while it still holds the lock. A failure in `ready`, which only reads the value, marks nothing.
+- A marked mutex refuses `with`, `when`, `when_within`, and `into_value`. A thread that waited in `when` is woken by the release, looks at the mark before it looks at the value, and fails.
+- `sync.repair(&mutex, argument, work)` is the function of section 4. It calls `work` only on a marked mutex and gives `Option.None` otherwise, so it can be called whenever the program likes. A `work` that fails in it leaves the mark and the first reason.
+- A reason from the C of `std` no longer ends in `(line 0)`.
+
+Checked by `tests/run/failure_marks_mutex.nx`, with the leak check, the address sanitizer, and the thread sanitizer on macOS and Linux, and 50 runs in a row under the thread sanitizer, with a thread waiting in `when` while another fails. The case where a function asks for a mutex that it holds is in it, which also unwinds through a frame of C.
+
+Against the commit before, ten rounds in turns: the six programs and the HTTP server differ by at most 2.2%, and 20 million calls of `sync.with` take 2.8% longer on macOS and 3.6% on Linux. The first version, which looked at the mark in a call of its own, took 12% longer on macOS.
+
+The mutexes that `std` keeps for itself are marked the same way. A failure there would be a defect of `std`, and nothing repairs it.

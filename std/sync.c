@@ -5,11 +5,14 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 void nxrt_panic(const char *message, int32_t line);
 _Noreturn void nxrt_die(const char *message, int32_t line);
+const char *nxrt_failure_reason(void);
 int32_t nxrt_stoppable(void);
 int32_t nxrt_stopped(void);
 int64_t nxrt_stop_left(void);
@@ -20,6 +23,9 @@ struct lock {
     // Threads in `nxsync_wait`, counted under the mutex, so that a
     // release with nobody waiting wakes nobody.
     int32_t waiting;
+    // Why the first call that failed while it held the lock failed, or
+    // NULL. Read and written by the holder of the lock.
+    char *failed;
 };
 
 void *nxsync_lock_new(void) {
@@ -36,6 +42,7 @@ void *nxsync_lock_new(void) {
     }
     pthread_mutexattr_destroy(&how);
     lock->waiting = 0;
+    lock->failed = NULL;
     return lock;
 }
 
@@ -43,6 +50,7 @@ void nxsync_lock_free(void *handle) {
     struct lock *lock = handle;
     pthread_cond_destroy(&lock->changed);
     pthread_mutex_destroy(&lock->mutex);
+    free(lock->failed);
     free(lock);
 }
 
@@ -64,6 +72,56 @@ void nxsync_release(void *handle) {
         pthread_cond_broadcast(&lock->changed);
     }
     pthread_mutex_unlock(&lock->mutex);
+}
+
+// The call that holds the lock is failing: what it was changing may be
+// half changed.
+void nxsync_mark(void *handle) {
+    struct lock *lock = handle;
+    if (lock->failed == NULL) {
+        lock->failed = strdup(nxrt_failure_reason());
+        if (lock->failed == NULL) {
+            nxrt_die("out of memory", 0);
+        }
+    }
+}
+
+static _Noreturn void refuse(const char *first) {
+    static _Thread_local char message[512];
+    snprintf(message, sizeof message, "a call that held this mutex failed, so its value may be half changed: %s", first);
+    nxrt_panic(message, 0);
+    __builtin_unreachable();
+}
+
+// Fails if the lock is marked, so that nobody goes on with such a value
+// without knowing.
+void nxsync_sound(void *handle) {
+    struct lock *lock = handle;
+    if (lock->failed != NULL) refuse(lock->failed);
+}
+
+// `nxsync_acquire` and `nxsync_sound` in one, for the calls that lock. A
+// marked lock is let go again before the failure.
+void nxsync_take(void *handle) {
+    struct lock *lock = handle;
+    nxsync_acquire(handle);
+    if (lock->failed != NULL) {
+        // The reason is copied while the lock is held.
+        static _Thread_local char first[512];
+        snprintf(first, sizeof first, "%s", lock->failed);
+        pthread_mutex_unlock(&lock->mutex);
+        refuse(first);
+    }
+}
+
+int32_t nxsync_marked(void *handle) {
+    return ((struct lock *)handle)->failed != NULL;
+}
+
+void nxsync_mend(void *handle) {
+    struct lock *lock = handle;
+    free(lock->failed);
+    lock->failed = NULL;
 }
 
 static int64_t clock_nanos(void) {

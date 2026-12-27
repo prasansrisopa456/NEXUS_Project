@@ -1,6 +1,6 @@
 # 26 — A failure that does not end the program (M8)
 
-Status: written 2026-12-27; the owner has answered its two questions (section 7). Stages 1 to 3 are done (sections 9 to 11): `task.attempt` works. Tasks, the server, and the mark on a mutex are not done. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
+Status: written 2026-12-27; the owner has answered its two questions (section 7). Stages 1 to 4 are done (sections 9 to 12): `task.attempt` works, and a mutex held by a call that failed is marked. Tasks and the server are not done. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
 
 ## 1. What happens today
 
@@ -160,3 +160,18 @@ Not guarded yet, and reached only above any boundary a program can set: the coun
 | HTTP server | -0.5% | +0.6% |
 
 Runs of the same build differ by 4 to 18%. None is beyond section 8. The HTTP server is 5% larger on macOS and 2% on Linux.
+
+## 12. Stage 4: the mark on a mutex
+
+Done 2026-12-27.
+
+- A failure while `work` runs marks the mutex with its reason, the first one only. The guard of `with`, `when`, and `when_within` does it, while it still holds the lock. A failure in `ready`, which only reads the value, marks nothing.
+- A marked mutex refuses `with`, `when`, `when_within`, and `into_value`. A thread that waited in `when` is woken by the release, looks at the mark before it looks at the value, and fails.
+- `sync.repair(&mutex, argument, work)` is the function of section 4. It calls `work` only on a marked mutex and gives `Option.None` otherwise, so it can be called whenever the program likes. A `work` that fails in it leaves the mark and the first reason.
+- A reason from the C of `std` no longer ends in `(line 0)`.
+
+Checked by `tests/run/failure_marks_mutex.nx`, with the leak check, the address sanitizer, and the thread sanitizer on macOS and Linux, and 50 runs in a row under the thread sanitizer, with a thread waiting in `when` while another fails. The case where a function asks for a mutex that it holds is in it, which also unwinds through a frame of C.
+
+Against the commit before, ten rounds in turns: the six programs and the HTTP server differ by at most 2.2%, and 20 million calls of `sync.with` take 2.8% longer on macOS and 3.6% on Linux. The first version, which looked at the mark in a call of its own, took 12% longer on macOS.
+
+The mutexes that `std` keeps for itself are marked the same way. A failure there would be a defect of `std`, and nothing repairs it.
