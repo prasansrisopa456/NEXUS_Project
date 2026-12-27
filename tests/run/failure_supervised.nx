@@ -1,0 +1,166 @@
+// `task.supervise` runs the work of a task again when it fails, as often
+// as its limit allows and no more, and `task.failed` gives the reason
+// only once it has given up.
+//
+// expect: works at the fourth run: 4 ok
+// expect: never works: 4 list index out of range (line 34)
+// expect: no restart: 1 list index out of range (line 34)
+// expect: spread out in time: 5 ok
+// expect: asked to stop: 1 assertion failed (line 51)
+// expect: repairs what it left: 2 ok
+// expect: a group that stops when one gives up: 3 list index out of range (line 34)
+// expect: done
+
+import "std/sync"
+import "std/task"
+import "std/time"
+
+struct Child {
+    runs: Shared<sync.Atomic>,
+    // It fails until it has run this often.
+    works_at: i64,
+    // What it does before it fails.
+    first: i64,
+}
+
+fn child(child: &Child) {
+    let run = sync.add(&*child.runs, 1)
+    let held = string_from("owned by a run that may fail")
+    if child.first > 0 {
+        time.sleep(child.first)
+    }
+    if run < child.works_at {
+        let nothing: List<i32> = list_new()
+        print(nothing[0])
+    }
+}
+
+struct Waiting {
+    runs: Shared<sync.Atomic>,
+}
+
+fn waits_for_the_stop(waiting: &Waiting) {
+    sync.add(&*waiting.runs, 1)
+    time.sleep(time.HOUR)
+    say_stopped()
+}
+
+// It fails once it is asked to stop.
+fn say_stopped() {
+    let asked = task.stopped()
+    assert(!asked)
+}
+
+fn add(total: &mut i64, by: i64) -> i64 {
+    total += by
+    total
+}
+
+fn set(total: &mut i64, to: i64) -> i64 {
+    total = to
+    total
+}
+
+struct Keeping {
+    runs: Shared<sync.Atomic>,
+    total: Shared<sync.Mutex<i64>>,
+}
+
+fn fail_with_the_lock(total: &mut i64, run: i64) -> i64 {
+    total = -1
+    assert(run > 1)
+    total += 8
+    total
+}
+
+fn keeping(keeping: &Keeping) {
+    let run = sync.add(&*keeping.runs, 1)
+    let nothing: i64 = 0
+    sync.repair(&*keeping.total, nothing, set)
+    sync.with(&*keeping.total, run, fail_with_the_lock)
+}
+
+struct Forever {
+    finished: Shared<sync.Atomic>,
+}
+
+fn goes_on(forever: &Forever) {
+    while !task.stopped() {
+        time.sleep(time.MILLISECOND)
+    }
+    sync.add(&*forever.finished, 1)
+}
+
+fn say(name: str, group: &task.Group, runs: &Shared<sync.Atomic>) {
+    let mut line = string_from(name)
+    string_push_str(&mut line, ": ")
+    string_push_int(&mut line, sync.load(&*runs))
+    string_push(&mut line, ' ')
+    match task.failed(group) {
+        Option.Some(failure) => string_append(&mut line, &failure.message),
+        Option.None => string_push_str(&mut line, "ok"),
+    }
+    print(&line)
+}
+
+fn counter() -> Shared<sync.Atomic> {
+    shared_new(sync.atomic(0))
+}
+
+fn supervised(name: str, works_at: i64, first: i64, most: i32, within: i64) {
+    let runs = counter()
+    let group = task.group()
+    assert(task.supervise(&group, bind(Child { runs: clone(&runs), works_at: works_at, first: first }, child), most, within))
+    task.wait(&group)
+    say(name, &group, &runs)
+}
+
+fn main() {
+    supervised("works at the fourth run", 4, 0, 5, time.HOUR)
+    supervised("never works", 1000, 0, 3, time.HOUR)
+    supervised("no restart", 1000, 0, 0, 0)
+    // Each run takes longer than the limit looks back, so there is never
+    // more than one failure within it.
+    supervised("spread out in time", 5, 20 * time.MILLISECOND, 1, 10 * time.MILLISECOND)
+
+    let runs = counter()
+    let asked = task.group()
+    assert(task.supervise(&asked, bind(Waiting { runs: clone(&runs) }, waits_for_the_stop), 10, time.HOUR))
+    while sync.load(&*runs) == 0 {
+        time.sleep(time.MILLISECOND)
+    }
+    task.stop(&asked)
+    task.wait(&asked)
+    say("asked to stop", &asked, &runs)
+
+    let repaired = counter()
+    let total: Shared<sync.Mutex<i64>> = shared_new(sync.mutex(0))
+    let keeper = task.group()
+    assert(task.supervise(&keeper, bind(Keeping { runs: clone(&repaired), total: clone(&total) }, keeping), 1, time.HOUR))
+    task.wait(&keeper)
+    let nothing: i64 = 0
+    assert(sync.with(&*total, nothing, add) == 7)
+    say("repairs what it left", &keeper, &repaired)
+
+    // The group of several tasks learns that one was given up while the
+    // others run, and stops them.
+    let finished = counter()
+    let failing = counter()
+    let group = task.group()
+    for i in 0..3 {
+        assert(task.supervise(&group, bind(Forever { finished: clone(&finished) }, goes_on), 3, time.HOUR))
+    }
+    assert(task.supervise(&group, bind(Child { runs: clone(&failing), works_at: 1000, first: 0 }, child), 2, time.HOUR))
+    loop {
+        match task.failed(&group) {
+            Option.Some(_) => break,
+            Option.None => time.sleep(time.MILLISECOND),
+        }
+    }
+    assert(task.running(&group) >= 3)
+    task.stop(&group)
+    task.wait(&group)
+    assert(sync.load(&*finished) == 3)
+    say("a group that stops when one gives up", &group, &failing)
+    print("done")
+}

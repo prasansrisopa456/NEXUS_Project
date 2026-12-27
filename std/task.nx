@@ -16,7 +16,8 @@
 // A task that fails ends alone: what it held is released, as at a
 // `return`, its group keeps the first such failure for `failed`, and a
 // line on stderr says what it was. Who needs the result of the task,
-// `join`, `map`, or `each`, fails in turn.
+// `join`, `map`, or `each`, fails in turn. `supervise` starts a task
+// whose work is run again when it fails.
 //
 // A task is asked to stop, never made to. `stop(&group)` sets a flag
 // for the tasks of the group and for the tasks they started; from then
@@ -26,6 +27,7 @@
 // then leaves by its ordinary ways out, and its values end as always.
 
 import "std/sync"
+import "std/time"
 
 extern "task.c" "pthread" fn nxtask_start(entry: Ptr, context: Ptr) -> bool
 extern "task.c" "pthread" fn nxtask_stop_new() -> Ptr
@@ -114,12 +116,17 @@ fn keep_first(tally: &mut Tally, message: String) {
     }
 }
 
+// A line on stderr, `what failed: why`.
+fn report(what: str, why: &String) {
+    let what = string_from(what)
+    unsafe { nxtask_report(string_cstr(&what), string_cstr(why)) }
+}
+
 // What happens to the failure of a task: a line on stderr, since it may
 // be that nobody asks the group, and the group keeps it if it is the
 // first.
 fn note(core: &Core, message: &String) {
-    let what = string_from("task")
-    unsafe { nxtask_report(string_cstr(&what), string_cstr(message)) }
+    report("task", message)
     sync.with(&core.tally, clone(message), keep_first)
 }
 
@@ -178,6 +185,53 @@ pub fn start(group: &Group, work: Bound<fn()>) -> bool {
     let unused: Bound<fn() -> Shared<Core>> = unsafe { ptr_into_bound(context) }
     sync.with(&group.core.tally, -1, change)
     false
+}
+
+// The work of a task that is run again when it fails, and how often it
+// may be.
+struct Supervised {
+    work: Bound<fn()>,
+    most: i32,
+    within: i64,
+}
+
+fn keep_running(supervised: &Supervised) {
+    // When it failed, leaving out what is longer ago than `within`.
+    let mut failures: List<i64> = list_new()
+    loop {
+        match attempt(&supervised.work, call_work) {
+            Result.Ok(_) => return,
+            Result.Err(failure) => {
+                let now = time.steady()
+                list_push(&mut failures, now)
+                if supervised.within > 0 {
+                    while failures[0] < now - supervised.within {
+                        list_remove(&mut failures, 0)
+                    }
+                }
+                // Given up: the task fails, to the boundary around it.
+                if list_len(&failures) > supervised.most || stopped() {
+                    fail(&failure.message)
+                }
+                report("supervised task", &failure.message)
+            },
+        }
+    }
+}
+
+/// `start`, for work that is run again when it fails: on the same
+/// thread, from its beginning, until a run returns. It is not run again
+/// once it has failed more than `most` times within `within` nanoseconds
+/// (at 0 or less, more than `most` times at all), nor when the group was
+/// asked to stop. The task has then failed, as one of `start` does, and
+/// `failed` gives the last reason. A failure that is followed by another
+/// run writes its line to stderr and is not kept by the group.
+///
+/// Every run reads the same state. What the runs share and change is as
+/// the failed one left it: a mutex that it held is marked, so work that
+/// locks one begins with `sync.repair`.
+pub fn supervise(group: &Group, work: Bound<fn()>, most: i32, within: i64) -> bool {
+    start(group, bind(Supervised { work: work, most: most, within: within }, keep_running))
 }
 
 // A value on its way to one task. It is in a list behind a lock

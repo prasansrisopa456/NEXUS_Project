@@ -1,6 +1,6 @@
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 are built, M1 without a package fetched from a real host and M2 without four things named under it; M8 is part built (`26-failure-isolation.md`); M6, M7, and M9 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 are built, M1 without a package fetched from a real host and M2 without four things named under it; M8 is built, but for two things named under it; M6, M7, and M9 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -193,7 +193,7 @@ Today a failed `assert`, or an index out of range, in any task ends the whole pr
 
 Ending a task from outside is not in the list. The BEAM can, because a process shares no memory; here a task ended from outside would leave its locks held and its values unended, so a task is asked to stop (`25-concurrency-threads.md`, section 6). The owner confirmed this (section 11).
 
-This needs a design document first: it changes what the compiler generates for every path that can fail. That is `26-failure-isolation.md`; its stages 1 to 6 are built: a failure returns to `task.attempt` or ends its task, a mutex held by a failed call is marked, and the HTTP server answers 500 for a failed handler. Size: large.
+This needs a design document first: it changes what the compiler generates for every path that can fail. That is `26-failure-isolation.md`; its stages 1 to 7 are built: a failure returns to `task.attempt` or ends its task, a mutex held by a failed call is marked, the HTTP server answers 500 for a failed handler, and `task.supervise` runs a failed task again. Not built: a limit on the time of a handler, and the review of stage 8. Size: large.
 
 Done when: a handler that fails on purpose answers 500, 10,000 such requests leave no memory and no lock behind under the sanitizers, and the requests beside them are answered.
 

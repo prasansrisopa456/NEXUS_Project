@@ -827,6 +827,7 @@ Work on other threads. A task is a function with state, made with `bind`, that r
 | `wait(&group)` | waits until every task of the group is done |
 | `running(&group)` | how many tasks of the group are running now |
 | `failed(&group)` | why the first task of the group that failed did, or nothing; it does not wait |
+| `supervise(&group, work, most, within)` | `start`, for work that is run again when it fails, at most `most` times within `within` nanoseconds |
 | `stop(&group)` | asks the tasks of the group, and the tasks they started, to stop |
 | `stop_after(&group, wait)` | the same, `wait` nanoseconds from now |
 | `stop_asked(&group)`, `stopped()` | whether the group, or the task that calls, was asked to stop |
@@ -931,6 +932,8 @@ list index out of range (line 6)
 ```
 
 Every task has the same boundary around it. A task that fails ends alone: what it held is released, a line `task failed: ...` with the reason is written to stderr, and its group keeps the first such failure, which `task.failed(&group)` gives as an `Option` of a `Failure`, the same as `attempt` gives. After `task.wait` it speaks for every task started before.
+
+`task.supervise` starts a task that is run again when it fails, on the same thread and from its beginning, until a run returns. Once it has failed more than `most` times within `within` nanoseconds (at 0 or less, more than `most` times at all), or when the group was asked to stop, it is not run again: the task has failed, and `failed` gives the last reason. A failure that is followed by another run writes `supervised task failed: ...` to stderr and is not kept by the group. Every run reads the same state, and what the runs share is as the failed one left it: a mutex that it held is marked, so work that locks one begins with `sync.repair`. A program that is to stop the other tasks when one is given up asks `failed` while they run, and calls `stop`.
 
 Who needs the result of a task fails with it: `join` of a failed task, and `map` and `each` with a failed call, fail in the caller, with the same reason, after every call that was started has ended. No further value is taken from the list once a call has failed, so `map` never gives a shorter list. Nothing else fails: a receiver of a channel, or a `when`, that counts on a task that failed waits until the channel is closed or it is asked to stop.
 

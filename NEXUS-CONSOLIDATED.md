@@ -1067,7 +1067,7 @@ Do not freeze a public stable ABI prematurely. Initially use static linking or v
 
 # 14 — Security and Reliability
 
-> This document is the aim. Built: `unsafe` blocks, a SHA-256 of each package version in `nexus.sum`, a report of `unsafe` and C code by `nexus get`, limits in the parsers and the HTTP server, TLS on OpenSSL, a fuzzer, and a `panic` in a task that ends the task and not the program. Not built: signatures of packages, a dependency audit, and supervisors.
+> This document is the aim. Built: `unsafe` blocks, a SHA-256 of each package version in `nexus.sum`, a report of `unsafe` and C code by `nexus get`, limits in the parsers and the HTTP server, TLS on OpenSSL, a fuzzer, and a `panic` in a task that ends the task and not the program. `task.supervise` runs a failed task again. Not built: signatures of packages and a dependency audit.
 
 ## 1. Threat model
 
@@ -2950,7 +2950,7 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 are built, M1 without a package fetched from a real host and M2 without four things named under it; M8 is part built (`26-failure-isolation.md`); M6, M7, and M9 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 are built, M1 without a package fetched from a real host and M2 without four things named under it; M8 is built, but for two things named under it; M6, M7, and M9 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -3143,7 +3143,7 @@ Today a failed `assert`, or an index out of range, in any task ends the whole pr
 
 Ending a task from outside is not in the list. The BEAM can, because a process shares no memory; here a task ended from outside would leave its locks held and its values unended, so a task is asked to stop (`25-concurrency-threads.md`, section 6). The owner confirmed this (section 11).
 
-This needs a design document first: it changes what the compiler generates for every path that can fail. That is `26-failure-isolation.md`; its stages 1 to 6 are built: a failure returns to `task.attempt` or ends its task, a mutex held by a failed call is marked, and the HTTP server answers 500 for a failed handler. Size: large.
+This needs a design document first: it changes what the compiler generates for every path that can fail. That is `26-failure-isolation.md`; its stages 1 to 7 are built: a failure returns to `task.attempt` or ends its task, a mutex held by a failed call is marked, the HTTP server answers 500 for a failed handler, and `task.supervise` runs a failed task again. Not built: a limit on the time of a handler, and the review of stage 8. Size: large.
 
 Done when: a handler that fails on purpose answers 500, 10,000 such requests leave no memory and no lock behind under the sanitizers, and the requests beside them are answered.
 
@@ -3549,7 +3549,7 @@ A second, softer criterion: if a server written this way is slower than the one 
 
 # 26 — A failure that does not end the program (M8)
 
-Status: written 2026-12-27; the owner has answered its two questions (section 7). Stages 1 to 6 are done (sections 9 to 14): `task.attempt` works, a mutex held by a call that failed is marked, a task that fails ends alone, and the HTTP server answers 500 for a handler that failed. Supervisors are not done. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
+Status: written 2026-12-27; the owner has answered its two questions (section 7). Stages 1 to 7 are done (sections 9 to 15): `task.attempt` works, a mutex held by a call that failed is marked, a task that fails ends alone, the HTTP server answers 500 for a handler that failed, and `task.supervise` runs a failed task again. The review of stage 8 is not done. It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
 
 ## 1. What happens today
 
@@ -3604,7 +3604,7 @@ Three functions would be wrong, and not only leak:
 
 Proposed: each of the three fails in the caller, after every call it started has ended. `join` could have returned a `Result` instead; the owner chose not to change its signature (section 7).
 
-A group keeps the first failure of its tasks, and `task.failed(&group)` gives it. Each failure that goes on without ending the program also writes a line with its reason to stderr, `task failed:`, `turn failed:`, or `handler failed:`, so that one that nobody asks about is still seen (added when stages 5 and 6 were built). A supervisor is NEXUS code on that: it starts the task again, at most `n` times within a time.
+A group keeps the first failure of its tasks, and `task.failed(&group)` gives it. Each failure that goes on without ending the program also writes a line with its reason to stderr, `task failed:`, `turn failed:`, `handler failed:`, or `supervised task failed:`, so that one that nobody asks about is still seen (added when stages 5 and 6 were built). A supervisor is NEXUS code on that: it starts the task again, at most `n` times within a time.
 
 A channel is left as it is. A receiver waits until the channel is closed or it is asked to stop, whether its sender failed or forgot.
 
@@ -3791,3 +3791,19 @@ Not done, although the plan names it under M8: a limit on the time of a handler.
 None is beyond section 8. Runs of the same build differ by 3 to 22% on macOS and by 8 to 150% on Linux, where other work shared the machine. The HTTP server is 7% larger on macOS and 1% on Linux.
 
 The tests pass on macOS arm64 and Linux arm64, with the reports of the sanitizers as in section 13.
+
+## 15. Stage 7: a task that is run again
+
+Done 2026-12-27.
+
+- `task.supervise(&group, work, most, within)` is `start` for work that is run again when it fails: on the same thread, from its beginning and the same state, until a run returns. What a failed run held, the groups of its own tasks included, has ended before the next begins.
+- It is given up after more than `most` failures within `within` nanoseconds, or at all when `within` is 0 or less, and when the group was asked to stop. The task then fails as one of `start` does, and the group keeps the last reason. A failure that another run follows is written to stderr and not kept.
+- It is NEXUS in `std/task` on the boundary of `task.attempt`, as section 3 asked, with no change to the compiler or the runtime.
+
+Two choices that section 3 did not make. A task that is given up does not stop the others of its group: a program that wants that asks `task.failed` while they run and calls `task.stop`, which the guide says and the test does. And there is no wait before another run: the limit is what ends a task that fails at once.
+
+Not built: starting several tasks again together when one of them fails, and a supervisor of supervisors other than by calling `supervise` on a group inside a supervised task.
+
+Checked by `tests/run/failure_supervised.nx`, with the leak check: work that succeeds at its fourth run, work that never does, a limit of none, failures spread out beyond the time the limit looks back, a stop, a mutex that the failed run held, and a group that stops its other tasks when one is given up. It ran 30 times each as built, under the address sanitizer, and under the thread sanitizer on macOS, with the same output every time.
+
+**The cost**, measured as in section 13 against the commit of stage 6, the server and the programs compiled by the same compiler with the two libraries: the largest change is +1.2% on macOS and +0.9% on Linux, and no path that was there before has changed. The tests pass on macOS arm64 and Linux arm64. The sanitizers report nothing on macOS and, on Linux, only the five programs of section 13.
