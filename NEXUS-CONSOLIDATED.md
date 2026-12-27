@@ -2975,7 +2975,7 @@ As of 2026-12-27. "Built" means the code is in this repository and its tests pas
 | M6 | HTTP/2 | not started | all of it |
 | M7 | HTTP/3 | not started | all of it, and only if a user needs it |
 | M8 | A failure that does not end the program | built, reviewed inside the project | a review from outside; what `26-failure-isolation.md`, section 17, lists as not covered |
-| M9 | A connection another task can write to | not started | all of it |
+| M9 | A connection another task can write to | designed (`29-waiting-connections.md`), nothing built | all of it, in the four stages of the design |
 | M10 | WebSocket, publish and subscribe | not started | all of it |
 | M11 | Tasks that cost little | first item built: threads are kept | tasks that are not threads, which needs a design document and a kill criterion first |
 | M12 | Running it, several machines | not started | all of it |
@@ -3199,7 +3199,7 @@ A connection of `serve_turns` gets a turn when bytes come, when there is room to
 - an answer sent in parts (another of the things M2 left out; gzip, the last of them, is in section 7), and server-sent events on it;
 - in passing: `sync.when` and `task.join` that can say they were stopped, and a listener made from a socket that the parent program passed on, for a restart that drops no connection (`25-concurrency-threads.md`, section 10).
 
-Size: medium.
+Size: medium. The design is `29-waiting-connections.md`, with the owner's decisions of 2026-12-28; nothing of it is built yet.
 
 Done when: one task sends a message to 10,000 connections that wait, with no thread for each, and the time until the last has it is measured beside Elixir.
 
@@ -4233,3 +4233,133 @@ This is not part of the first version. The specification asks for intelligence t
 - The gate keeps what was learned. It does not make a learner able to learn more.
 - Two exams a lesson cost more than the lesson in the probes. The exam after one lesson can serve as the exam before the next; the code above does not do that yet.
 - The gradebook and the final exam set are described here and not written.
+
+---
+
+# NEXUS — Sending to a Waiting Connection
+
+Status: proposed 2026-12-28, and the three points of section 9 decided by the owner the same day. Nothing here is built yet. This is the design of M9 in `24-production-plan.md`.
+
+## 1. What cannot be written today
+
+A connection of `net.serve_turns` gets a turn when bytes come, when there is room to write, or when its time has come. No other task can wake it. A server therefore cannot push a chat message, a price, or the progress of a long job to a client that says nothing. It has two ways around: look on a timer (`Turn.WaitUntil`), which is late by up to the timer and costs a turn for every connection that has nothing to say, or give the connection a thread that waits on a channel (`net.serve`), which is what `serve_turns` is there to avoid.
+
+## 2. What a program writes
+
+A **mailbox** holds what is to be sent on one connection. The connection owns it; any number of tasks hold a **sender** to it.
+
+```nexus
+// std/net
+pub fn mailbox(most: i32) -> Mailbox                      // at most `most` bytes may wait
+pub fn sender(box: &Mailbox) -> Sender                    // `clone(&sender)` for one more
+pub fn post(to: &Sender, message: String) -> bool         // never waits; false: not queued
+pub fn post_shared(to: &Sender, message: &Shared<String>) -> bool   // one copy for many
+pub fn finish(to: &Sender)                                // no more will come
+pub fn attach(conn: &mut Conn, box: Mailbox) -> bool      // false: no loop serves it
+pub fn take_mail(conn: &mut Conn) -> List<Shared<String>> // in a turn
+pub fn mail_ended(conn: &Conn) -> bool                    // finished, and all of it taken
+```
+
+A turn of `serve_turns` attaches a mailbox, gives the sender to whoever is to write (a list of subscribers in a `sync.Mutex`, for one), and from then on calls `take_mail` and writes what it gets. The loop does not write the messages itself: only the turn knows where its own output stands and how its protocol frames a message.
+
+In the HTTP server a handler answers with a response whose body comes later:
+
+```nexus
+fn prices(feed: &Feed, request: &mut http.Request) -> http.Response {
+    let box = net.mailbox(64 * 1024)
+    subscribe(feed, net.sender(&box))
+    http.events(box)                 // 200, text/event-stream
+}
+
+// in any task
+net.post(&subscriber, http.event("price", "101.5"))
+```
+
+`http.events(box)` is `http.streamed(status, headers, box)` with the headers of server-sent events. `http.event(name, data)` gives the text of one event.
+
+## 3. How it works
+
+**Data.** A mailbox is a `Shared<sync.Mutex<Mail>>`: the messages, their bytes, the limit, whether it is closed or finished, whether something has arrived since the last turn began, and the bell of the loop that serves the connection, once it is attached. A bell is a `Shared<sync.Mutex<Bell>>`: the numbers of the connections that have mail, and the descriptor that wakes the loop (`EVFILT_USER` of the loop's `kqueue`; an `eventfd` in its `epoll` set). The bell does not refer back to the server, so nothing holds itself.
+
+**A post** appends the message and, if nothing had arrived yet, rings: it puts the number of the connection on the bell and wakes the loop. Posts that follow before the turn ring nothing. A mailbox that has mail when it is attached rings at once.
+
+**A turn** starts by marking the mail as seen, inside the lock, and then runs. After the connection is parked again, the loop or the thread looks once more: if something arrived meanwhile, it rings. Both the append and the mark happen under one lock, so a message is either there when the turn takes the mail or rings after it. A turn that does not take its mail gets no further turn for it until another post, so there is no spinning.
+
+**The ring does not take a connection that waits for its thread.** Such a connection is in the table and is marked `handed`; the turn its thread is about to get takes the mail.
+
+**A connection that waits for room to write** is woken by a ring, cannot write, and waits again. That costs one turn for each burst of posts, and nothing is lost: the turn after the room comes takes the mail.
+
+**The limit.** `post` refuses a message that would put more than `most` bytes in the queue. A turn takes mail only when it has sent what it had, so a connection holds about twice `most` at the most.
+
+**The end.** A mailbox that is dropped, attached or not, is closed: `post` returns false from then on, and a program uses that to drop the subscriber. A connection closes its mailbox when it ends, whatever ended it. A handler that fails after it has given away a sender drops its mailbox on the way out. When the loop ends, the bell is closed, so that a late post does not write to a descriptor number that has another owner.
+
+**A ring that comes late.** The number of a closed connection can be given to a new one while its ring is still on the bell. The new connection then gets one turn with nothing to do.
+
+**What does not change.** A program that attaches nothing gets the turns it gets today. A connection with a TLS layer is written by its turns as now, so no layer is touched from two threads. `net.serve`, with its thread for each connection, keeps using channels; `attach` returns false there.
+
+## 4. An answer in parts
+
+`std/net/http` sends the head of a streamed response with `Transfer-Encoding: chunked`, attaches the mailbox, and sends each message as one chunk. `finish` sends the last chunk, and the connection goes on to its next request.
+
+| Matter | What happens |
+|---|---|
+| A client that does not read | `write_time` applies to what is being sent, as to any answer; then the connection is closed |
+| A quiet stream | it is not closed for being idle; `http.events` sends a comment line after 30 s of silence, so that a dead client is found and a proxy keeps the connection |
+| A client that closes | the read gives the end, or the write fails; the connection and its mailbox close |
+| A request sent while the stream runs | it waits in the buffer; beyond the limit of a head the connection is closed |
+| `net.stop` | the stream is closed without a last chunk, so the client sees that it was cut and may connect again |
+| HTTP/1.0 | no chunks; the end of the connection is the end of the body |
+| `HEAD` | the head only; the mailbox is dropped |
+| Middleware | a streamed response is a `Response`: headers can be added. A time limit covers the handler, not the stream; the access log has its line when the handler returns |
+| `limits.connections` | a stream counts as a connection like any other; the default of 1,024 is to be raised by who serves many |
+| `http.serve`, one connection on the caller's thread | has no loop: a streamed response is answered with 500 |
+
+No code outside `std/net/http` makes a `Response` with its fields today (searched in the repository), so a new field breaks none of it.
+
+## 5. The two smaller items of M9
+
+**A wait that says it was stopped.** `sync.when` waits on when its task is asked to stop, which is what M8 left open: a call that fails while it owns such a task waits for ever (`26-failure-isolation.md`, section 17). The proposal is that `when` returns `Option<R>`, nothing when the task was asked to stop, as `receive` and `when_within` do. It breaks code that calls `when`; in the repository that is three calls in tests. `std/task` uses `when` to wait for its own groups and must keep waiting, so it gets a private form. For `join`, which twelve calls use for its result, a second function is added, `task.join_or_stopped`, and `join` stays.
+
+**A listener that the parent passed on.** `net.inherited_listener() -> Option<Listener>` takes the socket that systemd, or another parent that sets `LISTEN_FDS` and `LISTEN_PID`, has opened. It checks that the descriptor is a listening socket and gives it out once in a process, so safe code cannot make two owners of one socket. The parent keeps the socket while the program is restarted, and no connection is refused.
+
+## 6. What was measured before this design
+
+A throwaway C program on macOS arm64, loopback, 10,000 connections that wait, 100 bytes to each, 21 rounds: the time from the first post until a second thread had received the last message.
+
+| Way | Median | Range |
+|---|---:|---:|
+| One thread posts, one loop is woken, writes, and watches again | 38 ms | 30 to 42 ms |
+| One thread writes to the sockets itself | 45 ms | 32 to 54 ms |
+
+Both figures include the thread that receives, and nothing of NEXUS: no turn, no boundary around it, no framing. They say that handing the writing to one loop is not what will limit this, and they give no figure for NEXUS itself.
+
+Also tried: a `Shared<sync.Mutex<...>>` in a struct, cloned into two tasks that each put 1,000 messages in it, with the thread sanitizer and the leak check. 2,000 arrived, no report.
+
+## 7. Stages, each checked before the next
+
+| Stage | What | Checked by |
+|---:|---|---|
+| 1 | Mailbox, sender, bell, and the loop that wakes, in `std/net` | tests on raw `serve_turns`: full, closed, finished, a failed turn, `stop`; many tasks posting while turns run, with every message counted; leak check and both sanitizers, macOS and Linux |
+| 2 | Streamed responses and server-sent events in `std/net/http` | a client that reads the chunks; a slow one, one that closes, one over TLS; the service example |
+| 3 | The measurement | one message to 10,000 waiting clients, NEXUS beside Elixir in the same Docker environment: time to the last, memory, threads; the HTTP server again, for section 8 |
+| 4 | `when`, `join_or_stopped`, `inherited_listener` | a failed task that owns a waiting one now ends; a restart under a parent that holds the socket refuses no connection |
+
+Each stage is a commit of its own, with its documents.
+
+## 8. Done when, and when to stop
+
+Done when one task sends a message to 10,000 connections that wait, with no thread for any of them, every one arrives, and the time to the last is written down beside that of Elixir.
+
+The design goes back to the owner if the HTTP server answers more than 5% fewer requests a second and more than the difference between two runs, as in M8, or if the broadcast takes more than twice the time of Elixir and the time cannot be found and removed.
+
+## 9. Decided by the owner (2026-12-28)
+
+| Question | Decision | The way not taken |
+|---|---|---|
+| A post to a full mailbox | `post` returns false and the message is not queued; the program decides what to do with a slow client | close the connection, so that no client gets a stream with a hole in it |
+| `sync.when` for a task that is asked to stop | returns `Option<R>`, which changes programs that call it | a new function beside it, with `when` and the wait for ever that M8 found left as they are |
+| The bar of the measurement | no slower than twice Elixir | no bar: write the figure down and judge it then |
+
+## 10. What this does not do
+
+No WebSocket and no publish and subscribe: M10 is built on the sender. No message to a task, only to a connection; a channel does that. No delivery to another machine (M12). Nothing tells a sender that the client has received a message, only that it was queued.
