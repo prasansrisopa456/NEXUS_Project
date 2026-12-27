@@ -45,6 +45,10 @@ const GROUPS = [
     ['19-open-questions', 'เรื่องที่ต้องตัดสินใจก่อนลงมือ'],
     ['24-production-plan', 'แผนแพ็กเกจที่ service จริงต้องใช้ M0 ถึง M12'],
   ]],
+  ['Research', 'งานวิจัย', [
+    ['27-cognitive-standard', 'ข้อเสนอ ยังไม่ได้สร้าง: มาตรฐานกลางของระบบรู้คิด (NCI) บน NEXUS'],
+    ['28-teacher-system', 'ข้อเสนอ ยังไม่ได้สร้าง: ครูที่จูนตัวเรียนรู้ พร้อมข้อสอบและด่านกันลืม'],
+  ]],
   ['After 1.0', 'หลังรุ่น 1.0', [
     ['08-distributed-systems', 'remote actor ความทนทาน และ protocol'],
     ['09-gpu-and-simd', 'GPU, SIMD และโมเดลการคำนวณ'],

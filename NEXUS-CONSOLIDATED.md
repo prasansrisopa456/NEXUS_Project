@@ -3807,3 +3807,342 @@ Not built: starting several tasks again together when one of them fails, and a s
 Checked by `tests/run/failure_supervised.nx`, with the leak check: work that succeeds at its fourth run, work that never does, a limit of none, failures spread out beyond the time the limit looks back, a stop, a mutex that the failed run held, and a group that stops its other tasks when one is given up. It ran 30 times each as built, under the address sanitizer, and under the thread sanitizer on macOS, with the same output every time.
 
 **The cost**, measured as in section 13 against the commit of stage 6, the server and the programs compiled by the same compiler with the two libraries: the largest change is +1.2% on macOS and +0.9% on Linux, and no path that was there before has changed. The tests pass on macOS arm64 and Linux arm64. The sanitizers report nothing on macOS and, on Linux, only the five programs of section 13.
+
+---
+
+# 27 — A cognitive standard on NEXUS (NCI)
+
+**Status:** a proposal, written 2026-12-27 at the request of the project owner. Nothing in it is built in this repository. The code blocks pass `nexus check`. The measurements come from small probe programs that are not kept in the repository. The starting point is the owner's specification "NEXUS Cognitive Intelligence, version 1.0", which is not in this repository either. `28-teacher-system.md` is the second half: what tunes a learner.
+
+## 1. The question
+
+Can the architecture of the specification become a standard that NEXUS programs use?
+
+Yes, as a standard of **data shapes, traits, and tests**: what an observation is, what a world and a learner must offer, and what an implementation must pass. A program written against them can change its learner or its world without being rewritten.
+
+A standard cannot promise the intelligence. The specification says itself that nothing shows that these parts together give general intelligence. What can be promised is that each part is measured against a simple alternative.
+
+## 2. Where it lives
+
+Proposed: a package `packages/nci` with its own version, not a part of `std`.
+
+- `std` ships with the compiler and takes its version (`24-production-plan.md`, section 4).
+- `11-standard-library.md` keeps fast-moving things in separate packages. These traits will change as the first experiments run.
+
+Two general pieces that NCI needs do belong in `std`, because any program can use them:
+
+| Module | Holds | Why it is needed |
+|---|---|---|
+| `std/math` | `sqrt`, `exp`, `log`, `pow`, `sin`, `cos` over the C library | there is no math module; each program declares `extern` and writes `unsafe` itself |
+| `std/math/random` | a generator that gives the same numbers for the same seed | lessons and exams must repeat; `std/crypto/rand` cannot be seeded |
+
+A trait of `nci` moves to `std` when two implementations that do not share code pass its tests, and it has not changed over two releases of the package.
+
+## 3. From nine engines to a first version
+
+The specification has nine engines and a directory for each. A directory with one implementation behind an interface nobody else uses is only a layer to read through. Proposed: three traits (`World`, `Learner`, `Teacher`), plain functions for the rest, and a new trait when a second implementation exists.
+
+| Engine of the specification | First version | Built from | Left out |
+|---|---|---|---|
+| Perception | an observation is a list of numbers given by the world | — | images, sound, video, text |
+| Knowledge | facts in an arena, linked by handles | arenas (`examples/graph.nx`) | a graph database |
+| World model | `Learner.guess`: the next observation for an action | — | latent states |
+| Reasoning | rules applied to the facts until nothing new follows | — | first-order logic, SAT and SMT, Bayesian inference |
+| Memory | section 6 | `packages/sqlite` | a vector index |
+| Planning | try actions on `guess`, keep the best sequence within a limit | — | MCTS, hierarchical plans |
+| Learning | `Learner.learn`, and the teacher of document 28 | — | neural networks, meta-learning |
+| Action | `World.step` | — | tools of the real system |
+| Cognitive core | one loop in a function | — | a scheduler, a message bus |
+
+## 4. The data shapes
+
+Two shapes were considered.
+
+| Shape | For | Against |
+|---|---|---|
+| Each engine is a trait, and they talk over a message bus | close to the drawing of the specification | every message is one enum that all engines must know; state is copied between them; traits have static dispatch only, so the bus cannot hold engines of unknown types |
+| Data types, three traits, and plain functions that call them | each piece of state has one owner; the compiler checks who may change it | adding a part means changing a function |
+
+Proposed: the second.
+
+```nexus
+pub struct Lesson { level: i32, seed: i64 }
+
+pub struct Step { seen: List<f64>, action: i32, next: List<f64>, reward: f64, done: bool }
+
+// What the teacher may change in the way a learner learns.
+pub struct Knobs { rate: f64, explore: f64 }
+
+// The result of one exam lesson.
+pub struct Report { level: i32, error: f64, baseline: f64, reward: f64 }
+
+pub trait World {
+    fn reset(self: &mut Self, lesson: &Lesson)
+    fn observe(self: &Self) -> List<f64>
+    fn actions(self: &Self) -> i32
+    fn step(self: &mut Self, action: i32) -> Step
+}
+
+pub trait Learner {
+    fn guess(self: &Self, seen: &List<f64>, action: i32) -> List<f64>
+    fn choose(self: &Self, seen: &List<f64>, actions: i32, draw: i64) -> i32
+    fn learn(self: &mut Self, step: &Step)
+    fn tune(self: &mut Self, knobs: &Knobs)
+    fn save(self: &Self) -> String
+    fn restore(self: &mut Self, saved: &String) -> bool
+}
+```
+
+Three points of this shape are deliberate.
+
+- `guess` and `choose` take `&Self`. An examiner that holds a `&` borrow of a learner cannot call `learn`: the compiler refuses it. This was tried. It does not stop a learner that changes itself through `unsafe`, a `Shared`, or a mutex.
+- Chance is passed in (`draw`), so a run can be repeated.
+- A learner saves and restores itself. `clone` is refused for a value that holds a struct with a `Drop`, which a learner with its weights in C memory would be.
+
+## 5. What the language limits today
+
+| Limit | What follows | Way through |
+|---|---|---|
+| The number types are `i32`, `i64`, `f64` | no `f32` tensors in NEXUS values | keep them in C memory, read with `ptr_read_f32` |
+| Traits have static dispatch, no types of their own, no type parameters | the learner is chosen when the program is compiled; an observation is always `List<f64>` and an action an `i32` | an `enum` of learners; continuous actions wait |
+| No closures, no loading of code | a lesson cannot carry a function | `bind`, or a number that the world reads |
+| No struct filled from JSON by field names | `save` and `restore` are written by hand | write them per learner |
+| No GPU (`09-gpu-and-simd.md`) | no training of large networks | call a library, or train outside and bring the weights |
+
+On numbers, measured on an Apple M4 Max with Apple clang 21, five runs of each, multiplying two 1024 by 1024 matrices of `f64`:
+
+| Program | Work in one run | Time of one run |
+|---|---|---|
+| A triple loop in NEXUS | one product | 0.13 to 0.14 s |
+| The same loop in C, `clang -O2` | one product | 0.12 to 0.13 s |
+| `cblas_dgemm` of Apple Accelerate, from C, about three cores | 200 products | 0.51 to 0.52 s, about 2.6 ms each |
+
+NEXUS and C show no measurable difference: the ranges meet, both binaries use vector instructions on two numbers at once, and one core limits them. Accelerate is more than ten times faster per product. A NEXUS program calls it with `extern "framework:Accelerate"`, which was tried. So: write the logic in NEXUS, and give matrix work to a BLAS library. On Linux that would be OpenBLAS or another; it was not tried.
+
+## 6. Memory
+
+| Kind | Holds | Stored as |
+|---|---|---|
+| Working | the lesson or task at hand | ordinary values, gone at its end |
+| Episodic | each `Step` that happened, in order | a table in SQLite, appended to |
+| Semantic | facts and rules found, each with where it came from, when, and how sure | an arena while running, SQLite between runs |
+| Procedural | sequences of actions that reached a goal | SQLite |
+
+Two facts that disagree are both kept, each with its source. A rule is that sure as its share of right guesses on steps it has not been made from. Old episodes are removed by age, but not those kept for review by the teacher. These are choices to test, not findings.
+
+## 7. Safety
+
+In the first version a learner gets numbers and gives back an action number. Only the world acts, and the first worlds are simulations in the same process.
+
+This is a property of the design and not a sandbox. NEXUS code can declare any C function and call it in `unsafe`. A learner from someone else is run in a process of its own with the limits of the operating system, which is not designed here. An action on a real system needs a list of what is allowed and a person's approval for what cannot be undone. The learner has no operation that changes its goal or its source.
+
+## 8. Evaluation
+
+Every claim is compared with these on the same exam lessons:
+
+1. "nothing changes": the next observation is the last one;
+2. a table of the steps already seen;
+3. a linear model.
+
+An implementation passes a world when it beats all three on seeds it never learned from, and on a level it was never taught. A language model as an agent can be added as a fourth comparison later.
+
+## 9. Stages
+
+Each ends with something that runs, and each is removed by deleting what it added.
+
+| Stage | Builds | Passes when |
+|---|---|---|
+| N0 | `std/math`, `std/math/random` | values match the C library; one seed gives one sequence on macOS and Linux |
+| N1 | `packages/nci`: the types and traits; a 2D world with motion, collision, gravity; the three comparisons | the same program and seed give the same reports twice |
+| N2 | the teacher of document 28 | a learner that is made to blow up is returned to its last good state |
+| N3 | memory in SQLite, facts and rules | a rule found in one run is used in the next |
+| N4 | planning on `guess` | goals reached more often than by random actions, on unseen seeds |
+| N5 | unseen worlds (the alpha test of the specification: three kinds of object in a place not seen) | the comparisons of section 8 are beaten without learning the exam by heart |
+
+## 10. Order against the plan, and open questions
+
+This work is not in `24-production-plan.md`. M8 is part built; M6, M7, and M9 to M12 are not. Proposed: finish M8, then N0 to N2, which are small beside M11 and give the language a user that does numeric work.
+
+1. Is the order above accepted, or does NCI come before or after the whole plan?
+2. Is the first learner to stay small and written in NEXUS (proposed), or is a neural network trained outside needed from the start?
+3. Is `packages/nci` here, or a repository of its own? Proposed: here until N2 passes.
+4. The website publishes every document in `docs/`, this one included, at its next deploy. Is that wanted?
+
+---
+
+# 28 — A teacher that tunes a learner
+
+**Status:** a proposal, written 2026-12-27 at the request of the project owner, who asked for a way to tune an AI "like a teacher". Nothing in it is built in this repository. The code passes `nexus check`, and a version of it with a small world and learner ran; section 6 says what happened. It builds on the types and traits of `27-cognitive-standard.md`.
+
+## 1. What a teacher does here
+
+A teacher chooses what is studied next and how fast the learner changes. It does not write into what the learner knows. An examiner, apart from the teacher, asks questions the learner never studied, and what was lost is taken back.
+
+A **subject teacher** is one teacher for one subject: a world that gives its lessons, its own exam, and its own passing mark.
+
+## 2. Who may do what
+
+| Part | Does | May not |
+|---|---|---|
+| Learner | studies steps, guesses, chooses actions | see exam seeds during study |
+| Teacher | picks the lesson and the `Knobs` (rate, exploration), moves the level up | change what the learner knows; write or read the exam |
+| Examiner | runs the exam on a `&` borrow of the learner | teach |
+| Gate | compares the exams before and after a lesson, restores the saved learner | be skipped by the teacher |
+| Gradebook | keeps one record for each lesson: lesson, knobs, reports, kept or not | be rewritten |
+
+The gate is a function and not part of the teacher. A teacher that is wrong, or that is itself learned, cannot then accept a loss.
+
+Seeds below zero belong to the exams, and a lesson with one stops the program. A second set of exams that the gate never sees is kept for the final result: a gate that is asked hundreds of times lets the learner fit its questions.
+
+## 3. One lesson
+
+1. The teacher picks a lesson.
+2. The learner is saved.
+3. It takes the exam.
+4. It studies the lesson.
+5. It takes the same exam.
+6. If something was lost, it is restored.
+7. The teacher hears the result.
+
+```nexus
+pub trait Teacher {
+    fn next_lesson(self: &mut Self) -> Lesson
+    fn knobs(self: &Self) -> Knobs
+    fn heard(self: &mut Self, lesson: &Lesson, kept: bool, after: &List<Report>)
+}
+
+// The actions of an exam come from the seed, so that two learners are
+// asked the same questions.
+fn draw(state: &mut i64) -> i64 {
+    state = (state *% 6364136223846793005) +% 1442695040888963407
+    (state >> 33) & 1073741823
+}
+
+// The learner is a `&` borrow here: an exam cannot teach it.
+fn examine<W: World, L: Learner>(world: &mut W, learner: &L, exam: &List<Lesson>) -> List<Report> {
+    let mut reports: List<Report> = list_new()
+    for lesson in &exam {
+        let mut error = 0.0
+        let mut baseline = 0.0
+        let mut dice = lesson.seed
+        world.reset(&lesson)
+        for t in 0..100 {
+            let seen = world.observe()
+            let action = (draw(&mut dice) % world.actions() as i64) as i32
+            let guess = learner.guess(&seen, action)
+            let step = world.step(action)
+            for i in 0..list_len(&step.next) {
+                error += (step.next[i] - guess[i]) * (step.next[i] - guess[i])
+                baseline += (step.next[i] - seen[i]) * (step.next[i] - seen[i])
+            }
+            if step.done { break }
+        }
+        // A second run of the same lesson, where the learner chooses.
+        let mut reward = 0.0
+        world.reset(&lesson)
+        for t in 0..100 {
+            let seen = world.observe()
+            let step = world.step(learner.choose(&seen, world.actions(), draw(&mut dice)))
+            reward += step.reward
+            if step.done { break }
+        }
+        reports.list_push(Report { level: lesson.level, error: error, baseline: baseline, reward: reward })
+    }
+    reports
+}
+
+// Whether something was lost. A level that was passed may get 5% worse.
+// The level being taught may move, but not blow up. `!(a <= b)` also
+// catches an error that is not a number.
+fn worse(before: &List<Report>, after: &List<Report>, level: i32) -> bool {
+    for i in 0..list_len(before) {
+        let room = if before[i].level < level { 1.05 } else { 10.0 }
+        if before[i].level <= level && !(after[i].error <= before[i].error * room + 0.000001) {
+            return true
+        }
+    }
+    false
+}
+
+// One round: keep, teach, examine, and go back if something was lost.
+pub fn lesson_round<W: World, L: Learner, T: Teacher>(world: &mut W, learner: &mut L, teacher: &mut T, exam: &List<Lesson>) -> bool {
+    let lesson = teacher.next_lesson()
+    // Seeds below zero belong to the exams: no lesson may use one.
+    assert(lesson.seed >= 0)
+    let kept = learner.save()
+    let before = examine(world, learner, exam)
+    learner.tune(&teacher.knobs())
+    let mut dice = lesson.seed
+    world.reset(&lesson)
+    for t in 0..1000 {
+        let seen = world.observe()
+        let step = world.step(learner.choose(&seen, world.actions(), draw(&mut dice)))
+        learner.learn(&step)
+        if step.done { break }
+    }
+    let after = examine(world, learner, exam)
+    let lost = worse(&before, &after, lesson.level)
+    if lost { assert(learner.restore(&kept)) }
+    teacher.heard(&lesson, !lost, &after)
+    !lost
+}
+```
+
+## 4. Choosing lessons
+
+The first teacher is a ladder:
+
+- levels from easy to hard;
+- one lesson in five from an earlier level, so that it is not forgotten;
+- the next level when the error of this one is under its passing mark, given as a share of the error of "nothing changes";
+- after a refused lesson, a lower rate;
+- after several refusals in a row, stop and report that the learner is stuck. Without this the rate falls towards nothing and the run looks busy while it learns nothing.
+
+A second teacher to try, once the ladder works, picks the level where the error fell fastest lately. It is compared with the ladder on the number of lessons to the passing mark. Work to read before it is built: curriculum learning, prioritized level replay, and POET.
+
+## 5. Subjects
+
+| Subject | Lessons vary | The exam asks | Passes when it beats |
+|---|---|---|---|
+| Motion | speed, push, gravity | the next position and speed | "nothing changes" and the table |
+| Collision | number, size, weight of objects | positions after a hit | the linear model |
+| Cause and effect | which switch moves which door | the result of an action never tried in that place | a model that only counts what was seen together |
+| Planning | where the goal is | the goal reached within a limit of steps | random actions |
+
+Cause and effect needs the difference between watching and doing: the learner must choose the action itself in some lessons, or it can only learn what goes together.
+
+## 6. What the probes showed
+
+Both probes used one world, a block on a line that is pushed left, right, or not at all, with three levels of push strength, and a linear learner. They show that the parts fit in NEXUS and what a gate can do. They say nothing about harder worlds.
+
+**First probe, an earlier shape of the interface, lessons with no end to the line.** The values grow and the learner's steps become too large for them (the cause is inferred).
+
+| | Worst exam error after 30 rounds |
+|---|---|
+| No gate | 5.6 x 10^28 |
+| Gate: refuse 5% worse on any level taught, halve the rate | 0.041 |
+
+**Second probe, the interface above, lessons of 20 steps, 200 rounds.** Here study is stable. Error is given as a share of the error of "nothing changes"; smaller is better.
+
+| Rule | Level 1 | Level 2 | Level 3 |
+|---|---:|---:|---:|
+| No gate, rate fixed | 0.13 | 0.19 | 0.22 |
+| Passed levels held to 5%, the taught one to ten times (the code above); rate halved on refusal | 0.24 | 0.64 | 0.49 |
+| Every taught level held to 5%; rate halved on refusal | 1.36 | 6.78 | 2.69 |
+
+The gate is protection with a price. It saved the learner where study blew up. Where study was stable it did harm, mostly through the halved rate, and the strict form left the learner worse than guessing that nothing changes. No rule passed level 1 at a mark of 0.01. In this probe no level was ever passed, so the 5% rule for passed levels has not been exercised.
+
+So the thresholds, and what the rate does after a refusal, are settings to measure for each subject, with "no gate" always run beside them.
+
+## 7. If the learner is a language model
+
+The roles stay: a teacher that picks the data, an exam the model never studied, a gate that compares and keeps the old version, a gradebook. The study step is different. It is fine-tuning by an outside tool or a provider, and `save` and `restore` mean choosing which version is in use. A language model can also be the teacher that writes lessons, as long as the exam is checked by code that it cannot change.
+
+This is not part of the first version. The specification asks for intelligence that does not rest on a language model, and NEXUS has no way to train one.
+
+## 8. What this does not solve
+
+- The exam bounds everything. A skill it does not ask about can be lost without notice.
+- The gate keeps what was learned. It does not make a learner able to learn more.
+- Two exams a lesson cost more than the lesson in the probes. The exam after one lesson can serve as the exam before the next; the code above does not do that yet.
+- The gradebook and the final exam set are described here and not written.
