@@ -1,0 +1,406 @@
+// A chat server with rooms, on `std/net/websocket` and `std/net/pubsub`.
+//
+//     CHAT_USERS=ann:pw1,bob:pw2 nexus run examples/chat/server.nx
+//
+// and open http://localhost:8080 in a browser, in two windows.
+//
+// A line that is typed goes to everyone in the room. `/join NAME` moves
+// to another room, `/who` says who is there.
+//
+// What it shows: who a socket is comes from a cookie that the page's
+// script cannot read, which is checked at the handshake and again while
+// the socket is open; signing out closes the sockets; and nobody joins
+// or writes to a room but through `may`.
+//
+// It listens on this machine only, on the port in `PORT` (8080 if it is
+// not set; 0 lets the system pick one). For others to reach it, put TLS
+// in front, name the proxy in `options.proxies`, and put the address of
+// the page in `CHAT_ORIGIN`.
+
+import "std/net/http"
+import "std/net/http/middleware"
+import "std/net/websocket"
+import "std/net/pubsub"
+import "std/net"
+import "std/os"
+import "std/sync"
+import "std/time"
+import "std/encoding/json"
+import "std/encoding/hex"
+import "std/crypto/hmac"
+import "std/crypto/rand"
+import "std/collections/map"
+
+const SESSION_TIME: i64 = 8 * 60 * 60 * 1000000000
+
+struct Session {
+    user: String,
+    ends: i64,
+}
+
+struct Sessions {
+    all: sync.Mutex<map.Map<String, Session>>,
+}
+
+fn is(text: &String, with: str) -> bool {
+    string_eq(text, &string_from(with))
+}
+
+fn starts(text: &String, with: str) -> bool {
+    let with = string_from(with)
+    string_len(text) >= string_len(&with) && string_eq(&text[..string_len(&with)], &with)
+}
+
+// ---- who is signed in ----
+
+// The token in the cookie `session`.
+fn token_of(request: &http.Request) -> Option<String> {
+    let line = match http.header(request, "Cookie") {
+        Option.Some(line) => clone(line),
+        Option.None => return Option.None,
+    }
+    let mut start = 0
+    for at in 0..string_len(&line) + 1 {
+        if at == string_len(&line) || string_byte(&line, at) == ';' {
+            while start < at && string_byte(&line, start) == ' ' {
+                start += 1
+            }
+            let part = string_slice(&line, start, at)
+            if starts(&part, "session=") {
+                return Option.Some(string_slice(&part, 8, string_len(&part)))
+            }
+            start = at + 1
+        }
+    }
+    Option.None
+}
+
+fn look_up(all: &mut map.Map<String, Session>, token: String) -> Option<String> {
+    match map.get(all, &token) {
+        Option.Some(session) => if session.ends > time.steady() {
+            Option.Some(clone(&session.user))
+        } else {
+            Option.None
+        },
+        Option.None => Option.None,
+    }
+}
+
+// Who sent this request. `std/net/websocket` calls it for a handshake,
+// and again while the socket is open.
+fn signed_in(sessions: &Shared<Sessions>, request: &http.Request) -> Option<String> {
+    sync.with(&sessions.all, token_of(request)?, look_up)
+}
+
+struct New {
+    token: String,
+    user: String,
+}
+
+fn remember(all: &mut map.Map<String, Session>, new: New) -> i32 {
+    // Those whose time is over are forgotten.
+    let now = time.steady()
+    let mut old: List<String> = list_new()
+    for at in 0..map.len(all) {
+        if all.entries[at].value.ends <= now {
+            list_push(&mut old, clone(&all.entries[at].key))
+        }
+    }
+    for at in 0..list_len(&old) {
+        map.remove(all, &old[at])
+    }
+    map.insert(all, clone(&new.token), Session { user: clone(&new.user), ends: now + SESSION_TIME })
+    0
+}
+
+fn forget(all: &mut map.Map<String, Session>, token: String) -> i32 {
+    map.remove(all, &token)
+    0
+}
+
+// ---- the chat ----
+
+struct Chat {
+    sessions: Shared<Sessions>,
+    sockets: Shared<websocket.Sockets>,
+    rooms: Shared<pubsub.Topics<websocket.Message>>,
+    // `name:password` of every user. A real program keeps a slow hash of
+    // a password (`std/crypto/pbkdf2`), not the password.
+    users: List<String>,
+}
+
+// Anyone signed in may be in any room whose name is short and plain.
+fn may(unused: &i32, name: &String, room: &String, act: pubsub.Act) -> bool {
+    if string_len(room) == 0 || string_len(room) > 32 {
+        return false
+    }
+    for at in 0..string_len(room) {
+        let byte = string_byte(room, at)
+        if !((byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9') || byte == '-') {
+            return false
+        }
+    }
+    true
+}
+
+// What is kept for one socket.
+struct Member {
+    chat: Shared<Chat>,
+    name: String,
+    room: String,
+    // The place in the room, which is left when this is dropped.
+    place: Option<pubsub.Subscription>,
+}
+
+fn news(member: &Member, what: str) {
+    let mut line = string_from("* ")
+    string_append(&mut line, &member.name)
+    string_push_str(&mut line, what)
+    pubsub.announce(&*member.chat.rooms, &member.room, websocket.text(&line))
+}
+
+// The end of a socket, however it comes.
+impl Drop for Member {
+    fn drop(self: &mut Member) {
+        let was_there = match self.place {
+            Option.Some(_) => true,
+            Option.None => false,
+        }
+        self.place = Option.None
+        if was_there {
+            news(self, " left")
+        }
+    }
+}
+
+// What a user typed, without what would start another line: a line of
+// the page is one that the server wrote, with the name of who said it.
+fn plain(line: &String) -> String {
+    let mut out = string_new()
+    for at in 0..string_len(line) {
+        let byte = string_byte(line, at)
+        string_push(&mut out, if byte < 32 || byte == 127 { ' ' } else { byte })
+    }
+    out
+}
+
+fn note(socket: &mut websocket.Socket, line: str) {
+    let line = string_from(line)
+    websocket.send(socket, websocket.text(&line))
+}
+
+fn join(member: &mut Member, socket: &mut websocket.Socket, room: String) {
+    let place = pubsub.join(&member.chat.rooms, &room, &member.name, websocket.delivery(socket))
+    match place {
+        Option.Some(place) => {
+            let was_there = match member.place {
+                Option.Some(_) => true,
+                Option.None => false,
+            }
+            member.place = Option.None
+            if was_there {
+                news(member, " left")
+            }
+            member.room = room
+            member.place = Option.Some(place)
+            news(member, " joined")
+        },
+        Option.None => note(socket, "* that is not the name of a room"),
+    }
+}
+
+fn who(member: &Member, socket: &mut websocket.Socket) {
+    let names = pubsub.members(&*member.chat.rooms, &member.room)
+    let mut line = string_from("* here:")
+    for at in 0..list_len(&names) {
+        string_push(&mut line, ' ')
+        string_append(&mut line, &names[at])
+    }
+    websocket.send(socket, websocket.text(&line))
+}
+
+fn hear(member: &mut Member, socket: &mut websocket.Socket, event: websocket.Event) {
+    match event {
+        websocket.Event.Open => join(member, socket, string_from("lobby")),
+        websocket.Event.Text(line) => if starts(&line, "/join ") {
+            join(member, socket, string_slice(&line, 6, string_len(&line)))
+        } else if is(&line, "/who") {
+            who(member, socket)
+        } else {
+            let mut said = clone(&member.name)
+            string_push_str(&mut said, ": ")
+            string_append(&mut said, &plain(&line))
+            match pubsub.publish(&*member.chat.rooms, &member.room, &member.name, websocket.text(&said)) {
+                Option.Some(_) => {},
+                Option.None => note(socket, "* not allowed here"),
+            }
+        },
+        websocket.Event.Binary(_) => websocket.close(socket, 1003, "text only"),
+    }
+}
+
+// ---- the routes ----
+
+fn to_socket(chat: &Shared<Chat>, request: &mut http.Request) -> http.Response {
+    // `accept` asks `signed_in` itself; the name is asked for here too,
+    // to keep it with the socket.
+    let name = match signed_in(&chat.sessions, request) {
+        Option.Some(name) => name,
+        Option.None => return http.status_only(401),
+    }
+    let member = Member { chat: clone(chat), name: name, room: string_from("lobby"), place: Option.None }
+    websocket.accept(&chat.sockets, request, member, hear)
+}
+
+fn right_password(users: &List<String>, name: &String, password: &String) -> bool {
+    let mut given = clone(name)
+    string_push(&mut given, ':')
+    string_append(&mut given, password)
+    let mut found = false
+    for at in 0..list_len(users) {
+        // Every one is compared, and in a time that tells nothing.
+        if hmac.equal(&users[at], &given) {
+            found = true
+        }
+    }
+    found
+}
+
+fn cookie(request: &http.Request, value: &String, age: str) -> String {
+    let mut out = string_from("session=")
+    string_append(&mut out, value)
+    string_push_str(&mut out, "; HttpOnly; SameSite=Strict; Path=/; Max-Age=")
+    string_push_str(&mut out, age)
+    if http.secure(request) {
+        string_push_str(&mut out, "; Secure")
+    }
+    out
+}
+
+fn login(chat: &Shared<Chat>, request: &mut http.Request) -> http.Response {
+    let body = match json.parse(&request.body) {
+        Result.Ok(body) => body,
+        Result.Err(_) => return http.text(400, "the body is not JSON"),
+    }
+    let name = match json.text_at(&body, "user") {
+        Option.Some(name) => name,
+        Option.None => return http.text(400, "no user"),
+    }
+    let password = match json.text_at(&body, "password") {
+        Option.Some(password) => password,
+        Option.None => return http.text(400, "no password"),
+    }
+    if !right_password(&chat.users, &name, &password) {
+        return http.text(401, "wrong name or password")
+    }
+    let token = hex.encode(&rand.bytes(32))
+    sync.with(&chat.sessions.all, New { token: clone(&token), user: name }, remember)
+    let mut answer = http.text(200, "signed in")
+    let value = cookie(request, &token, "28800")
+    http.set_header(&mut answer, "Set-Cookie", &value)
+    answer
+}
+
+fn logout(chat: &Shared<Chat>, request: &mut http.Request) -> http.Response {
+    match signed_in(&chat.sessions, request) {
+        Option.Some(name) => {
+            match token_of(request) {
+                Option.Some(token) => sync.with(&chat.sessions.all, token, forget),
+                Option.None => 0,
+            }
+            websocket.shut_user(&chat.sockets, &name)
+        },
+        Option.None => 0,
+    }
+    let mut answer = http.text(200, "signed out")
+    let value = cookie(request, &string_new(), "0")
+    http.set_header(&mut answer, "Set-Cookie", &value)
+    answer
+}
+
+const PAGE: str = "<!doctype html><meta charset=utf-8><title>NEXUS chat</title><form id=in><input id=user placeholder=name autocomplete=username><input id=password type=password placeholder=password autocomplete=current-password><button>sign in</button></form><pre id=log></pre><form id=say><input id=line size=60 placeholder='say, /join room, /who'><button>send</button><button type=button id=out>sign out</button></form><script src=/chat.js></script>\n"
+
+const SCRIPT: str = "const at = id => document.getElementById(id);\nlet socket;\nconst show = line => at('log').textContent += line + '\\n';\nfunction open() {\n  socket = new WebSocket(location.origin.replace('http', 'ws') + '/ws');\n  socket.onmessage = event => show(event.data);\n  socket.onclose = event => show('* closed ' + event.code);\n}\nat('in').onsubmit = async event => {\n  event.preventDefault();\n  const answer = await fetch('/login', { method: 'POST', body: JSON.stringify({ user: at('user').value, password: at('password').value }) });\n  if (answer.ok) open(); else show('* ' + await answer.text());\n};\nat('say').onsubmit = event => {\n  event.preventDefault();\n  if (socket) socket.send(at('line').value);\n  at('line').value = '';\n};\nat('out').onclick = () => fetch('/logout', { method: 'POST' });\n"
+
+fn page(request: &mut http.Request) -> http.Response {
+    let mut answer = http.respond(200, "text/html; charset=utf-8", string_from(PAGE))
+    // Nothing but what this server serves runs on the page.
+    http.add_header(&mut answer, "Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+    answer
+}
+
+fn script(request: &mut http.Request) -> http.Response {
+    http.respond(200, "text/javascript; charset=utf-8", string_from(SCRIPT))
+}
+
+// The list of `CHAT_USERS`, which has commas.
+fn users_of(line: &String) -> List<String> {
+    let mut users: List<String> = list_new()
+    let mut start = 0
+    for at in 0..string_len(line) + 1 {
+        if at == string_len(line) || string_byte(line, at) == ',' {
+            if at > start {
+                list_push(&mut users, string_slice(line, start, at))
+            }
+            start = at + 1
+        }
+    }
+    users
+}
+
+fn main() {
+    let users = match os.env("CHAT_USERS") {
+        Option.Some(line) => users_of(&line),
+        Option.None => {
+            print("set CHAT_USERS, for example CHAT_USERS=ann:pw1,bob:pw2")
+            return
+        },
+    }
+    let port = match string_to_int(&os.env_or("PORT", "8080")) {
+        Option.Some(port) => port as i32,
+        Option.None => 8080,
+    }
+    let listener = match net.listen(&string_from("127.0.0.1"), port) {
+        Result.Ok(listener) => listener,
+        Result.Err(error) => {
+            print(&error.message)
+            return
+        },
+    }
+    let port = net.port(&listener)
+
+    // The pages that may open a socket: this server's own, by both its
+    // names, or the one that `CHAT_ORIGIN` names.
+    let mut origins: List<String> = list_new()
+    match os.env("CHAT_ORIGIN") {
+        Option.Some(origin) => list_push(&mut origins, origin),
+        Option.None => {
+            let mut local = string_from("http://localhost:")
+            string_push_int(&mut local, port as i64)
+            list_push(&mut origins, local)
+            let mut numbers = string_from("http://127.0.0.1:")
+            string_push_int(&mut numbers, port as i64)
+            list_push(&mut origins, numbers)
+        },
+    }
+
+    let none: map.Map<String, Session> = map.new()
+    let sessions = shared_new(Sessions { all: sync.mutex(none) })
+    let sockets = websocket.sockets(websocket.options(origins), bind(clone(&sessions), signed_in))
+    let rooms: Shared<pubsub.Topics<websocket.Message>> = pubsub.topics(bind(0, may))
+    let chat = shared_new(Chat { sessions: sessions, sockets: sockets, rooms: rooms, users: users })
+
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/", bound(page))
+    http.route(&mut router, "GET", "/chat.js", bound(script))
+    // Ten tries a minute from one address.
+    http.route(&mut router, "POST", "/login", middleware.rate_limit(bind(clone(&chat), login), 10, time.MINUTE))
+    http.route(&mut router, "POST", "/logout", bind(clone(&chat), logout))
+    http.route(&mut router, "GET", "/ws", bind(chat, to_socket))
+
+    let mut ready = string_from("listening on http://localhost:")
+    string_push_int(&mut ready, port as i64)
+    string_push(&mut ready, '\n')
+    os.write_out(&ready)
+    http.run(listener, middleware.secure_headers(http.handler(router)), http.limits())
+}

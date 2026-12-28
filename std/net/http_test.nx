@@ -1294,3 +1294,221 @@ fn test_a_client_that_reads_too_slowly_is_closed() {
     assert(settled(0))
     stop_server(&server)
 }
+
+// ---- a connection that is handed to another protocol ----
+
+// What a connection of the line protocol keeps: lines come back with
+// `got `, what is posted goes out as it is, and `bye` ends it. When it
+// goes, it takes `drop_time` and tells the others.
+struct Lines {
+    others: Shared<sync.Mutex<List<net.Sender>>>,
+    drop_time: i64,
+    begun: sync.Atomic,
+}
+
+fn tell(others: &mut List<net.Sender>, line: str) {
+    for at in 0..list_len(others) {
+        net.post(&others[at], string_from(line))
+    }
+}
+
+impl Drop for Lines {
+    fn drop(self: &mut Lines) {
+        time.sleep(self.drop_time)
+        sync.with(&*self.others, "left\n", tell)
+    }
+}
+
+fn keep_sender(others: &mut List<net.Sender>, sender: net.Sender) {
+    list_push(others, sender)
+}
+
+fn lines_turn(lines: &Lines, conn: &mut net.Conn, buffer: &mut String, on: net.On) -> net.Turn {
+    match on {
+        net.On.Loop => return net.Turn.Thread,
+        net.On.Thread => {},
+    }
+    let mut out = string_new()
+    if sync.load(&lines.begun) == 0 {
+        sync.store(&lines.begun, 1)
+        let box = net.mailbox(1000)
+        sync.with(&*lines.others, net.sender(&box), keep_sender)
+        assert(net.attach(conn, box))
+        string_push_str(&mut out, "hello\n")
+    } else {
+        net.read_within(conn, 1)
+        match conn.read(buffer, 4096) {
+            Result.Ok(count) => if count == 0 {
+                return net.Turn.Close
+            },
+            Result.Err(error) => if !net.timed_out(&error) {
+                return net.Turn.Close
+            },
+        }
+    }
+    for part in &net.take_mail(conn) {
+        string_append(&mut out, &*part)
+    }
+    let mut start = 0
+    let mut done = false
+    for at in 0..string_len(buffer) {
+        if string_byte(buffer, at) == '\n' {
+            let line = string_slice(buffer, start, at)
+            start = at + 1
+            if is(&line, "bye") {
+                done = true
+            } else {
+                string_push_str(&mut out, "got ")
+                string_append(&mut out, &line)
+                string_push(&mut out, '\n')
+            }
+        }
+    }
+    let rest = string_slice(buffer, start, string_len(buffer))
+    exchange(buffer, rest)
+    if string_len(&out) > 0 {
+        match conn.write(&out) {
+            Result.Ok(count) => {},
+            Result.Err(error) => return net.Turn.Close,
+        }
+    }
+    if done { net.Turn.Close } else { net.Turn.Wait }
+}
+
+struct Hall {
+    others: Shared<sync.Mutex<List<net.Sender>>>,
+    drop_time: i64,
+}
+
+fn to_lines(hall: &Hall, request: &mut http.Request) -> http.Response {
+    let lines = Lines { others: clone(&hall.others), drop_time: hall.drop_time, begun: sync.atomic(0) }
+    let mut answer = http.status_only(101)
+    http.add_header(&mut answer, "Upgrade", "lines")
+    http.switch_protocols(answer, bind(lines, lines_turn))
+}
+
+fn run_lines(serving: LineServing) {
+    let none: List<net.Sender> = list_new()
+    let mut router = http.router()
+    let others = shared_new(sync.mutex(none))
+    http.route(&mut router, "GET", "/lines", bind(Hall { others: others, drop_time: serving.drop_time }, to_lines))
+    http.route(&mut router, "GET", "/stop", bound(stop))
+    http.route(&mut router, "GET", "/hello", bound(hello_line))
+    let mut limits = http.limits()
+    limits.idle_time = serving.idle_time
+    http.run(serving.listener, http.handler(router), limits)
+}
+
+fn hello_line(request: &mut http.Request) -> http.Response {
+    http.text(200, "hello")
+}
+
+struct LineServing {
+    listener: net.Listener,
+    idle_time: i64,
+    drop_time: i64,
+}
+
+// Reads until `text` has come, or the connection ends or says nothing for
+// five seconds.
+fn read_until(conn: &mut net.Conn, got: &mut String, text: str) -> bool {
+    net.read_within(conn, 5 * time.SECOND)
+    loop {
+        if has(got, text) {
+            return true
+        }
+        match conn.read(got, 4096) {
+            Result.Ok(count) => if count == 0 {
+                return false
+            },
+            Result.Err(error) => return false,
+        }
+    }
+}
+
+// A connection that asks for the lines, and has the first of them. What
+// is sent behind the request at once is the protocol's.
+fn lines_client(port: i32, behind: str, got: &mut String) -> net.Conn {
+    let local = string_from("127.0.0.1")
+    let mut conn = match net.connect(&local, port, 5 * time.SECOND) {
+        Result.Ok(conn) => conn,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        },
+    }
+    let mut request = string_from("GET /lines HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: lines\r\n\r\n")
+    string_push_str(&mut request, behind)
+    match conn.write(&request) {
+        Result.Ok(count) => {},
+        Result.Err(error) => assert(false),
+    }
+    assert(read_until(&mut conn, got, "hello\n"))
+    conn
+}
+
+fn send_line(conn: &mut net.Conn, line: str) {
+    match conn.write(&string_from(line)) {
+        Result.Ok(count) => {},
+        Result.Err(error) => assert(false),
+    }
+}
+
+fn test_a_connection_is_handed_to_another_protocol() {
+    let listener = match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        },
+    }
+    let port = net.port(&listener)
+    let group = task.group()
+    assert(task.start_with(&group, LineServing { listener: listener, idle_time: 700 * time.MILLISECOND, drop_time: 500 * time.MILLISECOND }, run_lines))
+    let mut got = string_new()
+    let mut a = lines_client(port, "early\n", &mut got)
+    assert(has(&got, "HTTP/1.1 101 Switching Protocols\r\n"))
+    assert(has(&got, "Upgrade: lines\r\n"))
+    assert(has(&got, "Connection: Upgrade\r\n"))
+    assert(!has(&got, "Content-Length"))
+    // What came behind the request is not lost: it is the protocol's, at
+    // the latest with what comes next.
+    send_line(&mut a, "one\n")
+    assert(read_until(&mut a, &mut got, "got early\ngot one\n"))
+
+    // One that ends itself tells the others.
+    let mut said = string_new()
+    let mut b = lines_client(port, "", &mut said)
+    send_line(&mut b, "bye\n")
+    assert(read_until(&mut a, &mut got, "left\n"))
+
+    // One that is silent is closed by the server. While what it kept
+    // takes its time to go, the others are served.
+    let mut silent = string_new()
+    let mut c = lines_client(port, "", &mut silent)
+    let mut mine = string_new()
+    let began = time.steady()
+    let mut longest: i64 = 0
+    while !has(&mine, "left\n") {
+        assert(time.steady() - began < 5 * time.SECOND)
+        let asked = time.steady()
+        let mut answer = string_new()
+        send_line(&mut a, "tick\n")
+        assert(read_until(&mut a, &mut answer, "got tick\n"))
+        if time.steady() - asked > longest {
+            longest = time.steady() - asked
+        }
+        string_append(&mut mine, &answer)
+        time.sleep(50 * time.MILLISECOND)
+    }
+    assert(longest < 300 * time.MILLISECOND)
+
+    // `stop` ends what is left.
+    let mut last = string_new()
+    let mut stopper = lines_client(port, "", &mut last)
+    raw(port, "GET /stop HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    task.wait(&group)
+    assert(net.open_connections() == 0)
+}

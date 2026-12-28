@@ -1,0 +1,1489 @@
+// WebSocket (RFC 6455) on the server of `std/net/http`: a handler
+// answers a request with a socket, and from then on the program is
+// given each message of the client, and any task can send to it.
+//
+//     let sockets = websocket.sockets(websocket.options(origins), bound(signed_in))
+//     ...
+//     fn chat(app: &App, request: &mut http.Request) -> http.Response {
+//         websocket.accept(&app.sockets, request, member(app), hear)
+//     }
+//
+// The defaults are the safe ones, and each is a field of `Options`.
+
+import "std/net"
+import "std/net/http"
+import "std/sync"
+import "std/time"
+import "std/os"
+import "std/crypto/sha1"
+import "std/encoding/base64"
+import "std/collections/map"
+
+extern "../task.c" "pthread" fn nxtask_report(what: Ptr, message: Ptr)
+
+// The opcodes of a frame.
+const CONTINUES: i32 = 0
+const TEXT: i32 = 1
+const BINARY: i32 = 2
+const CLOSE: i32 = 8
+const PING: i32 = 9
+const PONG: i32 = 10
+
+// How much is read from a connection in one turn.
+const READ: i32 = 16384
+
+// The most that is read and dropped after the server has ended a socket.
+const DROPPED: i32 = 1048576
+// A time that does not come.
+const NEVER: i64 = 9223372036854775807
+
+// ---- what a server is given ----
+
+/// What a server allows its sockets. Times are in nanoseconds; a limit
+/// of 0 or less is no limit, except for `message` and `waiting`.
+pub struct Options {
+    /// The pages that may connect, each as the browser says it:
+    /// `https://chat.example.com`. A page that is not here is refused.
+    origins: List<String>,
+    /// Let in a client that is not a browser, which says no `Origin`.
+    without_origin: bool,
+    /// Let in a connection with no TLS from another machine than this.
+    without_tls: bool,
+    /// The addresses of proxies in front of the server. Only what these
+    /// say of `X-Forwarded-For` and `X-Forwarded-Proto` is read.
+    proxies: List<String>,
+    /// The largest message of a client, in bytes.
+    message: i32,
+    /// Messages a client may send each minute, and how many at once.
+    /// Frames of control count too.
+    rate: i32,
+    burst: i32,
+    // `rate` and `burst` are of a user, over all their sockets and across
+    // connections; of an address for sockets with no user. Every 4 KiB
+    // of a message, or part of it, counts as one. A `rate` of 0 is no
+    // limit; a `burst` below 1 is 1.
+    /// The most sockets of one user, and of one address.
+    per_user: i32,
+    per_address: i32,
+    /// How many bytes may wait to be sent to one client.
+    waiting: i32,
+    /// A client that has sent nothing for this long is sent a ping, and
+    /// is closed if it sends nothing for as long again.
+    ping: i64,
+    /// How long a message that has begun may take to come.
+    message_time: i64,
+    /// How long a client may take none of what is sent to it, and may
+    /// take to answer a close.
+    write_time: i64,
+    /// How often the user of a socket is asked for again.
+    recheck: i64,
+}
+
+/// The options for the pages `origins`: 64 KiB for a message, 100
+/// messages a minute, 10 sockets for a user and 100 for an address,
+/// 1 MiB waiting, a ping after 30 seconds, and the user checked again
+/// every 30 minutes.
+pub fn options(origins: List<String>) -> Options {
+    Options { origins: origins, without_origin: false, without_tls: false, proxies: list_new(), message: 64 * 1024, rate: 100, burst: 100, per_user: 10, per_address: 100, waiting: 1024 * 1024, ping: 30 * time.SECOND, message_time: 30 * time.SECOND, write_time: 30 * time.SECOND, recheck: 30 * time.MINUTE }
+}
+
+struct Member {
+    id: i64,
+    sender: Sender,
+}
+
+// The sockets that are open, by their user and counted by their address,
+// and what is kept of users beside them.
+struct Open {
+    users: map.Map<String, List<Member>>,
+    addresses: map.Map<String, i32>,
+    // The rate that each user, or address with no user, has used: the
+    // time by which what they sent was allowed. It stays when their
+    // sockets close, or a client would start anew by connecting again.
+    spent: map.Map<String, Shared<sync.Atomic>>,
+    // When each user was last shut.
+    shut: map.Map<String, i64>,
+    // How large the two may grow before what says nothing is forgotten.
+    sweep_at: i32,
+}
+
+/// The sockets of a server: its options, how it knows who connects, and
+/// those that are open. One is made when the server starts.
+pub struct Sockets {
+    private options: Options,
+    private authenticate: Bound<fn(&http.Request) -> Option<String>>,
+    private open: sync.Mutex<Open>,
+    private next: sync.Atomic,
+}
+
+/// `authenticate` says who sent a request, by its cookie or a header:
+/// the name of the user, or `Option.None` to refuse. It is called for
+/// the handshake of every socket, and again every `recheck` for as long
+/// as the socket lives, with the same request: a user who has signed out
+/// meanwhile is closed. A server that lets anyone in answers with an
+/// empty name.
+pub fn sockets(options: Options, authenticate: Bound<fn(&http.Request) -> Option<String>>) -> Shared<Sockets> {
+    let open = Open { users: map.new(), addresses: map.new(), spent: map.new(), shut: map.new(), sweep_at: 64 }
+    shared_new(Sockets { options: options, authenticate: authenticate, open: sync.mutex(open), next: sync.atomic(1) })
+}
+
+// ---- messages and who they are sent to ----
+
+/// One message as it goes to a client. Only `text` and `binary` make
+/// one, so that no string of a program reaches a client as anything but
+/// the content of a message.
+pub struct Message {
+    private bytes: Shared<String>,
+}
+
+fn frame(opcode: i32, payload: &String) -> String {
+    let count = string_len(payload)
+    let mut out = string_new()
+    string_push(&mut out, 128 + opcode)
+    if count < 126 {
+        string_push(&mut out, count)
+    } else if count < 65536 {
+        string_push(&mut out, 126)
+        string_push(&mut out, count / 256)
+        string_push(&mut out, count % 256)
+    } else {
+        string_push(&mut out, 127)
+        for at in 0..4 {
+            string_push(&mut out, 0)
+        }
+        string_push(&mut out, count / 16777216)
+        string_push(&mut out, count / 65536 % 256)
+        string_push(&mut out, count / 256 % 256)
+        string_push(&mut out, count % 256)
+    }
+    string_append(&mut out, payload)
+    out
+}
+
+/// A message of text, which must be UTF-8: a client closes a socket
+/// that sends it anything else as text.
+pub fn text(line: &String) -> Message {
+    Message { bytes: shared_new(frame(TEXT, line)) }
+}
+
+/// A message of any bytes.
+pub fn binary(bytes: &String) -> Message {
+    Message { bytes: shared_new(frame(BINARY, bytes)) }
+}
+
+/// Whom other tasks send to: one socket.
+pub struct Sender {
+    private mail: net.Sender,
+    // The code that the socket is to close with, or 0.
+    private ending: Shared<sync.Atomic>,
+}
+
+/// The sender once more, for another task.
+pub fn same(to: &Sender) -> Sender {
+    Sender { mail: net.same(&to.mail), ending: clone(&to.ending) }
+}
+
+/// Queues `message` for the client. It never waits. False if it was not
+/// queued: the socket is closed or closing, or too much waits for it.
+pub fn post(to: &Sender, message: &Message) -> bool {
+    net.post_shared(&to.mail, &message.bytes)
+}
+
+/// Closes the socket from another task, with `code`, once what was
+/// queued for it has gone.
+pub fn shut(to: &Sender, code: i32) {
+    let code = if may_be_sent(code) { code } else { 1008 }
+    sync.swap_if(&*to.ending, 0, code as i64)
+    net.finish(&to.mail)
+}
+
+fn deliver(to: &Sender, message: &Message) -> bool {
+    if post(to, message) {
+        return true
+    }
+    shut(to, 1008)
+    false
+}
+
+/// How a room of `std/net/pubsub` gets a message to the socket. A
+/// socket that cannot take one, since too much waits for it, is closed
+/// with 1008 after what waits: its client connects again and asks for
+/// what it missed.
+pub fn delivery(socket: &Socket) -> Bound<fn(&Message) -> bool> {
+    bind(same(&socket.sender), deliver)
+}
+
+// ---- the socket, as the program's function sees it ----
+
+/// What happens on a socket.
+pub enum Event {
+    /// The socket is open: the first event of each.
+    Open,
+    /// A message of text, which is UTF-8.
+    Text(String),
+    /// A message of bytes.
+    Binary(String),
+}
+
+/// The socket of a call of the program's function.
+pub struct Socket {
+    private out: String,
+    private sender: Sender,
+    private user: String,
+    private closing: i32,
+    private reason: String,
+}
+
+/// Sends `message` to the client of this socket, when the function has
+/// returned.
+pub fn send(socket: &mut Socket, message: Message) {
+    if socket.closing == 0 {
+        string_append(&mut socket.out, &*message.bytes)
+    }
+}
+
+/// Closes the socket with `code`, after what was sent before: 1000 for
+/// a normal end, 1003 for a kind of message that the program does not
+/// take, 1008 for one it refuses, or a code of its own from 3000 to
+/// 4999.
+pub fn close(socket: &mut Socket, code: i32, reason: str) {
+    assert(may_be_sent(code))
+    if socket.closing == 0 {
+        socket.closing = code
+        socket.reason = string_from(reason)
+    }
+}
+
+/// A sender of this socket, for other tasks.
+pub fn sender(socket: &Socket) -> Sender {
+    same(&socket.sender)
+}
+
+/// Who this socket is, as `authenticate` said.
+pub fn user(socket: &Socket) -> String {
+    clone(&socket.user)
+}
+
+/// Closes every socket of `user`, with 1008, as when they sign out, and
+/// says how many there were. A handshake of theirs that is under way is
+/// refused. The program ends the session first, so that `authenticate`
+/// refuses them from then on, and then calls this.
+pub fn shut_user(sockets: &Sockets, user: &String) -> i32 {
+    sync.with(&sockets.open, clone(user), shut_all)
+}
+
+fn shut_all(open: &mut Open, user: String) -> i32 {
+    map.insert(&mut open.shut, clone(&user), time.steady())
+    match map.get(&open.users, &user) {
+        Option.Some(members) => {
+            for at in 0..list_len(members) {
+                shut(&members[at].sender, 1008)
+            }
+            list_len(members)
+        },
+        Option.None => 0,
+    }
+}
+
+// The codes that may be in a frame of close.
+fn may_be_sent(code: i32) -> bool {
+    (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1011) || (code >= 3000 && code <= 4999)
+}
+
+fn close_frame(code: i32, reason: &String) -> String {
+    let mut payload = string_new()
+    if code != 0 {
+        string_push(&mut payload, code / 256)
+        string_push(&mut payload, code % 256)
+        // A frame of control holds 125 bytes; a reason is cut where a
+        // letter starts.
+        let mut most = if string_len(reason) > 123 { 123 } else { string_len(reason) }
+        while most > 0 && most < string_len(reason) && string_byte(reason, most) >= 128 && string_byte(reason, most) < 192 {
+            most -= 1
+        }
+        string_append(&mut payload, &reason[..most])
+    }
+    frame(CLOSE, &payload)
+}
+
+// ---- the handshake ----
+
+fn lower(byte: i32) -> i32 {
+    if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }
+}
+
+// Whether two strings are the same without regard to capitals.
+fn alike(have: &String, want: &String) -> bool {
+    if string_len(have) != string_len(want) {
+        return false
+    }
+    for at in 0..string_len(have) {
+        if lower(string_byte(have, at)) != lower(string_byte(want, at)) {
+            return false
+        }
+    }
+    true
+}
+
+// The parts of a header that is a list with commas, without the space
+// around them.
+fn parts(line: &String) -> List<String> {
+    let mut out: List<String> = list_new()
+    let mut start = 0
+    for at in 0..string_len(line) + 1 {
+        if at == string_len(line) || string_byte(line, at) == ',' {
+            let mut from = start
+            let mut to = at
+            while from < to && (string_byte(line, from) == ' ' || string_byte(line, from) == '\t') {
+                from += 1
+            }
+            while to > from && (string_byte(line, to - 1) == ' ' || string_byte(line, to - 1) == '\t') {
+                to -= 1
+            }
+            if to > from {
+                list_push(&mut out, string_slice(line, from, to))
+            }
+            start = at + 1
+        }
+    }
+    out
+}
+
+// What every header of this name says, as one list: a proxy may add a
+// line of its own rather than add to the client's.
+fn all_of(request: &http.Request, name: str) -> List<String> {
+    let name = string_from(name)
+    let mut out: List<String> = list_new()
+    for header in &request.headers {
+        if alike(&header.name, &name) {
+            let found = parts(&header.value)
+            for part in &found {
+                list_push(&mut out, clone(part))
+            }
+        }
+    }
+    out
+}
+
+fn has_word(request: &http.Request, name: str, word: str) -> bool {
+    let word = string_from(word)
+    let found = all_of(request, name)
+    for part in &found {
+        if alike(part, &word) {
+            return true
+        }
+    }
+    false
+}
+
+fn listed(list: &List<String>, have: &String) -> bool {
+    for at in 0..list_len(list) {
+        if alike(&list[at], have) {
+            return true
+        }
+    }
+    false
+}
+
+fn starts(text: &String, with: str) -> bool {
+    let with = string_from(with)
+    string_len(text) >= string_len(&with) && string_eq(&text[..string_len(&with)], &with)
+}
+
+fn is(text: &String, with: str) -> bool {
+    string_eq(text, &string_from(with))
+}
+
+fn this_machine(address: &String) -> bool {
+    starts(address, "127.") || is(address, "::1") || starts(address, "::ffff:127.")
+}
+
+// An address as numbers and nothing else: it goes into a line of the log.
+fn is_address(text: &String) -> bool {
+    if string_len(text) == 0 || string_len(text) > 45 {
+        return false
+    }
+    for at in 0..string_len(text) {
+        let byte = lower(string_byte(text, at))
+        if !((byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f') || byte == '.' || byte == ':') {
+            return false
+        }
+    }
+    true
+}
+
+// The address of the client: that of the connection, or, when that is a
+// proxy that was named, the last of `X-Forwarded-For` that is not one.
+fn client_address(options: &Options, request: &http.Request) -> String {
+    if listed(&options.proxies, &request.remote) {
+        let said = all_of(request, "X-Forwarded-For")
+        let mut at = list_len(&said) - 1
+        while at >= 0 {
+            if !is_address(&said[at]) {
+                break
+            }
+            if !listed(&options.proxies, &said[at]) {
+                return clone(&said[at])
+            }
+            at -= 1
+        }
+    }
+    clone(&request.remote)
+}
+
+// Whether the request says that it was passed on.
+fn passed_on(request: &http.Request) -> bool {
+    has_header(request, "X-Forwarded-For") || has_header(request, "X-Forwarded-Proto") || has_header(request, "Forwarded")
+}
+
+fn has_header(request: &http.Request, name: str) -> bool {
+    match http.header(request, name) {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+}
+
+fn private_enough(options: &Options, request: &http.Request) -> bool {
+    if options.without_tls || http.secure(request) {
+        return true
+    }
+    if listed(&options.proxies, &request.remote) {
+        let said = all_of(request, "X-Forwarded-Proto")
+        return list_len(&said) > 0 && is(&said[list_len(&said) - 1], "https")
+    }
+    // From this machine, and not through a proxy that was not named:
+    // what such a proxy passes on may have come in the clear.
+    this_machine(&request.remote) && !passed_on(request)
+}
+
+fn may_come_from(options: &Options, request: &http.Request) -> bool {
+    match http.header(request, "Origin") {
+        Option.Some(origin) => !is(origin, "null") && listed(&options.origins, origin),
+        Option.None => options.without_origin,
+    }
+}
+
+// What goes into a line of the log, cut and without what would start
+// another line.
+fn plain_word(text: &String) -> String {
+    let mut out = string_new()
+    for at in 0..string_len(text) {
+        if at == 64 {
+            break
+        }
+        let byte = string_byte(text, at)
+        string_push(&mut out, if byte < 32 || byte == 127 { '?' } else { byte })
+    }
+    out
+}
+
+fn log_line(verb: str, code: i32, address: &String, user: &String, why: str) {
+    let mut line = string_from("websocket: ")
+    string_push_str(&mut line, verb)
+    string_push(&mut line, ' ')
+    string_push_int(&mut line, code as i64)
+    string_push_str(&mut line, " ")
+    string_append(&mut line, address)
+    if string_len(user) > 0 {
+        string_push_str(&mut line, " user ")
+        string_append(&mut line, &plain_word(user))
+    }
+    string_push_str(&mut line, ": ")
+    string_push_str(&mut line, why)
+    string_push(&mut line, '\n')
+    os.write_err(&line)
+}
+
+fn refuse(status: i32, request: &http.Request, user: &String, why: str) -> http.Response {
+    log_line("refused", status, &request.remote, user, why)
+    http.status_only(status)
+}
+
+// ---- the sockets that are open ----
+
+// The place of a socket among those that are open, given back when the
+// socket is dropped.
+struct Ticket {
+    sockets: Shared<Sockets>,
+    id: i64,
+    user: String,
+    address: String,
+}
+
+struct Entry {
+    id: i64,
+    user: String,
+    address: String,
+    sender: Sender,
+    per_user: i32,
+    per_address: i32,
+    // When the handshake began to ask who this is.
+    began: i64,
+}
+
+// 101 and the rate of this user, or the status of a refusal.
+struct Place {
+    status: i32,
+    spent: List<Shared<sync.Atomic>>,
+}
+
+// How long what was shut is remembered: longer than a handshake takes.
+const SHUT_MEMORY: i64 = 600000000000
+
+// Forgets the rates that have all been given back, of those with no
+// socket, and the old marks of `shut_user`.
+fn sweep(open: &mut Open) {
+    if map.len(&open.spent) + map.len(&open.shut) <= open.sweep_at {
+        return
+    }
+    let now = time.steady()
+    let mut idle: List<String> = list_new()
+    for at in 0..map.len(&open.spent) {
+        let key = &open.spent.entries[at].key
+        let name = string_slice(key, 1, string_len(key))
+        let here = if string_byte(key, 0) == 'u' { map.contains(&open.users, &name) } else { map.contains(&open.addresses, &name) }
+        if !here && sync.load(&*open.spent.entries[at].value) <= now {
+            list_push(&mut idle, clone(&open.spent.entries[at].key))
+        }
+    }
+    for at in 0..list_len(&idle) {
+        map.remove(&mut open.spent, &idle[at])
+    }
+    let mut old: List<String> = list_new()
+    for at in 0..map.len(&open.shut) {
+        if now - open.shut.entries[at].value > SHUT_MEMORY {
+            list_push(&mut old, clone(&open.shut.entries[at].key))
+        }
+    }
+    for at in 0..list_len(&old) {
+        map.remove(&mut open.shut, &old[at])
+    }
+    open.sweep_at = 2 * (map.len(&open.spent) + map.len(&open.shut)) + 64
+}
+
+fn refused_place(status: i32) -> Place {
+    Place { status: status, spent: list_new() }
+}
+
+fn enter(open: &mut Open, entry: Entry) -> Place {
+    // Shut since `authenticate` was asked: what it said may be old.
+    match map.get(&open.shut, &entry.user) {
+        Option.Some(when) => if when >= entry.began {
+            return refused_place(401)
+        },
+        Option.None => {},
+    }
+    let from_address = match map.get(&open.addresses, &entry.address) {
+        Option.Some(count) => count,
+        Option.None => 0,
+    }
+    if entry.per_address > 0 && from_address >= entry.per_address {
+        return refused_place(429)
+    }
+    // A socket with no user counts for its address alone.
+    if string_len(&entry.user) > 0 && entry.per_user > 0 {
+        match map.get(&open.users, &entry.user) {
+            Option.Some(members) => if list_len(members) >= entry.per_user {
+                return refused_place(429)
+            },
+            Option.None => {},
+        }
+    }
+    sweep(open)
+    let mut key = string_new()
+    if string_len(&entry.user) > 0 {
+        string_push(&mut key, 'u')
+        string_append(&mut key, &entry.user)
+    } else {
+        string_push(&mut key, 'a')
+        string_append(&mut key, &entry.address)
+    }
+    if !map.contains(&open.spent, &key) {
+        map.insert(&mut open.spent, clone(&key), shared_new(sync.atomic(0)))
+    }
+    let mut spent: List<Shared<sync.Atomic>> = list_new()
+    match map.get(&open.spent, &key) {
+        Option.Some(rate) => list_push(&mut spent, clone(rate)),
+        Option.None => {},
+    }
+    map.insert(&mut open.addresses, clone(&entry.address), from_address + 1)
+    if !map.contains(&open.users, &entry.user) {
+        let none: List<Member> = list_new()
+        map.insert(&mut open.users, clone(&entry.user), none)
+    }
+    match map.get_mut(&mut open.users, &entry.user) {
+        Option.Some(members) => list_push(members, Member { id: entry.id, sender: same(&entry.sender) }),
+        Option.None => {},
+    }
+    Place { status: 101, spent: spent }
+}
+
+struct Leaving {
+    id: i64,
+    user: String,
+    address: String,
+}
+
+fn leave(open: &mut Open, leaving: Leaving) -> bool {
+    let left = match map.get(&open.addresses, &leaving.address) {
+        Option.Some(count) => count - 1,
+        Option.None => 0,
+    }
+    if left > 0 {
+        map.insert(&mut open.addresses, clone(&leaving.address), left)
+    } else {
+        map.remove(&mut open.addresses, &leaving.address)
+    }
+    let empty = match map.get_mut(&mut open.users, &leaving.user) {
+        Option.Some(members) => {
+            for at in 0..list_len(members) {
+                if members[at].id == leaving.id {
+                    list_remove(members, at)
+                    break
+                }
+            }
+            list_len(members) == 0
+        },
+        Option.None => false,
+    }
+    if empty {
+        map.remove(&mut open.users, &leaving.user)
+    }
+    true
+}
+
+impl Drop for Ticket {
+    fn drop(self: &mut Ticket) {
+        sync.with(&self.sockets.open, Leaving { id: self.id, user: clone(&self.user), address: clone(&self.address) }, leave)
+    }
+}
+
+// ---- one socket ----
+
+// Where the reading of a text stands in a letter of several bytes.
+struct Utf8 {
+    need: i32,
+    low: i32,
+    high: i32,
+}
+
+fn begin_letter(state: &mut Utf8, need: i32, low: i32, high: i32) -> bool {
+    state.need = need
+    state.low = low
+    state.high = high
+    true
+}
+
+// False if the byte cannot be in UTF-8 here.
+fn fits(state: &mut Utf8, byte: i32) -> bool {
+    if state.need > 0 {
+        if byte < state.low || byte > state.high {
+            return false
+        }
+        state.need -= 1
+        state.low = 128
+        state.high = 191
+        return true
+    }
+    if byte < 128 {
+        return true
+    }
+    if byte >= 194 && byte <= 223 {
+        return begin_letter(state, 1, 128, 191)
+    }
+    if byte == 224 {
+        return begin_letter(state, 2, 160, 191)
+    }
+    if byte == 237 {
+        return begin_letter(state, 2, 128, 159)
+    }
+    if byte >= 225 && byte <= 239 {
+        return begin_letter(state, 2, 128, 191)
+    }
+    if byte == 240 {
+        return begin_letter(state, 3, 144, 191)
+    }
+    if byte >= 241 && byte <= 243 {
+        return begin_letter(state, 3, 128, 191)
+    }
+    if byte == 244 {
+        return begin_letter(state, 3, 128, 143)
+    }
+    false
+}
+
+// The state of the program and its socket, which a call of its function
+// may change.
+struct Turnout<S> {
+    state: S,
+    socket: Socket,
+    event: Option<Event>,
+}
+
+struct Call<S> {
+    on: fn(&mut S, &mut Socket, Event),
+}
+
+fn call_on<S>(call: &Call<S>, turnout: &mut Turnout<S>) -> bool {
+    let on = call.on
+    match exchange(&mut turnout.event, Option.None) {
+        Option.Some(event) => on(&mut turnout.state, &mut turnout.socket, event),
+        Option.None => {},
+    }
+    true
+}
+
+fn call_authenticate(sockets: &Shared<Sockets>, request: &mut http.Request) -> Option<String> {
+    let authenticate = &sockets.authenticate
+    authenticate(request)
+}
+
+struct Data<S> {
+    turnout: Turnout<S>,
+    call: Call<S>,
+    ticket: Ticket,
+    // The handshake, to ask again who this is.
+    request: http.Request,
+    // Until the first turn gives it to the connection.
+    box: Option<net.Mailbox>,
+    // A message of which some has come: its opcode or 0, its bytes, and
+    // where a letter of it stands.
+    kind: i32,
+    message: String,
+    letter: Utf8,
+    // The frame of it that is being read: whether it is the last, how
+    // much is still to come, its mask and where in the mask.
+    in_frame: bool,
+    fin: bool,
+    left: i32,
+    key: String,
+    key_at: i32,
+    // The code of an end that waits for `ready`, or -1, and why.
+    end_code: i32,
+    end_why: str,
+    // Whole messages that the program has not seen.
+    ready: List<Event>,
+    // By when what has begun to come must be whole, or 0.
+    message_by: i64,
+    // The rate of the user: the time by which what they sent was
+    // allowed.
+    spent: Shared<sync.Atomic>,
+    // How many frames the message that is coming has had.
+    parts: i32,
+    // A ping of ours waits for its pong, which costs nothing.
+    pinged: bool,
+    // When the client was last heard, and by when it must be again after
+    // a ping, or 0.
+    heard: i64,
+    ping_by: i64,
+    // What is being sent, how much has gone, and by when the rest must.
+    out: String,
+    sent: i32,
+    out_by: i64,
+    // A frame of close has been queued; the other side has sent one or
+    // is not waited for; by when to stop waiting.
+    closing: bool,
+    last: bool,
+    close_by: i64,
+    // The frame of close, until it is put behind what was posted before
+    // it.
+    farewell: String,
+    // Nothing more is written; what still comes is read and dropped,
+    // and how much was.
+    ended: bool,
+    dropped: i32,
+    // The client's frame of close has come: it sends no more.
+    heard_close: bool,
+    // When to ask again who this is, or 0.
+    check_at: i64,
+    opened: bool,
+    // The loop has found the connection at its end: a thread ends it, so
+    // that what the program kept is not dropped on the loop.
+    over: bool,
+}
+
+struct Session<S> {
+    data: sync.Mutex<List<Data<S>>>,
+}
+
+fn take_data<S>(list: &mut List<Data<S>>, unused: i32) -> Data<S> {
+    list_pop(list)
+}
+
+fn put_data<S>(list: &mut List<Data<S>>, data: Data<S>) {
+    list_push(list, data)
+}
+
+// Queues a frame of close, once. With `last`, the connection ends when
+// it has gone; else it waits for the client's.
+fn start_close<S>(data: &mut Data<S>, code: i32, reason: &String, last: bool) {
+    if last {
+        data.last = true
+    }
+    if data.closing {
+        return
+    }
+    data.closing = true
+    data.close_by = write_by(data)
+    exchange(&mut data.farewell, close_frame(code, reason))
+    // Nothing more can be posted from now: what is there goes first.
+    net.finish(&data.turnout.socket.sender.mail)
+}
+
+// By when what is written from now must have gone.
+fn write_by<S>(data: &Data<S>) -> i64 {
+    let most = data.ticket.sockets.options.write_time
+    if most > 0 { time.steady() + most } else { NEVER }
+}
+
+// The connection ends for what the client did or for a failure, which a
+// line of the log says.
+fn fail<S>(data: &mut Data<S>, code: i32, why: str) {
+    if !data.closing {
+        log_line("closed", code, &data.ticket.address, &data.ticket.user, why)
+    }
+    start_close(data, code, &string_new(), true)
+}
+
+// Calls the program's function with `event`, and takes what it sent.
+fn tell<S>(data: &mut Data<S>, event: Event) {
+    data.turnout.event = Option.Some(event)
+    let mut out: List<bool> = list_new()
+    let why = catch_call_with(&data.call, &mut data.turnout, call_on, &mut out)
+    if list_len(&out) == 0 {
+        let what = string_from("socket")
+        unsafe { nxtask_report(string_cstr(&what), string_cstr(&why)) }
+        exchange(&mut data.turnout.socket.out, string_new())
+        start_close(data, 1011, &string_new(), true)
+        return
+    }
+    let sent = exchange(&mut data.turnout.socket.out, string_new())
+    if !data.closing {
+        string_append(&mut data.out, &sent)
+        if data.turnout.socket.closing != 0 {
+            let reason = clone(&data.turnout.socket.reason)
+            start_close(data, data.turnout.socket.closing, &reason, false)
+        }
+    }
+}
+
+fn tell_ready<S>(data: &mut Data<S>) {
+    let mut ready: List<Event> = list_new()
+    exchange(&mut ready, exchange(&mut data.ready, list_new()))
+    // Taken from the end, so turned around first.
+    let mut backwards: List<Event> = list_new()
+    while list_len(&ready) > 0 {
+        list_push(&mut backwards, list_pop(&mut ready))
+    }
+    let began = time.steady()
+    // A socket that another task has shut is told no more.
+    while list_len(&backwards) > 0 && !data.closing && sync.load(&*data.turnout.socket.sender.ending) == 0 {
+        tell(data, list_pop(&mut backwards))
+    }
+    // The time of the program's code is not the client's.
+    let took = time.steady() - began
+    data.heard += took
+    if data.ping_by != 0 {
+        data.ping_by += took
+    }
+    if data.message_by != 0 {
+        data.message_by += took
+    }
+}
+
+// Asks again who the socket is, and ends it for who is not that user any
+// more.
+fn check<S>(data: &mut Data<S>) {
+    let sockets = clone(&data.ticket.sockets)
+    let mut out: List<Option<String>> = list_new()
+    let why = catch_call_with(&sockets, &mut data.request, call_authenticate, &mut out)
+    let same_user = if list_len(&out) == 0 {
+        let what = string_from("socket")
+        unsafe { nxtask_report(string_cstr(&what), string_cstr(&why)) }
+        false
+    } else {
+        match list_pop(&mut out) {
+            Option.Some(user) => string_eq(&user, &data.ticket.user),
+            Option.None => false,
+        }
+    }
+    if same_user {
+        data.check_at = time.steady() + sockets.options.recheck
+    } else {
+        data.check_at = 0
+        log_line("closed", 1008, &data.ticket.address, &data.ticket.user, "the user is not signed in any more")
+        start_close(data, 1008, &string_new(), false)
+    }
+}
+
+// What was posted, taken only when what was there has gone, so that no
+// more than twice the limit is held for a client.
+fn take_posted<S>(data: &mut Data<S>, conn: &mut net.Conn) {
+    let parts = net.take_mail(conn)
+    if data.closing {
+        return
+    }
+    for part in &parts {
+        string_append(&mut data.out, &*part)
+    }
+    if net.mail_ended(conn) {
+        let code = sync.load(&*data.turnout.socket.sender.ending) as i32
+        if code == 1008 {
+            log_line("closed", code, &data.ticket.address, &data.ticket.user, "shut by the server")
+        }
+        start_close(data, if code == 0 { 1000 } else { code }, &string_new(), false)
+    }
+}
+
+// 1: all has gone; 0: the client takes no more now; -1: it cannot.
+fn flush<S>(data: &mut Data<S>, conn: &mut net.Conn) -> i32 {
+    while data.sent < string_len(&data.out) {
+        let count = match net.write_part(conn, &data.out, data.sent, 0) {
+            Result.Ok(count) => count,
+            Result.Err(_) => return -1,
+        }
+        data.sent += count
+        if count > 0 {
+            data.out_by = 0
+        }
+        if data.sent < string_len(&data.out) && count == 0 {
+            if data.out_by == 0 {
+                data.out_by = write_by(data)
+                return 0
+            }
+            return if time.steady() >= data.out_by { -1 } else { 0 }
+        }
+    }
+    exchange(&mut data.out, string_new())
+    data.sent = 0
+    data.out_by = 0
+    1
+}
+
+// Takes `cost` from what the user may send. False if nothing was left.
+// A message larger than what is left is let through and owed, so that no
+// size is shut out for good.
+fn allowed<S>(data: &mut Data<S>, cost: i32) -> bool {
+    let rate = data.ticket.sockets.options.rate
+    let burst = data.ticket.sockets.options.burst
+    if rate <= 0 {
+        return true
+    }
+    let each = time.MINUTE / (rate as i64)
+    let at_once: i64 = if burst > 0 { burst as i64 } else { 1 }
+    loop {
+        let now = time.steady()
+        let before = sync.load(&*data.spent)
+        let from = if before < now { now } else { before }
+        if from - now > each * (at_once - 1) {
+            return false
+        }
+        // Another socket of the user may have taken meanwhile.
+        if sync.swap_if(&*data.spent, before, from + each * (cost as i64)) {
+            return true
+        }
+    }
+}
+
+// The client's side is over, by its frame of close (`why` is empty) or
+// by what it did. It takes effect once the program has had the messages
+// that came whole before it.
+fn end_after_ready<S>(data: &mut Data<S>, code: i32, why: str) {
+    data.end_code = code
+    data.end_why = why
+}
+
+fn apply_end<S>(data: &mut Data<S>) {
+    let code = data.end_code
+    if code < 0 {
+        return
+    }
+    if str_len(data.end_why) > 0 {
+        fail(data, code, data.end_why)
+    } else {
+        start_close(data, code, &string_new(), true)
+    }
+}
+
+// A frame of control, whole.
+fn control<S>(data: &mut Data<S>, opcode: i32, payload: String) {
+    if opcode == PONG && data.pinged {
+        data.pinged = false
+        return
+    }
+    // A close is not counted: it ends the socket.
+    if opcode != CLOSE && !allowed(data, 1) {
+        end_after_ready(data, 1008, "more messages than the rate")
+        return
+    }
+    if opcode == PING {
+        if !data.closing {
+            string_append(&mut data.out, &frame(PONG, &payload))
+        }
+        return
+    }
+    if opcode == PONG {
+        return
+    }
+    data.heard_close = true
+    let length = string_len(&payload)
+    if length == 0 {
+        end_after_ready(data, 0, "")
+        return
+    }
+    if length == 1 {
+        end_after_ready(data, 1002, "a close with half a code")
+        return
+    }
+    let code = string_byte(&payload, 0) * 256 + string_byte(&payload, 1)
+    if !may_be_sent(code) {
+        end_after_ready(data, 1002, "a close with a code that may not be sent")
+        return
+    }
+    let mut letter = Utf8 { need: 0, low: 0, high: 0 }
+    for at in 2..length {
+        if !fits(&mut letter, string_byte(&payload, at)) {
+            end_after_ready(data, 1007, "a reason that is not UTF-8")
+            return
+        }
+    }
+    if letter.need != 0 {
+        end_after_ready(data, 1007, "a reason that is not UTF-8")
+        return
+    }
+    end_after_ready(data, code, "")
+}
+
+// The bytes of the frame that is being read, as far as they have come,
+// into the message. How many were used.
+fn take_payload<S>(data: &mut Data<S>, buffer: &String, at: i32) -> i32 {
+    let here = string_len(buffer) - at
+    let count = if data.left < here { data.left } else { here }
+    for i in 0..count {
+        let byte = string_byte(buffer, at + i) ^ string_byte(&data.key, (data.key_at + i) % 4)
+        if data.kind == TEXT && !fits(&mut data.letter, byte) {
+            end_after_ready(data, 1007, "text that is not UTF-8")
+            return i
+        }
+        string_push(&mut data.message, byte)
+    }
+    data.key_at = (data.key_at + count) % 4
+    data.left -= count
+    count
+}
+
+// The last frame of a message has come.
+fn whole<S>(data: &mut Data<S>) {
+    if data.kind == TEXT && data.letter.need != 0 {
+        end_after_ready(data, 1007, "text that is not UTF-8")
+        return
+    }
+    let length = string_len(&data.message)
+    if !allowed(data, if length > 0 { 1 + (length - 1) / 4096 } else { 1 }) {
+        end_after_ready(data, 1008, "more messages than the rate")
+        return
+    }
+    let message = exchange(&mut data.message, string_new())
+    // What comes after a close of the program is not for it.
+    if !data.closing {
+        list_push(&mut data.ready, if data.kind == TEXT { Event.Text(message) } else { Event.Binary(message) })
+    }
+    data.kind = 0
+    data.message_by = 0
+}
+
+// Reads the head of a frame that starts at `at`, and a frame of control
+// whole. How many bytes were used: 0 if more must come first.
+fn take_head<S>(data: &mut Data<S>, buffer: &String, at: i32) -> i32 {
+    let have = string_len(buffer)
+    if have - at < 2 {
+        return 0
+    }
+    let first = string_byte(buffer, at)
+    let second = string_byte(buffer, at + 1)
+    let fin = first >= 128
+    let opcode = first % 16
+    let short = second % 128
+    let control_frame = opcode >= CLOSE
+    if first / 16 % 8 != 0 {
+        end_after_ready(data, 1002, "a reserved bit")
+        return 0
+    }
+    if second < 128 {
+        end_after_ready(data, 1002, "a frame without a mask")
+        return 0
+    }
+    if (opcode > BINARY && opcode < CLOSE) || opcode > PONG {
+        end_after_ready(data, 1002, "an opcode that means nothing")
+        return 0
+    }
+    if control_frame && (!fin || short > 125) {
+        end_after_ready(data, 1002, "a control frame that is split or too long")
+        return 0
+    }
+    let mut head = 2
+    let mut length = short
+    if short == 126 {
+        if have - at < 4 {
+            return 0
+        }
+        head = 4
+        length = string_byte(buffer, at + 2) * 256 + string_byte(buffer, at + 3)
+    } else if short == 127 {
+        if have - at < 10 {
+            return 0
+        }
+        head = 10
+        // Four bytes of zero and less than 1 GiB, or it is more than any
+        // limit.
+        let mut high = 0
+        for i in 2..6 {
+            if string_byte(buffer, at + i) != 0 {
+                high = 1
+            }
+        }
+        if high != 0 || string_byte(buffer, at + 6) >= 64 {
+            end_after_ready(data, 1009, "a message that is too large")
+            return 0
+        }
+        length = string_byte(buffer, at + 6) * 16777216 + string_byte(buffer, at + 7) * 65536 + string_byte(buffer, at + 8) * 256 + string_byte(buffer, at + 9)
+    }
+    // Said before the bytes are waited for.
+    if !control_frame {
+        if opcode == CONTINUES && data.kind == 0 {
+            end_after_ready(data, 1002, "a part of a message that was not started")
+            return 0
+        }
+        if opcode != CONTINUES && data.kind != 0 {
+            end_after_ready(data, 1002, "a message inside a message")
+            return 0
+        }
+        if length > data.ticket.sockets.options.message - string_len(&data.message) {
+            end_after_ready(data, 1009, "a message that is too large")
+            return 0
+        }
+        // Frames of nothing, or of next to nothing, cost more to read
+        // than what they bring, and would count as one message.
+        data.parts = if opcode == CONTINUES { data.parts + 1 } else { 1 }
+        if data.parts > 128 + string_len(&data.message) / 16 {
+            end_after_ready(data, 1008, "a message in too many pieces")
+            return 0
+        }
+    }
+    if have - at < head + 4 {
+        return 0
+    }
+    let key = at + head
+    if control_frame {
+        if have - key - 4 < length {
+            return 0
+        }
+        let mut payload = string_new()
+        for i in 0..length {
+            string_push(&mut payload, string_byte(buffer, key + 4 + i) ^ string_byte(buffer, key + i % 4))
+        }
+        control(data, opcode, payload)
+        return head + 4 + length
+    }
+    if opcode != CONTINUES {
+        data.kind = opcode
+    }
+    data.in_frame = true
+    data.fin = fin
+    data.left = length
+    data.key = string_slice(buffer, key, key + 4)
+    data.key_at = 0
+    head + 4
+}
+
+// Takes what it can out of `buffer`: the heads of frames, the payload of
+// a message as it comes, and frames of control when they are whole.
+fn parse<S>(data: &mut Data<S>, buffer: &mut String) {
+    let have = string_len(buffer)
+    let mut at = 0
+    while data.end_code < 0 {
+        if data.in_frame {
+            at += take_payload(data, buffer, at)
+            if data.end_code >= 0 || data.left > 0 {
+                break
+            }
+            data.in_frame = false
+            if data.fin {
+                whole(data)
+            }
+        } else {
+            let used = take_head(data, buffer, at)
+            if used == 0 {
+                break
+            }
+            at += used
+        }
+    }
+    // After the end nothing more is read as frames.
+    if data.end_code >= 0 {
+        exchange(buffer, string_new())
+    } else if at > 0 {
+        let rest = string_slice(buffer, at, have)
+        exchange(buffer, rest)
+    }
+}
+
+// What the connection waits for, when nothing is left to send.
+fn waiting<S>(data: &Data<S>) -> net.Turn {
+    if data.closing {
+        return net.Turn.WaitUntil(data.close_by)
+    }
+    let mut by = if data.ping_by != 0 { data.ping_by } else if data.ticket.sockets.options.ping > 0 { data.heard + data.ticket.sockets.options.ping } else { 0 }
+    if data.message_by != 0 && (by == 0 || data.message_by < by) {
+        by = data.message_by
+    }
+    if data.check_at != 0 && (by == 0 || data.check_at < by) {
+        by = data.check_at
+    }
+    // Not `Turn.Wait`: how long a socket may be silent is not for the
+    // server's time for idle connections to say.
+    net.Turn.WaitUntil(if by == 0 { NEVER } else { by })
+}
+
+// Sends what there is to send. A turn if the connection is at its end or
+// cannot take more now.
+fn send_out<S>(data: &mut Data<S>, conn: &mut net.Conn) -> Option<net.Turn> {
+    if string_len(&data.farewell) > 0 {
+        let parts = net.take_mail(conn)
+        for part in &parts {
+            string_append(&mut data.out, &*part)
+        }
+        string_append(&mut data.out, &data.farewell)
+        exchange(&mut data.farewell, string_new())
+    }
+    let code = flush(data, conn)
+    if code < 0 {
+        return Option.Some(net.Turn.Close)
+    }
+    if code == 0 {
+        return Option.Some(net.Turn.WaitToWrite(data.out_by))
+    }
+    if data.last {
+        if data.heard_close {
+            return Option.Some(net.Turn.Close)
+        }
+        // Closing with bytes of the client unread would reset the
+        // connection, and the frame of close could be lost with it.
+        net.end_writing(conn)
+        data.ended = true
+        return Option.Some(linger(data, conn))
+    }
+    Option.None
+}
+
+// Reads and drops until the client ends the connection, or it is too
+// late, or too much: one that goes on sending is not worth a processor.
+fn linger<S>(data: &mut Data<S>, conn: &mut net.Conn) -> net.Turn {
+    take_posted(data, conn)
+    net.read_within(conn, 1)
+    let mut rest = string_new()
+    match conn.read(&mut rest, READ) {
+        Result.Ok(count) => {
+            data.dropped += count
+            if count == 0 || data.dropped > DROPPED {
+                return net.Turn.Close
+            }
+        },
+        Result.Err(error) => if !net.timed_out(&error) {
+            return net.Turn.Close
+        },
+    }
+    net.Turn.WaitUntil(data.close_by)
+}
+
+fn socket_turn<S>(data: &mut Data<S>, conn: &mut net.Conn, buffer: &mut String, on_loop: bool) -> net.Turn {
+    if !data.opened {
+        // `std/net/http` makes the first call on a thread.
+        data.opened = true
+        match exchange(&mut data.box, Option.None) {
+            Option.Some(box) => {
+                net.attach(conn, box)
+            },
+            Option.None => {},
+        }
+        data.heard = time.steady()
+        tell(data, Event.Open)
+    }
+    let now = time.steady()
+    if data.closing {
+        if now >= data.close_by {
+            return net.Turn.Close
+        }
+        if data.ended {
+            return linger(data, conn)
+        }
+    } else {
+        if data.check_at != 0 && now >= data.check_at {
+            if on_loop {
+                return net.Turn.Thread
+            }
+            check(data)
+        }
+    }
+    if list_len(&data.ready) > 0 {
+        if on_loop {
+            return net.Turn.Thread
+        }
+        tell_ready(data)
+    }
+    apply_end(data)
+    match send_out(data, conn) {
+        Option.Some(turn) => return turn,
+        Option.None => {},
+    }
+    take_posted(data, conn)
+    // What has come, and no more. The client is judged by what is here
+    // after reading, not before.
+    net.read_within(conn, 1)
+    let mut heard = false
+    match conn.read(buffer, READ) {
+        Result.Ok(count) => {
+            if count == 0 {
+                return net.Turn.Close
+            }
+            heard = true
+        },
+        Result.Err(error) => if !net.timed_out(&error) {
+            return net.Turn.Close
+        },
+    }
+    if heard {
+        data.heard = now
+        data.ping_by = 0
+    } else if !data.closing {
+        let ping = data.ticket.sockets.options.ping
+        if data.ping_by != 0 && now >= data.ping_by {
+            return net.Turn.Close
+        }
+        if ping > 0 && data.ping_by == 0 && now - data.heard >= ping {
+            string_append(&mut data.out, &frame(PING, &string_new()))
+            data.ping_by = now + ping
+            data.pinged = true
+        }
+    }
+    parse(data, buffer)
+    if !data.closing && (string_len(buffer) > 0 || data.kind != 0) {
+        if data.message_by == 0 && data.ticket.sockets.options.message_time > 0 {
+            data.message_by = now + data.ticket.sockets.options.message_time
+        } else if data.message_by != 0 && now >= data.message_by {
+            fail(data, 1008, "a message that did not come in time")
+        }
+    } else {
+        data.message_by = 0
+    }
+    if list_len(&data.ready) > 0 {
+        if on_loop {
+            return net.Turn.Thread
+        }
+        tell_ready(data)
+    }
+    apply_end(data)
+    match send_out(data, conn) {
+        Option.Some(turn) => return turn,
+        Option.None => {},
+    }
+    waiting(data)
+}
+
+fn drive<S>(session: &Session<S>, conn: &mut net.Conn, buffer: &mut String, on: net.On) -> net.Turn {
+    let on_loop = match on {
+        net.On.Loop => true,
+        net.On.Thread => false,
+    }
+    let mut data = sync.with(&session.data, 0, take_data)
+    let mut said = if data.over { net.Turn.Close } else { socket_turn(&mut data, conn, buffer, on_loop) }
+    if on_loop {
+        match said {
+            net.Turn.Close => {
+                data.over = true
+                said = net.Turn.Thread
+            },
+            _ => {},
+        }
+    }
+    sync.with(&session.data, data, put_data)
+    said
+}
+
+/// Answers a request with a socket, or refuses it. `state` is what the
+/// program keeps for this socket, and `on` is called with it for every
+/// event, on a thread, one at a time. Both live as long as the socket:
+/// what is to happen when it ends, however it ends, is the `Drop` of
+/// `state`.
+///
+/// The answer is 400 to a request that is not a handshake of WebSocket,
+/// 426 to another version than 13, 403 to a page that the options do not
+/// name and to a connection from another machine with no TLS, 401 if
+/// `authenticate` says nobody, and 429 when the user or the address has
+/// its most sockets.
+pub fn accept<S>(sockets: &Shared<Sockets>, request: &http.Request, state: S, on: fn(&mut S, &mut Socket, Event)) -> http.Response {
+    let nobody = string_new()
+    let key = match http.header(request, "Sec-WebSocket-Key") {
+        Option.Some(key) => clone(key),
+        Option.None => string_new(),
+    }
+    let key_is_right = match base64.decode(&key) {
+        Option.Some(bytes) => string_len(&bytes) == 16,
+        Option.None => false,
+    }
+    if !is(&request.method, "GET") || request.minor < 1 || !has_word(request, "Upgrade", "websocket") || !has_word(request, "Connection", "upgrade") || !key_is_right {
+        return http.status_only(400)
+    }
+    let version_is_right = match http.header(request, "Sec-WebSocket-Version") {
+        Option.Some(version) => is(version, "13"),
+        Option.None => false,
+    }
+    if !version_is_right {
+        let mut answer = http.status_only(426)
+        http.add_header(&mut answer, "Sec-WebSocket-Version", "13")
+        return answer
+    }
+    if !may_come_from(&sockets.options, request) {
+        return refuse(403, request, &nobody, "a page that may not connect")
+    }
+    if !private_enough(&sockets.options, request) {
+        return refuse(403, request, &nobody, "no TLS")
+    }
+    let began = time.steady()
+    let authenticate = &sockets.authenticate
+    let user = match authenticate(request) {
+        Option.Some(user) => user,
+        Option.None => return refuse(401, request, &nobody, "nobody signed in"),
+    }
+    let box = net.mailbox(sockets.options.waiting)
+    let sender = Sender { mail: net.sender(&box), ending: shared_new(sync.atomic(0)) }
+    let address = client_address(&sockets.options, request)
+    let id = sync.add(&sockets.next, 1)
+    let entry = Entry { id: id, user: clone(&user), address: clone(&address), sender: same(&sender), per_user: sockets.options.per_user, per_address: sockets.options.per_address, began: began }
+    let mut place = sync.with(&sockets.open, entry, enter)
+    if place.status == 401 {
+        return refuse(401, request, &user, "signed out meanwhile")
+    }
+    if place.status != 101 {
+        return refuse(429, request, &user, "too many sockets of this user or this address")
+    }
+    let spent = list_pop(&mut place.spent)
+    // Kept to ask again who this is. A body says nothing of that, and
+    // would be held for as long as the socket.
+    let mut kept = http.copy(request)
+    kept.body = string_new()
+    let ticket = Ticket { sockets: clone(sockets), id: id, user: clone(&user), address: address }
+    let socket = Socket { out: string_new(), sender: sender, user: user, closing: 0, reason: string_new() }
+    let now = time.steady()
+    let check_at: i64 = if sockets.options.recheck > 0 { now + sockets.options.recheck } else { 0 }
+    let data = Data { turnout: Turnout { state: state, socket: socket, event: Option.None }, call: Call { on: on }, ticket: ticket, request: kept, box: Option.Some(box), kind: 0, message: string_new(), letter: Utf8 { need: 0, low: 0, high: 0 }, in_frame: false, fin: false, left: 0, key: string_new(), key_at: 0, end_code: -1, end_why: "", ready: list_new(), message_by: 0, spent: spent, parts: 0, pinged: false, heard: now, ping_by: 0, out: string_new(), sent: 0, out_by: 0, closing: false, last: false, close_by: 0, farewell: string_new(), ended: false, dropped: 0, heard_close: false, check_at: check_at, opened: false, over: false }
+    let mut held: List<Data<S>> = list_new()
+    list_push(&mut held, data)
+    let mut ground = string_clone(&key)
+    string_push_str(&mut ground, "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    let mut answer = http.status_only(101)
+    http.add_header(&mut answer, "Upgrade", "websocket")
+    let proof = base64.encode(&sha1.sum(&ground))
+    http.set_header(&mut answer, "Sec-WebSocket-Accept", &proof)
+    http.switch_protocols(answer, bind(Session { data: sync.mutex(held) }, drive))
+}

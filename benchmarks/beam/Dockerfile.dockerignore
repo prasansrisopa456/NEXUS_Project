@@ -8,5 +8,6 @@
 !benchmarks/beam
 !benchmarks/beam.py
 !benchmarks/broadcast
+!benchmarks/rooms
 !benchmarks/broadcast.py
 !benchmarks/idle.py

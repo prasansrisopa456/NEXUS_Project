@@ -84,6 +84,8 @@ int32_t nxnet_pending(int32_t fd) {
     return layer == NULL ? 0 : layer->ops->pending(layer);
 }
 
+int32_t nxnet_layered(int32_t fd) { return nxnet_layer(fd) != NULL; }
+
 int32_t nxnet_settling(int32_t fd) {
     struct nx_layer *layer = nxnet_layer(fd);
     return layer == NULL ? 0 : layer->ops->settling(layer);

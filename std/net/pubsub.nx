@@ -1,0 +1,341 @@
+// Publish and subscribe: rooms by name, on one machine.
+//
+//     let rooms: Shared<pubsub.Topics<websocket.Message>> = pubsub.topics(bind(app, may))
+//     ...
+//     member.room = pubsub.join(&member.rooms, &lobby, &user, websocket.delivery(socket))
+//     pubsub.publish(&*member.rooms, &lobby, &user, websocket.text(&line))
+//
+// A room knows no protocol. A member is a name and the function that
+// gets a message to it: `websocket.delivery` for a socket, or one of
+// the program's own.
+//
+// Nobody joins or publishes unless the program's function, which the
+// rooms are made with, says that they may.
+
+import "std/sync"
+import "std/collections/map"
+
+extern "../task.c" "pthread" fn nxtask_report(what: Ptr, message: Ptr)
+
+/// What somebody asks to do in a room.
+pub enum Act {
+    Join,
+    Publish,
+}
+
+struct Member<M> {
+    name: String,
+    deliver: Bound<fn(&M) -> bool>,
+}
+
+struct Roster<M> {
+    members: map.Map<i64, Member<M>>,
+    // Of the message that is being given out: the member whose function
+    // is called, how many have taken it, and which have not.
+    at: i32,
+    count: i32,
+    refused: List<i64>,
+    // The last member has left. Such a room takes no new one: another
+    // takes its place.
+    dead: bool,
+}
+
+struct Room<M> {
+    id: i64,
+    roster: sync.Mutex<Roster<M>>,
+}
+
+/// Rooms of messages of one type. The lock of the list of rooms and that
+/// of a room are never held together, so that they have no order to get
+/// wrong.
+pub struct Topics<M> {
+    private may: Bound<fn(&String, &String, Act) -> bool>,
+    private rooms: sync.Mutex<map.Map<String, Shared<Room<M>>>>,
+    private next: sync.Atomic,
+}
+
+/// Rooms that `may` guards. It is called with the name of who asks, the
+/// room, and what they ask to do, every time: a user who may not any
+/// more publishes nothing from then on. It is called on the thread of
+/// who asks, with no lock held.
+pub fn topics<M>(may: Bound<fn(&String, &String, Act) -> bool>) -> Shared<Topics<M>> {
+    let rooms: map.Map<String, Shared<Room<M>>> = map.new()
+    shared_new(Topics { may: may, rooms: sync.mutex(rooms), next: sync.atomic(1) })
+}
+
+/// A place in a room. It is left when this is dropped.
+pub struct Subscription {
+    private leave: Bound<fn() -> i32>,
+}
+
+impl Drop for Subscription {
+    fn drop(self: &mut Subscription) {
+        let leave = &self.leave
+        leave()
+    }
+}
+
+struct Adding<M> {
+    id: i64,
+    member: List<Member<M>>,
+}
+
+// Puts the member in, and gives back an empty list. A dead room gives
+// the member back.
+fn add<M>(roster: &mut Roster<M>, adding: Adding<M>) -> List<Member<M>> {
+    let mut adding = adding
+    let mut back: List<Member<M>> = list_new()
+    exchange(&mut back, exchange(&mut adding.member, list_new()))
+    if !roster.dead {
+        map.insert(&mut roster.members, adding.id, list_pop(&mut back))
+    }
+    back
+}
+
+struct Making {
+    topic: String,
+    id: i64,
+}
+
+fn find_or_make<M>(rooms: &mut map.Map<String, Shared<Room<M>>>, making: Making) -> Shared<Room<M>> {
+    match map.get(rooms, &making.topic) {
+        Option.Some(room) => return clone(room),
+        Option.None => {},
+    }
+    let members: map.Map<i64, Member<M>> = map.new()
+    let room = shared_new(Room { id: making.id, roster: sync.mutex(Roster { members: members, at: 0, count: 0, refused: list_new(), dead: false }) })
+    map.insert(rooms, clone(&making.topic), clone(&room))
+    room
+}
+
+fn find_room<M>(rooms: &mut map.Map<String, Shared<Room<M>>>, topic: String) -> Option<Shared<Room<M>>> {
+    match map.get(rooms, &topic) {
+        Option.Some(room) => Option.Some(clone(room)),
+        Option.None => Option.None,
+    }
+}
+
+struct Dead {
+    topic: String,
+    id: i64,
+}
+
+// A room without members is gone. The one of this name may be another
+// by now.
+fn forget<M>(rooms: &mut map.Map<String, Shared<Room<M>>>, dead: Dead) -> Option<Shared<Room<M>>> {
+    let same = match map.get(rooms, &dead.topic) {
+        Option.Some(room) => room.id == dead.id,
+        Option.None => false,
+    }
+    if same { map.remove(rooms, &dead.topic) } else { Option.None }
+}
+
+fn bury<M>(topics: &Topics<M>, topic: &String, id: i64) {
+    sync.with(&topics.rooms, Dead { topic: clone(topic), id: id }, forget)
+}
+
+struct Removed<M> {
+    members: List<Member<M>>,
+    empty: bool,
+}
+
+fn left<M>(roster: &mut Roster<M>, members: List<Member<M>>) -> Removed<M> {
+    if map.len(&roster.members) == 0 {
+        roster.dead = true
+    }
+    Removed { members: members, empty: roster.dead }
+}
+
+fn remove_one<M>(roster: &mut Roster<M>, id: i64) -> Removed<M> {
+    let mut members: List<Member<M>> = list_new()
+    match map.remove(&mut roster.members, &id) {
+        Option.Some(member) => list_push(&mut members, member),
+        Option.None => {},
+    }
+    left(roster, members)
+}
+
+struct Leaving<M> {
+    topics: Shared<Topics<M>>,
+    topic: String,
+    id: i64,
+}
+
+// The member that leaves is dropped when this returns, with no lock
+// held: what its function kept may take long.
+fn leave_room<M>(leaving: &Leaving<M>) -> i32 {
+    match sync.with(&leaving.topics.rooms, clone(&leaving.topic), find_room) {
+        Option.Some(room) => {
+            let removed = sync.with(&room.roster, leaving.id, remove_one)
+            if removed.empty {
+                bury(&*leaving.topics, &leaving.topic, room.id)
+            }
+            list_len(&removed.members)
+        },
+        Option.None => 0,
+    }
+}
+
+/// Puts `name` in the room `topic`, which is made if it is not there,
+/// and gives the place. From then on `deliver` is called with every
+/// message of the room, and says whether it took it; a member that does
+/// not is taken out, as is one whose function fails, with a line on
+/// stderr. `Option.None` if `may` refuses.
+///
+/// `deliver` is called while the room is held, so that every member gets
+/// the messages in one order. It queues and returns: it must not wait,
+/// and must not call this module.
+pub fn join<M>(topics: &Shared<Topics<M>>, topic: &String, name: &String, deliver: Bound<fn(&M) -> bool>) -> Option<Subscription> {
+    let may = &topics.may
+    if !may(name, topic, Act.Join) {
+        return Option.None
+    }
+    let id = sync.add(&topics.next, 1)
+    let mut member: List<Member<M>> = list_new()
+    list_push(&mut member, Member { name: clone(name), deliver: deliver })
+    // Again, if the last member of the room left meanwhile.
+    while list_len(&member) > 0 {
+        let room = sync.with(&topics.rooms, Making { topic: clone(topic), id: sync.add(&topics.next, 1) }, find_or_make)
+        let back = sync.with(&room.roster, Adding { id: id, member: exchange(&mut member, list_new()) }, add)
+        if list_len(&back) > 0 {
+            bury(&*topics, topic, room.id)
+        }
+        exchange(&mut member, back)
+    }
+    let leaving = Leaving { topics: clone(topics), topic: clone(topic), id: id }
+    Option.Some(Subscription { leave: bind(leaving, leave_room) })
+}
+
+struct Sent<M> {
+    count: i32,
+    failed: List<Member<M>>,
+    empty: bool,
+}
+
+// Calls the function of each member from `at` on. A function that
+// fails ends the call of this one, which is then made again for those
+// behind it.
+fn call_members<M>(message: &M, roster: &mut Roster<M>) -> bool {
+    while roster.at < map.len(&roster.members) {
+        let deliver = &roster.members.entries[roster.at].value.deliver
+        if deliver(message) {
+            roster.count += 1
+        } else {
+            list_push(&mut roster.refused, roster.members.entries[roster.at].key)
+        }
+        roster.at += 1
+    }
+    true
+}
+
+// The failures of members are kept inside this call: one that got out
+// would leave the lock marked, and the room of no more use, and it would
+// be who publishes that failed.
+fn send_all<M>(roster: &mut Roster<M>, message: M) -> Sent<M> {
+    roster.at = 0
+    roster.count = 0
+    loop {
+        let mut done: List<bool> = list_new()
+        let why = catch_call_with(&message, roster, call_members, &mut done)
+        if list_len(&done) > 0 {
+            break
+        }
+        let what = string_from("room")
+        unsafe { nxtask_report(string_cstr(&what), string_cstr(&why)) }
+        list_push(&mut roster.refused, roster.members.entries[roster.at].key)
+        roster.at += 1
+    }
+    let mut failed: List<Member<M>> = list_new()
+    for at in 0..list_len(&roster.refused) {
+        match map.remove(&mut roster.members, &roster.refused[at]) {
+            Option.Some(member) => list_push(&mut failed, member),
+            Option.None => {},
+        }
+    }
+    exchange(&mut roster.refused, list_new())
+    let count = roster.count
+    let mut removed = left(roster, failed)
+    let mut failed: List<Member<M>> = list_new()
+    exchange(&mut failed, exchange(&mut removed.members, list_new()))
+    Sent { count: count, failed: failed, empty: removed.empty }
+}
+
+/// Gives `message` to every member of the room, for the server itself,
+/// which asks nobody, and says how many took it.
+pub fn announce<M>(topics: &Topics<M>, topic: &String, message: M) -> i32 {
+    match sync.with(&topics.rooms, clone(topic), find_room) {
+        Option.Some(room) => {
+            let sent = sync.with(&room.roster, message, send_all)
+            if sent.empty {
+                bury(topics, topic, room.id)
+            }
+            sent.count
+        },
+        Option.None => 0,
+    }
+}
+
+/// `announce` for `name`: `Option.None`, and nothing sent, if `may`
+/// refuses. Publishing does not need a place in the room.
+pub fn publish<M>(topics: &Topics<M>, topic: &String, name: &String, message: M) -> Option<i32> {
+    let may = &topics.may
+    if !may(name, topic, Act.Publish) {
+        return Option.None
+    }
+    Option.Some(announce(topics, topic, message))
+}
+
+fn names_of<M>(roster: &mut Roster<M>, unused: i32) -> List<String> {
+    let mut seen: map.Map<String, bool> = map.new()
+    for at in 0..map.len(&roster.members) {
+        map.insert(&mut seen, clone(&roster.members.entries[at].value.name), true)
+    }
+    let mut names: List<String> = list_new()
+    for at in 0..map.len(&seen) {
+        list_push(&mut names, clone(&seen.entries[at].key))
+    }
+    names
+}
+
+/// Who is in the room, each name once, in no order that means anything.
+pub fn members<M>(topics: &Topics<M>, topic: &String) -> List<String> {
+    match sync.with(&topics.rooms, clone(topic), find_room) {
+        Option.Some(room) => {
+            sync.with(&room.roster, 0, names_of)
+        },
+        Option.None => list_new(),
+    }
+}
+
+fn remove_named<M>(roster: &mut Roster<M>, name: String) -> Removed<M> {
+    let mut ids: List<i64> = list_new()
+    for at in 0..map.len(&roster.members) {
+        if string_eq(&roster.members.entries[at].value.name, &name) {
+            list_push(&mut ids, roster.members.entries[at].key)
+        }
+    }
+    let mut members: List<Member<M>> = list_new()
+    for at in 0..list_len(&ids) {
+        match map.remove(&mut roster.members, &ids[at]) {
+            Option.Some(member) => list_push(&mut members, member),
+            Option.None => {},
+        }
+    }
+    left(roster, members)
+}
+
+/// Takes `name` out of the room, every place of theirs, and says how
+/// many there were: for a user who may not be there any more. `may` is
+/// what keeps them from coming back.
+pub fn expel<M>(topics: &Topics<M>, topic: &String, name: &String) -> i32 {
+    match sync.with(&topics.rooms, clone(topic), find_room) {
+        Option.Some(room) => {
+            let removed = sync.with(&room.roster, clone(name), remove_named)
+            if removed.empty {
+                bury(topics, topic, room.id)
+            }
+            list_len(&removed.members)
+        },
+        Option.None => 0,
+    }
+}

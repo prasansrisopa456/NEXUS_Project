@@ -4,6 +4,7 @@
 
 import "std/net/https"
 import "std/net/http"
+import "std/net/websocket"
 import "std/net"
 import "std/io"
 import "std/sync"
@@ -35,8 +36,71 @@ fn later(senders: &Shared<sync.Channel<net.Sender>>, request: &mut http.Request)
     http.streamed(200, "text/plain", box)
 }
 
+fn secure(request: &mut http.Request) -> http.Response {
+    http.text(200, if http.secure(request) { "secure" } else { "plain" })
+}
+
+// What a connection that was handed over does: what comes goes back.
+struct Echo {}
+
+fn echo_turn(echo: &Echo, conn: &mut net.Conn, buffer: &mut String, on: net.On) -> net.Turn {
+    match on {
+        net.On.Loop => return net.Turn.Thread,
+        net.On.Thread => {},
+    }
+    net.read_within(conn, 1)
+    match conn.read(buffer, 4096) {
+        Result.Ok(count) => if count == 0 {
+            return net.Turn.Close
+        },
+        Result.Err(error) => if !net.timed_out(&error) {
+            return net.Turn.Close
+        },
+    }
+    if string_len(buffer) > 0 {
+        net.read_within(conn, 0)
+        match conn.write(buffer) {
+            Result.Ok(_) => {},
+            Result.Err(_) => return net.Turn.Close,
+        }
+        exchange(buffer, string_new())
+    }
+    net.Turn.Wait
+}
+
+fn hand_over(request: &mut http.Request) -> http.Response {
+    let mut answer = http.status_only(101)
+    http.add_header(&mut answer, "Upgrade", "echo")
+    http.switch_protocols(answer, bind(Echo {}, echo_turn))
+}
+
+struct Sockets {
+    all: Shared<websocket.Sockets>,
+}
+
+fn anyone(unused: &i32, request: &http.Request) -> Option<String> {
+    Option.Some(string_from("ann"))
+}
+
+fn same_back(seen: &mut i32, socket: &mut websocket.Socket, event: websocket.Event) {
+    match event {
+        websocket.Event.Binary(bytes) => websocket.send(socket, websocket.binary(&bytes)),
+        _ => {},
+    }
+}
+
+fn to_socket(sockets: &Sockets, request: &mut http.Request) -> http.Response {
+    websocket.accept(&sockets.all, request, 0, same_back)
+}
+
 fn router(senders: &Shared<sync.Channel<net.Sender>>) -> http.Router {
     let mut router = http.router()
+    let mut origins: List<String> = list_new()
+    list_push(&mut origins, string_from("https://localhost"))
+    let sockets = websocket.sockets(websocket.options(origins), bind(0, anyone))
+    http.route(&mut router, "GET", "/ws", bind(Sockets { all: sockets }, to_socket))
+    http.route(&mut router, "GET", "/secure", bound(secure))
+    http.route(&mut router, "GET", "/switch", bound(hand_over))
     http.route(&mut router, "GET", "/later", bind(clone(senders), later))
     http.route(&mut router, "GET", "/hello", bound(hello))
     http.route(&mut router, "POST", "/echo", bound(echo))
@@ -353,4 +417,83 @@ fn server_key() -> String {
     string_push_str(&mut pem, "aD8AGBPZYLu156K1e07ZaIYvuN4YzFiSoGGrSpCMHQWZks8jm3OnLq3t\n")
     string_push_str(&mut pem, "-----END PRIVATE KEY-----\n")
     pem
+}
+
+// Reads until `text` has come.
+fn read_for(conn: &mut net.Conn, got: &mut String, text: str) {
+    let wanted = string_from(text)
+    loop {
+        for at in 0..string_len(got) - string_len(&wanted) + 1 {
+            if string_eq(&got[at..at + string_len(&wanted)], &wanted) {
+                return
+            }
+        }
+        match conn.read(got, 4096) {
+            Result.Ok(count) => assert(count > 0),
+            Result.Err(_) => assert(false),
+        }
+    }
+}
+
+fn write_to(conn: &mut net.Conn, text: &String) {
+    match conn.write(text) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+}
+
+fn test_a_connection_over_tls_is_handed_over() {
+    let server = start(http.limits())
+    let config = trusting()
+    let mut conn = dialed(server.port, &config)
+    let mut got = string_new()
+    write_to(&mut conn, &string_from("GET /secure HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+    read_for(&mut conn, &mut got, "\r\n\r\nsecure\n")
+    write_to(&mut conn, &string_from("GET /switch HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+    read_for(&mut conn, &mut got, "101 Switching Protocols")
+    // More than one record of TLS, so that the layer holds bytes that
+    // the socket does not tell of.
+    let mut big = string_new()
+    for i in 0..5000 {
+        string_push_str(&mut big, "0123456789")
+    }
+    string_push_str(&mut big, "end.")
+    write_to(&mut conn, &big)
+    let mut back = string_new()
+    read_for(&mut conn, &mut back, "end.")
+    assert(string_len(&back) >= 50000)
+    finish(&server)
+}
+
+// A WebSocket over TLS, with a message of more than one record.
+fn test_a_websocket_over_tls() {
+    let server = start(http.limits())
+    let config = trusting()
+    let mut conn = dialed(server.port, &config)
+    let mut got = string_new()
+    write_to(&mut conn, &string_from("GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nOrigin: https://localhost\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"))
+    read_for(&mut conn, &mut got, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n")
+    let mut body = string_new()
+    for i in 0..5000 {
+        string_push_str(&mut body, "0123456789")
+    }
+    string_push_str(&mut body, "end.")
+    let count = string_len(&body)
+    // Bytes, with a mask of zeros, which leaves them as they are.
+    let mut frame = string_new()
+    string_push(&mut frame, 130)
+    string_push(&mut frame, 254)
+    string_push(&mut frame, count / 256)
+    string_push(&mut frame, count % 256)
+    for i in 0..4 {
+        string_push(&mut frame, 0)
+    }
+    string_append(&mut frame, &body)
+    write_to(&mut conn, &frame)
+    let mut back = string_new()
+    read_for(&mut conn, &mut back, "end.")
+    assert(string_len(&back) >= count + 4)
+    assert(string_byte(&back, 0) == 130 && string_byte(&back, 1) == 126)
+    assert(string_eq(&string_slice(&back, string_len(&back) - count, string_len(&back)), &body))
+    finish(&server)
 }

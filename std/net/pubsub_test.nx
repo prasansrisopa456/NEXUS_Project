@@ -1,0 +1,304 @@
+// Rooms: who may come in and speak, that every member gets every message
+// in one order while others come and go, and what a member that fails
+// leaves behind.
+
+import "std/net/pubsub"
+import "std/sync"
+import "std/task"
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+// Nobody joins `closed`, `mute` publishes nothing, and who is in the list
+// does not publish either.
+fn rules(banned: &Shared<sync.Mutex<List<String>>>, name: &String, topic: &String, act: pubsub.Act) -> bool {
+    match act {
+        pubsub.Act.Join => !is(topic, "closed"),
+        pubsub.Act.Publish => !is(name, "mute") && !sync.with(&*banned, clone(name), listed),
+    }
+}
+
+fn listed(list: &mut List<String>, name: String) -> bool {
+    for at in 0..list_len(list) {
+        if string_eq(&list[at], &name) {
+            return true
+        }
+    }
+    false
+}
+
+fn add(list: &mut List<String>, line: String) {
+    list_push(list, line)
+}
+
+fn count(list: &mut List<String>, unused: i32) -> i32 {
+    list_len(list)
+}
+
+fn line_at(list: &mut List<String>, at: i32) -> String {
+    clone(&list[at])
+}
+
+struct Room {
+    topics: Shared<pubsub.Topics<String>>,
+    banned: Shared<sync.Mutex<List<String>>>,
+}
+
+fn rooms() -> Room {
+    let none: List<String> = list_new()
+    let banned = shared_new(sync.mutex(none))
+    Room { topics: pubsub.topics(bind(clone(&banned), rules)), banned: banned }
+}
+
+// What a member has heard. It takes `room` messages, and no more.
+struct Ear {
+    heard: Shared<sync.Mutex<List<String>>>,
+    room: i32,
+}
+
+fn hear(ear: &Ear, message: &String) -> bool {
+    if sync.with(&*ear.heard, 0, count) >= ear.room {
+        return false
+    }
+    sync.with(&*ear.heard, clone(message), add)
+    true
+}
+
+fn notebook() -> Shared<sync.Mutex<List<String>>> {
+    let none: List<String> = list_new()
+    shared_new(sync.mutex(none))
+}
+
+fn ear(heard: &Shared<sync.Mutex<List<String>>>) -> Bound<fn(&String) -> bool> {
+    bind(Ear { heard: clone(heard), room: 1000000 }, hear)
+}
+
+// The place of a join that must be let in.
+fn enter(room: &Room, topic: str, name: str, deliver: Bound<fn(&String) -> bool>) -> pubsub.Subscription {
+    let topic = string_from(topic)
+    let name = string_from(name)
+    match pubsub.join(&room.topics, &topic, &name, deliver) {
+        Option.Some(place) => place,
+        Option.None => {
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+fn say(room: &Room, topic: str, name: str, line: str) -> i32 {
+    let topic = string_from(topic)
+    let name = string_from(name)
+    match pubsub.publish(&*room.topics, &topic, &name, string_from(line)) {
+        Option.Some(count) => count,
+        Option.None => -1,
+    }
+}
+
+// Taken and dropped here. A value that is only discarded lives to the
+// end of the block that discards it.
+fn leave(place: pubsub.Subscription) {}
+
+fn there(room: &Room, topic: str) -> i32 {
+    let topic = string_from(topic)
+    let names = pubsub.members(&*room.topics, &topic)
+    list_len(&names)
+}
+
+fn test_who_may_join_and_publish() {
+    let room = rooms()
+    let heard = notebook()
+    let lobby = string_from("lobby")
+    let ann = string_from("ann")
+    let closed = string_from("closed")
+    match pubsub.join(&room.topics, &closed, &ann, ear(&heard)) {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+    assert(there(&room, "closed") == 0)
+    let place = enter(&room, "lobby", "ann", ear(&heard))
+    assert(say(&room, "lobby", "mute", "no") == -1)
+    // Publishing asks every time.
+    assert(say(&room, "lobby", "bob", "one") == 1)
+    sync.with(&*room.banned, string_from("bob"), add)
+    assert(say(&room, "lobby", "bob", "two") == -1)
+    // The server itself asks nobody.
+    assert(pubsub.announce(&*room.topics, &lobby, string_from("three")) == 1)
+    assert(sync.with(&*heard, 0, count) == 2)
+    assert(is(&sync.with(&*heard, 0, line_at), "one"))
+    assert(is(&sync.with(&*heard, 1, line_at), "three"))
+}
+
+fn test_coming_and_going() {
+    let room = rooms()
+    let ann = notebook()
+    let bob = notebook()
+    assert(say(&room, "lobby", "ann", "to nobody") == 0)
+    let mut places: List<pubsub.Subscription> = list_new()
+    list_push(&mut places, enter(&room, "lobby", "ann", ear(&ann)))
+    list_push(&mut places, enter(&room, "lobby", "ann", ear(&ann)))
+    list_push(&mut places, enter(&room, "lobby", "bob", ear(&bob)))
+    let other = enter(&room, "other", "bob", ear(&bob))
+    // Every place gets the message; a name is there once.
+    assert(say(&room, "lobby", "bob", "hello") == 3)
+    assert(there(&room, "lobby") == 2)
+    assert(there(&room, "other") == 1)
+    // A place that is dropped is left.
+    leave(list_pop(&mut places))
+    assert(say(&room, "lobby", "bob", "again") == 2)
+    assert(there(&room, "lobby") == 1)
+    let lobby = string_from("lobby")
+    let name = string_from("ann")
+    assert(pubsub.expel(&*room.topics, &lobby, &name) == 2)
+    assert(pubsub.expel(&*room.topics, &lobby, &name) == 0)
+    assert(there(&room, "lobby") == 0)
+    // What an expelled place drops later is nothing.
+    leave(list_pop(&mut places))
+    leave(list_pop(&mut places))
+    // ann heard two messages at two places, bob the one sent while
+    // there.
+    assert(sync.with(&*ann, 0, count) == 4)
+    assert(sync.with(&*bob, 0, count) == 1)
+    assert(say(&room, "other", "bob", "here") == 1)
+}
+
+fn test_a_member_that_takes_no_more() {
+    let room = rooms()
+    let few = notebook()
+    let all = notebook()
+    let full = enter(&room, "lobby", "full", bind(Ear { heard: clone(&few), room: 2 }, hear))
+    let other = enter(&room, "lobby", "other", ear(&all))
+    assert(say(&room, "lobby", "x", "1") == 2)
+    assert(say(&room, "lobby", "x", "2") == 2)
+    assert(say(&room, "lobby", "x", "3") == 1)
+    assert(there(&room, "lobby") == 1)
+    assert(say(&room, "lobby", "x", "4") == 1)
+    assert(sync.with(&*few, 0, count) == 2)
+    assert(sync.with(&*all, 0, count) == 4)
+}
+
+fn broken(unused: &i32, message: &String) -> bool {
+    assert(false)
+    true
+}
+
+fn publish_once(room: &Room) -> i32 {
+    say(room, "lobby", "x", "boom")
+}
+
+fn test_a_member_whose_function_fails() {
+    let room = rooms()
+    let before = notebook()
+    let behind = notebook()
+    let first = enter(&room, "lobby", "first", ear(&before))
+    let bad = enter(&room, "lobby", "bad", bind(0, broken))
+    let last = enter(&room, "lobby", "last", ear(&behind))
+    // Who publishes does not fail, those behind the member get the
+    // message too, and the member is taken out.
+    assert(publish_once(&room) == 2)
+    assert(sync.with(&*before, 0, count) == 1)
+    assert(sync.with(&*behind, 0, count) == 1)
+    assert(there(&room, "lobby") == 2)
+    assert(say(&room, "lobby", "x", "after") == 2)
+}
+
+fn keep_failing(room: Shared<Room>) {
+    for i in 0..100 {
+        let bad = enter(&*room, "lobby", "bad", bind(0, broken))
+        say(&*room, "lobby", "x", "boom")
+    }
+}
+
+// Failures while others come to the room and leave it.
+fn test_failures_while_others_come_and_go() {
+    let room = shared_new(rooms())
+    let heard = notebook()
+    let stays = enter(&*room, "lobby", "stays", ear(&heard))
+    let group = task.group()
+    assert(task.start_with(&group, clone(&room), keep_failing))
+    for i in 0..4 {
+        assert(task.start_with(&group, clone(&room), visit))
+    }
+    task.wait(&group)
+    assert(sync.with(&*heard, 0, count) == 100)
+    assert(there(&*room, "lobby") == 1)
+}
+
+struct Echo {
+    topics: Shared<pubsub.Topics<String>>,
+}
+
+// A function that publishes to its own room, which it must not.
+fn echo(echo: &Echo, message: &String) -> bool {
+    let lobby = string_from("lobby")
+    pubsub.announce(&*echo.topics, &lobby, string_from("echo"))
+    true
+}
+
+fn test_a_function_that_publishes_to_its_own_room() {
+    let room = rooms()
+    let heard = notebook()
+    let bad = enter(&room, "lobby", "bad", bind(Echo { topics: clone(&room.topics) }, echo))
+    let good = enter(&room, "lobby", "good", ear(&heard))
+    // It fails at once rather than waits for ever.
+    assert(publish_once(&room) == 1)
+    assert(say(&room, "lobby", "x", "after") == 1)
+}
+
+struct Speaker {
+    room: Shared<Room>,
+    number: i32,
+}
+
+fn speak(speaker: Speaker) {
+    for i in 0..200 {
+        let mut line = string_new()
+        string_push(&mut line, 'a' + speaker.number)
+        string_push_int(&mut line, i as i64)
+        let lobby = string_from("lobby")
+        pubsub.announce(&*speaker.room.topics, &lobby, line)
+    }
+}
+
+fn visit(room: Shared<Room>) {
+    for i in 0..300 {
+        let heard = notebook()
+        let place = enter(&*room, "lobby", "visitor", ear(&heard))
+    }
+}
+
+fn test_many_at_once() {
+    let room = shared_new(rooms())
+    let first = notebook()
+    let second = notebook()
+    let a = enter(&*room, "lobby", "first", ear(&first))
+    let b = enter(&*room, "lobby", "second", ear(&second))
+    let group = task.group()
+    for number in 0..8 {
+        assert(task.start_with(&group, Speaker { room: clone(&room), number: number }, speak))
+    }
+    for i in 0..4 {
+        assert(task.start_with(&group, clone(&room), visit))
+    }
+    task.wait(&group)
+    assert(sync.with(&*first, 0, count) == 1600)
+    assert(sync.with(&*second, 0, count) == 1600)
+    // Both heard the same, in the same order, and each speaker's words
+    // in the order they were said.
+    let mut next: List<i32> = list_new()
+    for number in 0..8 {
+        list_push(&mut next, 0)
+    }
+    for at in 0..1600 {
+        let line = sync.with(&*first, at, line_at)
+        assert(string_eq(&line, &sync.with(&*second, at, line_at)))
+        let number = string_byte(&line, 0) - 'a'
+        let mut wanted = string_new()
+        string_push(&mut wanted, 'a' + number)
+        string_push_int(&mut wanted, next[number] as i64)
+        assert(string_eq(&line, &wanted))
+        next[number] += 1
+    }
+    assert(there(&*room, "lobby") == 2)
+}

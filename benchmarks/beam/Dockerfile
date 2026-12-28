@@ -9,7 +9,8 @@ RUN cargo build --release --quiet
 RUN mkdir /bench \
     && (cd examples/http && NEXUS_NO_CACHE=1 ../../target/release/nexus build server.nx -o /bench/server_nexus) \
     && rustc -C opt-level=3 -o /bench/server_rust benchmarks/http/rust/server.rs \
-    && NEXUS_NO_CACHE=1 target/release/nexus build benchmarks/broadcast/server.nx -o /bench/server_broadcast
+    && NEXUS_NO_CACHE=1 target/release/nexus build benchmarks/broadcast/server.nx -o /bench/server_broadcast \
+    && NEXUS_NO_CACHE=1 target/release/nexus build benchmarks/rooms/server.nx -o /bench/server_rooms
 
 FROM golang:trixie AS go
 COPY benchmarks/http /http

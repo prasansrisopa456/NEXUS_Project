@@ -1279,7 +1279,7 @@ ExecStart=/usr/local/bin/app
 
 `lookup(name)` gives the addresses of a name. `udp(host, port)`, `send_to`, and `receive` are for packets. `serve(listener, handler, most)` is what a server is built on: a thread for every connection, with a limit on how many are open. A connection counts until it is closed; while `most` calls of the handler run although fewer are open, the next connection waits for one to end. `handler` is a `Bound<fn(Conn)>`, and every thread is an owner of it: its state is only read, and what the connections change together is a `sync.Mutex` or a `sync.Atomic` in that state. The loop that accepts and the threads are NEXUS on `std/task`; `stop()` makes `serve` return once the open connections have ended.
 
-`quiet(conn)` says whether a connection that was kept for later can still be used: it is open and nothing has come that was not read. For a module that puts a layer on a connection, as `std/crypto/tls` does, there are `number`, `settling`, and `error_of`.
+`quiet(conn)` says whether a connection that was kept for later can still be used: it is open and nothing has come that was not read. For a module that puts a layer on a connection, as `std/crypto/tls` does, there are `number`, `settling`, and `error_of`; `encrypted(conn)` says whether there is such a layer.
 
 `write_part(conn, bytes, from, wait)` writes what the connection takes of `bytes` from `from` on, after waiting at most `wait` nanoseconds for it to take any, and says how many that was. With a `wait` of 0 it never waits.
 
@@ -1616,6 +1616,8 @@ data: 102
 
 A client that does not read is held to `write_time`, as for any answer. A quiet stream is not closed for being idle; one of `events` gets a comment line after `beat_time` of silence (30 seconds), so that a client that has gone is found and a proxy keeps the connection. `net.stop` cuts a stream off without its last chunk, so the client sees that it did not end. A client of HTTP/1.0 gets the body without chunks, ended by the end of the connection, and `HEAD` gets the head alone. A time limit of the middleware covers the handler, not the stream, and the access log has its line when the handler returns. Only `run` and `run_over` can send such an answer; `serve`, which has no loop, answers 500. A stream is a connection like any other for `connections` of the limits, which is 1024.
 
+A protocol other than HTTP takes a connection over with `switch_protocols(response, turn)`: the server sends the head of `response` with status 101, and from then on every turn of the connection is a call of `turn`, a `Bound<fn(&mut net.Conn, &mut String, net.On) -> net.Turn>`, with the bytes that have come and are not used, which `turn` takes out as it uses them, and with where it runs, as in `net.serve_turns`. The first call is on a thread. `std/net/websocket` is built on it. `secure(request)` says whether a request came over TLS.
+
 ## `std/net/https`
 
 The same server and client over TLS. It is a module of its own so that a program without it needs no OpenSSL. The server takes the listener, the handler, and the limits of `http.run`, and the settings that `tls.server` made:
@@ -1627,6 +1629,183 @@ A connection waits without a thread as under `http.run`, and its handshake must 
 
     let answer = https.get(&http.client(), &string_from("https://example.com/"))?
     print(answer.status)
+
+## `std/net/websocket`
+
+WebSocket (RFC 6455) on the server of `std/net/http`. A handler answers a request with a socket, and from then on the program's function is given each message of the client. What the program keeps for a socket is a value of its own type, which that function may change; it needs no lock, since the events of one socket come one at a time, on a thread.
+
+```nexus
+import "std/net/http"
+import "std/net/websocket"
+
+// Who sent this request, by what the program checks: here a token in a
+// header, in a real program its session cookie.
+fn signed_in(request: &http.Request) -> Option<String> {
+    match http.header(request, "X-Token") {
+        Option.Some(token) => if string_eq(token, &string_from("secret")) {
+            Option.Some(string_from("ann"))
+        } else {
+            Option.None
+        },
+        Option.None => Option.None,
+    }
+}
+
+// What the program keeps for one socket.
+struct Seat {
+    said: i32,
+}
+
+fn hear(seat: &mut Seat, socket: &mut websocket.Socket, event: websocket.Event) {
+    match event {
+        websocket.Event.Open => {},
+        websocket.Event.Text(line) => {
+            seat.said += 1
+            websocket.send(socket, websocket.text(&line))
+        },
+        websocket.Event.Binary(_) => websocket.close(socket, 1003, "text only"),
+    }
+}
+
+struct App {
+    sockets: Shared<websocket.Sockets>,
+}
+
+fn chat(app: &App, request: &mut http.Request) -> http.Response {
+    websocket.accept(&app.sockets, request, Seat { said: 0 }, hear)
+}
+
+// The handshake of a browser at `origin`.
+fn handshake(origin: str, token: str) -> http.Request {
+    let mut request = http.request("GET", "/chat", string_new())
+    http.set_request_header(&mut request, "Upgrade", &string_from("websocket"))
+    http.set_request_header(&mut request, "Connection", &string_from("Upgrade"))
+    http.set_request_header(&mut request, "Sec-WebSocket-Version", &string_from("13"))
+    http.set_request_header(&mut request, "Sec-WebSocket-Key", &string_from("dGhlIHNhbXBsZSBub25jZQ=="))
+    http.set_request_header(&mut request, "Origin", &string_from(origin))
+    http.set_request_header(&mut request, "X-Token", &string_from(token))
+    request
+}
+
+fn main() {
+    // The pages that may connect. With none in the list, no page may.
+    let mut origins: List<String> = list_new()
+    list_push(&mut origins, string_from("https://chat.example.com"))
+    let sockets = websocket.sockets(websocket.options(origins), bound(signed_in))
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/chat", bind(App { sockets: sockets }, chat))
+    let handler = http.handler(router)
+
+    let mut right = handshake("https://chat.example.com", "secret")
+    print(handler(&mut right).status)
+    let mut other_page = handshake("https://evil.example.com", "secret")
+    print(handler(&mut other_page).status)
+    let mut nobody = handshake("https://chat.example.com", "guess")
+    print(handler(&mut nobody).status)
+}
+```
+
+```text
+101
+403
+401
+websocket: refused 403 127.0.0.1: a page that may not connect
+websocket: refused 401 127.0.0.1: nobody signed in
+```
+
+The last two lines go to stderr, one for each handshake refused for who asks.
+
+It is served with `http.run`, or with `https.run` for `wss://`. `examples/chat` is a whole chat server with rooms.
+
+**What a program does.** `sockets(options, authenticate)` is made once. `accept(sockets, request, state, on)` answers one request. `on` is called with `Event.Open`, then with each `Event.Text` (which is UTF-8) and `Event.Binary`. In it, `send` queues a message for this client, `close(socket, code, reason)` ends the socket, `user` says who it is, and `sender` gives a value by which any task sends to it (`post`, `shut`). There is no event for the end: a connection can end without a turn, as when the server stops. What runs however it ends is the `Drop` of `state`.
+
+`text` and `binary` make a `Message`, and a socket takes nothing else, so no string of a user reaches another client as bytes of the protocol by a mistake. One message serves any number of sockets. The text of `text` must be UTF-8.
+
+**What is safe unless the program says otherwise.** Each line is a field of `Options`.
+
+| Matter | Default |
+|---|---|
+| Which pages (`Origin`) | only those in the list given to `options`, compared whole; `null` never. A client that is not a browser sends none, and is let in only with `without_origin` |
+| Who | `authenticate` is called at the handshake; nothing means 401. It is called again every 30 minutes (`recheck`) with the same request, whose body is not kept, and a socket whose user it no longer names is closed with 1008. An empty name is a socket with no user |
+| A logout | the program ends the session, then calls `shut_user`: every socket of the user is closed with 1008, a handshake of theirs that is under way is refused, and what their client had sent and the program had not been told of is not told |
+| TLS | a connection from another machine must have it (403), unless `without_tls`. Behind a proxy, name its address in `proxies`, also for a proxy on the same machine: it is then believed when it says `X-Forwarded-Proto: https`, and a request passed on by one that is not named is refused |
+| Sockets | 10 of one user (`per_user`) and 100 of one address (`per_address`), then 429. The address of a client behind a named proxy is read from `X-Forwarded-For` |
+| Size of a message | 64 KiB (`message`), seen from the head of a frame before its bytes are kept (1009) |
+| Rate | 100 messages at once and 100 more each minute (`rate`, `burst`; a `rate` of 0 is no limit), then 1008. It is of the user, on all their sockets and after connecting again. A message counts as one more for every 4 KiB after the first; pings count, the close does not |
+| A silent client | a ping after 30 seconds (`ping`), and closed if 30 more bring nothing |
+| A slow one | a message that has begun comes whole within 30 seconds (`message_time`); what is being sent is taken within 30 (`write_time`); 1 MiB may wait (`waiting`), and nothing is read meanwhile |
+| Pieces | a message comes in 128 pieces at most, and one more for every 16 bytes of it, then 1008 |
+
+The times of a client do not run while the program's function runs for it. A frame that breaks the protocol closes the socket with 1002, text that is not UTF-8 with 1007 as soon as the wrong byte comes, and a function that fails with 1011 and a line on stderr. Each handshake that is refused for who asks (401, 403, 429) and each socket closed for what its client did gets one line on stderr with the code, the address, and the user, and never the content of a message.
+
+**What stays with the program**: whether a password, cookie, or token is right; what a user may do with each message; the shape of what it parses; keeping tokens out of the query, which ends up in logs.
+
+**What it does not do.** No client of WebSocket. No compression, and no other extension. No WebSocket over HTTP/2.
+
+`tests/autobahn/run.sh` runs the Autobahn test suite against a server of this module.
+
+## `std/net/pubsub`
+
+Rooms by name, to send one message to many. A room knows no protocol: a member is a name and the function that gets a message to it. `websocket.delivery(socket)` is that function for a socket; a program writes its own for server-sent events or for a task.
+
+The rooms are made with a function that says who may do what, and there are no rooms without one. It is asked at every join and every publish.
+
+```nexus
+import "std/net/pubsub"
+import "std/sync"
+
+// Everyone joins the lobby; only `ann` speaks there.
+fn may(unused: &i32, name: &String, topic: &String, act: pubsub.Act) -> bool {
+    match act {
+        pubsub.Act.Join => string_eq(topic, &string_from("lobby")),
+        pubsub.Act.Publish => string_eq(name, &string_from("ann")),
+    }
+}
+
+struct Box {
+    letters: Shared<sync.Channel<String>>,
+}
+
+// Queues and returns. `false` takes the member out of the room.
+fn drop_in(to: &Box, message: &String) -> bool {
+    sync.send(&*to.letters, clone(message))
+    true
+}
+
+fn main() {
+    let rooms: Shared<pubsub.Topics<String>> = pubsub.topics(bind(0, may))
+    let letters: Shared<sync.Channel<String>> = shared_new(sync.channel(8))
+    let lobby = string_from("lobby")
+    let ann = string_from("ann")
+    let bob = string_from("bob")
+
+    let place = pubsub.join(&rooms, &lobby, &bob, bind(Box { letters: clone(&letters) }, drop_in))
+    match pubsub.publish(&*rooms, &lobby, &ann, string_from("hello")) {
+        Option.Some(count) => print(count),
+        Option.None => print("refused"),
+    }
+    match pubsub.publish(&*rooms, &lobby, &bob, string_from("me too")) {
+        Option.Some(count) => print(count),
+        Option.None => print("refused"),
+    }
+    match sync.receive(&*letters) {
+        Option.Some(line) => print(&line),
+        Option.None => {},
+    }
+}
+```
+
+```text
+1
+refused
+hello
+```
+
+`join(rooms, topic, name, deliver)` gives a `Subscription`, or nothing if the program refuses. The place is left when the `Subscription` is dropped, so it is kept for as long as the member is to stay: in the state of its socket. Writing over it (`seat.room = Option.None`) leaves at once; a `Subscription` that a call returns and nothing keeps is dropped only at the end of the block. A room without members is gone.
+
+`publish(rooms, topic, name, message)` asks, then gives the message to every member, and says how many took it. `announce` is the server itself, and asks nobody. Every member gets the messages of a room in one order. `members` says who is there, and `expel(rooms, topic, name)` takes a user out who may not be there any more.
+
+`deliver` is called while the room is held, which is what keeps the order: it queues and returns, and calls nothing of this module. A member whose function says `false` is taken out; for a socket, which cannot take more than `waiting` bytes, `delivery` then lets it have what waits and closes it with 1008, so that its client connects again rather than go on with a hole. A function that fails is taken out too, with a line on stderr, and the room goes on: the others get the message, and who published it does not fail. All this is on one machine.
 
 ## `std/net/http/middleware`
 
@@ -1709,4 +1888,4 @@ One thing a reader may look for is not here: gzip, which waits for `compress/gzi
 
 ## What is not here
 
-The plan in `docs/24-production-plan.md` has what comes next: HTTP/2 and HTTP/3, WebSocket, tasks that cost little, and several machines (M6, M7, and M10 to M12). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, and no way to start another program.
+The plan in `docs/24-production-plan.md` has what comes next: HTTP/2 and HTTP/3, tasks that cost little, and several machines (M6, M7, M11, and M12). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, and no way to start another program.

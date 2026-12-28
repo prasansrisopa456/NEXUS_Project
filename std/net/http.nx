@@ -56,6 +56,20 @@ pub struct Request {
     /// The address of the client, as numbers. Behind a proxy this is
     /// the proxy.
     remote: String,
+    // Whether it came through a layer of the connection, such as TLS.
+    private secure: bool,
+}
+
+/// Whether the request came over TLS. Behind a proxy that ends TLS it
+/// did not: the proxy says what it had, in a header.
+pub fn secure(request: &Request) -> bool {
+    request.secure
+}
+
+/// The request once more, for who must look at it after the handler has
+/// returned.
+pub fn copy(request: &Request) -> Request {
+    Request { method: clone(&request.method), path: clone(&request.path), query: clone(&request.query), minor: request.minor, headers: clone(&request.headers), body: clone(&request.body), params: clone(&request.params), values: clone(&request.values), remote: clone(&request.remote), secure: request.secure }
 }
 
 pub struct Response {
@@ -66,6 +80,8 @@ pub struct Response {
     private stream: Option<net.Mailbox>,
     // Whether such an answer gets a comment line when it is quiet.
     private beat: bool,
+    // What the connection is handed to once this answer is sent.
+    private switched: Option<Bound<fn(&mut net.Conn, &mut String, net.On) -> net.Turn>>,
 }
 
 /// What clients can make a server use, and how long it waits for them.
@@ -119,7 +135,7 @@ const PLAIN_TEXT: str = "text/plain; charset=utf-8"
 pub fn respond(status: i32, content_type: str, body: String) -> Response {
     let mut headers = list_new()
     list_push(&mut headers, Header { name: string_from("Content-Type"), value: string_from(content_type) })
-    Response { status: status, headers: headers, body: body, stream: Option.None, beat: false }
+    Response { status: status, headers: headers, body: body, stream: Option.None, beat: false, switched: Option.None }
 }
 
 /// A response with a line of plain text.
@@ -164,6 +180,22 @@ pub fn events(box: net.Mailbox) -> Response {
     let mut response = streamed(200, "text/event-stream", box)
     add_header(&mut response, "Cache-Control", "no-cache")
     response.beat = true
+    response
+}
+
+/// The answer that hands the connection over to another protocol: its
+/// head is `response`, with status 101 and the headers that the
+/// protocol asks for, and from then on every turn of the connection is a
+/// call of `turn`, with the bytes that have come and are not used and
+/// with where it runs, as a turn of `net.serve_turns`. `turn` takes out
+/// of the bytes what it has used. Its first call is on a thread, when
+/// the head has gone. Only `run` and `run_over` can send such an answer;
+/// `serve`, which has no loop, answers 500.
+pub fn switch_protocols(response: Response, turn: Bound<fn(&mut net.Conn, &mut String, net.On) -> net.Turn>) -> Response {
+    let mut response = response
+    response.status = 101
+    response.body = string_new()
+    response.switched = Option.Some(turn)
     response
 }
 
@@ -228,6 +260,7 @@ pub fn response_header(response: &Response, name: str) -> Option<&String> {
 /// The words that go with a status code.
 pub fn reason(status: i32) -> str {
     match status {
+        101 => "Switching Protocols",
         200 => "OK",
         201 => "Created",
         202 => "Accepted",
@@ -251,6 +284,7 @@ pub fn reason(status: i32) -> str {
         414 => "URI Too Long",
         415 => "Unsupported Media Type",
         422 => "Unprocessable Content",
+        426 => "Upgrade Required",
         429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
@@ -334,7 +368,7 @@ fn write_head(response: &Response, keep: bool, length: i64) -> String {
     string_push_str(&mut out, "Date: ")
     string_append(&mut out, &time.http_date(time.unix()))
     string_push_str(&mut out, "\r\nServer: nexus\r\nConnection: ")
-    string_push_str(&mut out, if keep { "keep-alive" } else { "close" })
+    string_push_str(&mut out, if response.status == 101 { "Upgrade" } else if keep { "keep-alive" } else { "close" })
     string_push_str(&mut out, "\r\n\r\n")
     out
 }
@@ -356,7 +390,7 @@ pub fn request(method: str, target: str, body: String) -> Request {
     let query = if question < string_len(&target) { string_slice(&target, question + 1, string_len(&target)) } else { string_new() }
     let mut headers = list_new()
     list_push(&mut headers, Header { name: string_from("Host"), value: string_from("test") })
-    Request { method: string_from(method), path: path, query: query, minor: 1, headers: headers, body: body, params: list_new(), values: list_new(), remote: string_from("127.0.0.1") }
+    Request { method: string_from(method), path: path, query: query, minor: 1, headers: headers, body: body, params: list_new(), values: list_new(), remote: string_from("127.0.0.1"), secure: false }
 }
 
 /// The value of a header of the request, where it is: no copy is made.
@@ -635,7 +669,7 @@ pub fn parse_head(head: &String) -> Result<Request, i32> {
     }
 
     let headers = parse_headers(head, end + 2)?
-    let request = Request { method: method, path: path, query: query, minor: minor, headers: headers, body: string_new(), params: list_new(), values: list_new(), remote: string_new() }
+    let request = Request { method: method, path: path, query: query, minor: minor, headers: headers, body: string_new(), params: list_new(), values: list_new(), remote: string_new(), secure: false }
     // HTTP/1.1 needs the name of the host.
     if minor == 1 && count_headers(&request.headers, "Host") != 1 {
         return Result.Err(400)
@@ -931,6 +965,10 @@ struct Progress {
     beat: bool,
     beat_at: i64,
     last: bool,
+    // The protocol that the connection was handed to, and whether it
+    // has yet to be called for the first time.
+    switched: Option<Bound<fn(&mut net.Conn, &mut String, net.On) -> net.Turn>>,
+    unstarted: bool,
 }
 
 struct Half {
@@ -943,7 +981,7 @@ struct Half {
 }
 
 fn progress() -> Progress {
-    Progress { buffer: string_new(), looked: 0, half: Option.None, by: 0, out: string_new(), sent: 0, out_by: 0, closing: false, remote: string_new(), read: false, started: false, settle_by: 0, streaming: false, chunked: false, beat: false, beat_at: 0, last: false }
+    Progress { buffer: string_new(), looked: 0, half: Option.None, by: 0, out: string_new(), sent: 0, out_by: 0, closing: false, remote: string_new(), read: false, started: false, settle_by: 0, streaming: false, chunked: false, beat: false, beat_at: 0, last: false, switched: Option.None, unstarted: false }
 }
 
 // How long whoever has a connection waits for its client: for the
@@ -956,6 +994,8 @@ struct Patience {
     // On the thread that watches all the sockets, where nothing may
     // wait and no handler may run.
     on_loop: bool,
+    // With no loop to come back to it: `serve`.
+    alone: bool,
 }
 
 // What a turn of a server's connection does.
@@ -967,8 +1007,8 @@ fn on_turn(server: &Server, conn: &mut net.Conn, progress: &mut Progress, on: ne
     // answer in; for the rest of a request that has started it does not
     // wait at all. The loop waits for nothing.
     let patience = match on {
-        net.On.Loop => Patience { next: 1, rest: 1, room: 0, on_loop: true },
-        net.On.Thread => Patience { next: quiet, rest: 1, room: quiet, on_loop: false },
+        net.On.Loop => Patience { next: 1, rest: 1, room: 0, on_loop: true, alone: false },
+        net.On.Thread => Patience { next: quiet, rest: 1, room: quiet, on_loop: false, alone: false },
     }
     progress.read = false
     if !progress.started {
@@ -993,6 +1033,55 @@ fn on_turn(server: &Server, conn: &mut net.Conn, progress: &mut Progress, on: ne
         }
     }
     said
+}
+
+// Sends the head of an answer that switches, after which the connection
+// is the protocol's.
+fn begin_switch(progress: &mut Progress, response: &Response, protocol: Bound<fn(&mut net.Conn, &mut String, net.On) -> net.Turn>, cannot: bool, keep: bool) {
+    if cannot {
+        // HTTP/1.0 cannot switch, and `serve` has no loop.
+        let what = string_from("handler")
+        let why = string_from("an answer that switches the protocol needs `http.run` and HTTP/1.1")
+        unsafe { nxtask_report(string_cstr(&what), string_cstr(&why)) }
+        let failed = status_only(500)
+        progress.out = write_response(&failed, keep, true)
+        progress.closing = !keep
+        return
+    }
+    progress.out = write_head(response, true, -1)
+    progress.closing = false
+    progress.switched = Option.Some(protocol)
+    progress.unstarted = true
+}
+
+// Whether the connection is a protocol's, with nothing of HTTP left to
+// send.
+fn switched_to(progress: &Progress) -> bool {
+    let switched = &progress.switched
+    match switched {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+}
+
+// A turn of a connection that was handed over.
+fn hand_on(conn: &mut net.Conn, progress: &mut Progress, patience: &Patience) -> net.Turn {
+    // The first call is where a protocol runs the program's code.
+    if progress.unstarted {
+        if patience.on_loop {
+            return net.Turn.Thread
+        }
+        progress.unstarted = false
+    }
+    match exchange(&mut progress.switched, Option.None) {
+        Option.Some(protocol) => {
+            let turn = &protocol
+            let said = turn(conn, &mut progress.buffer, if patience.on_loop { net.On.Loop } else { net.On.Thread })
+            progress.switched = Option.Some(protocol)
+            said
+        },
+        Option.None => net.Turn.Close,
+    }
 }
 
 fn call_handler(handler: &Bound<fn(&mut Request) -> Response>, request: &mut Request) -> Response {
@@ -1020,7 +1109,7 @@ pub fn serve(conn: net.Conn, handler: &Bound<fn(&mut Request) -> Response>, limi
     let mut progress = progress()
     // A thread of its own waits as long as each part may take, so the
     // turn ends only with the connection.
-    let patience = Patience { next: limits.idle_time, rest: 9223372036854775807, room: 9223372036854775807, on_loop: false }
+    let patience = Patience { next: limits.idle_time, rest: 9223372036854775807, room: 9223372036854775807, on_loop: false, alone: true }
     turn(&mut conn, &mut progress, handler, limits, patience)
 }
 
@@ -1272,6 +1361,9 @@ fn turn(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut Re
                 Option.None => {},
             }
         }
+        if switched_to(progress) {
+            return hand_on(conn, progress, &patience)
+        }
         if progress.streaming {
             match stream_on(conn, progress, limits, &patience) {
                 Option.Some(turn) => return turn,
@@ -1386,15 +1478,19 @@ fn turn(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut Re
             progress.remote = net.peer(conn).host
         }
         request.remote = string_clone(&progress.remote)
+        request.secure = net.encrypted(conn)
         let keep = keeps_open(&request)
         let with_body = !same_bytes(&request.method, "HEAD")
         let mut response = answer_to(handler, &mut request)
         let stream = exchange(&mut response.stream, Option.None)
-        match stream {
-            Option.Some(box) => begin_stream(conn, progress, &response, box, keep, with_body, request.minor, limits),
-            Option.None => {
-                progress.out = write_response(&response, keep, with_body)
-                progress.closing = !keep
+        match exchange(&mut response.switched, Option.None) {
+            Option.Some(protocol) => begin_switch(progress, &response, protocol, request.minor == 0 || patience.alone, keep),
+            Option.None => match stream {
+                Option.Some(box) => begin_stream(conn, progress, &response, box, keep, with_body, request.minor, limits),
+                Option.None => {
+                    progress.out = write_response(&response, keep, with_body)
+                    progress.closing = !keep
+                },
             },
         }
         match deliver(conn, progress, limits, patience.room) {
@@ -1783,6 +1879,6 @@ fn read_response(conn: &mut net.Conn, head_only: bool, most: i32) -> Result<Resp
                 body = string_slice(&buffer, end, string_len(&buffer))
             }
         }
-        return Result.Ok(Response { status: status, headers: headers, body: body, stream: Option.None, beat: false })
+        return Result.Ok(Response { status: status, headers: headers, body: body, stream: Option.None, beat: false, switched: Option.None })
     }
 }

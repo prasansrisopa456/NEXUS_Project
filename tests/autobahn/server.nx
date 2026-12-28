@@ -1,0 +1,51 @@
+// The server that the Autobahn test suite talks to: it sends back what
+// it is sent. `run.sh` builds and runs it. It lets in anyone with any
+// message, which a server of an application must not.
+
+import "std/net/websocket"
+import "std/net/http"
+import "std/net"
+import "std/time"
+
+fn hear(seen: &mut i32, socket: &mut websocket.Socket, event: websocket.Event) {
+    match event {
+        websocket.Event.Open => {},
+        websocket.Event.Text(line) => websocket.send(socket, websocket.text(&line)),
+        websocket.Event.Binary(bytes) => websocket.send(socket, websocket.binary(&bytes)),
+    }
+}
+
+fn anyone(unused: &i32, request: &http.Request) -> Option<String> {
+    Option.Some(string_new())
+}
+
+struct Echo {
+    sockets: Shared<websocket.Sockets>,
+}
+
+fn to_socket(echo: &Echo, request: &mut http.Request) -> http.Response {
+    websocket.accept(&echo.sockets, request, 0, hear)
+}
+
+fn main() {
+    let listener = match net.listen(&string_from("127.0.0.1"), 9001) {
+        Result.Ok(listener) => listener,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        },
+    }
+    let none: List<String> = list_new()
+    let mut options = websocket.options(none)
+    options.without_origin = true
+    options.without_tls = true
+    options.message = 32 * 1024 * 1024
+    options.rate = 0
+    options.per_address = 0
+    options.message_time = 10 * time.MINUTE
+    let sockets = websocket.sockets(options, bind(0, anyone))
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/", bind(Echo { sockets: sockets }, to_socket))
+    http.run(listener, http.handler(router), http.limits())
+}

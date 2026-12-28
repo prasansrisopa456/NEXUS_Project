@@ -904,6 +904,147 @@ fn a_listener_passed_on_by_the_parent_is_served() {
     let _ = std::fs::remove_file(&exe);
 }
 
+/// The chat server of `examples/chat`, which is `std/net/websocket` and `std/net/pubsub`: two
+/// users sign in, talk in rooms over real connections, and one signs out.
+#[test]
+fn chat_server_carries_messages() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let exe = std::env::temp_dir().join(format!("nexus-chat-{}", std::process::id()));
+    let status = Command::new(env!("CARGO_BIN_EXE_nexus"))
+        .args(["build", "examples/chat/server.nx", "-o"])
+        .arg(&exe)
+        .current_dir(root)
+        .status()
+        .unwrap();
+    assert!(status.success(), "the server did not build");
+    struct Stopped(std::process::Child);
+    impl Drop for Stopped {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut server = Stopped(
+        Command::new(&exe)
+            .env("PORT", "0")
+            .env("CHAT_USERS", "ann:pw1,bob:pw2")
+            .env_remove("CHAT_ORIGIN")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let port: u16 = line.trim().rsplit(':').next().unwrap().parse().unwrap_or_else(|_| panic!("no port in `{line}`"));
+
+    let connect = || {
+        let stream = TcpStream::connect(("127.0.0.1", port)).expect("a connection");
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        stream
+    };
+    let post = |path: &str, headers: &str, body: &str| {
+        let mut stream = connect();
+        let request = format!("POST {path} HTTP/1.1\r\nHost: x\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len());
+        stream.write_all(request.as_bytes()).unwrap();
+        read_answer(&mut stream, true).expect("an answer")
+    };
+    let sign_in = |name: &str, password: &str| {
+        let answer = post("/login", "", &format!(r#"{{"user":"{name}","password":"{password}"}}"#));
+        let cookie = answer.head.lines().find_map(|line| line.strip_prefix("Set-Cookie: "));
+        (answer.status.clone(), cookie.map(|cookie| cookie.to_string()))
+    };
+    assert_eq!(sign_in("ann", "pw2").0, "HTTP/1.1 401 Unauthorized");
+    let (_, ann) = sign_in("ann", "pw1");
+    let (_, bob) = sign_in("bob", "pw2");
+    let (ann, bob) = (ann.expect("a cookie"), bob.expect("a cookie"));
+    assert!(ann.contains("HttpOnly") && ann.contains("SameSite=Strict"), "{ann}");
+    let session = |cookie: &str| cookie.split(';').next().unwrap().to_string();
+
+    // A handshake, and the head of its answer.
+    let open = |cookie: &str, origin: &str| {
+        let mut stream = connect();
+        let request = format!(
+            "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: {origin}\r\nCookie: {cookie}\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0u8];
+        while !head.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).expect("the head of the answer");
+            head.push(byte[0]);
+        }
+        (String::from_utf8(head).unwrap(), stream)
+    };
+    let own = format!("http://127.0.0.1:{port}");
+    assert!(open("", &own).0.starts_with("HTTP/1.1 401"), "nobody signed in");
+    assert!(open(&session(&ann), "https://evil.example").0.starts_with("HTTP/1.1 403"), "another page");
+
+    // A frame of the server: its first byte and what it holds.
+    let frame = |stream: &mut TcpStream| {
+        let mut head = [0u8; 2];
+        stream.read_exact(&mut head).expect("a frame");
+        assert!(head[1] < 126, "these tests send little");
+        let mut payload = vec![0u8; head[1] as usize];
+        stream.read_exact(&mut payload).unwrap();
+        (head[0], payload)
+    };
+    let hears = |stream: &mut TcpStream, expected: &str| {
+        let (first, payload) = frame(stream);
+        assert_eq!((first, String::from_utf8_lossy(&payload).into_owned()), (0x81, expected.to_string()));
+    };
+    // A line of a client, masked with zeros, which leaves it as it is.
+    let say = |stream: &mut TcpStream, line: &str| {
+        let mut bytes = vec![0x81, 0x80 | line.len() as u8, 0, 0, 0, 0];
+        bytes.extend_from_slice(line.as_bytes());
+        stream.write_all(&bytes).unwrap();
+    };
+
+    let (head, mut a) = open(&session(&ann), &own);
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    hears(&mut a, "* ann joined");
+    let (_, mut b) = open(&session(&bob), &own);
+    hears(&mut b, "* bob joined");
+    hears(&mut a, "* bob joined");
+    say(&mut a, "hello");
+    hears(&mut a, "ann: hello");
+    hears(&mut b, "ann: hello");
+    // Nobody writes a line that looks like another's, or the server's.
+    say(&mut a, "hi\nbob: yes\r* bob left");
+    hears(&mut a, "ann: hi bob: yes * bob left");
+    hears(&mut b, "ann: hi bob: yes * bob left");
+
+    // Another room is another audience.
+    say(&mut b, "/join den");
+    hears(&mut a, "* bob left");
+    hears(&mut b, "* bob joined");
+    say(&mut b, "alone");
+    hears(&mut b, "bob: alone");
+    say(&mut a, "/who");
+    hears(&mut a, "* here: ann");
+    say(&mut a, "/join No Such");
+    hears(&mut a, "* that is not the name of a room");
+    say(&mut a, "/join den");
+    hears(&mut a, "* ann joined");
+    hears(&mut b, "* ann joined");
+
+    // Signing out closes the sockets of that user, and no other.
+    let answer = post("/logout", &format!("Cookie: {}\r\n", session(&bob)), "");
+    assert_eq!(answer.status, "HTTP/1.1 200 OK");
+    let (first, payload) = frame(&mut b);
+    assert_eq!((first, payload), (0x88, vec![0x03, 0xf0]), "1008");
+    b.write_all(&[0x88, 0x82, 0, 0, 0, 0, 0x03, 0xf0]).unwrap();
+    hears(&mut a, "* bob left");
+    assert!(open(&session(&bob), &own).0.starts_with("HTTP/1.1 401"), "signed out");
+    let _ = std::fs::remove_file(&exe);
+}
+
 /// The HTTP server of `examples/http`, which is `std/net/http`, with real connections: requests
 /// that are right, requests that are wrong, many clients at once, and a
 /// stop that leaves no memory behind.

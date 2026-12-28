@@ -2956,7 +2956,7 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5, M8, and M9 are built, M1 without a package fetched from a real host and M2 without two things named under it; M6, M7, and M10 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 to M10 are built, M1 without a package fetched from a real host and M2 without two things named under it; M6, M7, M11, and M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -2976,14 +2976,14 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 | M7 | HTTP/3 | not started | all of it, and only if a user needs it |
 | M8 | A failure that does not end the program | built, reviewed inside the project | a review from outside; what `26-failure-isolation.md`, section 17, lists as not covered |
 | M9 | A connection another task can write to | built, four stages, the measurement among them (`29-waiting-connections.md`) | a second passed socket; a review from outside |
-| M10 | WebSocket, publish and subscribe | not started | all of it |
+| M10 | WebSocket, publish and subscribe | built, four stages, the measurement among them (`30-websocket-pubsub.md`) | a WebSocket client; a review from outside |
 | M11 | Tasks that cost little | first item built: threads are kept | tasks that are not threads, which needs a design document and a kill criterion first |
 | M12 | Running it, several machines | not started | all of it |
 
 **Next, in the order of section 6:**
 
-1. M10.
-2. M11, then M12.
+1. M11.
+2. M12.
 
 M6 and M7 run beside these; a proxy in front covers both until then. The owner put the milestones before the tuning of speed.
 
@@ -3010,9 +3010,10 @@ M6 and M7 run beside these; a proxy in front covers both until then. The owner p
 | `std/database/sql`, a database interface, and drivers with pools: `packages/sqlite`, `packages/postgres`, `std/database/mysql`; `std/database/redis` and `std/aws` | Migrations |
 | `examples/service`: a REST service with JSON, JWT, and its data in SQLite, PostgreSQL, or MySQL, measured against Go on SQLite | A cache or a session in the service; what its threads change together so far is the rate limit and the pools |
 | A test runner (`nexus test`), and guides whose examples the suite runs | |
-| A failure that ends one task and not the program, an answer of 500 for a handler that failed, and `task.supervise` (`26-failure-isolation.md`) | What else Erlang/Elixir have for a server that runs for long: tasks that cost little, a message to a waiting connection from the HTTP server (`net.serve_turns` has it), WebSocket, publish and subscribe, a look into the running program, several machines (M8 to M12) |
+| A failure that ends one task and not the program, an answer of 500 for a handler that failed, and `task.supervise` (`26-failure-isolation.md`) | |
+| A message from any task to a waiting connection, server-sent events, WebSocket, and publish and subscribe (`29-waiting-connections.md`, `30-websocket-pubsub.md`) | What else Erlang/Elixir have for a server that runs for long: tasks that cost little, a look into the running program, several machines (M11, M12) |
 
-This table was written with the plan and brought up to date after M8.
+This table was written with the plan and brought up to date after M10.
 
 ## 2. The target
 
@@ -3212,7 +3213,7 @@ Done when: one task sends a message to 10,000 connections that wait, with no thr
 
 The wire protocol of Socket.IO is a package of its own in section 7, for a user whose clients speak it.
 
-Size: medium.
+Size: medium. The design and what was built are `30-websocket-pubsub.md`, 2026-12-28: `std/net/websocket`, `std/net/pubsub` (in `std`, not a package), and `examples/chat`; the defaults for safety are in its section 6, Autobahn in its section 9, and the measurement beside Elixir in its section 10.
 
 Done when: a chat server passes the Autobahn test suite, and holds 10,000 clients in rooms with a message to a room as the measurement of M9 has it.
 
@@ -4439,3 +4440,204 @@ Done 2026-12-28.
 **Checked** by `a_listener_passed_on_by_the_parent_is_served` in `compiler/tests/suite.rs`: a server on a socket that the test holds is stopped while a request runs, and started again. A connection made while it stopped and five made while no server ran are all answered by the second one. It fails if the stopping server still watches the socket. A socket named for another process, a connection, a local socket, and a file are not taken.
 
 **Not covered.** No signal is handled: how a running server is told to stop is the program's own matter, a request as in the test. Tried by hand, and not part of the tests: behind `systemd-socket-activate` of systemd 257 on Linux arm64, an IPv4 and an IPv6 socket were served, and a local one was not taken. Not tried: a socket unit under a running `systemd`.
+
+---
+
+# NEXUS — WebSocket, and Publish and Subscribe
+
+Status: built 2026-12-28: `std/net/websocket`, `std/net/pubsub`, `http.switch_protocols`, `examples/chat`. This is M10 in `24-production-plan.md`. Its defaults follow RFC 6455 and the WebSocket Security Cheat Sheet of OWASP, and take the safer way where they leave a choice (section 6). Sections 1 to 8 say what it is; section 9 what was checked; section 10 the measurement; section 11 what differs from the design; section 12 what it does not do.
+
+## 1. What could not be written before
+
+Since M9 a server can send to a client that waits, as server-sent events, which go one way. A chat, a game, or an editor that several people share needs both ways on one connection, and browsers do that with WebSocket (RFC 6455). `std/net/http` could not switch a connection to another protocol: a request had one answer, and the next bytes were read as the next request. And every program that sends one message to many kept its own list of senders, with its own removal of those that had gone.
+
+## 2. What a program writes
+
+A handler of `std/net/http` answers a request with a socket. What the program keeps for it is a value of its own type, and each event is given to a function that may change it. In short, from `examples/chat/server.nx`:
+
+```
+struct Member {
+    chat: Shared<Chat>,
+    name: String,
+    room: String,
+    place: Option<pubsub.Subscription>,   // left when this is dropped
+}
+
+// Once, when the server starts.
+let sockets = websocket.sockets(websocket.options(origins), bind(sessions, signed_in))
+let rooms: Shared<pubsub.Topics<websocket.Message>> = pubsub.topics(bind(0, may))
+
+// The handler.
+websocket.accept(&chat.sockets, request, member, hear)
+
+fn hear(member: &mut Member, socket: &mut websocket.Socket, event: websocket.Event) {
+    match event {
+        websocket.Event.Open => member.place = pubsub.join(&member.chat.rooms, &member.room, &member.name, websocket.delivery(socket)),
+        websocket.Event.Text(line) => pubsub.publish(&*member.chat.rooms, &member.room, &member.name, websocket.text(&line)),
+        websocket.Event.Binary(_) => websocket.close(socket, 1003, "text only"),
+    }
+}
+```
+
+There is no event for the end. A connection can end without a turn: its time runs out, or the server stops. What runs however it ends is the `Drop` of what the program keeps: there the place leaves its room, and a program that says "Ann left" says it there.
+
+The functions:
+
+```
+// std/net/websocket
+pub enum Event { Open, Text(String), Binary(String) }
+pub fn options(origins: List<String>) -> Options         // the pages that may connect; the rest as section 6
+pub fn sockets(options, authenticate: Bound<fn(&http.Request) -> Option<String>>) -> Shared<Sockets>
+pub fn accept<S>(sockets, request, state: S, on: fn(&mut S, &mut Socket, Event)) -> http.Response
+pub fn user(socket) -> String
+pub fn send(socket, message: Message)                    // to this client, when the function returns
+pub fn close(socket, code: i32, reason: str)
+pub fn text(line: &String) -> Message
+pub fn binary(bytes: &String) -> Message
+pub fn sender(socket) -> Sender                          // for other tasks
+pub fn same(to: &Sender) -> Sender
+pub fn post(to: &Sender, message: &Message) -> bool      // never waits; false: not queued
+pub fn shut(to: &Sender, code: i32)                      // close one socket from another task
+pub fn shut_user(sockets: &Sockets, user: &String) -> i32   // every socket of a user, as at a logout
+pub fn delivery(socket) -> Bound<fn(&Message) -> bool>   // for a room
+
+// std/net/pubsub
+pub enum Act { Join, Publish }
+pub fn topics<M>(may: Bound<fn(&String, &String, Act) -> bool>) -> Shared<Topics<M>>
+pub fn join<M>(topics, topic, name, deliver: Bound<fn(&M) -> bool>) -> Option<Subscription>
+pub fn publish<M>(topics, topic, name, message: M) -> Option<i32>   // how many took it
+pub fn announce<M>(topics, topic, message: M) -> i32               // the server itself
+pub fn members<M>(topics, topic) -> List<String>
+pub fn expel<M>(topics, topic, name) -> i32
+```
+
+Only `websocket.text` and `websocket.binary` make a `websocket.Message`, and a socket takes nothing else. A string that a user of a chat typed cannot reach another client as bytes of the protocol by a mistake of the program: it does not compile. The frames of a server are the same for every client, so one copy serves a whole room.
+
+## 3. How it works
+
+**Switching.** `http.switch_protocols(response, turn)` holds a `Bound<fn(&mut net.Conn, &mut String, net.On) -> net.Turn>`. The server writes the head of the answer with status 101, and from then on every turn of that connection is a call of `turn`. `std/net/websocket` is built on it and imports `http`; `http` does not know WebSocket. `http.secure(request)` says whether a request came over TLS, and `net.encrypted(conn)` the same of a connection.
+
+**The state.** `accept<S>` puts `state` and `on` behind that `Bound`, whose type does not name `S`. A turn takes the state out, calls `on` with `&mut`, and puts it back; turns of one connection never run at once. The program writes no lock for it.
+
+**Turns.** The thread that watches the sockets does what cannot wait, and a thread is taken for the program's code:
+
+| On the loop | On a thread |
+|---|---|
+| writing what was posted and what is left over; reading; unmasking a message as its bytes come; answering a ping; the close handshake | every call of `on`, with each whole message in order; `authenticate` again |
+
+The time that `on` takes is not counted in the times of the client (the ping, a message that has begun). While something waits to be sent to a client, nothing more is read from it.
+
+**What is refused**, each with its close code: a frame of a client without a mask, a bit or an opcode that means nothing here, a control frame that is split or longer than 125 bytes, a part of a message where none was started, a close with a code that may not be sent (1002); text that is not UTF-8, as soon as the wrong byte comes (1007); a message larger than the limit, seen from the head of a frame before its bytes are kept (1009); more messages than the rate, a message in too many pieces (more than 128 of them, and one for every 16 bytes it has so far), a message that does not come whole in time (1008); a function of the program that fails (1011, with a line on stderr). Messages that came whole before the fault are given to the program first, and its answers sent before the close.
+
+**The handshake** is refused with 400 if it is not one, 426 (with `Sec-WebSocket-Version: 13`) for another version, 403 for an origin that is not in the list or a connection that may have come in the clear (section 6), 401 for no user or one who was signed out while the handshake was under way, and 429 when the user or the address has its most sockets. No extension is ever agreed to. The body of the request is not kept for the life of the socket.
+
+**The end.** A close from the client is answered and the connection closed at once. When the server ends a socket for a fault, it sends the close, ends its side of the connection, and reads and drops what still comes until the client has ended its own, for `write_time` and 1 MiB at most: to close at once with bytes unread would reset the connection, and the frame of close could be lost. `close` and `shut` send their frame after what was sent or posted before it, wait for the client's for `write_time`, and close; from then on `post` says `false`. A socket that another task has shut is told no more of the messages that its client sent. `net.stop` cuts a socket off without a close frame, as it cuts a stream of events; a browser sees code 1006 and may connect again.
+
+## 4. Publish and subscribe
+
+`std/net/pubsub` keeps rooms by name. It knows no protocol: `Topics<M>` holds rooms of one kind of message, and a member is its name and the function that gets a message to it. `websocket.delivery(socket)` is that function for a socket; a program makes its own for server-sent events (`M` is then `String`, as `http.event` gives it) or for a task of its own.
+
+The rooms are made with `may(name, topic, act)`, and there are none without it. It is asked at every join and every publish, with no lock held. `announce` is for the server itself, and `expel` takes out a user who may not be there any more.
+
+`publish` calls each member while it holds the room, so every member gets the messages of a room in one order. `join` gives a `Subscription`, whose `Drop` leaves the room, and a room without members is gone. The lock of the list of rooms and that of a room are never held together: a room that has lost its last member is marked dead, and another of its name takes its place.
+
+A member that says it could not take a message is taken out. For a socket, that is when more than `waiting` bytes wait for it; `delivery` then lets it have all that waited and closes it with 1008: it connects again and asks for what it missed, and no client is left with a room that has a hole in it. A function of a member that fails takes that member out, with a line on stderr, and the room goes on: the others get the message, and who published it does not fail.
+
+It is on one machine. Several are M12.
+
+## 5. Two changes to `std/net`
+
+A connection that the loop closes, because its time ran out or the server stops, was dropped by the loop while it held the lock of its table of connections. What the program keeps is dropped with it, and with WebSocket that `Drop` is the program's code, which leaves rooms and may publish. The loop now takes such connections out and drops them on a thread, so that a `Drop` that takes long holds up nothing else.
+
+And after `net.stop`, a connection that comes to wait to read is closed. Before, one that always had something to read was handed from turn to turn, and `serve_turns` did not return until the client stopped: with a socket, a client decided when the server stopped.
+
+## 6. Safety: the defaults, and where they come from
+
+Every value can be changed in `Options`, or in `http.Limits` where it is the server's.
+
+| Matter | Default | From |
+|---|---|---|
+| `Origin`, which a browser sends and a page cannot forge. A browser sends the cookies of a site with a socket that another site opens | one of the list that `options` is given, whole; no list, no page. `Host` is not compared, so a name that is made to point at the server gains nothing (DNS rebinding) | RFC 6455, 10.2: verify it, answer 403. OWASP: an explicit allowlist |
+| No `Origin`, or `null` | refused. A program with clients that are not browsers says so (`without_origin`), which lets in a request with none; `null` is never let in | RFC 6455, 10.2 and 4.2.1: a request without one is not from a browser |
+| Who it is | `sockets` is not made without `authenticate`, which every handshake is asked of; nothing means 401. An empty name is a socket with no user, which a program says on purpose | RFC 6455, 10.5: left to the server. OWASP: authenticate at the handshake |
+| Still signed in | `authenticate` is asked again every 30 minutes with the same request (`recheck`); a socket whose user it no longer names is closed with 1008 | OWASP: check the session again, every 30 minutes commonly |
+| A logout | `shut_user` closes every socket of the user, and refuses a handshake that had asked `authenticate` before the call (remembered for 10 minutes). The program ends the session first. What the client had sent and the program had not been told of is not told | OWASP: close them at once, with 1008 |
+| What a user may do | rooms are not made without `may`, asked at every join and publish | OWASP: authorize each action |
+| TLS | a connection from another machine must have it, or 403. One from this machine passes without, unless the request says it was passed on (`X-Forwarded-For`, `X-Forwarded-Proto`, `Forwarded`): then it is a proxy, which has to be named. Behind a proxy that `proxies` names, `X-Forwarded-Proto: https` is believed. `without_tls` turns it off | RFC 6455, 10.6: should. OWASP: always in production |
+| Sockets of one user | 10; beyond that 429 | OWASP: a limit for each user, preferred; no number |
+| Sockets of one address | 100; beyond that 429. For a connection from a named proxy, the address is the last of `X-Forwarded-For` that is not such a proxy; from anyone else the header is not read | OWASP: a limit for each address; no number |
+| Sockets and connections in all | 1,024 (`limits.connections`) | — |
+| Size of a message, after its parts are put together | 64 KiB | RFC 6455, 10.4: limit it; no number. OWASP: 64 KB or less |
+| Messages from one user, on all their sockets together (from one address for sockets with no user) | 100 at once, 100 more each minute; beyond that 1008. A message counts as one, and one more for every 4 KiB after the first; a frame of control counts as one, but not the close, nor the pong to the server's ping. Connecting again starts nothing anew | OWASP: 100 a minute as a starting point |
+| Masks, control frames, UTF-8, bad input | refused as in section 3 | RFC 6455, 5.1, 5.5, 8.1, 10.7: must |
+| Compression | none | OWASP: off unless needed. RFC 6455, 9: no extension that was not asked for |
+| A silent client | a ping after 30 seconds, closed 30 seconds later | OWASP: heartbeat and idle limit; no number |
+| A message that has begun | whole within 30 seconds | none of the two; so that a slow client cannot hold memory |
+| A slow reader | 1 MiB waiting (more than one user can send at once at the default rate), `write_time` for what is being sent, nothing read meanwhile | OWASP: backpressure; no number |
+| What is logged | a line for each socket closed for what its client did, and for each handshake refused for who asks: the code, the address, and the user, never a message or a token. An ordinary opening and closing get none; the access log has the handshake | OWASP: log these, never contents or tokens |
+
+The numbers that neither gives (10, 100, 30 seconds, 4 KiB, 1 MiB) are a choice made here.
+
+**What this costs a program.** It names its origins before any browser gets in, and writes `authenticate`, and `may` if it has rooms. Behind a proxy it names the proxy, or no connection counts as one with TLS, and all its clients together have the 100 sockets of one address. A game or an editor raises the rate, and a program whose users send large messages fast raises `waiting` with it.
+
+**What stays with the program**, since a library cannot know it: whether a password, cookie, or token is right; what a user may do with each message beyond rooms; the shape of what it parses; not putting a token in the query, which ends up in logs.
+
+## 7. What was looked at before the design
+
+- A throwaway program: a value that holds a `Bound` made from a generic state and a function `fn(&mut S, ...)`, called twice. The state changed between the calls, the program's code had no lock, the `Drop` of the state ran when the value ended, and the leak check passed.
+- Another: rooms of `Topics<M>` whose members are `Bound<fn(&M) -> bool>`, with a `Message` made only by its module. Publishing a `String`, and making a `Message` outside the module, are both refused by the compiler.
+- RFC 6455 was read in its text for the sentences named in section 6. The cheat sheet of OWASP was read as published on 2026-12-28.
+
+## 8. Stages
+
+| Stage | What | Checked by |
+|---:|---|---|
+| 1 | Connections dropped on a thread, and `http.switch_protocols` | a protocol of lines on a switched connection (`std/net/http_test.nx`), and one over TLS (`std/net/https_test.nx`) |
+| 2 | `std/net/websocket` | `std/net/websocket_test.nx`, a WebSocket over TLS in `std/net/https_test.nx`, Autobahn |
+| 3 | `std/net/pubsub` | `std/net/pubsub_test.nx` |
+| 4 | `examples/chat`, and the measurement | a test in the suite that runs the chat; a try in Chrome; section 10 |
+
+## 9. What was checked
+
+- **Two reviews that tried to break it**, one as a hostile client and one with many things happening at once. They proved 13 faults, which were reproduced, fixed, and are now tested. Among them: the function of one member of a room, failing while another left, ended the program; the rate could be started anew by connecting again; a client that never stopped sending kept `net.stop` from returning; what was posted to a closing socket was said to be taken and was thrown away; a proxy on the same machine that was not named got past the rule of TLS.
+- **Autobahn** (`tests/autobahn/run.sh`, `crossbario/autobahn-testsuite`, sections 1 to 7, 9, and 10; 12 and 13 are of compression): 301 cases, 298 OK and 3 that have no right answer, none failed. It is not run in CI: the image is for x86-64 alone and large.
+- **The tests of `websocket`** (23) speak the protocol byte by byte: every refusal of section 3 and every row of section 6 that a test can see, a slow handler, messages before a close, text refused before its frame is whole, a stop while a client keeps sending.
+- **The tests of `pubsub`** (7): permissions; 8 tasks publishing 1,600 messages while others join and leave, where two members heard the same in the same order; a full member; functions that fail, also while others come and go, and one that publishes to its own room.
+- **The chat in Chrome** (a try, not a test in the repository, before the reviews): two users, Thai text and an emoji, the cookie unreadable by the page's script, and a sign out that closed the socket with 1008.
+- **On macOS and on Linux arm64**: `cargo test` with and without the cache; the 36 test files of `std` and the packages and the 285 programs of `tests/run` and `tests/modules` under AddressSanitizer with UndefinedBehaviorSanitizer and under ThreadSanitizer, with the leak check; the tests of the servers 20 times each. No failure and no report. On Linux the programs are checked with `-fno-sanitize=function`, for the older fault that `20-v0.1-scope.md` records: without it six of them report it.
+
+## 10. The measurement
+
+Done 2026-12-28. `python3 benchmarks/broadcast.py --websocket` holds 10,000 sockets in rooms, asks the server to publish to a room, and takes the time until the last of the room has the message. NEXUS is `benchmarks/rooms/server.nx` on `websocket` and `pubsub`; Elixir is `benchmarks/beam` on Bandit, a `WebSock` process for each socket, found in a `Registry`. A message has the same bytes in both. In Docker on the Apple M4 Max, Linux arm64, 16 processors, the client in the same container; 5 runs of each in turns, 20 messages a run (`benchmarks/results/linux-arm64-docker/websocket.md`):
+
+| | NEXUS | Elixir |
+|---|---:|---:|
+| One room of 10,000: to the last, ms (median, range of the runs) | 14.6 (13.9 to 15.8) | 14.4 (13.9 to 14.8) |
+| The same: processor time of the server for a message, ms | 86.5 | 168.3 |
+| The same: a request on another connection, 2 ms after the publish, ms | 6.3 | 6.0 |
+| The same: memory with the sockets, MB (a socket, KB) | 98.1 (9.8) | 431.1 (24.8) |
+| 100 rooms of 100, a message to one: to the last, ms | 4.0 (3.5 to 4.5) | 4.7 (3.5 to 6.1) |
+| The same: a request on another connection, ms | 1.8 | 0.9 |
+| The same: memory with the sockets, MB (a socket, KB) | 69.2 (6.9) | 285.7 (10.3) |
+
+To the last, NEXUS takes 1.02 times the time of Elixir for the room of 10,000 and 0.85 times for a room of 100, within the bar of twice. The ranges of the runs overlap in both, so neither is shown to be the sooner.
+
+**Not explained.** Why a socket costs 9.8 KB in one room and 6.9 KB in rooms of 100, and what sets the 4.0 ms of a room of 100, whose first has the message after 0.7 ms: the client, which runs on the same processors, was not ruled out.
+
+**HTTP that was there.** `examples/http` built with the `std` of before M10 and with this one, asked in turns by 16 clients, medians. On Linux arm64 (in Docker, 9 runs of each): connections that are kept, -0.3% requests a second; a new connection for each, +0.5%. On macOS: +0.7% (9 runs) and -0.5% (15 runs, with a pause before each, without which the ports that closed connections still hold make the runs differ by a third). The criterion of the plan is no more than 5% slower.
+
+**Not measured.** x86-64, and a network between client and server. Messages from the clients, so neither the reading of frames under load nor the rate. TLS.
+
+## 11. What differs from the design
+
+- `sockets` takes `authenticate`, and `accept` no longer takes the user. The design had the handler check the user, which left the check after the handshake to a socket's age: closed after 30 minutes. Now the function is asked again, and a user who is still signed in stays.
+- `topics` takes `may`, and `publish` and `join` take the name of who asks. `announce` and `expel` were added.
+- TLS is required from other machines; the design only said that `https.run` serves `wss`.
+- 1 MiB may wait for a client, not 64 KiB. A message of 64 KiB and its frame is more than 64 KiB; and with 128 KiB, which was tried first, two large messages of one user could close others in the room as slow readers.
+- A close from the server for a fault reads on until the client ends (section 3).
+
+## 12. What this does not do
+
+No WebSocket client, so NEXUS cannot connect to another server this way. No compression (section 6). No WebSocket over HTTP/2. No Socket.IO, which is a package of its own (section 7 of the plan). No history: a client that connects again gets what is published from then on. No rooms across machines.
+
+A fault older than M10, seen in the review and not fixed: in a program with two servers, one `net.stop` may end only one of them.

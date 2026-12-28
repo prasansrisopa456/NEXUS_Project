@@ -22,6 +22,7 @@ const GROUPS = [
     ['25-concurrency-threads', 'thread, mutex, channel และการสั่งหยุด ตามที่สร้างจริง'],
     ['26-failure-isolation', 'ความผิดพลาดที่ไม่ทำให้โปรแกรมหยุดทั้งตัว ตามที่สร้างจริง'],
     ['29-waiting-connections', 'การส่งข้อมูลหาการเชื่อมต่อที่รออยู่ ตามที่สร้างจริง'],
+    ['30-websocket-pubsub', 'WebSocket และ publish/subscribe: ค่าเริ่มต้นด้านความปลอดภัย สิ่งที่ตรวจแล้ว และผลวัด'],
   ]],
   ['Compiler and runtime', 'Compiler และ runtime', [
     ['06-compiler-and-ir', 'frontend, IR, การ optimize และ backend'],
@@ -65,7 +66,7 @@ const STD_TH = {
   io: 'Reader และ Writer', fs: 'ไฟล์และโฟลเดอร์', os: 'argument, environment, ไฟล์ .env และการจบโปรแกรม', time: 'นาฬิกา ระยะเวลา และวันที่', log: 'บันทึก log แบบข้อความหรือ JSON',
   sync: 'mutex, atomic และ channel', task: 'งานบน thread อื่น โดยมี group เป็นเจ้าของ', 'database/sql': 'คำสั่ง พารามิเตอร์ แถวผลลัพธ์ และ transaction สำหรับฐานข้อมูล SQL', 'database/mysql': 'MySQL พร้อม TLS และ pool',
   'database/redis': 'Redis และ Valkey', aws: 'S3, SQS, SNS, SES, DynamoDB, Secrets Manager, Parameter Store, Lambda', net: 'TCP, UDP และการค้นหาชื่อโดเมน', 'net/http': 'HTTP/1.1 server, router และ client',
-  'net/https': 'server และ client ของ HTTP ผ่าน TLS', 'net/http/middleware': 'request id, log, CORS, security header, token และ rate limit',
+  'net/https': 'server และ client ของ HTTP ผ่าน TLS', 'net/websocket': 'WebSocket ฝั่ง server ตาม RFC 6455', 'net/pubsub': 'ห้องสำหรับส่งข้อความถึงหลายคน พร้อมการตรวจสิทธิ์', 'net/http/middleware': 'request id, log, CORS, security header, token และ rate limit',
 };
 
 const PACKAGES = [

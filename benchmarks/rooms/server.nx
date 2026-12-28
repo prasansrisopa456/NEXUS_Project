@@ -1,0 +1,110 @@
+// The NEXUS side of `benchmarks/broadcast.py --websocket`: one message
+// to every socket of a room.
+//
+// `GET /ws?room=3` opens a socket that joins room 3. `GET
+// /publish?room=3&n=7` publishes the message of round 7 there and
+// answers with how many took it. `GET /hello` is the request of a
+// bystander. The server in Elixir (`benchmarks/beam`) answers the same,
+// with the same bytes in a message.
+//
+// It lets in any client, at any rate, which a server of an application
+// must not.
+
+import "std/net"
+import "std/net/http"
+import "std/net/websocket"
+import "std/net/pubsub"
+import "std/os"
+import "std/time"
+
+fn may(unused: &i32, name: &String, room: &String, act: pubsub.Act) -> bool {
+    true
+}
+
+fn anyone(request: &http.Request) -> Option<String> {
+    Option.Some(string_new())
+}
+
+struct App {
+    sockets: Shared<websocket.Sockets>,
+    rooms: Shared<pubsub.Topics<websocket.Message>>,
+}
+
+struct Member {
+    app: Shared<App>,
+    room: String,
+    place: Option<pubsub.Subscription>,
+}
+
+fn hear(member: &mut Member, socket: &mut websocket.Socket, event: websocket.Event) {
+    match event {
+        websocket.Event.Open => {
+            let name = string_new()
+            member.place = pubsub.join(&member.app.rooms, &member.room, &name, websocket.delivery(socket))
+        },
+        _ => {},
+    }
+}
+
+fn to_socket(app: &Shared<App>, request: &mut http.Request) -> http.Response {
+    let room = match http.query_value(request, "room") {
+        Option.Some(room) => room,
+        Option.None => return http.text(400, "the query needs `room`"),
+    }
+    websocket.accept(&app.sockets, request, Member { app: clone(app), room: room, place: Option.None }, hear)
+}
+
+fn publish(app: &Shared<App>, request: &mut http.Request) -> http.Response {
+    let mut data = string_from("data: ")
+    let room = match http.query_value(request, "room") {
+        Option.Some(room) => room,
+        Option.None => return http.text(400, "the query needs `room`"),
+    }
+    match http.query_value(request, "n") {
+        Option.Some(n) => string_append(&mut data, &n),
+        Option.None => return http.text(400, "the query needs `n`"),
+    }
+    string_push_str(&mut data, " ................................................................")
+    let taken = pubsub.announce(&*app.rooms, &room, websocket.text(&data))
+    let mut body = string_new()
+    string_push_int(&mut body, taken as i64)
+    http.respond(200, "text/plain", body)
+}
+
+fn hello(request: &mut http.Request) -> http.Response {
+    http.text(200, "Hello, world!")
+}
+
+fn main() -> i32 {
+    let port = match string_to_int(&os.env_or("PORT", "8080")) {
+        Option.Some(port) => port as i32,
+        Option.None => 8080,
+    }
+    let listener = match net.listen(&string_from("127.0.0.1"), port) {
+        Result.Ok(listener) => listener,
+        Result.Err(error) => {
+            print(&error.message)
+            return 1
+        },
+    }
+    let none: List<String> = list_new()
+    let mut options = websocket.options(none)
+    options.without_origin = true
+    options.rate = 0
+    options.per_address = 0
+    options.ping = 10 * time.MINUTE
+    let sockets = websocket.sockets(options, bound(anyone))
+    let rooms: Shared<pubsub.Topics<websocket.Message>> = pubsub.topics(bind(0, may))
+    let app = shared_new(App { sockets: sockets, rooms: rooms })
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/ws", bind(clone(&app), to_socket))
+    http.route(&mut router, "GET", "/publish", bind(app, publish))
+    http.route(&mut router, "GET", "/hello", bound(hello))
+    let mut limits = http.limits()
+    match string_to_int(&os.env_or("CONNECTIONS", "")) {
+        Option.Some(most) => limits.connections = most as i32,
+        Option.None => {},
+    }
+    http.run(listener, http.handler(router), limits)
+    0
+}

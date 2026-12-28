@@ -21,6 +21,7 @@ extern "net.c" "pthread" fn nxnet_stopped_code() -> i32
 extern "net.c" "pthread" fn nxnet_listen(host: Ptr, port: i32) -> i32
 extern "net.c" "pthread" fn nxnet_udp(host: Ptr, port: i32) -> i32
 extern "net.c" "pthread" fn nxnet_inherited() -> i32
+extern "net.c" "pthread" fn nxnet_layered(fd: i32) -> i32
 extern "net.c" "pthread" fn nxnet_port(fd: i32) -> i32
 extern "net.c" "pthread" fn nxnet_accept(listener: i32, wait: i64) -> i32
 extern "net.c" "pthread" fn nxnet_connect(host: Ptr, port: i32, wait: i64) -> i32
@@ -267,6 +268,12 @@ pub fn number(conn: &Conn) -> i32 {
 /// like if it can still be used. It does not wait.
 pub fn quiet(conn: &Conn) -> bool {
     unsafe { nxnet_quiet(conn.fd) != 0 }
+}
+
+/// Whether a layer such as TLS is on the connection: what is read from
+/// it and written to it does not go as it is.
+pub fn encrypted(conn: &Conn) -> bool {
+    unsafe { nxnet_layered(conn.fd) != 0 }
 }
 
 /// Whether a layer on the connection has not finished what it does
@@ -903,9 +910,9 @@ struct Look {
     idle: i64,
 }
 
-struct Found {
-    // How many connections were closed.
-    ended: i32,
+struct Found<S> {
+    // The connections to close, which are no longer in the table.
+    gone: List<Parked<S>>,
     // Those whose time has come, to be given a turn.
     due: List<i32>,
 }
@@ -913,8 +920,9 @@ struct Found {
 // Ends the connections that have waited longer than they may, and finds
 // those that are to have a turn now. A connection that waits for a
 // time of its own is not held to `idle`.
-fn look_through<S>(parked: &mut List<Option<Parked<S>>>, look: Look) -> Found {
-    let mut found = Found { ended: 0, due: list_new() }
+fn look_through<S>(parked: &mut List<Option<Parked<S>>>, look: Look) -> Found<S> {
+    let gone: List<Parked<S>> = list_new()
+    let mut found = Found { gone: gone, due: list_new() }
     for at in 0..list_len(parked) {
         let slot = &parked[at]
         // 1 to end it, 2 to give it a turn.
@@ -931,8 +939,7 @@ fn look_through<S>(parked: &mut List<Option<Parked<S>>>, look: Look) -> Found {
             Option.None => 0,
         }
         if what == 1 {
-            parked[at] = Option.None
-            found.ended += 1
+            take_out(parked, at, &mut found.gone)
         } else if what == 2 {
             let cell = &mut parked[at]
             match cell {
@@ -948,12 +955,22 @@ fn look_through<S>(parked: &mut List<Option<Parked<S>>>, look: Look) -> Found {
     found
 }
 
+// Takes out a connection that is to end, into `gone`. It is only taken
+// out here: what the program kept for it is dropped by `let_go`.
+fn take_out<S>(parked: &mut List<Option<Parked<S>>>, at: i32, gone: &mut List<Parked<S>>) {
+    match exchange(&mut parked[at], Option.None) {
+        Option.Some(waiting) => list_push(gone, waiting),
+        Option.None => {},
+    }
+}
+
 // Ends the connections that wait: all of them, or with `spare_busy`
 // those that only wait for their client to say something. Those with an
 // answer to send, and those with work that waits for its thread, have
-// something to finish. Says how many it ended and how many it spared.
-fn end_waiting<S>(parked: &mut List<Option<Parked<S>>>, spare_busy: bool) -> Ended {
-    let mut ended = Ended { closed: 0, spared: 0 }
+// something to finish. Gives those it ended and how many it spared.
+fn end_waiting<S>(parked: &mut List<Option<Parked<S>>>, spare_busy: bool) -> Ended<S> {
+    let gone: List<Parked<S>> = list_new()
+    let mut ended = Ended { gone: gone, spared: 0 }
     for at in 0..list_len(parked) {
         let slot = &parked[at]
         // 1 to end it, 2 to leave it.
@@ -962,8 +979,7 @@ fn end_waiting<S>(parked: &mut List<Option<Parked<S>>>, spare_busy: bool) -> End
             Option.None => 0,
         }
         if what == 1 {
-            parked[at] = Option.None
-            ended.closed += 1
+            take_out(parked, at, &mut ended.gone)
         } else if what == 2 {
             ended.spared += 1
         }
@@ -971,9 +987,26 @@ fn end_waiting<S>(parked: &mut List<Option<Parked<S>>>, spare_busy: bool) -> End
     ended
 }
 
-struct Ended {
-    closed: i32,
+struct Ended<S> {
+    gone: List<Parked<S>>,
     spared: i32,
+}
+
+// They end where they are dropped: with the call.
+fn drop_all<S>(gone: List<Parked<S>>) {
+}
+
+// Takes connections that the loop closes off the count, and drops them
+// on a thread of the group. What the program kept is dropped with each,
+// and its `Drop` is the program's code, which may take long: not on the
+// thread that watches the sockets, and not under the lock of the table.
+fn let_go<S>(group: &task.Group, gone: List<Parked<S>>) {
+    if list_len(&gone) == 0 {
+        return
+    }
+    unsafe { nxnet_count(-list_len(&gone)) }
+    // With no thread to be had, they are dropped here.
+    task.start_with(group, gone, drop_all)
 }
 
 fn turn_of_loop<S>(turns: &Turns<S>, waiting: &mut Parked<S>) -> Turn {
@@ -1059,6 +1092,17 @@ fn run_turn<S>(turns: &Turns<S>, taken: Parked<S>, on: On) -> Option<Parked<S>> 
         }
     }
     lost.counted = false
+    // After `stop` no connection comes to wait for what its other side
+    // says: one that has something at all times would else be handed
+    // from turn to turn, and `serve_turns` would not return.
+    let waits = match said {
+        Turn.Wait => true,
+        Turn.WaitUntil(_) => true,
+        _ => false,
+    }
+    if waits && unsafe { nxnet_stopping() } {
+        said = Turn.Close
+    }
     match said {
         // The connection is closed with `waiting`, here.
         Turn.Close => {
@@ -1351,7 +1395,9 @@ fn made_by<S>(fresh: &fn() -> S) -> S {
 /// Returns when `stop` was called, or the task that serves was asked to
 /// stop. After `stop`, the connections that wait to read are closed,
 /// one with half a request among them; those in a turn finish it, and
-/// those that wait to write are served until their time.
+/// are closed when they next wait to read, so that one with something
+/// to say at all times does not keep the server; those that wait to
+/// write are served until their time.
 pub fn serve_turns<S>(listener: Listener, turn: Bound<fn(&mut Conn, &mut S, On) -> Turn>, fresh: fn() -> S, most: i32, idle: i64) {
     let poller = unsafe { nxnet_poller_new() }
     // Without a set of sockets from the system there is nothing to
@@ -1379,8 +1425,9 @@ pub fn serve_turns<S>(listener: Listener, turn: Bound<fn(&mut Conn, &mut S, On) 
             // running, nothing more can come to wait.
             let running = task.running(&group)
             let ended = sync.with(&turns.parked, true, end_waiting)
-            unsafe { nxnet_count(-ended.closed) }
-            if running == 0 && ended.spared == 0 {
+            let spared = ended.spared
+            let_go(&group, ended.gone)
+            if running == 0 && spared == 0 {
                 break
             }
         }
@@ -1424,22 +1471,19 @@ pub fn serve_turns<S>(listener: Listener, turn: Bound<fn(&mut Conn, &mut S, On) 
         if now - looked >= 100 * time.MILLISECOND {
             looked = now
             let found = sync.with(&turns.parked, Look { now: now, idle: idle }, look_through)
-            unsafe { nxnet_count(-found.ended) }
             for due in &found.due {
                 look_at(&group, &turns, sync.with(&turns.parked, due, unpark))
             }
+            let_go(&group, found.gone)
         }
     }
     // The connections that wait are closed; those in a turn finish it
     // and may come to wait after that, so they are closed once more.
-    let before = sync.with(&turns.parked, false, end_waiting)
-    unsafe { nxnet_count(-before.closed) }
+    let_go(&group, sync.with(&turns.parked, false, end_waiting).gone)
     task.wait(&group)
-    let after = sync.with(&turns.parked, false, end_waiting)
-    unsafe {
-        nxnet_count(-after.closed)
-        nxnet_served()
-    }
+    let_go(&group, sync.with(&turns.parked, false, end_waiting).gone)
+    task.wait(&group)
+    unsafe { nxnet_served() }
 }
 
 /// Makes `serve` return, once the connections that are open have ended.
