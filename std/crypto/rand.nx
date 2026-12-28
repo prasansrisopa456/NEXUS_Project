@@ -17,7 +17,8 @@ pub fn bytes(count: i32) -> String {
 }
 
 /// A whole number from 0 up to, and not including, `below`, each as
-/// likely as the others. `below` must be more than 0.
+/// likely as the others. `below` must be more than 0; the program
+/// stops if it is not.
 pub fn below(below: i32) -> i32 {
     assert(below > 0)
     // 31 random bits. Values in the last, incomplete run of `below`

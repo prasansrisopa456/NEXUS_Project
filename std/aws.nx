@@ -35,7 +35,8 @@ pub struct Error {
     status: i32,
     /// The code of AWS, such as `NoSuchKey` or `ThrottlingException`,
     /// or `Network`, `Credentials`, or `Config` for what failed before
-    /// an answer.
+    /// an answer, or `Protocol` for an answer that cannot be read.
+    /// `std/aws/lambda` adds `FunctionError`.
     code: String,
     message: String,
 }

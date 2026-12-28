@@ -1,6 +1,6 @@
 # /etc/systemd/system/nexus-pkg.service
 #
-# `nexus serve` for pkg.nexus-lang.dev, as a user that owns nothing but
+# `nexus serve` for pkg.nexus-lang.co, as a user that owns nothing but
 # its cache. It needs `git` to fetch packages.
 [Unit]
 Description=NEXUS package site and proxy

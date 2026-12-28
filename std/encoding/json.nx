@@ -47,7 +47,8 @@ pub fn parse(text: &String) -> Result<Value, Error> {
     Result.Ok(value)
 }
 
-/// The value as JSON text, without spaces.
+/// The value as JSON text, without spaces. A number that is not finite
+/// is written as `null`: JSON has no text for it.
 pub fn write(value: &Value) -> String {
     let mut out = string_new()
     write_value(&mut out, &value)

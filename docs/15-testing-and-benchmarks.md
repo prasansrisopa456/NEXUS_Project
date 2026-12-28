@@ -1,6 +1,6 @@
 # 15 — Testing and Benchmark Strategy
 
-> This document is the strategy. What was measured is six programs, an HTTP server, a service, and the time to compile, against Rust and Go, and the HTTP server against Elixir on Linux (`benchmarks/`); nothing yet against C. The fuzzer covers what reads bytes from outside, not the compiler.
+> This document is the strategy. What was measured is six programs, an HTTP server, a service, and the time to compile, against Rust and Go; and, against Elixir on Linux, the HTTP server, one message to 10,000 waiting clients, and WebSocket rooms (`benchmarks/`, with results in `benchmarks/results/`); no benchmark there compares with C. The fuzzer covers readers of bytes from outside, not the compiler; WebSocket has no fuzz target and was checked with Autobahn, by hand (`30-websocket-pubsub.md`, section 9).
 
 ## 1. Test layers
 

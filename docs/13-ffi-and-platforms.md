@@ -1,5 +1,7 @@
 # 13 — FFI and Platform Abstraction
 
+**Status:** section 2.1 says what of the FFI is built (the full account is `20-v0.1-scope.md`, section 10, stage 4); the rest is the proposal. Of section 4, `std` has clocks, threads, files, and sockets, and no memory mapping, dynamic libraries, signal handling, or GPU surfaces. The platforms are macOS Apple Silicon and Linux x86-64; Windows is not supported.
+
 ## 1. Why FFI matters
 
 A new language cannot recreate every operating-system API, GPU driver, codec, database client, and game middleware. Interoperability is essential for adoption.

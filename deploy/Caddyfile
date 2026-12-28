@@ -1,8 +1,8 @@
-# pkg.nexus-lang.dev: the site with the documentation of packages, and
+# pkg.nexus-lang.co: the site with the documentation of packages, and
 # the proxy that `nexus get` reads. Caddy gets the certificate and
 # speaks HTTPS and HTTP/2 and HTTP/3 to the world; `nexus serve` speaks
 # HTTP/1.1 to Caddy on this machine only.
-pkg.nexus-lang.dev {
+pkg.nexus-lang.co {
 	encode zstd gzip
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"

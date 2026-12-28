@@ -55,7 +55,7 @@ fn round(hasher: &mut sha256.Hasher, inner: &List<i32>, outer: &List<i32>, state
 /// HMAC-SHA-256 for every 32 bytes. The salt is 16 random bytes or
 /// more, another for every password. More rounds cost the one who
 /// guesses and the server the same; 600,000 is what OWASP names for
-/// this function in 2023.
+/// this function in 2023. A `rounds` below 1 counts as 1.
 pub fn sha256(password: &String, salt: &String, rounds: i32, length: i32) -> String {
     // HMAC replaces a key longer than a block by its sum.
     let key = if string_len(password) > sha256.BLOCK { sha256.sum(password) } else { string_clone(password) }

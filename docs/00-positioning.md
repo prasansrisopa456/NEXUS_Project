@@ -1,6 +1,6 @@
 # 00 — Positioning (Proposed)
 
-**Status:** proposed thesis, to be confirmed or replaced by the project owner before Phase 1. Every other document depends on this one.
+**Status:** proposed thesis. The project owner has not yet confirmed or replaced it. Every other document depends on this one. The mechanism of section 3 is built (the compiler, and tasks on threads in `std/task`) and was checked against section 6 at the end of v0.3 (`22-v0.3-evaluation.md`); what is built today is in `24-production-plan.md`, "Where it stands".
 
 ## 1. The question this document answers
 

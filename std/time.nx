@@ -10,11 +10,15 @@ extern "time.c" fn nxtime_wall() -> i64
 extern "time.c" fn nxtime_steady() -> i64
 extern "time.c" fn nxtime_sleep(nanos: i64)
 
-/// Lengths of time, in nanoseconds.
+/// A microsecond, in nanoseconds, as all lengths of time are.
 pub const MICROSECOND: i64 = 1000
+/// A millisecond, in nanoseconds.
 pub const MILLISECOND: i64 = 1000000
+/// A second, in nanoseconds.
 pub const SECOND: i64 = 1000000000
+/// A minute, in nanoseconds.
 pub const MINUTE: i64 = 60000000000
+/// An hour, in nanoseconds.
 pub const HOUR: i64 = 3600000000000
 
 /// The time now, in whole seconds since the start of 1970 (UTC), as

@@ -1,6 +1,6 @@
 # 07 — Runtime Architecture and Profiles
 
-> This document is the proposal. What exists is a small runtime in C (`compiler/src/runtime.c`) and, in `std`, threads and connections that wait without one (`25-concurrency-threads.md`). There is no scheduler, no actor runtime, no choice of profile or mode, and no runtime metrics.
+> This document is the proposal. What exists is a small runtime in C (`compiler/src/runtime.c`) and, in `std`, threads and connections that wait without one (`25-concurrency-threads.md`), and messages to those connections (`29-waiting-connections.md`). A task that fails is unwound and ends alone (`26-failure-isolation.md`). There is no scheduler, no actor runtime, no choice of profile or mode, and no runtime metrics.
 
 ## 1. Runtime philosophy
 

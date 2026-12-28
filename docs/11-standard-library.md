@@ -1,5 +1,7 @@
 # 11 — Standard Library
 
+**Status:** a proposal of the modules. Much of it is built in `std/`, as section 2 says; the as-built account is `std/README.md`.
+
 ## 1. Standard library policy
 
 Keep the core library stable, portable, and well-tested. Fast-moving or vendor-specific integrations should live in separately versioned packages. The first milestones implement only a small subset of `core`, `collections`, `string`, and `io`; see `20-v0.1-scope.md`.
@@ -32,10 +34,10 @@ Built so far, in `std/` of this repository; `std/README.md` is the guide, with a
 | `collections` | `std/collections/map`; lists and arenas are in the compiler |
 | `time` | `std/time`: two clocks, `sleep`, durations, dates, RFC 3339 and HTTP dates. No timer |
 | `io` and `fs` | `std/io`, `std/fs`: files, directories |
-| `net` | `std/net`: TCP, UDP, name lookup, time limits |
-| `async` | `std/task`: threads owned by a group that waits for them and can ask them to stop, results to join, a parallel map, and a list lent to several threads. No `async` and no tasks that are not threads |
+| `net` | `std/net`: TCP, UDP, name lookup, time limits, and a mailbox to send to a waiting connection |
+| `async` | `std/task`: threads owned by a group that waits for them and can ask them to stop, results to join, a parallel map, a list lent to several threads, and a failed task run again. No `async` and no tasks that are not threads |
 | `sync` | `std/sync`: a mutex that owns its value, an atomic number, a channel |
-| `http` | `std/net/http` with a router and a client, `std/net/http/middleware`, and `std/net/https` for TLS. HTTP/1.1 only |
+| `http` | `std/net/http` with a router and a client, `std/net/http/middleware`, and `std/net/https` for TLS; answers in parts and server-sent events; `std/net/websocket` and `std/net/pubsub`. HTTP/1.1 only, and no WebSocket client |
 | `crypto` | `std/crypto/sha1`, `sha256`, `sha512`, `sha3`, `hmac`, `pbkdf2`, `rand`, `mldsa`; and on OpenSSL, `tls`, `pkey`, `rsa`, `ecdsa`, `ed25519`, `x509` |
 | `encoding` | `std/encoding/hex`, `base64`, `json` |
 | `process` | `std/os`: arguments, environment, `.env` files, exit. No child processes |

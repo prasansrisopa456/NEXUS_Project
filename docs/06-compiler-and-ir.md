@@ -1,6 +1,6 @@
 # 06 — Compiler and Intermediate Representation
 
-> This document is the proposal. Built: the pipeline of section 2 without effect checking and without optimization passes of its own, one level of IR (NIR), and LLVM as the backend. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
+> This document is the proposal. Built: the pipeline of section 2 without effect checking, without optimization passes of its own, and without debug metadata; one level of IR (NIR); and LLVM as the backend. The as-built account is `20-v0.1-scope.md`. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
 
 ## 1. Compiler ownership
 

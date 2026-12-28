@@ -1087,8 +1087,8 @@ pub struct Pool {
     private config: Shared<Config>,
 }
 
-/// A pool of at most `most` connections. None is made until one is
-/// taken.
+/// A pool of at most `most` connections; below 1 is 1. None is made
+/// until one is taken.
 pub fn pool(config: Config, most: i32) -> Pool {
     let most = if most < 1 { 1 } else { most }
     Pool { shelf: shared_new(sync.mutex(Shelf { idle: list_new(), open: 0, most: most })), config: shared_new(config) }
@@ -1139,7 +1139,9 @@ fn forget(shelf: &mut Shelf, count: i32) {
 /// when its owner ends, unless it is broken or in a transaction, which
 /// is then undone by closing it. With every connection in use, this
 /// waits for one for at most the `wait` of the settings, and is then an
-/// error of kind `Busy`.
+/// error of kind `Busy`. What else a statement set on the connection,
+/// such as a variable of the session or a temporary table, is still
+/// there for whoever takes it next.
 pub fn take(pool: &Pool) -> Result<Database, sql.Error> {
     loop {
         let claimed = sync.when_within(&*pool.shelf, has_one, pool.config.wait, 0, claim)

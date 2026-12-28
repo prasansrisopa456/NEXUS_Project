@@ -69,6 +69,8 @@ pub fn text_at(item: &json.Value, name: str) -> Option<String> {
     attribute(item, name, "S")
 }
 
+/// The whole number in the attribute, or nothing if it is not there, is
+/// not of type `N`, or is not a whole number that `i64` holds.
 pub fn number_at(item: &json.Value, name: str) -> Option<i64> {
     match attribute(item, name, "N") {
         Option.Some(digits) => string_to_int(&digits),

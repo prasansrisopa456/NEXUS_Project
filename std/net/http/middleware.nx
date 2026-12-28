@@ -432,7 +432,8 @@ fn limited(state: &Limited, request: &mut http.Request) -> http.Response {
 /// Each limit has a table of counts of its own, in a `sync.Mutex`
 /// that the threads of the server share. The table holds 8192
 /// addresses at a time; with more, some share a count, which can
-/// refuse a client early and never lets one through.
+/// refuse a client early and never lets one through. The program stops
+/// if `most` or `window` is not above 0.
 pub fn rate_limit(next: Bound<fn(&mut http.Request) -> http.Response>, most: i32, window: i64) -> Bound<fn(&mut http.Request) -> http.Response> {
     assert(most > 0 && window > 0)
     let mut slots: List<Slot> = list_new()

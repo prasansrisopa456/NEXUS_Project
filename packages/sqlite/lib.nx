@@ -40,8 +40,10 @@ extern "sqlite.c" "sqlite3" fn nxsqlite_clean(db: Ptr) -> bool
 
 /// The code this package gives a statement that SQLite did not refuse
 /// and that it will not run: a text that is not exactly one statement,
-/// or a count of parameters that is not the count of `?` marks. It is
-/// SQLite's own number for a wrong use.
+/// or a count of parameters that is not the count of `?` marks. Also
+/// for one statement too many open on a connection, and for a cursor
+/// that is not of the connection. It is SQLite's own number for a wrong
+/// use.
 pub const MISUSE: i32 = 21
 
 // The connections of a pool that wait for their next user. They are
@@ -152,6 +154,8 @@ fn open_as(path: &String, how: i32) -> Result<Database, sql.Error> {
 }
 
 /// Opens the database in a file, and makes the file if it is not there.
+/// A path that starts with `file:` is read as a URI, by this and by the
+/// other functions that open, so take care with a path from outside.
 pub fn open(path: &String) -> Result<Database, sql.Error> {
     open_as(path, 2)
 }

@@ -1,6 +1,6 @@
 # 03 — Type System
 
-> This document is the proposal. The compiler has `i32`, `i64`, `f64`, `bool`, `str`, `String`, `Ptr`, structs, enums, `List<T>`, `Arena<T>` and `Handle<T>`, `Shared<T>`, function types, and `Bound<fn>`. It has no other widths, `char`, tuples, arrays, closures, associated types, dynamic dispatch, or effects. A part of a list or a string can be borrowed, `&items[1..]`, but is not a type that can be written for a value.
+> This document is the proposal. The compiler has `i32`, `i64`, `f64`, `bool`, `str`, `String`, `Ptr`, structs, enums, `List<T>`, `Arena<T>` and `Handle<T>`, `Shared<T>`, `Option<T>`, `Result<T, E>`, function types, and `Bound<fn>`, with generics and traits dispatched statically. It has no other widths, `char`, tuples, arrays, closures, associated types, dynamic dispatch, or effects. A part of a list or a string can be borrowed, `&items[1..]`, but is not a type that can be written for a value. The as-built rules are in `02-language-specification.md`, sections 3 and 10, and `20-v0.1-scope.md`.
 
 ## 1. Goals
 

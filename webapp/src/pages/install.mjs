@@ -36,7 +36,7 @@ export default () => [{
 <div class="tabs boxed">
 <div role="tablist" aria-label="${t('Operating system', 'ระบบปฏิบัติการ')}">${TABS.map(([id, name, os], i) => `<button role="tab" type="button" id="tab-${id}" data-os="${os}" aria-controls="os-${id}" aria-selected="${i === 0}">${name}</button>`).join('')}</div>
 <div role="tabpanel" id="os-linux" aria-labelledby="tab-linux">
-<p>${t('For Debian and Ubuntu, on x86-64 or ARM64.', 'สำหรับ Debian และ Ubuntu บน x86-64 หรือ ARM64')}</p>
+<p>${t('For Debian and Ubuntu. CI tests Linux on x86-64. On ARM64 the tests have been run by hand in Docker, and CI does not run them.', 'สำหรับ Debian และ Ubuntu CI ทดสอบ Linux บน x86-64 ส่วน ARM64 เคยรันชุดทดสอบด้วยมือใน Docker และ CI ไม่ได้รันให้')}</p>
 <ol>
 <li>${t('Install <code>git</code>, <code>clang</code>, and the libraries that some packages use.', 'ติดตั้ง <code>git</code>, <code>clang</code> และไลบรารีที่บางแพ็กเกจต้องใช้')}
 ${block(`sudo apt-get update
@@ -52,7 +52,7 @@ ${block(RUSTUP, 'text')}</li>${steps(t, '~/.bashrc')}
 ${block('xcode-select --install', 'text')}</li>
 <li>${t('Install Rust with <code>rustup</code>. The second line makes <code>cargo</code> available in this terminal.', 'ติดตั้ง Rust ด้วย <code>rustup</code> บรรทัดที่สองทำให้เรียก <code>cargo</code> ได้ใน terminal นี้')}
 ${block(RUSTUP, 'text')}</li>
-<li>${t('Only for TLS, HTTPS, MySQL, Redis, AWS, and PostgreSQL: install OpenSSL with <a href="https://brew.sh">Homebrew</a>.', 'เฉพาะถ้าจะใช้ TLS, HTTPS, MySQL, Redis, AWS และ PostgreSQL: ติดตั้ง OpenSSL ด้วย <a href="https://brew.sh">Homebrew</a>')}
+<li>${t('Only for TLS, HTTPS, public-key signatures, MySQL, Redis, AWS, and PostgreSQL: install OpenSSL with <a href="https://brew.sh">Homebrew</a>.', 'เฉพาะถ้าจะใช้ TLS, HTTPS, ลายเซ็นแบบ public key, MySQL, Redis, AWS และ PostgreSQL: ติดตั้ง OpenSSL ด้วย <a href="https://brew.sh">Homebrew</a>')}
 ${block('brew install openssl pkg-config', 'text')}</li>${steps(t, '~/.zshrc')}
 </ol>
 </div>
@@ -73,7 +73,7 @@ nexus run`, 'text')}
 <h2 id="libraries">${t('Libraries for parts of the library', 'ไลบรารีที่บางส่วนต้องใช้')}</h2>
 <p>${t('A program that does not import these parts builds without them.', 'โปรแกรมที่ไม่ได้ import ส่วนเหล่านี้ build ได้โดยไม่ต้องติดตั้ง')}</p>
 ${table([t('To use', 'ถ้าจะใช้'), t('Install', 'ต้องติดตั้ง')], [
-  [t('TLS, HTTPS, public-key signatures, <code>database/mysql</code>, <code>database/redis</code>, <code>aws</code>, <code>packages/postgres</code>', 'TLS, HTTPS, ลายเซ็นแบบ public key, <code>database/mysql</code>, <code>database/redis</code>, <code>aws</code>, <code>packages/postgres</code>'), 'OpenSSL 3.0+, <code>pkg-config</code>'],
+  [t('TLS, HTTPS, public-key signatures, <code>database/mysql</code>, <code>database/redis</code>, <code>aws</code>, <code>packages/postgres</code>, the public keys of <code>packages/jwt</code>, <code>examples/service</code>', 'TLS, HTTPS, ลายเซ็นแบบ public key, <code>database/mysql</code>, <code>database/redis</code>, <code>aws</code>, <code>packages/postgres</code>, public key ของ <code>packages/jwt</code>, <code>examples/service</code>'), 'OpenSSL 3.0+, <code>pkg-config</code>'],
   ['<code>packages/sqlite</code>', 'SQLite 3.37+ (<code>libsqlite3-dev</code>)'],
   [t('<code>nexus get</code>, <code>nexus serve</code>', '<code>nexus get</code>, <code>nexus serve</code>'), t('<code>git</code>, and <code>curl</code> for a proxy', '<code>git</code> และ <code>curl</code> ถ้าใช้ proxy')],
 ])}

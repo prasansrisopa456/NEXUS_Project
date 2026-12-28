@@ -86,7 +86,7 @@ It prints `Ann is 31`, `4`, and `not a number`.
 | `interface` | `trait`, with `impl Trait for Type`. The methods of a trait are called with a dot, and there are no other methods |
 | `s[a:b]` | `&s[a..b]` |
 
-There is no `go` statement: `std/task` runs a function on another thread, owned by a group that waits for it, and `std/sync` has a mutex, an atomic number, and a channel. Packages are named in `nexus.mod` and fetched with `nexus get`. None of that is needed here, and it is not what is being tested.
+There is no `go` statement: `std/task` runs a function on another thread, owned by a group that waits for it, and `std/sync` has a mutex, an atomic number, and a channel. Where this text says that the program stops, it speaks of `main`: inside such a task, the failure ends the task and not the program. Packages are named in `nexus.mod` and fetched with `nexus get`. None of that is needed here, and it is not what is being tested.
 
 ## 3. One owner
 

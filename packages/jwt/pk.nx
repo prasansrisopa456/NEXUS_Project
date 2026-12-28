@@ -70,8 +70,9 @@ fn made(signature: Result<String, pkey.Error>) -> String {
 
 /// A token with the claims `claims`, a JSON object, signed with `key`.
 /// `kid` names the key in the header, so that whoever has a set of keys
-/// picks the right one; it may be empty. The error is for a key of a
-/// kind that signs no tokens.
+/// picks the right one; it may be empty. The error, `jwt.Error.Key`,
+/// is for a key that signs no tokens: of another kind, or of RSA below
+/// 2048 bits. The program stops if `claims` is not an object.
 pub fn sign(claims: &json.Value, key: &pkey.PrivateKey, kid: &String) -> Result<String, jwt.Error> {
     let token = match pkey.private_kind(key) {
         pkey.Kind.Rsa => jwt.sign_by(claims, kid, jwt.Algorithm.RS256, key, signed_with_rsa),
@@ -98,7 +99,8 @@ fn checked(key: &pkey.PublicKey, signed: &String, given: &String) -> bool {
 
 /// The claims of `token`, if it was signed by the private half of `key`
 /// and meets `rules`, whose algorithm is RS256, ES256, or EdDSA and is
-/// that of the key.
+/// that of the key: else the error is `jwt.Error.Key`, as for a key of
+/// RSA below 2048 bits.
 pub fn verify(token: &String, key: &pkey.PublicKey, rules: &jwt.Rules) -> Result<json.Value, jwt.Error> {
     if !fits(key, &rules.algorithm) {
         return Result.Err(jwt.Error.Key)
@@ -118,7 +120,8 @@ pub struct Set {
     members: List<Member>,
 }
 
-/// How many keys of the document can be used.
+/// How many keys the set holds. An RSA key below 2048 bits is counted,
+/// though it verifies nothing.
 pub fn size(set: &Set) -> i32 {
     list_len(&set.members)
 }

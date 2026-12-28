@@ -1,5 +1,7 @@
 # 17 — Repository Structure and TDD
 
+**Status:** the target layout and way of working. The text under the tree in section 1 and the last paragraph of section 4 say what exists today.
+
 ## 1. Proposed monorepo
 
 ```text
@@ -57,7 +59,7 @@ nexus/
   docs/
 ```
 
-This is the target layout. The repository today is a Rust workspace with one crate, `compiler/`, whose parts are files of `compiler/src`: `lexer`, `parser`, `ast`, `check` (names and types), `lower` and `nir` (the IR), `verify`, `own` and `borrow` (ownership), `llvm` and `cshim` (code), `package`, `fetch`, `doc`, and `serve` (packages), and `runtime.c`. Beside it are `std/` and `packages/` in NEXUS, `tests/`, `fuzz/`, `examples/`, `tutorial/`, `benchmarks/`, `scripts/`, `deploy/`, `diagrams/`, `assets/`, and `docs/`. `effects/`, `tools/`, and `profiles/` do not exist. The `ai`, `game`, `distributed`, and `embedded` profiles are post-1.0.
+This is the target layout. The repository today is a Rust workspace with one crate, `compiler/`, whose parts are files of `compiler/src`: `lexer`, `parser`, `ast`, `check` (names and types), `lower` and `nir` (the IR), `verify`, `own` and `borrow` (ownership), `llvm` and `cshim` (code), `package`, `fetch`, `doc`, and `serve` (packages), `main`, `lib`, and `diag` (the command and its messages), and `runtime.c`. Beside it are `std/` and `packages/` in NEXUS, `tests/`, `fuzz/`, `examples/`, `tutorial/`, `benchmarks/`, `scripts/`, `deploy/`, `diagrams/`, `assets/`, `webapp/` (the website), and `docs/`. `effects/`, `tools/`, and `profiles/` do not exist. The `ai`, `game`, `distributed`, and `embedded` profiles are post-1.0.
 
 ## 2. Test-driven development cycle
 
@@ -91,4 +93,4 @@ For every language feature:
 
 Every pull request should run formatting, linting, unit tests, compiler conformance tests, IR verification, runtime tests, and a representative benchmark smoke suite. Nightly CI should run fuzzing, stress tests, and broader platform matrices.
 
-Today a push to `master` and every pull request run `cargo test` on macOS Apple Silicon and Linux x86-64, and on Linux also the fuzzer for 20 seconds a target, the tests of `std/aws` against a stand-in, and the tests against PostgreSQL, MySQL, and Redis. Formatting, linting, benchmarks, and a nightly run are not there; the benchmarks are started by hand.
+Today a push to `master` and every pull request run `cargo test` on macOS Apple Silicon and Linux x86-64, and on Linux also the fuzzer for 20 seconds a target, the tests of `std/aws` against a stand-in, and the tests against PostgreSQL, MySQL, and Redis. Formatting, linting, benchmarks, a nightly run, the Autobahn test of WebSocket, and the check of the website are not there; the benchmarks are started by hand.

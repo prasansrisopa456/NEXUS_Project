@@ -7,8 +7,12 @@ import { block, slug, REPO, href } from './ui.mjs';
  * `from` is the file's path in the repository, for resolving relative links.
  * `links` maps a repository path to the site path that shows it.
  * `anchors` maps a `#heading` of the file to a site path.
+ * `ids` gives the headings their ids in order, in place of ids made from
+ * their words: a Thai page takes those of the English, so that a link to
+ * a heading works in both.
  */
-export function markdown(text, { lang, from, links, anchors = {}, demote = 0, prefix = '' }) {
+export function markdown(text, { lang, from, links, anchors = {}, demote = 0, prefix = '', ids }) {
+  let headings = 0;
   const seen = new Map();
   const unique = (id) => {
     const n = seen.get(id) ?? 0;
@@ -32,7 +36,7 @@ export function markdown(text, { lang, from, links, anchors = {}, demote = 0, pr
       heading({ tokens, depth }) {
         const html = this.parser.parseInline(tokens);
         const level = Math.min(6, depth + demote);
-        const id = unique(prefix + slug(html.replace(/&[a-z#0-9]+;/g, '')));
+        const id = ids?.[headings++] ?? unique(prefix + slug(html.replace(/&[a-z#0-9]+;/g, '')));
         return `<h${level} id="${id}">${html}<a class="anchor" href="#${id}" aria-label="link">#</a></h${level}>\n`;
       },
       link({ href: url, tokens }) {

@@ -73,5 +73,5 @@ curl -s -X DELETE localhost:8080/notes/1 -H "Authorization: Bearer <token>"
 - It keeps nothing in memory between requests but the counts of the rate limit and the connections of the pool, each in a `sync.Mutex`. The pool of a server of a database has at most 20 connections; a request that finds them all in use waits for one, and gets 503 after 5 seconds. While the database is away, as when it is restarted, the answer is 503, and the service goes on by itself when it is back. There is no session and no cache; what lasts is in the database. There is one user, from the settings, and no route to add another.
 - Every statement is text written in `store.nx`. The compiler refuses a statement that the program built, so nothing a client sends can become SQL; `packages/sqlite/README.md` says what that costs.
 - It speaks HTTP without TLS to its clients. Put it behind a reverse proxy, or serve it with `std/net/https`. Behind a proxy every client has the address of the proxy, so the ten tries are for all of them together; put the limit in the proxy.
-- A handler that panics ends the service.
+- A handler that fails answers 500 to its request, and the service goes on (`docs/26-failure-isolation.md`).
 - The ML-DSA signature is written in this project and has not been reviewed for timing. Read `packages/jwt/README.md` before a key that matters is used with it.

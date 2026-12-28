@@ -1,17 +1,17 @@
-# Running pkg.nexus-lang.dev
+# Running pkg.nexus-lang.co
 
-The project has two names. `nexus-lang.dev` is the site of the language, which is static pages. `pkg.nexus-lang.dev` is `nexus serve`: the documentation of packages, and the proxy that `nexus get` reads through `NEXUS_PROXY`. This directory is what the second needs. Nothing here has been run on a machine with that name yet.
+The project has two names. `nexus-lang.co` is the site of the language, which is static pages. `pkg.nexus-lang.co` is `nexus serve`: the documentation of packages, and the proxy that `nexus get` reads through `NEXUS_PROXY`. This directory is what the second needs. Nothing here has been run on a machine with that name yet.
 
-Every `.dev` name is reached by HTTPS only; browsers refuse plain HTTP for it. `nexus serve` has no TLS, so it listens on the machine itself and Caddy stands in front of it.
+`nexus serve` has no TLS, so it listens on the machine itself and Caddy stands in front of it.
 
 ## Once
 
-1. Register `nexus-lang.dev`, and point an `A` (and `AAAA`) record for `pkg.nexus-lang.dev` at a Linux machine. Open ports 80 and 443.
+1. Point an `A` (and `AAAA`) record for `pkg.nexus-lang.co`, in the zone of `nexus-lang.co`, at a Linux machine. Open ports 80 and 443.
 2. On the machine: install `git` and Caddy; build the compiler with `cargo build --release`, there or on a machine like it (this needs Rust and a C linker), and copy `target/release/nexus` to `/usr/local/bin/nexus`.
 3. `sudo useradd --system --home /var/lib/nexus-pkg --shell /usr/sbin/nologin nexus-pkg`
 4. Copy `nexus-pkg.service` to `/etc/systemd/system/`, then `sudo systemctl enable --now nexus-pkg`.
 5. Copy `Caddyfile` to `/etc/caddy/Caddyfile`, then `sudo systemctl reload caddy`. Caddy gets the certificate by itself.
-6. Open `https://pkg.nexus-lang.dev/`, and from another machine: `NEXUS_PROXY=https://pkg.nexus-lang.dev nexus get <a package>`.
+6. Open `https://pkg.nexus-lang.co/`, and from another machine: `NEXUS_PROXY=https://pkg.nexus-lang.co nexus get <a package>`.
 
 ## What it keeps and what it refuses
 
@@ -25,8 +25,8 @@ Every `.dev` name is reached by HTTPS only; browsers refuse plain HTTP for it. `
 
 - No record of sums that a client could compare its first fetch with. The first `nexus get` of a version trusts this server or the repository.
 - No backup of the cache, no log of who asked for what, and no way to take a version down.
-- The compiler does not use this server unless `NEXUS_PROXY` says so. Making it the default is a change to `fetch.rs`, to be made after the name is registered and the server has run for a while: a default that points at a name nobody owns hands every user to whoever registers it.
+- The compiler does not use this server unless `NEXUS_PROXY` says so. Making it the default is a change to `fetch.rs`, to be made after the server has run for a while: a default that points at a name nobody owns hands every user to whoever registers it.
 
-## nexus-lang.dev
+## nexus-lang.co
 
-The main site is not written yet. As static pages it can be served by GitHub Pages from this repository, with the name set in the repository's Pages settings.
+The main site is `webapp/` in this repository, static pages that Cloudflare serves. `webapp/README.md` says how it is built and deployed.

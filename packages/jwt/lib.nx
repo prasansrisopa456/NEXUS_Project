@@ -161,7 +161,8 @@ fn signed_with_secret(secret: &Secret, signed: &String) -> String {
 
 /// A token whose signature `signer` makes from `key` and the text to be
 /// signed, for an algorithm whose keys are not bytes; `jwt/pk` is
-/// written on it. `kid` names the key in the header, or is empty.
+/// written on it. `kid` names the key in the header, or is empty. The
+/// program stops if `claims` is not a JSON object.
 pub fn sign_by<K>(claims: &json.Value, kid: &String, algorithm: Algorithm, key: &K, signer: fn(&K, &String) -> String) -> String {
     match claims {
         json.Value.Object(_) => {},

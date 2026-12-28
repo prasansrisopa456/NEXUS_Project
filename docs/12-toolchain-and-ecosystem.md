@@ -1,5 +1,7 @@
 # 12 — Toolchain and Ecosystem
 
+**Status:** partly built. Sections 1 and 2 say what exists. Of section 3 there are only the documentation generator (`nexus doc`) and the test runner (`nexus test`); section 4 is not started; of section 5, a module that has not changed is not compiled again by `clang`, and there is no parallel compilation, cross-compilation, or build script. The as-built account of packages is `20-v0.1-scope.md`, "Packages".
+
 ## 1. CLI
 
 What exists: `nexus build`, `run`, `test`, `check`, `emit-ir`, and `emit-llvm`, for one `.nx` file or for the package of the current directory, and `nexus new`, `get`, `list`, `doc`, and `serve` for packages (section 2). Every build is optimized, so there is no `--release`. The commands proposed at first, of which `fmt`, `lint`, `bench`, and `profile` do not exist and `package add` became `nexus get`:

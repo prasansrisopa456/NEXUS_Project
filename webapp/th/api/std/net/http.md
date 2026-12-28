@@ -1,0 +1,369 @@
+<!-- source: e2f017ffd0c3893a -->
+### ชนิดข้อมูล
+
+#### Chunks
+
+@@code@@
+
+body แบบ chunk ในขณะที่ถูกแยกออกจากกัน แต่ละ chunk คือขนาดของมันใน
+เลขฐาน 16 บนหนึ่งบรรทัด ตามด้วย byte ของมันและการขึ้นบรรทัดใหม่ chunk
+ขนาด 0 คือจุดจบของ body และอาจมีบรรทัดตามมาได้จนถึงบรรทัดว่าง
+
+#### Client
+
+@@code@@
+
+วิธีที่ client ส่ง request
+
+#### Header
+
+@@code@@
+
+#### Limits
+
+@@code@@
+
+สิ่งที่ client บังคับให้ server ใช้ได้ และเวลาที่ server รอ client
+เวลามีหน่วยเป็นนาโนวินาที
+
+#### Request
+
+@@code@@
+
+#### Response
+
+@@code@@
+
+#### Router
+
+@@code@@
+
+handler แยกตาม method และ path
+
+#### Url
+
+@@code@@
+
+ปลายทางของ request
+
+### ฟังก์ชัน
+
+#### add_header
+
+@@code@@
+
+เพิ่ม header ลงใน response ส่วน `Content-Length`, `Connection` และ
+`Transfer-Encoding` เป็นเรื่องที่ server กำหนดเอง ค่าที่ให้มาสำหรับ header เหล่านี้
+จะไม่ถูกส่ง การขึ้นบรรทัดใหม่ในค่าจะถูกส่งเป็นช่องว่าง
+
+#### body_length
+
+@@code@@
+
+ความยาวของ body ที่ตามหลังส่วนหัวของ request หรือ -1
+สำหรับ body แบบ chunk ส่วน error คือ status ที่ต้องใช้ตอบ
+
+#### chunks
+
+@@code@@
+
+เริ่มที่ตำแหน่ง `at` ใน buffer
+
+#### client
+
+@@code@@
+
+30 วินาที และคำตอบขนาดไม่เกิน 16 MiB
+
+#### copy
+
+@@code@@
+
+request อีกหนึ่งชุด สำหรับผู้ที่ต้องดูมันหลังจาก handler
+return ไปแล้ว
+
+#### event
+
+@@code@@
+
+ข้อความของ server-sent event หนึ่งรายการ ได้แก่ชื่อของมัน ซึ่งว่างได้ และ
+ข้อมูลของมัน โดยแต่ละบรรทัดของข้อมูลเป็นหนึ่งบรรทัดของ event
+
+#### events
+
+@@code@@
+
+`streamed` สำหรับ server-sent events อย่างที่ browser อ่านด้วย
+`EventSource` โดยแต่ละข้อความต้องเป็น `event` หนึ่งรายการ
+
+#### fetch
+
+@@code@@
+
+ส่ง request หนึ่งรายการแล้วอ่านคำตอบ ผ่าน connection ของ
+ตัวเอง `Host`, `Content-Length` และ `Connection: close` ถูกเพิ่มให้
+ส่วน `headers` คือสิ่งอื่นที่จะส่งด้วย คำตอบที่มี status ใดก็ตามนับเป็น
+คำตอบ error มีไว้สำหรับ URL ที่ผิด (ดู `parse_url`)
+server ที่ติดต่อไม่ได้ เวลาที่หมดลง และคำตอบ
+ที่ไม่ใช่ HTTP หรือยาวเกินไป ไม่มีการตาม redirect ส่วน URL
+แบบ `https://` ใช้ `std/net/https`
+
+#### get
+
+@@code@@
+
+คำตอบของ `GET url`
+
+#### handler
+
+@@code@@
+
+router ในรูปของ handler โดย request จะไปที่ route แรกที่
+ตรงกับ path และ method ของมัน path ที่ไม่ตรง route ใดจะได้ 404 ส่วน path
+ที่ตรงแต่เป็น method อื่นจะได้ 405 พร้อมรายการ method ใน
+`Allow`
+
+#### head_end
+
+@@code@@
+
+จุดที่ส่วนหัวของ request จบใน `buffer` คือ index ถัดจาก
+บรรทัดว่าง หรือ -1 ถ้าบรรทัดว่างยังมาไม่ถึง `from` คือจุดที่
+การตรวจครั้งก่อนหยุดไว้
+
+#### header
+
+@@code@@
+
+ค่าของ header หนึ่งของ request ในตำแหน่งที่มันอยู่ โดยไม่มีการคัดลอก
+การเทียบชื่อไม่สนตัวพิมพ์เล็กใหญ่
+
+#### json_response
+
+@@code@@
+
+response ที่มี body เป็นค่า JSON
+
+#### keeps_open
+
+@@code@@
+
+บอกว่า connection ยังเปิดต่อหลังจากตอบ `request` หรือไม่
+
+#### limits
+
+@@code@@
+
+header 8 KiB, body 1 MiB, เวลา 10 วินาทีสำหรับ header, 30 สำหรับ
+body, 60 ระหว่าง request, 30 สำหรับการเขียน, 1024 connection และ
+บรรทัด comment หนึ่งบรรทัดเมื่อ stream ของ event เงียบครบ 30 วินาที
+
+#### param
+
+@@code@@
+
+ส่วนของ path ที่ route ตั้งชื่อว่า `name` สำหรับ route
+`/users/:id` และ path `/users/42` ค่าของ `param(request, "id")` คือ `42`
+
+#### parse_head
+
+@@code@@
+
+อ่านส่วนหัวของ request ได้แก่ request line และ header จนถึง
+และรวมบรรทัดว่าง ส่วน error คือ status ที่ต้องใช้ตอบ
+
+#### parse_url
+
+@@code@@
+
+ส่วนต่างๆ ของ URL เช่น `http://example.com:8080/a?b=1` หรือ
+`https://example.com/` ได้ค่าว่างถ้าเป็น URL ชนิดอื่น ไม่มี
+host มี port ที่ไม่ใช่ port หรือมีช่องว่างหรือ control byte
+สิ่งที่ตามหลัง `#` จะไม่ถูกส่ง
+
+#### post_json
+
+@@code@@
+
+คำตอบของ request ที่มี body เป็นค่า JSON
+
+#### query_value
+
+@@code@@
+
+ค่าของ `name` ใน query ของ request เช่น
+`a=1&b=two` โดย decode แล้ว
+
+#### reason
+
+@@code@@
+
+คำที่มาคู่กับ status code
+
+#### request
+
+@@code@@
+
+request ที่ไม่ได้มาทาง connection ใช้สำหรับ test
+ของ handler โดย `target` คือ path พร้อม query เช่น `/a?b=1`
+
+#### respond
+
+@@code@@
+
+response ที่มี body ตามชนิดที่ระบุ
+
+#### response_header
+
+@@code@@
+
+ค่าของ header หนึ่งของ response
+
+#### route
+
+@@code@@
+
+เพิ่ม route โดย `pattern` คือ path ที่ส่วน `:name` รับส่วนใดก็ได้
+หนึ่งส่วน และส่วนสุดท้าย `*name` รับทุกอย่างที่เหลือ
+
+    /users              only `/users`
+    /users/:id          `/users/42`, with `param(request, "id")` 42
+    /files/*path        `/files/a/b.txt`, with `path` being `a/b.txt`
+
+route แรกที่ตรงจะถูกใช้ จึงต้องเพิ่ม `/users/me` ก่อน
+`/users/:id` route สำหรับ `GET` ตอบ `HEAD` ด้วย โปรแกรม
+จะหยุดถ้า pattern ไม่ได้ขึ้นต้นด้วย `/`
+
+#### router
+
+@@code@@
+
+router ที่ไม่มี route เลย ทุก request จะได้ 404
+
+#### run
+
+@@code@@
+
+รับ connection ไปเรื่อยๆ จนกว่าจะมีการเรียก `net.stop` และตอบทุก
+request ด้วย `handler` ซึ่งเป็นฟังก์ชันที่อาจมี state ของตัวเอง
+(`bind(state, function)` หรือ `bound(function)` ถ้าไม่มี)
+connection มี thread ในขณะที่ handler ของมันทำงาน และอีกช่วง
+สั้นๆ หลังจากนั้น แต่ไม่มีในขณะที่ request ยังเดินทางเข้ามาหรือคำตอบ
+กำลังเดินทางออกไป ทุก thread เป็นเจ้าของ handler โดย state ของมัน
+ถูกใช้ร่วมกันและแก้ไขไม่ได้ การเรียก handler ที่ fail จะถูก
+ตอบด้วย 500
+
+#### run_over
+
+@@code@@
+
+`run` ที่เรียก `start` ให้กับ connection ใหม่แต่ละเส้นก่อนจะอ่านอะไร
+จากมัน `start` ใช้วาง layer อย่าง TLS บน connection ซึ่ง
+`std/net/https` ทำแบบนี้ connection ที่ `start` คืนค่า false จะถูก
+ปิด `start` ทำงานบน thread และต้องไม่รอ
+
+#### secure
+
+@@code@@
+
+บอกว่า request มาทาง TLS หรือไม่ ถ้าอยู่หลัง proxy ที่เป็นจุดจบของ TLS
+ถือว่าไม่ได้มาทาง TLS โดย proxy จะบอกสิ่งที่มันได้รับมาไว้ใน header
+
+#### send_over
+
+@@code@@
+
+ส่ง request หนึ่งรายการบน connection ที่ต่อไปยัง host ของ
+`url` อยู่แล้ว และอ่านคำตอบ คือ `fetch` ที่ไม่มีขั้นตอนการเชื่อมต่อ
+
+#### serve
+
+@@code@@
+
+ให้บริการ request ของ connection หนึ่งเส้นทีละรายการ จนกว่า
+client จะปิด ขอให้ปิด ใช้เวลานานเกินไป หรือ
+ส่งสิ่งที่ไม่ใช่ HTTP มา
+
+#### set_header
+
+@@code@@
+
+กำหนดค่าให้ header หนึ่งของ response แทนค่าเดิมที่มี
+
+#### set_request_header
+
+@@code@@
+
+กำหนด header ให้ request แทนค่าเดิมที่มี ใช้สำหรับ test
+
+#### set_value
+
+@@code@@
+
+เก็บข้อมูลบางอย่างเกี่ยวกับ request ไว้ให้ handler ที่ตามมา
+
+#### status_only
+
+@@code@@
+
+response ที่บอกเพียงความหมายของ status
+
+#### streamed
+
+@@code@@
+
+คำตอบที่ body ถูกส่งไปตามที่สร้างขึ้น สิ่งที่ post เข้า
+sender ของ `box` (`net.sender`) จะไปถึง client ตามลำดับ
+ที่ post จนกว่าจะ `net.finish` หลังจากนั้น connection จะไปต่อที่
+request ถัดไป ระหว่างนั้นไม่มี thread ใดรออยู่
+
+    let box = net.mailbox(64 * 1024)
+    let to = net.sender(&box)      // for whoever posts
+    http.streamed(200, "text/plain", box)
+
+`net.post` จะได้ false เมื่อ client ไปแล้ว และ client ที่ไม่
+อ่านจะถูกจำกัดด้วย `write_time` client แบบ HTTP/1.0 จะได้ body
+โดยไม่มี chunk และจบด้วยการสิ้นสุดของ connection มีเพียง `run` และ
+`run_over` ที่ส่งคำตอบแบบนี้ได้ ส่วน `serve` จะตอบ 500
+
+#### switch_protocols
+
+@@code@@
+
+คำตอบที่ส่งมอบ connection ให้ protocol อื่น โดยส่วน
+หัวของมันคือ `response` ที่มี status 101 และ header ตามที่
+protocol นั้นต้องการ และนับจากนั้น turn ทุกครั้งของ connection คือ
+การเรียก `turn` พร้อม byte ที่มาถึงแล้วแต่ยังไม่ได้ใช้ และ
+ที่ที่มันกำลังทำงาน เหมือน turn ของ `net.serve_turns` โดย `turn` จะนำ
+สิ่งที่ใช้แล้วออกจาก byte เหล่านั้น การเรียกครั้งแรกเกิดบน thread เมื่อ
+ส่วนหัวถูกส่งไปแล้ว มีเพียง `run` และ `run_over` ที่ส่งคำตอบแบบนี้ได้
+ส่วน `serve` ซึ่งไม่มี loop จะตอบ 500
+
+#### take_chunks
+
+@@code@@
+
+รับสิ่งที่ `buffer` มีตั้งแต่ `chunks.at` เป็นต้นไป คืนค่า 0 ถ้ายังต้องมี
+byte มาอีก, 1 ถ้า body ครบแล้ว โดย `chunks.at` อยู่ถัดจากจุดจบ
+ของมัน หรือคืน status ที่ต้องใช้ตอบถ้า body ผิดรูปแบบหรือยาวเกิน
+`most`
+
+#### text
+
+@@code@@
+
+response ที่เป็นข้อความธรรมดาหนึ่งบรรทัด
+
+#### value
+
+@@code@@
+
+สิ่งที่ middleware ก่อน handler ตัวนี้เก็บไว้ภายใต้ `name`
+
+#### write_response
+
+@@code@@
+
+byte ของ response โดย `keep` บอกว่า connection ยังเปิดต่อ
+หรือไม่ และ `with_body` เป็น false สำหรับคำตอบของ request แบบ `HEAD`
+คำตอบที่มี status 204 หรือ 304 จะถูกเขียนโดยไม่มี body

@@ -1486,7 +1486,11 @@ pub fn serve_turns<S>(listener: Listener, turn: Bound<fn(&mut Conn, &mut S, On) 
     unsafe { nxnet_served() }
 }
 
-/// Makes `serve` return, once the connections that are open have ended.
+/// Makes `serve` and `serve_turns` return, once the connections that
+/// are open have ended (see `serve_turns` for those that wait). The
+/// flag is one for the whole program and is cleared when a server
+/// returns: a program that runs more than one ends them with
+/// `task.stop` on the group of their tasks instead.
 pub fn stop() {
     unsafe { nxnet_stop() }
 }

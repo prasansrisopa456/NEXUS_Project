@@ -38,8 +38,25 @@ const TH = {
   Benchmark: 'โปรแกรมทดสอบ', Server: 'Server', 'Connections kept open': 'เปิดการเชื่อมต่อค้างไว้', 'A new connection for each request': 'เชื่อมต่อใหม่ทุก request',
   'Against Rust': 'เทียบ Rust', 'Against Go': 'เทียบ Go', 'Memory after': 'หน่วยความจำหลังทดสอบ', Executable: 'ขนาดไฟล์', Memory: 'หน่วยความจำ', Threads: 'Thread',
   'Requests beside them': 'request ที่ตอบได้ระหว่างนั้น', Service: 'Service', 'A row read': 'อ่านหนึ่งแถว', 'A row added': 'เพิ่มหนึ่งแถว', Units: 'จำนวนหน่วย',
-  'Lines of NEXUS': 'บรรทัด NEXUS', 'NEXUS, check only': 'NEXUS ตรวจอย่างเดียว', 'NEXUS, whole build': 'NEXUS build เต็ม', 'Rust, no optimization': 'Rust ไม่ optimize',
-  'Rust, optimized': 'Rust optimize', 'NEXUS against Rust': 'NEXUS เทียบ Rust', 'NEXUS against Go': 'NEXUS เทียบ Go', 'NEXUS before': 'NEXUS ก่อนปรับ',
+  'Lines of NEXUS': 'บรรทัด NEXUS', 'NEXUS, check only': 'NEXUS ตรวจอย่างเดียว', 'NEXUS, whole build': 'NEXUS build เต็ม', 'Rust, no optimization': 'Rust แบบไม่ optimize',
+  'Rust, optimized': 'Rust แบบ optimize', 'NEXUS against Rust': 'NEXUS เทียบ Rust', 'NEXUS against Go': 'NEXUS เทียบ Go', 'NEXUS before': 'NEXUS ก่อนปรับ',
+};
+
+// Words in the cells of those tables. A cell that is not here stays as
+// README.md has it. The name before `: ` of a benchmark is kept.
+const CELLS = {
+  'build a text of 2,000,000 numbers, read it 5 times': 'สร้างข้อความจากตัวเลข 2,000,000 ตัว แล้วอ่าน 5 รอบ',
+  'quicksort of 2,000,000 numbers': 'quicksort ตัวเลข 2,000,000 ตัว',
+  '500,000 inserts, 1,000,000 lookups, every second key removed': 'ใส่ 500,000 ครั้ง ค้นหา 1,000,000 ครั้ง และลบ key ตัวเว้นตัว',
+  '4,000,000 short strings made and released': 'สร้างและคืน string สั้น 4,000,000 ตัว',
+  '20,000,000 steps along links between 1,000,000 nodes': 'เดินตามลิงก์ 20,000,000 ก้าว ระหว่าง 1,000,000 โหนด',
+  '200,000 values in an arena, 5,000,000 times one removed and one added': 'ค่า 200,000 ตัวใน arena ลบหนึ่งและเพิ่มหนึ่ง 5,000,000 ครั้ง',
+  'Rust, a thread for every connection': 'Rust แบบ thread ต่อหนึ่งการเชื่อมต่อ',
+};
+
+const thCell = (cell) => {
+  const [, name = '', text] = cell.match(/^(`\w+`: )?(.*)$/);
+  return name + (CELLS[text] ?? text);
 };
 
 const inline = (cell) => esc(cell).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
@@ -54,7 +71,7 @@ export default (ctx) => [{
     const tables = readmeTables(ctx.repo);
     const show = (first, columns) => {
       const found = find(tables, first, columns);
-      return table(found.head.map((h) => inline(lang === 'th' ? TH[h] ?? h : h)), found.rows.map((r) => r.map(inline)));
+      return table(found.head.map((h) => inline(lang === 'th' ? TH[h] ?? h : h)), found.rows.map((r) => r.map((c) => inline(lang === 'th' ? thCell(c) : c))));
     };
     return `
 <h2 id="time">${t('Run time', 'เวลาทำงาน')}</h2>

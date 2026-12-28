@@ -182,7 +182,8 @@ pub fn bits(key: &PublicKey) -> i32 {
     unsafe { nxpk_bits(key.handle) }
 }
 
-/// The same of a private key.
+/// The size of a private key in bits, as `bits` gives that of a public
+/// one.
 pub fn private_bits(key: &PrivateKey) -> i32 {
     unsafe { nxpk_bits(key.handle) }
 }
@@ -304,7 +305,8 @@ pub fn to_fixed(der: &String) -> Option<String> {
     Option.Some(out)
 }
 
-/// The other way.
+/// The 64 bytes of an ECDSA signature of P-256, as `to_fixed` gives
+/// them and tokens carry them, turned back into DER.
 pub fn from_fixed(fixed: &String) -> Option<String> {
     if string_len(fixed) != 64 {
         return Option.None
@@ -353,11 +355,12 @@ pub fn issuer(certificate: &Certificate) -> String {
     name(certificate, 1)
 }
 
-/// The first and the last second it is valid for, since 1970.
+/// The first second it is valid for, since 1970.
 pub fn not_before(certificate: &Certificate) -> i64 {
     unsafe { nxpk_certificate_time(certificate.handle, 0) }
 }
 
+/// The last second it is valid for.
 pub fn not_after(certificate: &Certificate) -> i64 {
     unsafe { nxpk_certificate_time(certificate.handle, 1) }
 }

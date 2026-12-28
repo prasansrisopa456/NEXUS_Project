@@ -55,7 +55,7 @@ the database cannot be reached
 
 ## A pool
 
-A server makes one pool and takes a connection from it for each request. The connection goes back when its owner ends. At most as many are made as the pool was told; a request that finds them all in use waits for one, up to `wait`. A connection the server has closed, as when the database was restarted, is noticed when it is taken, and another is made. One left in a transaction, or broken, is closed and not handed out again.
+A server makes one pool and takes a connection from it for each request. The connection goes back when its owner ends. At most as many are made as the pool was told; a request that finds them all in use waits for one, up to `wait`. A connection the server has closed, as when the database was restarted, is noticed when it is taken, and another is made. One left in a transaction, or broken, is closed and not handed out again. What else was set on a connection, such as a variable of the session or a temporary table, stays for whoever takes it next.
 
 ```nexus
 import "github.com/prasansrisopa456/NEXUS_Project/packages/postgres"
@@ -108,7 +108,7 @@ The parameters of a statement are `?`, as with every driver of `std/database/sql
 
 ## Errors
 
-A failure is a `sql.Error`. Its `code` is the SQLSTATE, such as 23505, when it is digits only, and 0 when it has a letter; the message ends with it, and `postgres.DRIVER` (-1) for a failure that the server did not report.
+A failure is a `sql.Error`. Its `code` is the SQLSTATE, such as 23505, when it is digits only, and 0 when it has a letter; the message ends with the SQLSTATE. For a failure that the server did not report, `code` is `postgres.DRIVER` (-1).
 
 | `sql.Kind` | When |
 |---|---|
@@ -121,7 +121,7 @@ After a `Lost` it is not known whether the statement took effect. A program runs
 
 ## Logging in
 
-SCRAM-SHA-256, and the server has to prove that it knows the password too. A server that asks for the password itself is answered only over TLS. MD5 is not spoken: a user whose password is stored that way sets it again after `password_encryption = scram-sha-256`.
+SCRAM-SHA-256, and the server has to prove that it knows the password too. A server that asks for the password itself is answered only over TLS. A server that is set to trust the user asks for nothing, and then it proves nothing either. MD5 is not spoken: a user whose password is stored that way sets it again after `password_encryption = scram-sha-256`.
 
 Not here: MD5 and GSS authentication, a client certificate from a file of `libpq`, `LISTEN` and `NOTIFY`, `COPY`, a connection over a Unix socket, and a statement kept prepared between two uses (each is sent with its parameters in one round trip).
 

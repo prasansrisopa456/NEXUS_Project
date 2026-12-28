@@ -6,7 +6,7 @@
 
 # 00 — Positioning (Proposed)
 
-**Status:** proposed thesis, to be confirmed or replaced by the project owner before Phase 1. Every other document depends on this one.
+**Status:** proposed thesis. The project owner has not yet confirmed or replaced it. Every other document depends on this one. The mechanism of section 3 is built (the compiler, and tasks on threads in `std/task`) and was checked against section 6 at the end of v0.3 (`22-v0.3-evaluation.md`); what is built today is in `24-production-plan.md`, "Where it stands".
 
 ## 1. The question this document answers
 
@@ -57,7 +57,7 @@ Stop or re-scope the project if, at the end of the v0.3 milestone (see `20-v0.1-
 
 # 01 — Project Charter
 
-> This document is the aim. Of section 5 there is not yet a published specification, a debugger, a formatter, a linter, a profiler, or a compatibility policy; of section 6 there is no Windows. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
+> This document is the aim. Of section 5 there is not yet a published specification, a debugger, a formatter, a linter, a profiler, or a compatibility policy; of section 6 there is no Windows, and Linux AArch64 has been tried in Docker and is not in CI. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
 
 ## 1. Purpose
 
@@ -136,7 +136,7 @@ A profile is a build configuration and dependency selection, not a different lan
 
 ## 1. Status
 
-This is a provisional specification outline. The grammar, evaluation order, integer overflow behavior, module rules, and ABI must be formally specified before 0.1 is declared stable. Proposed defaults for the first milestones are recorded in `19-open-questions.md` and `20-v0.1-scope.md`. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
+This is a provisional specification outline. The grammar, evaluation order, integer overflow behavior, module rules, and ABI must be formally specified before 0.1 is declared stable. Proposed defaults for the first milestones are recorded in `19-open-questions.md` and `20-v0.1-scope.md`. The bootstrap compiler builds much of it; the rules it fixes are listed in sections 3 and 10, and the as-built account is `20-v0.1-scope.md`, `25-concurrency-threads.md`, and `26-failure-isolation.md`. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
 
 ## 2. Surface-language goals
 
@@ -334,7 +334,7 @@ A name made by `let name = &place`, or from a call that returns a borrow, is not
 
 # 03 — Type System
 
-> This document is the proposal. The compiler has `i32`, `i64`, `f64`, `bool`, `str`, `String`, `Ptr`, structs, enums, `List<T>`, `Arena<T>` and `Handle<T>`, `Shared<T>`, function types, and `Bound<fn>`. It has no other widths, `char`, tuples, arrays, closures, associated types, dynamic dispatch, or effects. A part of a list or a string can be borrowed, `&items[1..]`, but is not a type that can be written for a value.
+> This document is the proposal. The compiler has `i32`, `i64`, `f64`, `bool`, `str`, `String`, `Ptr`, structs, enums, `List<T>`, `Arena<T>` and `Handle<T>`, `Shared<T>`, `Option<T>`, `Result<T, E>`, function types, and `Bound<fn>`, with generics and traits dispatched statically. It has no other widths, `char`, tuples, arrays, closures, associated types, dynamic dispatch, or effects. A part of a list or a string can be borrowed, `&items[1..]`, but is not a type that can be written for a value. The as-built rules are in `02-language-specification.md`, sections 3 and 10, and `20-v0.1-scope.md`.
 
 ## 1. Goals
 
@@ -500,7 +500,7 @@ Post-1.0. The region mechanism is intended to cover these cases as libraries, wi
 
 # 05 — Concurrency and Parallel Execution
 
-> This document is the proposal. What is built is in `25-concurrency-threads.md`: threads owned by a group and asked to stop by it, deadlines, a mutex that owns its value, an atomic number, a channel, connections that wait without a thread, and `task.each`, which lends the elements of a list to several threads. The syntax of section 3 below, `async`, a scheduler of green threads, and actors are not built.
+> This document is the proposal. What is built is in `25-concurrency-threads.md`: threads owned by a group and asked to stop by it, deadlines, a mutex that owns its value, an atomic number, a channel, connections that wait without a thread, and `task.each`, which lends the elements of a list to several threads. Added since: a task that fails ends alone and can be run again (`26-failure-isolation.md`), and any task can send to a waiting connection, with WebSocket and publish and subscribe on that (`29-waiting-connections.md`, `30-websocket-pubsub.md`). The syntax of section 3 below, `async`, a scheduler of green threads, and actors are not built.
 
 ## 1. Model
 
@@ -570,7 +570,7 @@ Do not promise deterministic task scheduling. Provide deterministic testing faci
 
 # 06 — Compiler and Intermediate Representation
 
-> This document is the proposal. Built: the pipeline of section 2 without effect checking and without optimization passes of its own, one level of IR (NIR), and LLVM as the backend. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
+> This document is the proposal. Built: the pipeline of section 2 without effect checking, without optimization passes of its own, and without debug metadata; one level of IR (NIR); and LLVM as the backend. The as-built account is `20-v0.1-scope.md`. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
 
 ## 1. Compiler ownership
 
@@ -640,7 +640,7 @@ Required:
 
 # 07 — Runtime Architecture and Profiles
 
-> This document is the proposal. What exists is a small runtime in C (`compiler/src/runtime.c`) and, in `std`, threads and connections that wait without one (`25-concurrency-threads.md`). There is no scheduler, no actor runtime, no choice of profile or mode, and no runtime metrics.
+> This document is the proposal. What exists is a small runtime in C (`compiler/src/runtime.c`) and, in `std`, threads and connections that wait without one (`25-concurrency-threads.md`), and messages to those connections (`29-waiting-connections.md`). A task that fails is unwound and ends alone (`26-failure-isolation.md`). There is no scheduler, no actor runtime, no choice of profile or mode, and no runtime metrics.
 
 ## 1. Runtime philosophy
 
@@ -687,7 +687,7 @@ Runtime metrics should include allocation counts, live bytes, task count, queue 
 
 # 08 — Distributed Systems
 
-> **Status: post-1.0 direction.** This document records intent so the core design does not block it. No work on it starts before the v0.3 exit criteria in `20-v0.1-scope.md` are met.
+> **Status: post-1.0 direction.** This document records intent so the core design does not block it. No work on it starts before the v0.3 exit criteria in `20-v0.1-scope.md` are met. Nothing in it is built: `std/net` gives connections and `std/net/http` a server, but there is no cluster, discovery, or messages between nodes, and `std/net/pubsub` works on one machine only. Several machines is M12 of `24-production-plan.md`, not started.
 
 ## 1. Scope
 
@@ -725,7 +725,7 @@ Start with a transport abstraction and a single supported encrypted transport. A
 
 # 09 — GPU and SIMD Architecture
 
-> **Status: post-1.0 direction.** This document records intent so the core design does not block it. No work on it starts before the v0.3 exit criteria in `20-v0.1-scope.md` are met.
+> **Status: post-1.0 direction.** This document records intent so the core design does not block it. No work on it starts before the v0.3 exit criteria in `20-v0.1-scope.md` are met. Nothing in it is built: there is no GPU support and there are no vector types; a program can call a C library for such work with `extern` (`27-cognitive-standard.md`, section 5).
 
 ## 1. Goals
 
@@ -783,7 +783,7 @@ Tensor operations, inference runtimes, and model formats should initially be lib
 
 # 10 — Game Development Architecture
 
-> **Status: post-1.0 direction.** This document records intent so the core design does not block it. No work on it starts before the v0.3 exit criteria in `20-v0.1-scope.md` are met.
+> **Status: post-1.0 direction.** This document records intent so the core design does not block it. No work on it starts before the v0.3 exit criteria in `20-v0.1-scope.md` are met. Nothing in it is built: `std` has no `game` module and no graphics, audio, or input. The code in section 4 does not compile today, since NEXUS has no closures.
 
 ## 1. Can NEXUS make games?
 
@@ -885,6 +885,8 @@ Build a small 2D sample with input, sprites, audio, collision, asset loading, an
 
 # 11 — Standard Library
 
+**Status:** a proposal of the modules. Much of it is built in `std/`, as section 2 says; the as-built account is `std/README.md`.
+
 ## 1. Standard library policy
 
 Keep the core library stable, portable, and well-tested. Fast-moving or vendor-specific integrations should live in separately versioned packages. The first milestones implement only a small subset of `core`, `collections`, `string`, and `io`; see `20-v0.1-scope.md`.
@@ -917,10 +919,10 @@ Built so far, in `std/` of this repository; `std/README.md` is the guide, with a
 | `collections` | `std/collections/map`; lists and arenas are in the compiler |
 | `time` | `std/time`: two clocks, `sleep`, durations, dates, RFC 3339 and HTTP dates. No timer |
 | `io` and `fs` | `std/io`, `std/fs`: files, directories |
-| `net` | `std/net`: TCP, UDP, name lookup, time limits |
-| `async` | `std/task`: threads owned by a group that waits for them and can ask them to stop, results to join, a parallel map, and a list lent to several threads. No `async` and no tasks that are not threads |
+| `net` | `std/net`: TCP, UDP, name lookup, time limits, and a mailbox to send to a waiting connection |
+| `async` | `std/task`: threads owned by a group that waits for them and can ask them to stop, results to join, a parallel map, a list lent to several threads, and a failed task run again. No `async` and no tasks that are not threads |
 | `sync` | `std/sync`: a mutex that owns its value, an atomic number, a channel |
-| `http` | `std/net/http` with a router and a client, `std/net/http/middleware`, and `std/net/https` for TLS. HTTP/1.1 only |
+| `http` | `std/net/http` with a router and a client, `std/net/http/middleware`, and `std/net/https` for TLS; answers in parts and server-sent events; `std/net/websocket` and `std/net/pubsub`. HTTP/1.1 only, and no WebSocket client |
 | `crypto` | `std/crypto/sha1`, `sha256`, `sha512`, `sha3`, `hmac`, `pbkdf2`, `rand`, `mldsa`; and on OpenSSL, `tls`, `pkey`, `rsa`, `ecdsa`, `ed25519`, `x509` |
 | `encoding` | `std/encoding/hex`, `base64`, `json` |
 | `process` | `std/os`: arguments, environment, `.env` files, exit. No child processes |
@@ -938,6 +940,8 @@ Where the code stands against this: the hashes, HMAC, PBKDF2, and ML-DSA in `std
 ---
 
 # 12 — Toolchain and Ecosystem
+
+**Status:** partly built. Sections 1 and 2 say what exists. Of section 3 there are only the documentation generator (`nexus doc`) and the test runner (`nexus test`); section 4 is not started; of section 5, a module that has not changed is not compiled again by `clang`, and there is no parallel compilation, cross-compilation, or build script. The as-built account of packages is `20-v0.1-scope.md`, "Packages".
 
 ## 1. CLI
 
@@ -999,6 +1003,8 @@ Support incremental builds, dependency graph caching, parallel compilation, cros
 ---
 
 # 13 — FFI and Platform Abstraction
+
+**Status:** section 2.1 says what of the FFI is built (the full account is `20-v0.1-scope.md`, section 10, stage 4); the rest is the proposal. Of section 4, `std` has clocks, threads, files, and sockets, and no memory mapping, dynamic libraries, signal handling, or GPU surfaces. The platforms are macOS Apple Silicon and Linux x86-64; Windows is not supported.
 
 ## 1. Why FFI matters
 
@@ -1073,7 +1079,7 @@ Do not freeze a public stable ABI prematurely. Initially use static linking or v
 
 # 14 — Security and Reliability
 
-> This document is the aim. Built: `unsafe` blocks, a SHA-256 of each package version in `nexus.sum`, a report of `unsafe` and C code by `nexus get`, limits in the parsers and the HTTP server, TLS on OpenSSL, a fuzzer, a `panic` in a task that ends the task and not the program, and stack probes, so that a task that runs out of stack stops the program and does not write into the stack of another. `task.supervise` runs a failed task again. Not built: signatures of packages and a dependency audit.
+> This document is the aim. Built: `unsafe` blocks, a SHA-256 of each package version in `nexus.sum`, a report of `unsafe` and C code by `nexus get`, limits in the parsers and the HTTP server, TLS on OpenSSL, a fuzzer, a `panic` in a task that ends the task and not the program, and stack probes, so that a task that runs out of stack stops the program and does not write into the stack of another. `task.supervise` runs a failed task again. Not built: signatures of packages and a dependency audit. The as-built accounts are `26-failure-isolation.md` for failures and `30-websocket-pubsub.md`, section 6, for the defaults of WebSocket.
 
 ## 1. Threat model
 
@@ -1120,7 +1126,7 @@ Use established, reviewed cryptographic libraries and standards. The language pr
 
 # 15 — Testing and Benchmark Strategy
 
-> This document is the strategy. What was measured is six programs, an HTTP server, a service, and the time to compile, against Rust and Go, and the HTTP server against Elixir on Linux (`benchmarks/`); nothing yet against C. The fuzzer covers what reads bytes from outside, not the compiler.
+> This document is the strategy. What was measured is six programs, an HTTP server, a service, and the time to compile, against Rust and Go; and, against Elixir on Linux, the HTTP server, one message to 10,000 waiting clients, and WebSocket rooms (`benchmarks/`, with results in `benchmarks/results/`); no benchmark there compares with C. The fuzzer covers readers of bytes from outside, not the compiler; WebSocket has no fuzz target and was checked with Autobahn, by hand (`30-websocket-pubsub.md`, section 9).
 
 ## 1. Test layers
 
@@ -1212,7 +1218,7 @@ Not scheduled: GPU and SIMD prototype, 2D then 3D game runtime, remote messaging
 
 Phases 0–3 correspond to the v0.1–v0.3 milestones. A go/no-go decision is made after Phase 3, before runtime and concurrency work begins.
 
-As it went: Phases 0 to 3 are done and evaluated in `22-v0.3-evaluation.md`. The project owner ordered the concurrency work to start with that decision still open. Of Phases 4 to 6, threads, the standard library, packages, documentation, and HTTP/1.1 are built; a scheduler, a formatter, and a language server are not. `24-production-plan.md` has the order of the rest.
+As it went: Phases 0 to 3 are done and evaluated in `22-v0.3-evaluation.md`. The project owner ordered the concurrency work to start with that decision still open. Of Phases 4 to 6, threads, channels, the standard library, packages, a test runner, documentation, HTTP/1.1, and sample services are built; a scheduler, a formatter, and a language server are not, and of observability there is a log. `24-production-plan.md` has the order of the rest.
 
 ## 2. Indicative schedule
 
@@ -1253,6 +1259,8 @@ Mitigation: small milestones, executable prototypes, formal invariants, ADRs, ex
 ---
 
 # 17 — Repository Structure and TDD
+
+**Status:** the target layout and way of working. The text under the tree in section 1 and the last paragraph of section 4 say what exists today.
 
 ## 1. Proposed monorepo
 
@@ -1311,7 +1319,7 @@ nexus/
   docs/
 ```
 
-This is the target layout. The repository today is a Rust workspace with one crate, `compiler/`, whose parts are files of `compiler/src`: `lexer`, `parser`, `ast`, `check` (names and types), `lower` and `nir` (the IR), `verify`, `own` and `borrow` (ownership), `llvm` and `cshim` (code), `package`, `fetch`, `doc`, and `serve` (packages), and `runtime.c`. Beside it are `std/` and `packages/` in NEXUS, `tests/`, `fuzz/`, `examples/`, `tutorial/`, `benchmarks/`, `scripts/`, `deploy/`, `diagrams/`, `assets/`, and `docs/`. `effects/`, `tools/`, and `profiles/` do not exist. The `ai`, `game`, `distributed`, and `embedded` profiles are post-1.0.
+This is the target layout. The repository today is a Rust workspace with one crate, `compiler/`, whose parts are files of `compiler/src`: `lexer`, `parser`, `ast`, `check` (names and types), `lower` and `nir` (the IR), `verify`, `own` and `borrow` (ownership), `llvm` and `cshim` (code), `package`, `fetch`, `doc`, and `serve` (packages), `main`, `lib`, and `diag` (the command and its messages), and `runtime.c`. Beside it are `std/` and `packages/` in NEXUS, `tests/`, `fuzz/`, `examples/`, `tutorial/`, `benchmarks/`, `scripts/`, `deploy/`, `diagrams/`, `assets/`, `webapp/` (the website), and `docs/`. `effects/`, `tools/`, and `profiles/` do not exist. The `ai`, `game`, `distributed`, and `embedded` profiles are post-1.0.
 
 ## 2. Test-driven development cycle
 
@@ -1345,7 +1353,7 @@ For every language feature:
 
 Every pull request should run formatting, linting, unit tests, compiler conformance tests, IR verification, runtime tests, and a representative benchmark smoke suite. Nightly CI should run fuzzing, stress tests, and broader platform matrices.
 
-Today a push to `master` and every pull request run `cargo test` on macOS Apple Silicon and Linux x86-64, and on Linux also the fuzzer for 20 seconds a target, the tests of `std/aws` against a stand-in, and the tests against PostgreSQL, MySQL, and Redis. Formatting, linting, benchmarks, and a nightly run are not there; the benchmarks are started by hand.
+Today a push to `master` and every pull request run `cargo test` on macOS Apple Silicon and Linux x86-64, and on Linux also the fuzzer for 20 seconds a target, the tests of `std/aws` against a stand-in, and the tests against PostgreSQL, MySQL, and Redis. Formatting, linting, benchmarks, a nightly run, the Autobahn test of WebSocket, and the check of the website are not there; the benchmarks are started by hand.
 
 ---
 
@@ -1353,7 +1361,7 @@ Today a push to `master` and every pull request run `cargo test` on macOS Apple 
 
 These are decision topics, not final decisions. Each must be resolved through an ADR with alternatives, evidence, and consequences.
 
-Where the compiler has already taken a direction: ADR-001 as proposed; ADR-002 decided; ADR-003 threads owned by a group, without actors (`25-concurrency-threads.md`); ADR-004 one level, NIR; ADR-005 LLVM; ADR-009 sums in `nexus.sum`, without signing; ADR-011 Rust. ADR-012 is not confirmed by the owner.
+Where the compiler has already taken a direction: ADR-001 as proposed; ADR-002 decided; ADR-003 threads owned by a group, without actors (`25-concurrency-threads.md`; what a failure does is in `26-failure-isolation.md`); ADR-004 one level, NIR; ADR-005 LLVM; ADR-009 sums in `nexus.sum`, without signing; ADR-011 Rust. ADR-012 is not confirmed by the owner.
 
 ## ADR-001: Memory model
 Options: borrow/affine model, region-first model, hybrid ownership and managed heap. Evaluate usability, soundness, compile time, runtime overhead, and async interaction.
@@ -1403,7 +1411,7 @@ Confirm the target user and thesis in `00-positioning.md`. This decision precede
 
 # 19 — Open Questions Before Implementation
 
-> The implementation has answered some of these. 1: yes, `let mut`. 2: overflow stops the program, and `+%`, `-%`, `*%` wrap. 5: there are no closures; `bind` gives a function one value to read. 6: a module has no code that runs. 9: a task owns its data, and `task.each` lends the elements of a list. 11: no, a task is a thread. 13: a `panic` returns to the nearest `task.attempt` or ends its task; in `main` it ends the program. 15: one level, NIR. 16: LLVM. 17: Rust. The rest are open.
+> The implementation has answered some of these. 1: yes, `let mut`. 2: overflow stops the program, and `+%`, `-%`, `*%` wrap. 5: there are no closures; `bind` gives a function one value to read. 6: a module has no code that runs. 9: a task owns its data, and `task.each` lends the elements of a list. 11: no, a task is a thread. 13: a `panic` returns to the nearest `task.attempt` or ends its task; in `main` it ends the program. 14: a channel holds at most the number of values it was made with, and `send` waits for room; the mailbox of a connection holds at most a number of bytes, and `post` never waits and returns `false`. 15: one level, NIR. 16: LLVM. 17: Rust. The rest are open.
 
 ## Proposed answers for the v0.1 blockers
 
@@ -1464,7 +1472,7 @@ The proposed 1.0 scope boundary (question 28) is the core language, compiler, ru
 
 # 20 — v0.1 to v0.3 Scope
 
-**Status:** v0.1 to v0.3 are done (sections 8 to 10). Sections 1 to 7 are the scope as it was set, when this was the only work that should start before the thesis in `00-positioning.md` had been tested. What was built after v0.3, the parts of `24-production-plan.md` included, is logged at the end of section 10, each part as it stood when it was written. M8 is logged in `26-failure-isolation.md`, and the threads that are kept (the first item of M11) in `25-concurrency-threads.md`, section 3. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
+**Status:** v0.1 to v0.3 are done (sections 8 to 10). Sections 1 to 7 are the scope as it was set, when this was the only work that should start before the thesis in `00-positioning.md` had been tested. Sections 8 to 10 are a log: what they say is missing, and the limits they list, are those of the time each part was written. What was built after v0.3, the parts of `24-production-plan.md` included, is logged at the end of section 10, each part as it stood when it was written. M8 is logged in `26-failure-isolation.md`, M9 in `29-waiting-connections.md`, M10 in `30-websocket-pubsub.md`, and the threads that are kept (the first item of M11) in `25-concurrency-threads.md`, section 3. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
 
 ## 1. Purpose
 
@@ -1852,7 +1860,7 @@ Limits:
 - the times on Linux x86-64 are from one run on a shared machine of CI; see stage 7. On that machine `graph` was outside the limit of the kill criterion; the cause was found and most of it is closed, see stage 7;
 - two versions of clang were used on Linux: 18 in the container, and 21 on the machines of CI. The IR uses `ptr` for every address, which clang before 15 does not read;
 - the sanitizers and `NEXUS_LEAK_CHECK` were run on macOS; on Linux only the leak check was tried, on one program;
-- Linux on ARM and Windows are not tried.
+- Linux on ARM and Windows are not tried. (Since then Linux arm64 has been tried by hand in Docker, `cargo test` and the sanitizers among it, `30-websocket-pubsub.md`, section 9; CI runs Linux x86-64 and macOS only. Windows is still not tried.)
 
 ### Stage 7: benchmarks
 
@@ -2033,7 +2041,7 @@ What it is not, to be plain about it:
 - a tag is the only kind of version: no branch, no commit, no `v1.2.0-rc1`, and no range of versions;
 - `nexus doc` shows a type with all its fields, also those that a user of the package has no reason to know, because a field cannot be marked `pub` (since the fifth part of the plan a field can be `private`, and `nexus doc` still shows it); it does not link a name to its declaration, does not say which trait a type implements, and writes one page and not a site;
 - **`nexus serve` is not ready to stand on the internet by itself.** It speaks HTTP without TLS, so it belongs behind a server that adds it; it answers at most 64 requests at a time, fetches at most 30 new versions in a minute and 6 for one client, and refuses a version of more than 20 MB or 2000 files, but it learns the size after it has downloaded it, with only a limit on the time of a fetch before that; nothing removes old versions from its cache; and nobody has run it for more than a test. There is no search beyond a box that takes a path, and no page for a package that is not at one of its hosts;
-- **the names are chosen, and nothing is there.** The owner chose `nexus-lang.dev` for the site of the language and `pkg.nexus-lang.dev` for `nexus serve`. `deploy/` has what the second needs: a unit for systemd, a file for Caddy, which adds TLS, and the steps. The compiler does not use that server unless `NEXUS_PROXY` names it;
+- **the names are chosen, and nothing is there.** The owner chose `nexus-lang.dev` for the site of the language and `pkg.nexus-lang.dev` for `nexus serve`. `deploy/` has what the second needs: a unit for systemd, a file for Caddy, which adds TLS, and the steps. The compiler does not use that server unless `NEXUS_PROXY` names it (since then the names are `nexus-lang.co` for the website and `pkg.nexus-lang.co` in `deploy/`);
 - **the first use of a package trusts where it comes from.** A sum protects every later fetch. There is no public record of sums, as Go has, to compare the first one with;
 - what C code a package needs is what its `extern` lines say, as for any program. Nothing installs a C library, and nothing asks before a package with `unsafe` code is added: it is shown, not gated.
 
@@ -2460,7 +2468,7 @@ If the goal is to win against established languages, do not invest. If the botto
 
 # 22 — Evaluation of v0.3 against the kill criteria
 
-**Status:** written at the end of v0.3 (2026-12-26), by the same hand that wrote the compiler. The decision that follows from it is the project owner's.
+**Status:** written at the end of v0.3 (2026-12-26), by the same hand that wrote the compiler. The decision that follows from it is the project owner's. It describes the language as it was then: where it says "there is no" or "the language has no", that was so at the end of v0.3. What is built now is in `24-production-plan.md`, "Where it stands".
 
 ## 1. The answer first
 
@@ -2677,7 +2685,7 @@ It prints `Ann is 31`, `4`, and `not a number`.
 | `interface` | `trait`, with `impl Trait for Type`. The methods of a trait are called with a dot, and there are no other methods |
 | `s[a:b]` | `&s[a..b]` |
 
-There is no `go` statement: `std/task` runs a function on another thread, owned by a group that waits for it, and `std/sync` has a mutex, an atomic number, and a channel. Packages are named in `nexus.mod` and fetched with `nexus get`. None of that is needed here, and it is not what is being tested.
+There is no `go` statement: `std/task` runs a function on another thread, owned by a group that waits for it, and `std/sync` has a mutex, an atomic number, and a channel. Where this text says that the program stops, it speaks of `main`: inside such a task, the failure ends the task and not the program. Packages are named in `nexus.mod` and fetched with `nexus get`. None of that is needed here, and it is not what is being tested.
 
 ## 3. One owner
 
@@ -2956,7 +2964,7 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 to M10 are built, M1 without a package fetched from a real host and M2 without two things named under it; M6, M7, M11, and M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 to M10 are built, M1 without a package fetched from a real host and M2 without gzip; of M11 the first item is built; M6, M7, and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -3054,7 +3062,7 @@ To be checked or added before the first package, because every later one leans o
 - a common error type, or a convention for one, so that `?` works across packages;
 - traits `Reader` and `Writer`. Traits have static dispatch only; a database interface that picks a driver at run time needs either dynamic dispatch or a design that does without it. Decide which.
 
-Done when: a file reads bytes from a file through `Reader`, hashes them, and prints the hex, with no `unsafe` outside `std`.
+Done when: a program reads bytes from a file through `Reader`, hashes them, and prints the hex, with no `unsafe` outside `std`.
 
 ### M1 — Encodings and hashes, and the first package outside `std`
 
@@ -3091,7 +3099,7 @@ A middleware is a function that takes a handler and returns one. The language ha
 
 Size: medium. About 4,000 lines.
 
-Done when: the service of section 2 answers requests with JSON and checks a JWT, with one thread per connection as today, and is measured again against Go as in `20-v0.1-scope.md`, stage 7.
+Done when: the service of section 2 answers requests with JSON and checks a JWT, with one thread per connection, as the server then had, and is measured again against Go as in `20-v0.1-scope.md`, stage 7.
 
 ### M3 — A database
 
@@ -3163,7 +3171,7 @@ Plan: wrap a C library (`ngtcp2` with `nghttp3`, or `quiche`, or `msquic`), afte
 
 ### M8 to M12 — Beside Erlang/Elixir
 
-A server on the BEAM outlives the failure of one request, holds very many connections that all take part, and can be looked into while it runs. NEXUS holds quiet connections without a thread (`25-concurrency-threads.md`, section 7) and has the compiler against data races. The rest of that list it does not have. These five milestones are the rest. They need M4 and M5, and neither M6 nor M7.
+A server on the BEAM outlives the failure of one request, holds very many connections that all take part, and can be looked into while it runs. NEXUS holds quiet connections without a thread (`25-concurrency-threads.md`, section 7) and has the compiler against data races. The rest of that list it does not have. These five milestones are the rest. They need M4 and M5, and neither M6 nor M7. (This was written before M8. M8, M9, and M10 are built since; M11, beyond its first item, and M12 are not.)
 
 **Before them, a baseline.** Measured 2026-12-27 by `benchmarks/beam.py`: the server of the HTTP benchmark in NEXUS, one in Elixir on Bandit, and those in Rust and Go, on Linux arm64 in Docker with 16 processors. The first of two runs:
 
@@ -3174,11 +3182,11 @@ A server on the BEAM outlives the failure of one request, holds very many connec
 | Rust | 162,059 | 31,327 | 138.4 | 163,375 |
 | Go | 87,701 | 58,445 | 209.0 | 100,481 |
 
-NEXUS is ahead of Elixir on kept connections and in memory, and behind it where every request has a connection of its own, by 18 to 20% in the two runs. A new connection gets its first turn on a thread that is started for it (`std/net.nx`, `serve_turns`); how much of the difference that was is measured with the first item of M11, which has since taken part of it away. The load is made on the same machine, so it shares the processors with the server. Not measured: a chat, which NEXUS cannot write well before M9; x86-64; processor time and latency. The tables are in `benchmarks/results/linux-arm64-docker/beam.md`.
+NEXUS is ahead of Elixir on kept connections and in memory, and behind it where every request has a connection of its own, by 18 to 20% in the two runs. A new connection gets its first turn on a thread that is started for it (`std/net.nx`, `serve_turns`); how much of the difference that was is measured with the first item of M11, which has since taken part of it away. The load is made on the same machine, so it shares the processors with the server. Not measured then: a chat, which NEXUS could not write well before M9 (rooms over WebSocket were measured with M10, `30-websocket-pubsub.md`, section 10); x86-64; processor time and latency. The tables are in `benchmarks/results/linux-arm64-docker/beam.md`.
 
 ### M8 — A failure that does not end the program
 
-Today a failed `assert`, or an index out of range, in any task ends the whole program, and no destructor runs. One bad request takes down every connection of the server. This is the widest gap of the five.
+Before M8, a failed `assert`, or an index out of range, in any task ended the whole program, and no destructor ran. One bad request took down every connection of the server. This was the widest gap of the five.
 
 - a failure ends the task, and what the task owned is released;
 - what a failed task held a lock on is marked, so that the next to lock it learns that the value may be half changed;
@@ -3193,7 +3201,7 @@ Done when: a handler that fails on purpose answers 500, 10,000 such requests lea
 
 ### M9 — A connection that another task can write to
 
-A connection of `serve_turns` gets a turn when bytes come, when there is room to write, or when its time has come. Another task has no way to wake it, so a server cannot send to a client that says nothing, except by looking on a timer, or by keeping a thread for that connection that waits on a channel (`net.serve`), which is what `serve_turns` is there to avoid.
+Before M9, a connection of `serve_turns` got a turn when bytes came, when there was room to write, or when its time had come. Another task had no way to wake it, so a server could not send to a client that said nothing, except by looking on a timer, or by keeping a thread for that connection that waited on a channel (`net.serve`), which is what `serve_turns` is there to avoid.
 
 - a handle of a connection that any task can send to, with a limit on what waits to be sent;
 - the loop wakes for it, as it does for a socket;
@@ -3315,7 +3323,7 @@ In their own repositories, in the rough order that services ask for them:
 
 ## 10. Size, honestly
 
-M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of it tests. M4 was a redesign of a part of the language and could have failed; M8 and M11 are the next of that kind. M5 to M12 and section 7 are what `16-roadmap-and-team.md` calls a multi-year effort with a small team, and what in every other language was written by a community over years. A language is used in production when other people write its packages, so the plan after M3 is as much about people as about code: the tutorial, the package site, and a first user with a real service.
+M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of it tests. M4 was a redesign of a part of the language and could have failed; M8 and M11 are the next of that kind. M5 to M12 and section 7 are what `16-roadmap-and-team.md` calls a multi-year effort with a small team, and what in every other language was written by a community over years. (M5 and M8 to M10 of these are built since.) A language is used in production when other people write its packages, so the plan after M3 is as much about people as about code: the tutorial, the package site, and a first user with a real service.
 
 ## 11. Open questions for the owner
 
@@ -3407,7 +3415,7 @@ Five additions to the compiler, all but `bound_into_ptr` refused outside `unsafe
 
 | Addition | What it does | Used by |
 |---|---|---|
-| `mut_of(&place)` | As an argument for a `&mut` parameter: a `&mut` borrow of a place that the function only holds a `&` borrow of. The writer vouches that nothing else uses the value meanwhile | `std/sync`, three places (`with`, `when`, `when_within`), each between the lock and the release |
+| `mut_of(&place)` | As an argument for a `&mut` parameter: a `&mut` borrow of a place that the function only holds a `&` borrow of. The writer vouches that nothing else uses the value meanwhile | `std/sync`, three places (`with`, the wait that `when` and `when_within` share, and `repair`), each between the lock and the release |
 | `bound_into_ptr(bound)` | Moves a bound function into an address. Safe by itself; taking it back is not | `std/task`, to hand a task to its thread |
 | `ptr_into_bound(address)` | Takes that owner back, once | `std/task`, on the new thread |
 | `list_data(&mut list)` | The address of the elements of a list of any type | `std/task`, in `each` |
@@ -3424,6 +3432,8 @@ pub fn with<T, A, R>(mutex: &Mutex<T>, with: A, work: fn(&mut T, A) -> R) -> R {
 }
 ```
 
+This is the code as it was built. Since M8 a value whose `Drop` lets go of the lock stands for the second call, so that a failure inside `work` releases the lock and marks the mutex (`26-failure-isolation.md`, section 4). The argument is the same.
+
 Between the two calls this thread is the only one inside, so the `&mut` borrow is the only borrow of the value. `work` is a plain function, so it has no state to keep the borrow in; a borrow cannot be stored or sent; and `R` cannot be a borrow of the value that outlives the call. If any of these three turns out false, the mutex is unsound, and that is what the review in section 8 attacked first.
 
 **`each`.** The second stage left this out, because a form that turned an address into a borrow would have put the proof on every writer of an `unsafe` block. The form that was built keeps the proof in one place: the two functions can be called from `std` only, and `each` is their one caller. What it rests on:
@@ -3439,7 +3449,7 @@ Trying to get at the list by another way is refused or harmless: moving it into 
 
 A call that fails inside `task.attempt` while it holds a mutex marks it, and the next to lock it fails until the value is repaired (`26-failure-isolation.md`, section 4).
 
-The lock is a `pthread` mutex that reports a thread taking it twice, and the program stops with a message. Without that, `work` calling `with` on the same mutex would wait for itself for ever, or, with a lock that allows it, would hold two `&mut` borrows of one value.
+The lock is a `pthread` mutex that reports a thread taking it twice, and the call fails with a message. (Before M8 that stopped the program; it still does outside every boundary.) Without that, `work` calling `with` on the same mutex would wait for itself for ever, or, with a lock that allows it, would hold two `&mut` borrows of one value.
 
 ## 5. What moved from C to NEXUS
 
@@ -3450,7 +3460,7 @@ The lock is a `pthread` mutex that reports a thread taking it twice, and the pro
 | `middleware.c`: the table of the rate limit, behind a lock, one for the program | A `sync.Mutex<List<Slot>>` in the state of each `rate_limit`. The C file is gone |
 | `sqlite.c`: the connections that wait, behind a lock | `Pool` holds a `Shared<sync.Mutex<Idle>>`; a `Database` goes back by `Drop`; the idle ones close when the last owner of the pool ends |
 
-The plan's test for M4 was: "the HTTP server has no thread in C, a connection pool is written in safe NEXUS, and the review finds no accepted race." The first two hold with one qualification each: the thread is started by a C file, `task.c` (46 lines then, 71 now with the calls for stopping and for waiting), that knows nothing of HTTP, and the pool has no `unsafe` of its own beyond the calls of SQLite that it had.
+The plan's test for M4 was: "the HTTP server has no thread in C, a connection pool is written in safe NEXUS, and the review finds no accepted race." The first two hold with one qualification each: the thread is started by a C file, `task.c` (46 lines then, 171 today with the calls for stopping and for waiting and the threads that are kept), that knows nothing of HTTP, and the pool has no `unsafe` of its own beyond the calls of SQLite that it had.
 
 ## 6. Asking a task to stop
 
@@ -3485,6 +3495,8 @@ A turn says what is to become of the connection: `Wait`, `WaitUntil(time)`, `Wai
 `std/net/http` is built on it, and its turn is one function for both places. A connection that sends nothing for `park_after` (5 milliseconds) after an answer is set aside. A request that has come in part is set aside at once, with the head that was read, how far the chunks have been taken, and the time by which the rest must be here. The loop reads what arrives for such a request, once for each arrival, and gives it a thread only when it is whole, for the handler; or when 4,096 bytes came with more behind them, so that a large upload is not the loop's work. An answer that the socket does not take is kept with the connection and sent as room appears, under `write_time`; the handler's thread waits for room `park_after` at a time first. So a client that sends or reads slowly holds no thread, and a byte now and then does not begin its time again.
 
 **With a layer such as TLS (M5).** A connection whose handshake is not done gets its turn on a thread and not on the loop, because the steps of a handshake are work, and the handshake must be done within `head_time`. A layer can hold bytes that it has already taken from the socket, and the set does not wake for those, so after a turn that says to wait the loop gives another while the layer still has bytes and each turn takes some. A layer can also have to write before it can read; the socket is then watched for room as well.
+
+**Since M9 and M10.** A message posted to the mailbox of a connection also gives it a turn, and HTTP can send an answer in parts without a thread (`29-waiting-connections.md`). HTTP can hand a connection to another protocol, such as WebSocket. A connection that the loop closes, for its time or for `net.stop`, is dropped on a thread, and after `net.stop` one that comes to wait to read is closed (`30-websocket-pubsub.md`, sections 3 and 5).
 
 This is not a scheduler of green threads. A handler that waits, for a database or another server, holds its thread while it does. What is taken away is the cost of the connections that say nothing, or say or take it slowly.
 
@@ -3554,7 +3566,7 @@ Fixed after the review, and each with tests:
 | `head_time = 0` or `body_time = 0`, which were no limit, answered 408 to a request in two parts | the time was added to now | 0 or less is no limit again; a very long time no longer overflows, in `net.read_within` either |
 | Lines after the last chunk had no total limit: one connection took the server to 1.1 GB in a second. The committed server did the same | each line was limited, not their number | 8 KiB of trailers (431), and framing held to 16 KiB and 8 bytes for each byte of body (413) |
 | `nexus test --timeout` waited as long as a program that the test had started | that program holds the output pipes open | the runner takes what is there after a second |
-| Slow clients cost several times the CPU | a thread for every arrival | not fixed, see section 7 |
+| Slow clients cost several times the CPU | a thread for every arrival | not fixed then; the third stage did (section 7) |
 
 With these fixes in, Linux arm64 was run again: the suite passed, the 149 tests of `std` and the 13 and 23 of the packages gave no report under either sanitizer, and neither did 10 more runs of the HTTP tests under the thread sanitizer.
 
@@ -3597,6 +3609,8 @@ A second, softer criterion: if a server written this way is slower than the one 
 Status: written 2026-12-27; the owner has answered its two questions (section 7). All eight stages are done (sections 9 to 17): `task.attempt` works, a mutex held by a call that failed is marked, a task that fails ends alone, the HTTP server answers 500 for a handler that failed, `task.supervise` runs a failed task again, and what the review of stage 8 found is fixed or written down. A handler can be given a limit on its time (section 16). It is the design that `24-production-plan.md` asks for before M8 starts. What it says about the code as it stands was read from the code; what it says about cost is not measured.
 
 ## 1. What happens today
+
+"Today" is the day before the stages below were built; sections 9 to 17 say what happens now.
 
 Every check that fails ends in one function, `nxrt_panic` of `compiler/src/runtime.c`: it prints the reason and calls `exit(101)`. It is reached from the checks that the compiler writes into the program (`assert`, an index, arithmetic that overflows, a handle of an arena), from the runtime, and from the C of `std`. No destructor runs, in the failed function or in any other. A server with a thousand connections loses all of them for one bad request.
 
@@ -3649,7 +3663,7 @@ Three functions would be wrong, and not only leak:
 
 Proposed: each of the three fails in the caller, after every call it started has ended. `join` could have returned a `Result` instead; the owner chose not to change its signature (section 7).
 
-A group keeps the first failure of its tasks, and `task.failed(&group)` gives it. Each failure that goes on without ending the program also writes a line with its reason to stderr, `task failed:`, `turn failed:`, `handler failed:`, or `supervised task failed:`, so that one that nobody asks about is still seen (added when stages 5 and 6 were built). A supervisor is NEXUS code on that: it starts the task again, at most `n` times within a time.
+A group keeps the first failure of its tasks, and `task.failed(&group)` gives it. Each failure that goes on without ending the program also writes a line with its reason to stderr, `task failed:`, `turn failed:`, `handler failed:`, or `supervised task failed:`, so that one that nobody asks about is still seen (added when stages 5 and 6 were built). M10 added two: `socket failed:`, for a function of a WebSocket, which closes that socket, and `room failed:`, for a member of a room, which is taken out (`30-websocket-pubsub.md`). A supervisor is NEXUS code on that: it starts the task again, at most `n` times within a time.
 
 A channel is left as it is. A receiver waits until the channel is closed or it is asked to stop, whether its sender failed or forgot.
 
@@ -3815,7 +3829,7 @@ Done 2026-12-27.
 
 Checked by `tests/run/failure_in_handler.nx`: 10,000 requests that fail, on four connections, with 400 that do not among them, `HEAD`, a `POST` with a body, and a mutex held by a failing handler, with the leak check. `tests/run/failure_in_connection.nx` has a turn on the loop that fails, a `fresh` that fails, the connection past the most, and 20 connections each made while the call of the one before goes on: the library before this served 1 of the 20.
 
-Not done, although the plan names it under M8: a limit on the time of a handler. `task.stop_after` sets one on a group (section 2), and the server makes no group for a request, so nothing sets it for a handler.
+Not done, although the plan names it under M8: a limit on the time of a handler. `task.stop_after` sets one on a group (section 2), and the server makes no group for a request, so nothing sets it for a handler. (Built the same day in another way, section 16.)
 
 **The cost**, measured as in section 13 against the commit of stage 5:
 
@@ -4048,7 +4062,7 @@ Each ends with something that runs, and each is removed by deleting what it adde
 
 ## 10. Order against the plan, and open questions
 
-This work is not in `24-production-plan.md`. M8 is part built; M6, M7, and M9 to M12 are not. Proposed: finish M8, then N0 to N2, which are small beside M11 and give the language a user that does numeric work.
+This work is not in `24-production-plan.md`. When this was written, M8 was part built. Today M8 to M10 are built, M11 has its first item, and M6, M7, and M12 are not started. Proposed: N0 to N2 next, which are small beside M11 and give the language a user that does numeric work.
 
 1. Is the order above accepted, or does NCI come before or after the whole plan?
 2. Is the first learner to stay small and written in NEXUS (proposed), or is a neural network trained outside needed from the start?
@@ -4282,7 +4296,7 @@ net.post(&subscriber, http.event("price", &string_from("101.5")))
 
 **Data.** A mailbox is a `Shared<sync.Mutex<Mail>>`: the messages, their bytes, the limit, whether it is closed or finished, whether something has arrived since the last turn began, and the bell of the loop that serves the connection, once it is attached. A bell is a `Shared<sync.Mutex<Bell>>`: the numbers of the connections that have mail, and the descriptor that wakes the loop (`EVFILT_USER` of the loop's `kqueue`; an `eventfd` in its `epoll` set). The bell does not refer back to the server, so nothing holds itself.
 
-**A post** appends the message and, if nothing had arrived yet, rings: it puts the number of the connection on the bell and wakes the loop. Posts that follow before the turn ring nothing. A mailbox that has mail when it is attached rings at once.
+**A post** appends the message and, if nothing had arrived yet, rings: it puts the number of the connection on the bell and wakes the loop. Posts that follow before the turn ring nothing. A mailbox that has mail when it is attached rings when the turn that attached it has ended, unless that turn took the mail.
 
 **A turn** starts by marking the mail as seen, inside the lock, and then runs. After the connection is parked again, the loop or the thread looks once more: if something arrived meanwhile, it rings. Both the append and the mark happen under one lock, so a message is either there when the turn takes the mail or rings after it. A turn that does not take its mail gets no further turn for it until another post, so there is no spinning.
 
@@ -4363,7 +4377,7 @@ The design goes back to the owner if the HTTP server answers more than 5% fewer 
 
 ## 10. What this does not do
 
-No WebSocket and no publish and subscribe: M10 is built on the sender. No message to a task, only to a connection; a channel does that. No delivery to another machine (M12). Nothing tells a sender that the client has received a message, only that it was queued.
+No WebSocket and no publish and subscribe: M10 is built on the sender (it has been built since: `30-websocket-pubsub.md`). No message to a task, only to a connection; a channel does that. No delivery to another machine (M12). Nothing tells a sender that the client has received a message, only that it was queued.
 
 ## 11. Stage 1: the mailbox and the loop that wakes
 
@@ -4527,7 +4541,7 @@ Only `websocket.text` and `websocket.binary` make a `websocket.Message`, and a s
 
 The time that `on` takes is not counted in the times of the client (the ping, a message that has begun). While something waits to be sent to a client, nothing more is read from it.
 
-**What is refused**, each with its close code: a frame of a client without a mask, a bit or an opcode that means nothing here, a control frame that is split or longer than 125 bytes, a part of a message where none was started, a close with a code that may not be sent (1002); text that is not UTF-8, as soon as the wrong byte comes (1007); a message larger than the limit, seen from the head of a frame before its bytes are kept (1009); more messages than the rate, a message in too many pieces (more than 128 of them, and one for every 16 bytes it has so far), a message that does not come whole in time (1008); a function of the program that fails (1011, with a line on stderr). Messages that came whole before the fault are given to the program first, and its answers sent before the close.
+**What is refused**, each with its close code: a frame of a client without a mask, a bit or an opcode that means nothing here, a control frame that is split or longer than 125 bytes, a part of a message where none was started, a new message before the last one has ended, a close with a code that may not be sent (1002); text that is not UTF-8, as soon as the wrong byte comes (1007); a message larger than the limit, seen from the head of a frame before its bytes are kept (1009); more messages than the rate, a message in too many pieces (more than 128 of them, and one for every 16 bytes it has so far), a message that does not come whole in time (1008); a function of the program that fails (1011, with a line on stderr). Messages that came whole before the fault are given to the program first, and its answers sent before the close.
 
 **The handshake** is refused with 400 if it is not one, 426 (with `Sec-WebSocket-Version: 13`) for another version, 403 for an origin that is not in the list or a connection that may have come in the clear (section 6), 401 for no user or one who was signed out while the handshake was under way, and 429 when the user or the address has its most sockets. No extension is ever agreed to. The body of the request is not kept for the life of the socket.
 
@@ -4574,7 +4588,7 @@ Every value can be changed in `Options`, or in `http.Limits` where it is the ser
 | A silent client | a ping after 30 seconds, closed 30 seconds later | OWASP: heartbeat and idle limit; no number |
 | A message that has begun | whole within 30 seconds | none of the two; so that a slow client cannot hold memory |
 | A slow reader | 1 MiB waiting (more than one user can send at once at the default rate), `write_time` for what is being sent, nothing read meanwhile | OWASP: backpressure; no number |
-| What is logged | a line for each socket closed for what its client did, and for each handshake refused for who asks: the code, the address, and the user, never a message or a token. An ordinary opening and closing get none; the access log has the handshake | OWASP: log these, never contents or tokens |
+| What is logged | a line for each socket closed for what its client did, for each that the server shuts with 1008 or whose user is no longer signed in, and for each handshake refused for who asks: the code, the address, and the user, never a message or a token. An ordinary opening and closing get none; the access log has the handshake | OWASP: log these, never contents or tokens |
 
 The numbers that neither gives (10, 100, 30 seconds, 4 KiB, 1 MiB) are a choice made here.
 

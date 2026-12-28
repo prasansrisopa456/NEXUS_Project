@@ -51,7 +51,7 @@ ${card(t('Source', 'ซอร์สโค้ด'), RELEASE
 <p class="version-bar">${RELEASE ? `nexus ${esc(RELEASE.version)}` : t('No release yet', 'ยังไม่มีรุ่นที่ออก')}</p>
 <div class="files">
 ${table(
-  [t('File name', 'ชื่อไฟล์'), t('Kind', 'ชนิด'), 'OS', 'Arch', t('Size', 'ขนาด'), 'SHA256 Checksum'],
+  [t('File name', 'ชื่อไฟล์'), t('Kind', 'ชนิด'), t('OS', 'ระบบปฏิบัติการ'), t('Arch', 'สถาปัตยกรรม'), t('Size', 'ขนาด'), 'SHA256 Checksum'],
   FILES.map(({ id, kind, os, arch }) => {
     const file = RELEASE?.files[id];
     const name = esc(fileName(id));

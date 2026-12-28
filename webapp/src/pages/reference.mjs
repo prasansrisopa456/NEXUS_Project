@@ -5,6 +5,7 @@ import { join, relative } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { esc, slug, table, note, href, REPO } from '../ui.mjs';
 import { markdown } from '../markdown.mjs';
+import { thai } from '../../translate.mjs';
 
 // Design documents by group, each with a line in Thai. A document that is
 // not listed fails the build.
@@ -87,7 +88,18 @@ export default (ctx) => {
   const listed = GROUPS.flatMap(([, , list]) => list.map(([name]) => name));
   const missing = docs.filter((d) => !listed.includes(d));
   if (missing.length) throw new Error(`documents without a place in reference.mjs: ${missing.join(', ')}`);
-  const titleOf = (name) => read(`docs/${name}.md`).match(/^# (.+)$/m)[1].replace(/^\d+ — /, '');
+  // A source as a page of `lang` shows it: the English, or its Thai from
+  // th/ with the same ids on the headings.
+  const render = (lang, key, english, options) => {
+    const html = markdown(english, { ...options, lang });
+    if (lang === 'en' || !english.trim()) return html;
+    const ids = [...html.matchAll(/<h[1-6] id="([^"]+)"/g)].map((m) => m[1]);
+    return markdown(thai(key, english), { ...options, lang, ids });
+  };
+  const titleOf = (name, lang) => {
+    const english = read(`docs/${name}.md`);
+    return (lang === 'th' ? thai(`docs/${name}.md`, english) : english).match(/^# (.+)$/m)[1].replace(/^\d+ — /, '');
+  };
 
   // The sections of the guide, each a page, with the files whose API it shows.
   const guide = read('std/README.md');
@@ -115,14 +127,19 @@ export default (ctx) => {
   // Functions and types of a `nexus doc` output, for the search box.
   const names = (doc, module, path) => [...doc.matchAll(/^#### (\w+)$/gm)].map(([, name]) => ({ t: `${module}.${name}`, p: path, k: 'std', id: `${slug(module)}-${name.toLowerCase()}` }));
   ctx.symbols = [];
-  const api = (doc, lang, from, module) => {
+  const api = (doc, lang, key, from, module) => {
     // Drop the file's own title and opening comment: the guide above says it.
-    const body = doc.slice(Math.max(0, doc.search(/^### /m)));
-    return doc.search(/^### /m) < 0 ? '' : markdown(body, { lang, from, links, prefix: `${slug(module)}-` });
+    const at = doc.search(/^### /m);
+    return at < 0 ? '' : render(lang, key, doc.slice(at), { from, links, prefix: `${slug(module)}-` });
   };
+  // The guide of `std` and its sections, in `lang`.
+  const guideIn = (lang) => (lang === 'en' ? guide : thai('std/README.md', guide));
+  // The heading ids of the English, to be those of the Thai.
+  const idsOf = (english, options) => [...markdown(english, options).matchAll(/<h[1-6] id="([^"]+)"/g)].map((m) => m[1]);
+  const renderPart = (lang, english, translated, options) => (lang === 'en' ? markdown(english, { ...options, lang }) : markdown(translated, { ...options, lang, ids: idsOf(english, { ...options, lang }) }));
 
   const pages = [];
-  const sidebarDocs = (current) => (lang, t) => GROUPS.map(([en, th, list]) => `<p>${t(en, th)}</p><ul>${list.map(([name]) => `<li><a href="${href(lang, `docs/${name}/`)}"${name === current ? ' aria-current="page"' : ''}>${esc(titleOf(name))}</a></li>`).join('')}</ul>`).join('');
+  const sidebarDocs = (current) => (lang, t) => GROUPS.map(([en, th, list]) => `<p>${t(en, th)}</p><ul>${list.map(([name]) => `<li><a href="${href(lang, `docs/${name}/`)}"${name === current ? ' aria-current="page"' : ''}>${esc(titleOf(name, lang))}</a></li>`).join('')}</ul>`).join('');
   const sidebarStd = (current) => (lang) => `<p>std</p><ul class="mono">${sections.map((s) => `<li><a href="${href(lang, `std/${s.first}/`)}"${s.first === current ? ' aria-current="page"' : ''}>${s.first}</a></li>`).join('')}</ul>`;
 
   pages.push({
@@ -141,26 +158,29 @@ export default (ctx) => {
       ];
       return `<h2 id="guides">${t('Guides', 'คู่มือ')}</h2><ul class="index">${guides.map(([p, en, th, den, dth]) => `<li><a href="${href(lang, p)}">${t(en, th)}</a><span>${t(den, dth)}</span></li>`).join('')}</ul>
 <h2 id="design">${t('Design documents', 'เอกสารออกแบบ')}</h2>
-${note(t('Much of this set is a proposal. Where it differs from what is built, the code and the v0.1 scope document say what is true today.', 'เอกสารชุดนี้หลายส่วนเป็นข้อเสนอ ถ้าต่างจากสิ่งที่สร้างจริง ให้ยึดโค้ดและเอกสารขอบเขต v0.1 ตัวเอกสารเขียนเป็นภาษาอังกฤษ ด้านล่างมีคำอธิบายภาษาไทยของแต่ละฉบับ'))}
-${GROUPS.map(([en, th, list]) => `<h3>${t(en, th)}</h3><ul class="index">${list.map(([name, line]) => `<li><a href="${href(lang, `docs/${name}/`)}">${esc(titleOf(name))}</a>${lang === 'th' ? `<span>${line}</span>` : ''}</li>`).join('')}</ul>`).join('')}`;
+${note(t('Much of this set is a proposal. Where it differs from what is built, the code and the v0.1 scope document say what is true today.', 'เอกสารชุดนี้หลายส่วนเป็นข้อเสนอ ถ้าต่างจากสิ่งที่สร้างจริง ให้ยึดโค้ดและเอกสารขอบเขต v0.1 หน้าภาษาไทยแปลจากต้นฉบับภาษาอังกฤษ ถ้าความหมายต่างกันให้ยึดต้นฉบับ'))}
+${GROUPS.map(([en, th, list]) => `<h3>${t(en, th)}</h3><ul class="index">${list.map(([name, line]) => `<li><a href="${href(lang, `docs/${name}/`)}">${esc(titleOf(name, lang))}</a>${lang === 'th' ? `<span>${line}</span>` : ''}</li>`).join('')}</ul>`).join('')}`;
     },
   });
 
   for (const [, , list] of GROUPS) {
     for (const [name, line] of list) {
-      const title = titleOf(name);
+      const title = titleOf(name, 'en');
+      const titleTh = titleOf(name, 'th');
       pages.push({
         path: `docs/${name}/`,
         section: 'docs/',
         crumbs: [['docs/', 'Docs', 'เอกสาร']],
-        title: { en: title, th: title },
+        title: { en: title, th: titleTh },
         description: { en: title, th: line },
         lead: { en: '', th: line },
         sidebar: sidebarDocs(name),
         body: (t, lang) => {
-          const body = read(`docs/${name}.md`).replace(/^# .+\n/, '');
-          const thai = lang === 'th' ? note('เอกสารฉบับนี้เป็นภาษาอังกฤษตามต้นฉบับใน repository') : '';
-          return `${thai}<div lang="en">${markdown(body, { lang, from: `docs/${name}.md`, links })}</div><p class="source"><a href="${REPO}/blob/master/docs/${name}.md">${t('Source of this page', 'ต้นฉบับของหน้านี้')}</a></p>`;
+          const english = read(`docs/${name}.md`);
+          const said = lang === 'th' ? note('หน้านี้แปลจากต้นฉบับภาษาอังกฤษใน repository ถ้าความหมายต่างกันให้ยึดต้นฉบับ') : '';
+          const options = { from: `docs/${name}.md`, links };
+          const html = renderPart(lang, english.replace(/^# .+\n/, ''), lang === 'th' ? thai(`docs/${name}.md`, english).replace(/^\s*# .+\n/, '') : '', options);
+          return `${said}<div lang="${lang}">${html}</div><p class="source"><a href="${REPO}/blob/master/docs/${name}.md">${t('Source of this page', 'ต้นฉบับของหน้านี้')}</a></p>`;
         },
       });
     }
@@ -180,10 +200,10 @@ ${GROUPS.map(([en, th, list]) => `<h3>${t(en, th)}</h3><ul class="index">${list.
       if (!STD_TH[s.first]) throw new Error(`no Thai line for std/${s.first}`);
       return `<li><a href="${href(lang, `std/${s.first}/`)}"><code>std/${s.first}</code></a><span>${lang === 'th' ? STD_TH[s.first] : esc(en).replace(/`([^`]+)`/g, '<code>$1</code>')}</span></li>`;
     }).join('')}</ul>
-<div lang="en">${markdown(other.map((chunk) => `## ${chunk}`).join(''), { lang, from: 'std/README.md', links, anchors })}</div>`,
+<div lang="${lang}">${renderPart(lang, other.map((chunk) => `## ${chunk}`).join(''), guideIn(lang).split(/^## /m).slice(1).filter((chunk) => !chunk.startsWith('`')).map((chunk) => `## ${chunk}`).join(''), { from: 'std/README.md', links, anchors })}</div>`,
   });
 
-  for (const s of sections) {
+  for (const [at, s] of sections.entries()) {
     const docsOf = s.modules.map((m) => [m, nexusDoc(`std/${m}.nx`)]);
     for (const [m, doc] of docsOf) ctx.symbols.push(...names(doc, m.split('/').pop(), `std/${s.first}/`));
     pages.push({
@@ -195,9 +215,9 @@ ${GROUPS.map(([en, th, list]) => `<h3>${t(en, th)}</h3><ul class="index">${list.
       lead: { en: '', th: STD_TH[s.first] },
       sidebar: sidebarStd(s.first),
       body: (t, lang) => `
-<div lang="en">${markdown(s.text, { lang, from: 'std/README.md', links, anchors })}</div>
+<div lang="${lang}">${renderPart(lang, s.text, guideIn(lang).split(/^## /m).slice(1).filter((chunk) => chunk.startsWith('`'))[at].split('\n').slice(1).join('\n'), { from: 'std/README.md', links, anchors })}</div>
 <h2 id="api">API</h2>
-${docsOf.map(([m, doc]) => `<h3 class="module"><code>import "std/${m}"</code></h3><div lang="en" class="api">${api(doc, lang, `std/${m}.nx`, m.split('/').pop()) || `<p>${t('No public declarations.', 'ไม่มีการประกาศสาธารณะ')}</p>`}</div>`).join('')}
+${docsOf.map(([m, doc]) => `<h3 class="module"><code>import "std/${m}"</code></h3><div lang="${lang}" class="api">${api(doc, lang, `api/std/${m}.md`, `std/${m}.nx`, m.split('/').pop()) || `<p>${t('No public declarations.', 'ไม่มีการประกาศสาธารณะ')}</p>`}</div>`).join('')}
 <p class="source"><a href="${REPO}/blob/master/std/${s.first}.nx">${t('Source', 'ซอร์สโค้ด')}</a></p>`,
     });
   }
@@ -225,9 +245,9 @@ ${table([t('Package', 'แพ็กเกจ'), t('What it is', 'คืออะ
       lead: { en, th },
       toc: true,
       body: (t, lang) => `
-<div lang="en">${markdown(read(`packages/${name}/README.md`).replace(/^# .+\n/, ''), { lang, from: `packages/${name}/README.md`, links, anchors })}</div>
+<div lang="${lang}">${renderPart(lang, read(`packages/${name}/README.md`).replace(/^# .+\n/, ''), lang === 'th' ? thai(`packages/${name}/README.md`, read(`packages/${name}/README.md`)).replace(/^\s*# .+\n/, '') : '', { from: `packages/${name}/README.md`, links, anchors })}</div>
 <h2 id="api">API</h2>
-<div lang="en" class="api">${api(doc, lang, `packages/${name}/lib.nx`, name)}</div>
+<div lang="${lang}" class="api">${api(doc, lang, `api/packages/${name}.md`, `packages/${name}/lib.nx`, name)}</div>
 <p class="source"><a href="${REPO}/tree/master/packages/${name}">${t('Source', 'ซอร์สโค้ด')}</a></p>`,
     });
   }

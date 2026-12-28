@@ -44,7 +44,7 @@ net.post(&subscriber, http.event("price", &string_from("101.5")))
 
 **Data.** A mailbox is a `Shared<sync.Mutex<Mail>>`: the messages, their bytes, the limit, whether it is closed or finished, whether something has arrived since the last turn began, and the bell of the loop that serves the connection, once it is attached. A bell is a `Shared<sync.Mutex<Bell>>`: the numbers of the connections that have mail, and the descriptor that wakes the loop (`EVFILT_USER` of the loop's `kqueue`; an `eventfd` in its `epoll` set). The bell does not refer back to the server, so nothing holds itself.
 
-**A post** appends the message and, if nothing had arrived yet, rings: it puts the number of the connection on the bell and wakes the loop. Posts that follow before the turn ring nothing. A mailbox that has mail when it is attached rings at once.
+**A post** appends the message and, if nothing had arrived yet, rings: it puts the number of the connection on the bell and wakes the loop. Posts that follow before the turn ring nothing. A mailbox that has mail when it is attached rings when the turn that attached it has ended, unless that turn took the mail.
 
 **A turn** starts by marking the mail as seen, inside the lock, and then runs. After the connection is parked again, the loop or the thread looks once more: if something arrived meanwhile, it rings. Both the append and the mark happen under one lock, so a message is either there when the turn takes the mail or rings after it. A turn that does not take its mail gets no further turn for it until another post, so there is no spinning.
 
@@ -125,7 +125,7 @@ The design goes back to the owner if the HTTP server answers more than 5% fewer 
 
 ## 10. What this does not do
 
-No WebSocket and no publish and subscribe: M10 is built on the sender. No message to a task, only to a connection; a channel does that. No delivery to another machine (M12). Nothing tells a sender that the client has received a message, only that it was queued.
+No WebSocket and no publish and subscribe: M10 is built on the sender (it has been built since: `30-websocket-pubsub.md`). No message to a task, only to a connection; a channel does that. No delivery to another machine (M12). Nothing tells a sender that the client has received a message, only that it was queued.
 
 ## 11. Stage 1: the mailbox and the loop that wakes
 

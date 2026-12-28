@@ -2,12 +2,14 @@
 //   1. every program in examples/ gives the output the pages show;
 //   2. the command page has every command of the compiler;
 //   3. every link and anchor inside the site leads somewhere;
-//   4. no page has inline script or style, which the headers forbid.
+//   4. no page has inline script or style, which the headers forbid;
+//   5. every document, guide, and API has its Thai, of the text as it is.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMMANDS } from './src/pages/cli.mjs';
+import { problems as untranslated } from './translate.mjs';
 
 const web = dirname(fileURLToPath(import.meta.url));
 const repo = process.env.NEXUS_REPO ?? resolve(web, '..');
@@ -67,6 +69,8 @@ for (const lang of ['en', 'th']) {
     if (!pages.has(path) || (hash && !ids.get(path).has(hash))) problems.push(`search (${lang}): "${entry.t}" points at ${entry.u}`);
   }
 }
+
+problems.push(...untranslated(repo, nexus));
 
 if (problems.length) {
   console.error([...new Set(problems)].slice(0, 60).join('\n'));

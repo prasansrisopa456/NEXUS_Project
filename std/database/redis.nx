@@ -906,8 +906,8 @@ pub struct Pool {
     private config: Shared<Config>,
 }
 
-/// A pool of at most `most` connections. None is made until one is
-/// taken.
+/// A pool of at most `most` connections; below 1 is 1. None is made
+/// until one is taken.
 pub fn pool(config: Config, most: i32) -> Pool {
     let most = if most < 1 { 1 } else { most }
     Pool { shelf: shared_new(sync.mutex(Shelf { idle: list_new(), open: 0, most: most })), config: shared_new(config) }

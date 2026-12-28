@@ -308,7 +308,7 @@ fn run_given<S>(given: &Given<S>) {
 }
 
 /// `start`, for work that owns what it is given: `work` is called on
-/// the new thread with `value`, which it can change and end. False if
+/// the thread of the task with `value`, which it can change and end. False if
 /// the system gave no thread; `value` is then ended.
 pub fn start_with<S>(group: &Group, value: S, work: fn(S)) -> bool {
     start(group, bind(Given { value: holding(value), work: work }, run_given))
@@ -375,7 +375,7 @@ fn run_promise<S, R>(promise: &Promise<S, R>) {
     sync.with(&promise.result, outcome, push_one)
 }
 
-/// Calls `work` with `value` on a new thread and keeps what it
+/// Calls `work` with `value` on a thread of its own and keeps what it
 /// returns for `join`. Nothing if the system gave no thread.
 pub fn spawn<S, R>(group: &Group, value: S, work: fn(S) -> R) -> Option<Task<R>> {
     let none: List<Result<R, Failure>> = list_new()

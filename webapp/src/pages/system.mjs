@@ -22,7 +22,7 @@ export default (ctx) => [
 <h2 id="parts">${t('The parts', 'ส่วนประกอบ')}</h2>
 ${table([t('Part', 'ส่วน'), t('What it does', 'หน้าที่'), t('Where', 'อยู่ที่')], [
   [t('Compiler', 'Compiler'), t('Reads, checks, and translates a program. Written in Rust.', 'อ่าน ตรวจ และแปลโปรแกรม เขียนด้วย Rust'), '<code>compiler/</code>'],
-  [t('C runtime', 'Runtime ภาษา C'), t('Strings and the stop on a failed check. Compiled with every program.', 'จัดการ string และการหยุดเมื่อตรวจไม่ผ่าน compile ไปกับทุกโปรแกรม'), '<code>compiler/src/runtime.c</code>'],
+  [t('C runtime', 'Runtime ภาษา C'), t('Strings, lists, arenas, and what happens when a check fails. Compiled with every program.', 'จัดการ string, list, arena และสิ่งที่เกิดขึ้นเมื่อตรวจไม่ผ่าน compile ไปกับทุกโปรแกรม'), '<code>compiler/src/runtime.c</code>'],
   [t('Standard library', 'ไลบรารีมาตรฐาน'), t('NEXUS, with small C files where it meets the system.', 'เขียนด้วย NEXUS และมีไฟล์ C ขนาดเล็กตรงจุดที่ต่อกับระบบ'), '<code>std/</code>'],
   [t('Packages', 'แพ็กเกจ'), t('JWT, PostgreSQL, SQLite.', 'JWT, PostgreSQL, SQLite'), '<code>packages/</code>'],
   ['clang / LLVM', t('Turns LLVM IR into machine code and links it.', 'แปลง LLVM IR เป็นรหัสเครื่องและ link'), t('From your system', 'ของระบบคุณ')],
@@ -52,7 +52,7 @@ ${note(t('Look inside: <code>nexus emit-ir file.nx</code> prints the NEXUS IR an
     (t) => `
 <h2 id="choose">${t('Which one to use', 'เลือกใช้อย่างไร')}</h2>
 ${table([t('You need', 'ต้องการ'), t('Use', 'ใช้'), t('Checked', 'ตรวจเมื่อ'), t('Cost', 'ต้นทุน')], [
-  [t('One owner of a value', 'ค่าที่มีเจ้าของคนเดียว'), t('Ownership', 'Ownership'), t('At compile time', 'ตอน compile'), t('None', 'ไม่มี')],
+  [t('One owner of a value', 'ค่าที่มีเจ้าของคนเดียว'), t('Ownership', 'ความเป็นเจ้าของ'), t('At compile time', 'ตอน compile'), t('None', 'ไม่มี')],
   [t('To read or change without taking', 'อ่านหรือแก้โดยไม่เอาไป'), '<code>&amp;</code>, <code>&amp;mut</code>', t('At compile time', 'ตอน compile'), t('None, apart from one check when two list elements are lent to one call', 'ไม่มี ยกเว้นการตรวจหนึ่งครั้งเมื่อยืมสมาชิก list สองตัวในการเรียกเดียว')],
   [t('Graphs, parent links, cycles', 'กราฟ ลิงก์กลับหาแม่ วงวน'), '<code>Arena</code> + <code>Handle</code>', t('At run time, on each use', 'ตอนรัน ทุกครั้งที่ใช้'), t('A comparison of generations', 'การเทียบเลข generation หนึ่งครั้ง')],
   [t('Several owners', 'หลายเจ้าของ'), '<code>Shared&lt;T&gt;</code>', t('Counted at run time', 'นับตอนรัน'), t('A count, and a copy on write', 'การนับ และการคัดลอกเมื่อแก้')],
@@ -74,7 +74,7 @@ print(name)`, 'nexus')}
 
 <h2 id="arenas">${t('Arenas and handles', 'Arena และ handle')}</h2>
 <p>${t('An arena keeps its values in slots, each with a generation number. A handle carries the slot and the generation it was made for. When a value is removed the generation moves on, so an old handle no longer matches, also if a new value has taken the same slot.', 'arena เก็บค่าเป็นช่อง แต่ละช่องมีเลข generation handle จำทั้งช่องและ generation ตอนที่สร้าง เมื่อลบค่า generation จะเลื่อนไป handle เก่าจึงไม่ตรงอีก แม้มีค่าใหม่มาใช้ช่องเดิม')}</p>
-<div class="diagram"><table class="slots"><caption>${t('A stale handle is caught by its generation', 'handle เก่าถูกจับได้จากเลข generation')}</caption><tr><th>${t('slot', 'ช่อง')}</th><td>0</td><td>1</td><td>2</td></tr><tr><th>${t('value', 'ค่า')}</th><td>a</td><td class="hot">e</td><td>d</td></tr><tr><th>generation</th><td>1</td><td class="hot">2</td><td>1</td></tr></table><p><code>handle(slot 1, generation 1)</code> ≠ <b>generation 2</b></p></div>
+<div class="diagram"><table class="slots"><caption>${t('A stale handle is caught by its generation', 'handle เก่าถูกจับได้จากเลข generation')}</caption><tr><th>${t('slot', 'ช่อง')}</th><td>0</td><td>1</td><td>2</td></tr><tr><th>${t('value', 'ค่า')}</th><td>a</td><td class="hot">e</td><td>d</td></tr><tr><th>${t('generation', 'เลข generation')}</th><td>1</td><td class="hot">2</td><td>1</td></tr></table><p><code>handle(slot 1, generation 1)</code> ≠ <b>generation 2</b></p></div>
 ${example(ctx.web, t, 'arena')}
 
 <h2 id="shared">Shared&lt;T&gt;</h2>
@@ -85,6 +85,8 @@ ${example(ctx.web, t, 'arena')}
 <li>${t('An index outside a list or string.', 'index เกินขอบของ list หรือ string')}</li>
 <li>${t('Integer overflow. <code>+%</code>, <code>-%</code>, and <code>*%</code> wrap on purpose.', 'จำนวนเต็ม overflow (ถ้าต้องการให้วนค่าให้ใช้ <code>+%</code>, <code>-%</code>, <code>*%</code>)')}</li>
 <li>${t('A handle whose value was removed.', 'handle ของค่าที่ถูกลบแล้ว')}</li>
+<li>${t('A division by zero.', 'การหารด้วยศูนย์')}</li>
+<li>${t('A pop from an empty list.', 'การ pop จาก list ว่าง')}</li>
 <li>${t('A failed <code>assert</code>.', '<code>assert</code> ไม่ผ่าน')}</li>
 </ul>
 <p>${t('The program prints the reason with file and line and exits with code 101. That is in <code>main</code>. Inside <code>task.attempt</code> the call returns the reason as a value instead; a task that fails ends alone; the HTTP server answers 500. In all three, what was held is released.', 'โปรแกรมพิมพ์สาเหตุพร้อมไฟล์และบรรทัด แล้วจบด้วย exit code 101 กรณีนี้คือใน <code>main</code> ส่วนใน <code>task.attempt</code> การเรียกจะส่งสาเหตุกลับมาเป็นค่าแทน task ที่พังจบเฉพาะตัวมัน และ HTTP server ตอบ 500 ทั้งสามกรณีคืนทุกอย่างที่ถืออยู่')}</p>
@@ -95,7 +97,7 @@ ${example(ctx.web, t, 'arena')}
 
   page('how-it-works/concurrency/',
     { en: 'Concurrency and servers', th: 'การทำงานพร้อมกันและ server' },
-    { en: 'One rule keeps threads apart, and the language had it before it had threads.', th: 'กฎข้อเดียวกัน thread ออกจากกัน และเป็นกฎที่ภาษามีอยู่ก่อนจะมี thread' },
+    { en: 'One rule keeps threads apart, and the language had it before it had threads.', th: 'กฎข้อเดียวแยก thread ออกจากกัน และภาษามีกฎนี้อยู่ก่อนจะมี thread' },
     (t, lang) => `
 <h2 id="rule">${t('The rule', 'กฎ')}</h2>
 <p>${t('A thread reaches a value only through the state of the function it runs. That state is owned, and the function gets it as <code>&amp;State</code>. No safe code can write through a <code>&amp;</code> borrow, so any type may cross to another thread. There are no <code>Send</code> or <code>Sync</code> markers.', 'thread เข้าถึงค่าได้ผ่าน state ของฟังก์ชันที่มันรันเท่านั้น state นั้นมีเจ้าของ และฟังก์ชันได้รับเป็น <code>&amp;State</code> โค้ดปลอดภัยเขียนผ่านการยืมแบบ <code>&amp;</code> ไม่ได้ ดังนั้นทุกชนิดข้ามไป thread อื่นได้ โดยไม่ต้องมีตัวกำกับ <code>Send</code> หรือ <code>Sync</code>')}</p>
@@ -108,6 +110,7 @@ ${table([t('Function', 'ฟังก์ชัน'), t('For', 'ใช้ทำ')]
   ['<code>task.map</code>', t('Apply a function to a list on several threads; results in order.', 'ใช้ฟังก์ชันกับทั้ง list บนหลาย thread ผลลัพธ์เรียงตามลำดับ')],
   ['<code>task.each</code>', t('Change the elements of a borrowed list where they are.', 'แก้สมาชิกของ list ที่ยืมมา โดยไม่ย้ายออก')],
   ['<code>task.stop</code>, <code>stop_after</code>', t('Ask tasks to stop. Waits that can answer "nothing" return at once.', 'ขอให้ task หยุด การรอที่ตอบว่าไม่มีค่าได้จะคืนทันที')],
+  ['<code>task.attempt</code>, <code>supervise</code>', t('Get a failure back as a value; run a failed task again.', 'รับความผิดพลาดกลับมาเป็นค่า และรัน task ที่พังใหม่')],
 ])}
 <h2 id="sharing">${t('Changing shared data', 'การแก้ข้อมูลร่วมกัน')}</h2>
 <p>${t('A <code>sync.Mutex</code> owns its value: the only way to it is <code>sync.with</code>, which holds the lock while your function runs. A borrow cannot be stored, so none escapes the lock. An <code>Atomic</code> is a number without a lock; a <code>Channel</code> hands values from one thread to another.', '<code>sync.Mutex</code> เป็นเจ้าของค่าของมันเอง ทางเดียวที่เข้าถึงได้คือ <code>sync.with</code> ซึ่งถือ lock ไว้ขณะรันฟังก์ชันของคุณ และเพราะการยืมเก็บไม่ได้ จึงไม่มีการยืมหลุดออกนอก lock <code>Atomic</code> คือตัวเลขที่ไม่ต้องใช้ lock ส่วน <code>Channel</code> ส่งค่าระหว่าง thread')}</p>
@@ -120,6 +123,22 @@ ${note(t('The compiler does not prevent deadlock. Take one mutex at a time, or a
 <li>${t('Slow reads and writes go back to the watching thread. A finished thread waits one second for more work.', 'การอ่านเขียนที่ช้ากลับไปให้ thread ที่เฝ้า socket thread ที่เสร็จงานรองานใหม่ 1 วินาที')}</li>
 </ol>
 <p>${t('With 10,000 idle connections and 16 clients asking, the NEXUS server used 58.6 MB and 1 thread on an Apple M4 Max; the figures for Rust with a thread per connection and for Go are on the', 'เมื่อมีการเชื่อมต่อว่าง 10,000 เส้นและ client 16 ตัวยิง request พร้อมกัน server ของ NEXUS ใช้ 58.6 MB และ 1 thread บน Apple M4 Max ตัวเลขของ Rust แบบ thread ต่อการเชื่อมต่อและของ Go อยู่ที่หน้า')} <a href="${href(lang, 'benchmarks/')}">${t('benchmarks page', 'ผลวัด')}</a>.</p>
+<h2 id="push">${t('Sending to a connection that waits', 'ส่งไปยังการเชื่อมต่อที่รออยู่')}</h2>
+<p>${t('A connection that waits can have a mailbox, made with <code>net.mailbox</code>. The connection owns it, and any task that holds a sender posts to it with <code>net.post</code>. The post wakes the connection, so no thread waits for it meanwhile. The mailbox has a limit in bytes, and <code>post</code> never waits.', 'การเชื่อมต่อที่รออยู่มี mailbox ได้ สร้างด้วย <code>net.mailbox</code> การเชื่อมต่อเป็นเจ้าของ และ task ใดที่ถือ sender ส่งข้อความเข้าไปได้ด้วย <code>net.post</code> การส่งจะปลุกการเชื่อมต่อขึ้นมา ระหว่างนั้นจึงไม่มี thread ต้องรอ mailbox จำกัดขนาดเป็น byte และ <code>post</code> ไม่ต้องรอ')}</p>
+${block(`fn prices(feed: &Feed, request: &mut http.Request) -> http.Response {
+    let box = net.mailbox(64 * 1024)
+    subscribe(feed, net.sender(&box))
+    http.events(box)                 // 200, text/event-stream
+}
+
+// in any task
+net.post(&subscriber, http.event("price", &string_from("101.5")))`, 'nexus')}
+${table([t('Built on it', 'สิ่งที่สร้างบนกลไกนี้'), t('For', 'ใช้ทำ')], [
+  ['<code>http.streamed</code>, <code>http.events</code>', t('An answer sent in parts, and server-sent events.', 'คำตอบที่ส่งทีละส่วน และ server-sent events')],
+  ['<code>std/net/websocket</code>', t('WebSocket on the HTTP server. The defaults check the origin and who is signed in, and limit sizes and rates.', 'WebSocket บน HTTP server ค่าตั้งต้นตรวจ origin และผู้ใช้ที่ลงชื่อเข้าใช้ พร้อมจำกัดขนาดและอัตราการส่ง')],
+  ['<code>std/net/pubsub</code>', t('Rooms by name. A room is not made without a function that says who may join and publish.', 'ห้องที่เรียกตามชื่อ สร้างห้องไม่ได้ถ้าไม่มีฟังก์ชันที่บอกว่าใครเข้าร่วมและส่งข้อความได้')],
+])}
+<p>${t('All of this is on one machine. There is no WebSocket client. On Linux ARM64 in Docker, one event posted to 10,000 waiting clients reached the last of them after 16.4 ms, and in Elixir after 16.9 ms, with 51 MB held against 356 MB.', 'ทั้งหมดนี้ทำงานในเครื่องเดียว และยังไม่มี WebSocket client จากการวัดบน Linux ARM64 ใน Docker event เดียวที่ส่งให้ client ที่รออยู่ 10,000 ตัว ถึงตัวสุดท้ายใน 16.4 ms ส่วน Elixir ใช้ 16.9 ms โดย NEXUS ใช้หน่วยความจำ 51 MB เทียบกับ 356 MB')}</p>
 <h2 id="limits">${t('Limits', 'ข้อจำกัด')}</h2>
 <ul>
 <li>${t('A task is a system thread. Starting one and waiting for it took about 12 µs on an Apple M4 Max.', 'task คือ thread ของระบบ การสร้างและรอใช้เวลาราว 12 µs บน Apple M4 Max')}</li>
@@ -168,6 +187,7 @@ ${table([t('Check', 'การตรวจ'), t('Detail', 'รายละเอ
 <ul>
 <li>${t('No one outside the project has reviewed the compiler, the protocols, or the use of OpenSSL.', 'ยังไม่มีคนนอกโครงการตรวจ compiler, protocol หรือการใช้ OpenSSL')}</li>
 <li>${t('The signing code of ML-DSA has not been reviewed for timing leaks.', 'โค้ดลงลายเซ็น ML-DSA ยังไม่ได้ตรวจเรื่องการรั่วไหลผ่านเวลาทำงาน')}</li>
+<li>${t('The fuzzer does not reach WebSocket yet. Its tests speak the protocol byte by byte, and the Autobahn test suite is run by hand, not in CI.', 'fuzzer ยังไม่ครอบคลุม WebSocket ชุดทดสอบของมันส่งข้อมูลตาม protocol ทีละ byte และชุดทดสอบ Autobahn ต้องรันด้วยมือ ไม่ได้รันใน CI')}</li>
 <li>${t('There is no formal specification or proof of the borrow rules.', 'ยังไม่มีข้อกำหนดแบบเป็นทางการหรือการพิสูจน์กฎการยืม')}</li>
 </ul>
 `),

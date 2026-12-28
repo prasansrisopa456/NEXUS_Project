@@ -8,9 +8,9 @@
 // shared, put it in a `Mutex`: the only way to its value is `with`,
 // which lets one thread in at a time.
 //
-// Every `unsafe` block of this module is a call of `sync.c`, or the
-// one place in `enter` where the lock that was just taken is what
-// makes a `&mut` borrow of the value right.
+// Every `unsafe` block of this module is a call of `sync.c`, or one of
+// the places where the lock that is held is what makes a `&mut` borrow
+// of the value right.
 
 extern "sync.c" "pthread" fn nxsync_lock_new() -> Ptr
 extern "sync.c" "pthread" fn nxsync_lock_free(lock: Ptr)
@@ -43,9 +43,6 @@ impl Drop for Lock {
     }
 }
 
-/// A value that many threads can change, one at a time. Share it by
-/// putting it in a `Shared`, or in the state of a function made with
-/// `bind`; change it with `with`.
 // Holds a lock until it goes out of scope, which is also the case when
 // the function that holds it fails. If it goes while `work` runs, `work`
 // failed, and the lock is marked before it is let go.
@@ -69,6 +66,9 @@ fn hold(lock: &Lock) -> Held {
     Held { handle: lock.handle, working: false }
 }
 
+/// A value that many threads can change, one at a time. Share it by
+/// putting it in a `Shared`, or in the state of a function made with
+/// `bind`; change it with `with`.
 pub struct Mutex<T> {
     private lock: Lock,
     // Private, so that the only way to it is through the lock: read

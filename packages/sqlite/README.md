@@ -71,6 +71,8 @@ So what a user sent can only go in as a parameter, where SQLite never reads it a
 - the text must be exactly one statement. `"DELETE FROM a; DROP TABLE b"` runs neither, and fails with the code `sqlite.MISUSE`;
 - the count of parameters must be the count of `?` marks. SQLite itself would put a null where one is missing.
 
+`execute` gives a `sql.Done` with `changed` and `last_id`, which SQLite keeps for the connection: they say what the last `INSERT`, `UPDATE`, or `DELETE` did, so after another kind of statement they are still those of the one before.
+
 ## A statement with a shape chosen at run time, and rows one at a time
 
 A search with filters that a user chooses needs a statement that is put together when the program runs. A `sql.Statement` is that: pieces of source text, joined in the order the program adds them. Each piece is a `str`, so there is still no way to put a `String` into a statement.
@@ -263,7 +265,7 @@ Opening a connection reads the schema of the database, which costs more than a s
 - `sqlite.pool(&path, most)` keeps at most `most` connections open while nobody uses them. As many as are asked for can be in use at once.
 - `sqlite.same(&pool)` is the same pool for another owner: each handler of a server holds one.
 - `sqlite.take(&pool)` gives a connection that waits, or opens one. The file must be there.
-- When the connection's owner ends it goes back. A transaction that is still open is undone first, so a handler that returned early with `?` leaves nothing for the next request. A `PRAGMA` or a temporary table stays on the connection.
+- When the connection's owner ends it goes back. A transaction that is still open is undone first, so a handler that returned early with `?` leaves nothing for the next request, and the time a statement waits is 5 seconds again. A `PRAGMA` or a temporary table stays on the connection.
 - `sqlite.drain(&pool)` closes the ones that wait. The end of the last owner of the pool does the same.
 
 The pool is NEXUS: the connections that wait are a list in a `sync.Mutex`, shared by every owner of the pool, and a connection that goes back is pushed onto it by `Drop`.

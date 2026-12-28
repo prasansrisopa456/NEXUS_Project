@@ -190,7 +190,8 @@ pub fn post(to: &Sender, message: &Message) -> bool {
 }
 
 /// Closes the socket from another task, with `code`, once what was
-/// queued for it has gone.
+/// queued for it has gone. A code that may not be sent (see `close`)
+/// is taken as 1008.
 pub fn shut(to: &Sender, code: i32) {
     let code = if may_be_sent(code) { code } else { 1008 }
     sync.swap_if(&*to.ending, 0, code as i64)
@@ -235,7 +236,7 @@ pub struct Socket {
 }
 
 /// Sends `message` to the client of this socket, when the function has
-/// returned.
+/// returned. Nothing is sent after `close`.
 pub fn send(socket: &mut Socket, message: Message) {
     if socket.closing == 0 {
         string_append(&mut socket.out, &*message.bytes)
@@ -245,7 +246,8 @@ pub fn send(socket: &mut Socket, message: Message) {
 /// Closes the socket with `code`, after what was sent before: 1000 for
 /// a normal end, 1003 for a kind of message that the program does not
 /// take, 1008 for one it refuses, or a code of its own from 3000 to
-/// 4999.
+/// 4999. Any code outside 1000 to 1003, 1007 to 1011, and 3000 to
+/// 4999 fails the call. A reason longer than 123 bytes is cut.
 pub fn close(socket: &mut Socket, code: i32, reason: str) {
     assert(may_be_sent(code))
     if socket.closing == 0 {

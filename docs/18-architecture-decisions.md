@@ -2,7 +2,7 @@
 
 These are decision topics, not final decisions. Each must be resolved through an ADR with alternatives, evidence, and consequences.
 
-Where the compiler has already taken a direction: ADR-001 as proposed; ADR-002 decided; ADR-003 threads owned by a group, without actors (`25-concurrency-threads.md`); ADR-004 one level, NIR; ADR-005 LLVM; ADR-009 sums in `nexus.sum`, without signing; ADR-011 Rust. ADR-012 is not confirmed by the owner.
+Where the compiler has already taken a direction: ADR-001 as proposed; ADR-002 decided; ADR-003 threads owned by a group, without actors (`25-concurrency-threads.md`; what a failure does is in `26-failure-isolation.md`); ADR-004 one level, NIR; ADR-005 LLVM; ADR-009 sums in `nexus.sum`, without signing; ADR-011 Rust. ADR-012 is not confirmed by the owner.
 
 ## ADR-001: Memory model
 Options: borrow/affine model, region-first model, hybrid ownership and managed heap. Evaluate usability, soundness, compile time, runtime overhead, and async interaction.

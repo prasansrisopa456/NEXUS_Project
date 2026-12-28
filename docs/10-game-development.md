@@ -1,6 +1,6 @@
 # 10 — Game Development Architecture
 
-> **Status: post-1.0 direction.** This document records intent so the core design does not block it. No work on it starts before the v0.3 exit criteria in `20-v0.1-scope.md` are met.
+> **Status: post-1.0 direction.** This document records intent so the core design does not block it. No work on it starts before the v0.3 exit criteria in `20-v0.1-scope.md` are met. Nothing in it is built: `std` has no `game` module and no graphics, audio, or input. The code in section 4 does not compile today, since NEXUS has no closures.
 
 ## 1. Can NEXUS make games?
 

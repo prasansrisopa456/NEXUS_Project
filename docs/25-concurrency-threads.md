@@ -76,7 +76,7 @@ Five additions to the compiler, all but `bound_into_ptr` refused outside `unsafe
 
 | Addition | What it does | Used by |
 |---|---|---|
-| `mut_of(&place)` | As an argument for a `&mut` parameter: a `&mut` borrow of a place that the function only holds a `&` borrow of. The writer vouches that nothing else uses the value meanwhile | `std/sync`, three places (`with`, `when`, `when_within`), each between the lock and the release |
+| `mut_of(&place)` | As an argument for a `&mut` parameter: a `&mut` borrow of a place that the function only holds a `&` borrow of. The writer vouches that nothing else uses the value meanwhile | `std/sync`, three places (`with`, the wait that `when` and `when_within` share, and `repair`), each between the lock and the release |
 | `bound_into_ptr(bound)` | Moves a bound function into an address. Safe by itself; taking it back is not | `std/task`, to hand a task to its thread |
 | `ptr_into_bound(address)` | Takes that owner back, once | `std/task`, on the new thread |
 | `list_data(&mut list)` | The address of the elements of a list of any type | `std/task`, in `each` |
@@ -93,6 +93,8 @@ pub fn with<T, A, R>(mutex: &Mutex<T>, with: A, work: fn(&mut T, A) -> R) -> R {
 }
 ```
 
+This is the code as it was built. Since M8 a value whose `Drop` lets go of the lock stands for the second call, so that a failure inside `work` releases the lock and marks the mutex (`26-failure-isolation.md`, section 4). The argument is the same.
+
 Between the two calls this thread is the only one inside, so the `&mut` borrow is the only borrow of the value. `work` is a plain function, so it has no state to keep the borrow in; a borrow cannot be stored or sent; and `R` cannot be a borrow of the value that outlives the call. If any of these three turns out false, the mutex is unsound, and that is what the review in section 8 attacked first.
 
 **`each`.** The second stage left this out, because a form that turned an address into a borrow would have put the proof on every writer of an `unsafe` block. The form that was built keeps the proof in one place: the two functions can be called from `std` only, and `each` is their one caller. What it rests on:
@@ -108,7 +110,7 @@ Trying to get at the list by another way is refused or harmless: moving it into 
 
 A call that fails inside `task.attempt` while it holds a mutex marks it, and the next to lock it fails until the value is repaired (`26-failure-isolation.md`, section 4).
 
-The lock is a `pthread` mutex that reports a thread taking it twice, and the program stops with a message. Without that, `work` calling `with` on the same mutex would wait for itself for ever, or, with a lock that allows it, would hold two `&mut` borrows of one value.
+The lock is a `pthread` mutex that reports a thread taking it twice, and the call fails with a message. (Before M8 that stopped the program; it still does outside every boundary.) Without that, `work` calling `with` on the same mutex would wait for itself for ever, or, with a lock that allows it, would hold two `&mut` borrows of one value.
 
 ## 5. What moved from C to NEXUS
 
@@ -119,7 +121,7 @@ The lock is a `pthread` mutex that reports a thread taking it twice, and the pro
 | `middleware.c`: the table of the rate limit, behind a lock, one for the program | A `sync.Mutex<List<Slot>>` in the state of each `rate_limit`. The C file is gone |
 | `sqlite.c`: the connections that wait, behind a lock | `Pool` holds a `Shared<sync.Mutex<Idle>>`; a `Database` goes back by `Drop`; the idle ones close when the last owner of the pool ends |
 
-The plan's test for M4 was: "the HTTP server has no thread in C, a connection pool is written in safe NEXUS, and the review finds no accepted race." The first two hold with one qualification each: the thread is started by a C file, `task.c` (46 lines then, 71 now with the calls for stopping and for waiting), that knows nothing of HTTP, and the pool has no `unsafe` of its own beyond the calls of SQLite that it had.
+The plan's test for M4 was: "the HTTP server has no thread in C, a connection pool is written in safe NEXUS, and the review finds no accepted race." The first two hold with one qualification each: the thread is started by a C file, `task.c` (46 lines then, 171 today with the calls for stopping and for waiting and the threads that are kept), that knows nothing of HTTP, and the pool has no `unsafe` of its own beyond the calls of SQLite that it had.
 
 ## 6. Asking a task to stop
 
@@ -154,6 +156,8 @@ A turn says what is to become of the connection: `Wait`, `WaitUntil(time)`, `Wai
 `std/net/http` is built on it, and its turn is one function for both places. A connection that sends nothing for `park_after` (5 milliseconds) after an answer is set aside. A request that has come in part is set aside at once, with the head that was read, how far the chunks have been taken, and the time by which the rest must be here. The loop reads what arrives for such a request, once for each arrival, and gives it a thread only when it is whole, for the handler; or when 4,096 bytes came with more behind them, so that a large upload is not the loop's work. An answer that the socket does not take is kept with the connection and sent as room appears, under `write_time`; the handler's thread waits for room `park_after` at a time first. So a client that sends or reads slowly holds no thread, and a byte now and then does not begin its time again.
 
 **With a layer such as TLS (M5).** A connection whose handshake is not done gets its turn on a thread and not on the loop, because the steps of a handshake are work, and the handshake must be done within `head_time`. A layer can hold bytes that it has already taken from the socket, and the set does not wake for those, so after a turn that says to wait the loop gives another while the layer still has bytes and each turn takes some. A layer can also have to write before it can read; the socket is then watched for room as well.
+
+**Since M9 and M10.** A message posted to the mailbox of a connection also gives it a turn, and HTTP can send an answer in parts without a thread (`29-waiting-connections.md`). HTTP can hand a connection to another protocol, such as WebSocket. A connection that the loop closes, for its time or for `net.stop`, is dropped on a thread, and after `net.stop` one that comes to wait to read is closed (`30-websocket-pubsub.md`, sections 3 and 5).
 
 This is not a scheduler of green threads. A handler that waits, for a database or another server, holds its thread while it does. What is taken away is the cost of the connections that say nothing, or say or take it slowly.
 
@@ -223,7 +227,7 @@ Fixed after the review, and each with tests:
 | `head_time = 0` or `body_time = 0`, which were no limit, answered 408 to a request in two parts | the time was added to now | 0 or less is no limit again; a very long time no longer overflows, in `net.read_within` either |
 | Lines after the last chunk had no total limit: one connection took the server to 1.1 GB in a second. The committed server did the same | each line was limited, not their number | 8 KiB of trailers (431), and framing held to 16 KiB and 8 bytes for each byte of body (413) |
 | `nexus test --timeout` waited as long as a program that the test had started | that program holds the output pipes open | the runner takes what is there after a second |
-| Slow clients cost several times the CPU | a thread for every arrival | not fixed, see section 7 |
+| Slow clients cost several times the CPU | a thread for every arrival | not fixed then; the third stage did (section 7) |
 
 With these fixes in, Linux arm64 was run again: the suite passed, the 149 tests of `std` and the 13 and 23 of the packages gave no report under either sanitizer, and neither did 10 more runs of the HTTP tests under the thread sanitizer.
 

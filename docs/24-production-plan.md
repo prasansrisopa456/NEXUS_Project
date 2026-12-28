@@ -1,6 +1,6 @@
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 to M10 are built, M1 without a package fetched from a real host and M2 without two things named under it; M6, M7, M11, and M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 to M10 are built, M1 without a package fetched from a real host and M2 without gzip; of M11 the first item is built; M6, M7, and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -98,7 +98,7 @@ To be checked or added before the first package, because every later one leans o
 - a common error type, or a convention for one, so that `?` works across packages;
 - traits `Reader` and `Writer`. Traits have static dispatch only; a database interface that picks a driver at run time needs either dynamic dispatch or a design that does without it. Decide which.
 
-Done when: a file reads bytes from a file through `Reader`, hashes them, and prints the hex, with no `unsafe` outside `std`.
+Done when: a program reads bytes from a file through `Reader`, hashes them, and prints the hex, with no `unsafe` outside `std`.
 
 ### M1 — Encodings and hashes, and the first package outside `std`
 
@@ -135,7 +135,7 @@ A middleware is a function that takes a handler and returns one. The language ha
 
 Size: medium. About 4,000 lines.
 
-Done when: the service of section 2 answers requests with JSON and checks a JWT, with one thread per connection as today, and is measured again against Go as in `20-v0.1-scope.md`, stage 7.
+Done when: the service of section 2 answers requests with JSON and checks a JWT, with one thread per connection, as the server then had, and is measured again against Go as in `20-v0.1-scope.md`, stage 7.
 
 ### M3 — A database
 
@@ -207,7 +207,7 @@ Plan: wrap a C library (`ngtcp2` with `nghttp3`, or `quiche`, or `msquic`), afte
 
 ### M8 to M12 — Beside Erlang/Elixir
 
-A server on the BEAM outlives the failure of one request, holds very many connections that all take part, and can be looked into while it runs. NEXUS holds quiet connections without a thread (`25-concurrency-threads.md`, section 7) and has the compiler against data races. The rest of that list it does not have. These five milestones are the rest. They need M4 and M5, and neither M6 nor M7.
+A server on the BEAM outlives the failure of one request, holds very many connections that all take part, and can be looked into while it runs. NEXUS holds quiet connections without a thread (`25-concurrency-threads.md`, section 7) and has the compiler against data races. The rest of that list it does not have. These five milestones are the rest. They need M4 and M5, and neither M6 nor M7. (This was written before M8. M8, M9, and M10 are built since; M11, beyond its first item, and M12 are not.)
 
 **Before them, a baseline.** Measured 2026-12-27 by `benchmarks/beam.py`: the server of the HTTP benchmark in NEXUS, one in Elixir on Bandit, and those in Rust and Go, on Linux arm64 in Docker with 16 processors. The first of two runs:
 
@@ -218,11 +218,11 @@ A server on the BEAM outlives the failure of one request, holds very many connec
 | Rust | 162,059 | 31,327 | 138.4 | 163,375 |
 | Go | 87,701 | 58,445 | 209.0 | 100,481 |
 
-NEXUS is ahead of Elixir on kept connections and in memory, and behind it where every request has a connection of its own, by 18 to 20% in the two runs. A new connection gets its first turn on a thread that is started for it (`std/net.nx`, `serve_turns`); how much of the difference that was is measured with the first item of M11, which has since taken part of it away. The load is made on the same machine, so it shares the processors with the server. Not measured: a chat, which NEXUS cannot write well before M9; x86-64; processor time and latency. The tables are in `benchmarks/results/linux-arm64-docker/beam.md`.
+NEXUS is ahead of Elixir on kept connections and in memory, and behind it where every request has a connection of its own, by 18 to 20% in the two runs. A new connection gets its first turn on a thread that is started for it (`std/net.nx`, `serve_turns`); how much of the difference that was is measured with the first item of M11, which has since taken part of it away. The load is made on the same machine, so it shares the processors with the server. Not measured then: a chat, which NEXUS could not write well before M9 (rooms over WebSocket were measured with M10, `30-websocket-pubsub.md`, section 10); x86-64; processor time and latency. The tables are in `benchmarks/results/linux-arm64-docker/beam.md`.
 
 ### M8 — A failure that does not end the program
 
-Today a failed `assert`, or an index out of range, in any task ends the whole program, and no destructor runs. One bad request takes down every connection of the server. This is the widest gap of the five.
+Before M8, a failed `assert`, or an index out of range, in any task ended the whole program, and no destructor ran. One bad request took down every connection of the server. This was the widest gap of the five.
 
 - a failure ends the task, and what the task owned is released;
 - what a failed task held a lock on is marked, so that the next to lock it learns that the value may be half changed;
@@ -237,7 +237,7 @@ Done when: a handler that fails on purpose answers 500, 10,000 such requests lea
 
 ### M9 — A connection that another task can write to
 
-A connection of `serve_turns` gets a turn when bytes come, when there is room to write, or when its time has come. Another task has no way to wake it, so a server cannot send to a client that says nothing, except by looking on a timer, or by keeping a thread for that connection that waits on a channel (`net.serve`), which is what `serve_turns` is there to avoid.
+Before M9, a connection of `serve_turns` got a turn when bytes came, when there was room to write, or when its time had come. Another task had no way to wake it, so a server could not send to a client that said nothing, except by looking on a timer, or by keeping a thread for that connection that waited on a channel (`net.serve`), which is what `serve_turns` is there to avoid.
 
 - a handle of a connection that any task can send to, with a limit on what waits to be sent;
 - the loop wakes for it, as it does for a socket;
@@ -359,7 +359,7 @@ In their own repositories, in the rough order that services ask for them:
 
 ## 10. Size, honestly
 
-M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of it tests. M4 was a redesign of a part of the language and could have failed; M8 and M11 are the next of that kind. M5 to M12 and section 7 are what `16-roadmap-and-team.md` calls a multi-year effort with a small team, and what in every other language was written by a community over years. A language is used in production when other people write its packages, so the plan after M3 is as much about people as about code: the tutorial, the package site, and a first user with a real service.
+M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of it tests. M4 was a redesign of a part of the language and could have failed; M8 and M11 are the next of that kind. M5 to M12 and section 7 are what `16-roadmap-and-team.md` calls a multi-year effort with a small team, and what in every other language was written by a community over years. (M5 and M8 to M10 of these are built since.) A language is used in production when other people write its packages, so the plan after M3 is as much about people as about code: the tutorial, the package site, and a first user with a real service.
 
 ## 11. Open questions for the owner
 

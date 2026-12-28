@@ -4,6 +4,8 @@ Status: written 2026-12-27; the owner has answered its two questions (section 7)
 
 ## 1. What happens today
 
+"Today" is the day before the stages below were built; sections 9 to 17 say what happens now.
+
 Every check that fails ends in one function, `nxrt_panic` of `compiler/src/runtime.c`: it prints the reason and calls `exit(101)`. It is reached from the checks that the compiler writes into the program (`assert`, an index, arithmetic that overflows, a handle of an arena), from the runtime, and from the C of `std`. No destructor runs, in the failed function or in any other. A server with a thousand connections loses all of them for one bad request.
 
 Three things in the language help.
@@ -55,7 +57,7 @@ Three functions would be wrong, and not only leak:
 
 Proposed: each of the three fails in the caller, after every call it started has ended. `join` could have returned a `Result` instead; the owner chose not to change its signature (section 7).
 
-A group keeps the first failure of its tasks, and `task.failed(&group)` gives it. Each failure that goes on without ending the program also writes a line with its reason to stderr, `task failed:`, `turn failed:`, `handler failed:`, or `supervised task failed:`, so that one that nobody asks about is still seen (added when stages 5 and 6 were built). A supervisor is NEXUS code on that: it starts the task again, at most `n` times within a time.
+A group keeps the first failure of its tasks, and `task.failed(&group)` gives it. Each failure that goes on without ending the program also writes a line with its reason to stderr, `task failed:`, `turn failed:`, `handler failed:`, or `supervised task failed:`, so that one that nobody asks about is still seen (added when stages 5 and 6 were built). M10 added two: `socket failed:`, for a function of a WebSocket, which closes that socket, and `room failed:`, for a member of a room, which is taken out (`30-websocket-pubsub.md`). A supervisor is NEXUS code on that: it starts the task again, at most `n` times within a time.
 
 A channel is left as it is. A receiver waits until the channel is closed or it is asked to stop, whether its sender failed or forgot.
 
@@ -221,7 +223,7 @@ Done 2026-12-27.
 
 Checked by `tests/run/failure_in_handler.nx`: 10,000 requests that fail, on four connections, with 400 that do not among them, `HEAD`, a `POST` with a body, and a mutex held by a failing handler, with the leak check. `tests/run/failure_in_connection.nx` has a turn on the loop that fails, a `fresh` that fails, the connection past the most, and 20 connections each made while the call of the one before goes on: the library before this served 1 of the 20.
 
-Not done, although the plan names it under M8: a limit on the time of a handler. `task.stop_after` sets one on a group (section 2), and the server makes no group for a request, so nothing sets it for a handler.
+Not done, although the plan names it under M8: a limit on the time of a handler. `task.stop_after` sets one on a group (section 2), and the server makes no group for a request, so nothing sets it for a handler. (Built the same day in another way, section 16.)
 
 **The cost**, measured as in section 13 against the commit of stage 5:
 

@@ -21,7 +21,7 @@ Five things hold for the library:
 
 - **Bytes are a `String`.** A `String` holds any bytes, as a string does in Go; text is UTF-8 by convention. `string_byte` reads one byte and `string_push` adds one.
 - **What can fail returns an `Option` or a `Result`**, and `?` passes the failure on. Nothing here stops the program for bad input from outside. A function stops the program only for a mistake of the caller, and its comment says so.
-- **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `task`, and `sync`. Two of these have more: `sync` has the one place where a lock that is held is what makes a `&mut` borrow right, and `task` hands its work, and in `each` the elements of a list, to other threads by address. Everything else, HTTP and its middleware included, is NEXUS that the compiler checks.
+- **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `task`, and `sync`. Two of these have more: `sync` is where a lock that is held is what makes a `&mut` borrow right, and `task` hands its work, and in `each` the elements of a list, to other threads by address. `database/sql`, `net/http` and its middleware, `net/websocket`, and `net/pubsub` use it only for calls of the task runtime: to report or pass on a failure, and to limit the time of a handler. Everything else is NEXUS that the compiler checks.
 - **Only TLS and the public keys need a library that the system may not have**: OpenSSL 3.0 or later with its header and `pkg-config`. A program that imports neither `crypto/tls`, `crypto/pkey`, nor what is built on them (`net/https`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) is built without it.
 - **What holds something of the system gives it back by itself.** A file, a connection, and a listener are closed when their owner ends, on every way out of a function. This is the `Drop` trait of the language, which a program can use for its own types (see `docs/20-v0.1-scope.md`).
 
@@ -57,6 +57,8 @@ Every example on this page that has its output under it is run by the test suite
 | [`std/net`](#stdnet) | TCP, UDP, and the addresses of a name |
 | [`std/net/http`](#stdnethttp) | an HTTP/1.1 server, a router, and a client |
 | [`std/net/https`](#stdnethttps) | that server and client over TLS |
+| [`std/net/websocket`](#stdnetwebsocket) | WebSocket on that server |
+| [`std/net/pubsub`](#stdnetpubsub) | rooms by name, one message to many |
 | [`std/net/http/middleware`](#stdnethttpmiddleware) | request id, access log, CORS, security headers, tokens, rate limit |
 
 ## `std/encoding/hex`
@@ -818,8 +820,8 @@ Work on other threads. A task is a function with state, made with `bind`, that r
 | Function | What it does |
 |---|---|
 | `group()` | a `Group` with no tasks |
-| `start(&group, work)` | runs `work`, a `Bound<fn()>`, on a new thread; false if the system gave no thread |
-| `start_with(&group, value, work)` | runs `work(value)` on a new thread; the task owns `value` and can change and end it |
+| `start(&group, work)` | runs `work`, a `Bound<fn()>`, on a thread of its own; false if the system gave no thread |
+| `start_with(&group, value, work)` | runs `work(value)` on a thread of its own; the task owns `value` and can change and end it |
 | `spawn(&group, value, work)` | the same for a `work` that returns a result (one that returns nothing goes to `start_with`); a `Task<R>`, or nothing if the system gave no thread |
 | `join(task)` | waits for the task and gives its result; if the task failed, fails with the same reason |
 | `join_or_stopped(task)` | the same, but `Option.None` if the caller was asked to stop before the task was done; the task goes on |
@@ -942,7 +944,7 @@ A group that ends because the call that owns it failed asks its tasks to stop be
 
 What still ends the program: out of memory, a stack that overflows, a failure inside a `Drop`, a failure in a function that C called, and a failure in `main` outside every `attempt`. `work` is given its state to read only, so what it changes and leaves behind is behind a `sync.Mutex`, an `Atomic`, or a `Channel`. A mutex whose `work` failed is marked, so that the next to lock it is told (`std/sync`, `repair`). A handle of C that is held as a bare `Ptr`, with no struct with a `Drop` around it, is not released. A handler of `std/net/http` that fails is answered with 500, and its connection goes on. A route of the router that fails is answered inside the middleware around the router, so its 500 is logged and has their headers. A value behind a `Shared` is ended only after the `Drop` of the value that holds it has returned, so a `Drop` that waits, as that of a group does, cannot count on one inside the same `Shared` to run first.
 
-A task is a thread of the system: starting one and waiting for it takes about 12 microseconds on an Apple M4 Max, against 8 nanoseconds for a `with` on a mutex that nobody else wants and 1 for `add` on an atomic. A server on `net.serve_turns`, as that of `std/net/http` is, holds a thread for a connection only while there is work for it; `net.serve` holds one for as long as the connection is open. A task ends when its function returns or fails (above); no other thread ends it, and `stop` is what tells it to return.
+A task runs on a thread of the system, which runs no other task meanwhile. A thread that has done its task waits a second for the next one, and at most 64 wait; a task never waits for a thread, since a new one is started if none waits. Starting a task and waiting for it takes about 6 microseconds on an Apple M4 Max when a thread is waiting, against 8 nanoseconds for a `with` on a mutex that nobody else wants and 1 for `add` on an atomic. A server on `net.serve_turns`, as that of `std/net/http` is, holds a thread for a connection only while there is work for it; `net.serve` holds one for as long as the connection is open. A task ends when its function returns or fails (above); no other thread ends it, and `stop` is what tells it to return.
 
 ## `std/database/sql`
 
@@ -962,12 +964,12 @@ What a program needs from a SQL database, whichever one it is. A driver gives a 
 | `db.execute(statement, &with)` | runs a statement that gives no rows; `Done` has `changed` and `last_id` |
 | `db.query(statement, &with)` | runs a statement and reads all its rows into a `Rows` |
 | `count(&rows)`, `column(&rows, "name")` | how many rows, and the position of a column by its name, or -1 |
-| `int_at`, `real_at`, `text_at`, `is_null`, `value` | the value at a row and a column; the first three give `Option.None` for a null |
+| `int_at`, `real_at`, `text_at`, `is_null`, `value` | the value at a row and a column; the first three give `Option.None` for a null or a value of another kind (`real_at` also takes a whole number, `text_at` bytes) |
 | `statement(first)`, `add(&mut statement, part)` | a statement put together at run time, from pieces of source text only |
 | `each(&mut db, &statement, &with, &mut state, row)` | the rows one at a time, to a function that returns false to stop |
 | `run`, `rows` | `execute` and `query` for a `Statement` |
 | `begin`, `commit`, `rollback` | a transaction by hand |
-| `transaction(&mut db, &work)` | runs `work` in a transaction, undone if it returns an error or fails |
+| `transaction(&mut db, &work)` | runs `work`, a `Bound<fn(&mut C) -> Result<i64, sql.Error>>`, in a transaction, undone if it returns an error or fails |
 | `Error { kind, code, message }` | `kind` is `Constraint`, `Busy`, `Lost` (the connection to a server failed, or it is stopping or not ready), or `Other`; `code` is the driver's |
 
 **The text of a statement is a `str`**, text written in the source. The compiler refuses a `String`, so a statement cannot be built from what a user sent; that goes in a parameter. A `Statement` holds a list of `str`, so one that is put together at run time keeps the same promise. This is the rule the plan asked for, and the type system keeps it without a check at run time.
@@ -1032,7 +1034,7 @@ the database cannot be reached
 
 ### A pool
 
-A server makes one pool and takes a connection from it for each request. The connection goes back when its owner ends. At most as many are made as the pool was told; a request that finds them all in use waits for one, up to `wait`. A connection the server has closed, as when the database was restarted, is noticed when it is taken, and another is made. One left in a transaction, or broken, is closed and not handed out again.
+A server makes one pool and takes a connection from it for each request. The connection goes back when its owner ends. At most as many are made as the pool was told; a request that finds them all in use waits for one, up to `wait`. A connection the server has closed, as when the database was restarted, is noticed when it is taken, and another is made. One left in a transaction, or broken, is closed and not handed out again. What else was set on a connection, such as a variable of the session or a temporary table, stays for whoever takes it next.
 
 ```nexus
 import "std/database/mysql"
@@ -1176,7 +1178,7 @@ try again later
 | lists and queues | `push_front`, `push_back`, `pop_front`, `pop_back`, `pop_front_wait`, `range` |
 | sets | `set_add`, `set_remove`, `set_has`, `set_members` |
 | messages | `publish`, `subscribe`, `receive` |
-| the rest | `command` with `args`, `arg`, `arg_int`, which gives a `Reply` |
+| the rest | `ping`, and `command` with `args`, `arg`, `arg_int`, which gives a `Reply` |
 
 An `Error` has a `kind`: `Lost` (the connection failed; it is not known whether the command took effect), `Busy` (every connection of the pool is in use), `Server` (the server refused, as `WRONGTYPE`), or `Other`. A reply is at most 64 MiB. Not here: RESP3, pipelines, the cluster protocol, and Sentinel.
 
@@ -1277,7 +1279,7 @@ ListenStream=8080
 ExecStart=/usr/local/bin/app
 ```
 
-`lookup(name)` gives the addresses of a name. `udp(host, port)`, `send_to`, and `receive` are for packets. `serve(listener, handler, most)` is what a server is built on: a thread for every connection, with a limit on how many are open. A connection counts until it is closed; while `most` calls of the handler run although fewer are open, the next connection waits for one to end. `handler` is a `Bound<fn(Conn)>`, and every thread is an owner of it: its state is only read, and what the connections change together is a `sync.Mutex` or a `sync.Atomic` in that state. The loop that accepts and the threads are NEXUS on `std/task`; `stop()` makes `serve` return once the open connections have ended.
+`lookup(name)` gives the addresses of a name. `udp(host, port)`, `send_to`, and `receive` are for packets. `serve(listener, handler, most)` is what a server is built on: a thread for every connection, with a limit on how many are open. A connection counts until it is closed; while `most` calls of the handler run although fewer are open, the next connection waits for one to end. `handler` is a `Bound<fn(Conn)>`, and every thread is an owner of it: its state is only read, and what the connections change together is a `sync.Mutex` or a `sync.Atomic` in that state. The loop that accepts and the threads are NEXUS on `std/task`; `stop()` makes `serve` return once the open connections have ended. The flag it sets is one for the whole program and is cleared when a server returns, so a program that runs more than one server ends them with `task.stop` on the group of their tasks instead.
 
 `quiet(conn)` says whether a connection that was kept for later can still be used: it is open and nothing has come that was not read. For a module that puts a layer on a connection, as `std/crypto/tls` does, there are `number`, `settling`, and `error_of`; `encrypted(conn)` says whether there is such a layer.
 
@@ -1527,7 +1529,7 @@ To serve, give the handler to `run` with a listener and the limits of the server
         Result.Err(error) => print(&error.message),
     }
 
-`run` returns when a handler has called `net.stop()` and the open connections have ended. A connection that sends nothing for 5 milliseconds after an answer is set aside without a thread until it sends again (`park_after`), so many quiet connections cost memory and no threads. A request that has come in part waits the same way, and so does an answer that the client does not take at once, so a client that sends or reads slowly holds no thread either. The thread that watches the sockets reads such requests and writes such answers itself, and a thread is taken only when a request is whole, for its handler. The time for the headers and for the body of a request, and for the writing of an answer, is counted from their start, and 0 or less is no limit. A body in chunks may have 8 KiB of lines after its last chunk, and framing of 16 KiB and 8 bytes for each byte of the body. `limits()` gives 8 KiB for the headers of a request, 1 MiB for its body, 10 seconds for the headers to come, 30 for the body, 60 for a connection with no request on it, 30 to write an answer, and 1024 connections at once; each is a field that can be set. A request that breaks one gets 431, 413, or 408, and the connection is closed. A target of more than 4096 bytes gets 414, whatever the limits. `examples/http/server.nx` is a whole server, and `examples/service` one with tokens.
+`run` returns when a handler has called `net.stop()` and the open connections have ended. A connection that sends nothing for 5 milliseconds after an answer is set aside without a thread until it sends again (`park_after`), so many quiet connections cost memory and no threads. A request that has come in part waits the same way, and so does an answer that the client does not take at once, so a client that sends or reads slowly holds no thread either. The thread that watches the sockets reads such requests and writes such answers itself, and a thread is taken only when a request is whole, for its handler. The time for the headers and for the body of a request, and for the writing of an answer, is counted from their start, and 0 or less is no limit. A body in chunks may have 8 KiB of lines after its last chunk, and framing of 16 KiB and 8 bytes for each byte of the body. `limits()` gives 8 KiB for the headers of a request, 1 MiB for its body, 10 seconds for the headers to come, 30 for the body, 60 for a connection with no request on it, 30 to write an answer, and 1024 connections at once; each is a field that can be set. A request that breaks one gets 431, 413, or 408, and the connection is closed; a connection over the count of connections is closed without an answer. A target of more than 4096 bytes gets 414, whatever the limits. `examples/http/server.nx` is a whole server, and `examples/service` one with tokens.
 
 The server reads bodies with a length or in chunks, answers `Expect: 100-continue`, keeps connections open, and takes requests that were sent before the answer to the one before. A request with both a length and chunks, with two lengths that differ, or with a line end that is not `\r\n` is refused: these are how one reader is made to see another request than the next. What a handler puts into a header cannot start a second header.
 
@@ -1816,7 +1818,7 @@ A middleware takes a handler and gives a handler that does something before or a
 | `request_id(next)` | gives the request an id, its own `X-Request-Id` if that is plain, and puts it on the answer |
 | `access_log(next, logger)` | a log line for every request: method, path, status, bytes, time taken, client, id |
 | `secure_headers(next)` | headers that tell a browser not to guess types, frame the page, or cache the answer |
-| `cors(next, rules)` | tells browsers which pages of other sites may read the answers |
+| `cors(next, rules)` | tells browsers which pages of other sites may read the answers; `cors_for(origin)` makes rules for one site |
 | `body_limit(next, most)` | 413 for a body longer than a route takes |
 | `time_limit(next, most)` | the waits of the handlers after it give up `most` nanoseconds after the call began |
 | `bearer(next, check)` | 401 unless `Authorization: Bearer <token>` has a token that `check` takes |
@@ -1884,8 +1886,8 @@ X-Request-Id: req-7
 
 Nothing stops a handler from outside, so `time_limit` limits what it waits for. At the limit `task.stopped()` is true, a read or a write of a connection fails with an error for which `net.stopped` is true, `time.sleep` returns, `sync.receive`, `sync.when`, and `task.join_or_stopped` give nothing, and the tasks that the handler started see the same. The handler then answers what it answers, 503 or what it has; its answer is not replaced, since it may have changed something that the client is told of. A handler that only computes goes on until it asks `task.stopped()`, and `task.join`, `task.wait`, and a wait inside C (SQLite waiting for a lock) do not look. Of two limits the one that ends first holds.
 
-One thing a reader may look for is not here: gzip, which waits for `compress/gzip`. Each `rate_limit` has a table of 8192 addresses of its own, in a `sync.Mutex` that the threads of the server share; with more addresses than that at a time, some share a count, which can refuse a client early and never lets one through. The address is that of the connection: behind a proxy it is the proxy's for every client, and the limit belongs in the proxy.
+Each `rate_limit` has a table of 8192 addresses of its own, in a `sync.Mutex` that the threads of the server share; with more addresses than that at a time, some share a count, which can refuse a client early and never lets one through. The address is that of the connection: behind a proxy it is the proxy's for every client, and the limit belongs in the proxy.
 
 ## What is not here
 
-The plan in `docs/24-production-plan.md` has what comes next: HTTP/2 and HTTP/3, tasks that cost little, and several machines (M6, M7, M11, and M12). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, and no way to start another program.
+The plan in `docs/24-production-plan.md` has what comes next: HTTP/2 and HTTP/3, tasks that cost little, and several machines (M6, M7, M11, and M12). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, no way to start another program, and no gzip in `std/net/http/middleware`, which waits for `compress/gzip`.

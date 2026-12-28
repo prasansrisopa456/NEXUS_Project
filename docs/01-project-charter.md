@@ -1,6 +1,6 @@
 # 01 — Project Charter
 
-> This document is the aim. Of section 5 there is not yet a published specification, a debugger, a formatter, a linter, a profiler, or a compatibility policy; of section 6 there is no Windows. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
+> This document is the aim. Of section 5 there is not yet a published specification, a debugger, a formatter, a linter, a profiler, or a compatibility policy; of section 6 there is no Windows, and Linux AArch64 has been tried in Docker and is not in CI. What is built and what comes next is in `24-production-plan.md`, "Where it stands".
 
 ## 1. Purpose
 

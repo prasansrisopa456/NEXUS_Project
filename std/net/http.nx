@@ -231,7 +231,9 @@ pub fn event(name: str, data: &String) -> String {
     out
 }
 
-/// Adds a header to a response.
+/// Adds a header to a response. `Content-Length`, `Connection`, and
+/// `Transfer-Encoding` are the server's to say: what is given for them
+/// is not sent. An end of line in a value is sent as a space.
 pub fn add_header(response: &mut Response, name: str, value: str) {
     list_push(&mut response.headers, Header { name: string_from(name), value: string_from(value) })
 }
@@ -1635,7 +1637,7 @@ pub struct Client {
     /// The time for connecting, and again for sending the request and
     /// for reading the answer, in nanoseconds.
     wait: i64,
-    /// The most bytes of an answer.
+    /// The most bytes of the body of an answer.
     most: i32,
 }
 

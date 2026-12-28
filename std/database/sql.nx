@@ -281,7 +281,8 @@ pub fn value(rows: &Rows, row: i32, column: i32) -> &Value {
     &rows.rows[row][column]
 }
 
-/// Whether the value there is null.
+/// Whether the value there is null. A position that is not there stops
+/// the program, as with `value`.
 pub fn is_null(rows: &Rows, row: i32, column: i32) -> bool {
     let cell = &rows.rows[row][column]
     match cell {
@@ -291,7 +292,7 @@ pub fn is_null(rows: &Rows, row: i32, column: i32) -> bool {
 }
 
 /// The whole number there, or nothing if the value is null or of
-/// another kind.
+/// another kind. A position that is not there stops the program.
 pub fn int_at(rows: &Rows, row: i32, column: i32) -> Option<i64> {
     let cell = &rows.rows[row][column]
     match cell {
@@ -301,7 +302,8 @@ pub fn int_at(rows: &Rows, row: i32, column: i32) -> Option<i64> {
 }
 
 /// The number there, or nothing if the value is null or of another
-/// kind. A whole number is given as it is.
+/// kind. A whole number is given as it is. A position that is not
+/// there stops the program.
 pub fn real_at(rows: &Rows, row: i32, column: i32) -> Option<f64> {
     let cell = &rows.rows[row][column]
     match cell {
@@ -312,7 +314,7 @@ pub fn real_at(rows: &Rows, row: i32, column: i32) -> Option<f64> {
 }
 
 /// The text or the bytes there, or nothing if the value is null or a
-/// number.
+/// number. A position that is not there stops the program.
 pub fn text_at(rows: &Rows, row: i32, column: i32) -> Option<&String> {
     let cell = &rows.rows[row][column]
     match cell {

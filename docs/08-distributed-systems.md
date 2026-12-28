@@ -1,6 +1,6 @@
 # 08 — Distributed Systems
 
-> **Status: post-1.0 direction.** This document records intent so the core design does not block it. No work on it starts before the v0.3 exit criteria in `20-v0.1-scope.md` are met.
+> **Status: post-1.0 direction.** This document records intent so the core design does not block it. No work on it starts before the v0.3 exit criteria in `20-v0.1-scope.md` are met. Nothing in it is built: `std/net` gives connections and `std/net/http` a server, but there is no cluster, discovery, or messages between nodes, and `std/net/pubsub` works on one machine only. Several machines is M12 of `24-production-plan.md`, not started.
 
 ## 1. Scope
 

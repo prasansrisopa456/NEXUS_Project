@@ -33,6 +33,8 @@ ${table([t('Name', 'ชื่อ'), t('Meaning', 'ความหมาย')], [
   ['<code>NEXUS_HOME</code>', t('Where fetched packages are kept, in place of <code>~/.nexus</code>.', 'ที่เก็บแพ็กเกจที่ดาวน์โหลด แทน <code>~/.nexus</code>')],
   ['<code>NEXUS_PROXY</code>', t('A <code>nexus serve</code> to ask for packages. Add <code>,direct</code> to ask the repository after it.', 'เครื่อง <code>nexus serve</code> สำหรับดึงแพ็กเกจ ใส่ <code>,direct</code> ต่อท้ายเพื่อถาม repository ต่อ')],
   ['<code>NEXUS_NO_CACHE</code>', t('Build without keeping what <code>clang</code> made.', 'build โดยไม่เก็บ cache ของ <code>clang</code>')],
+  ['<code>NEXUS_CLANG_FLAGS</code>', t('More options for every run of <code>clang</code>, such as a sanitizer.', 'ตัวเลือกเพิ่มเติมที่ส่งให้ <code>clang</code> ทุกครั้ง เช่น sanitizer')],
+  ['<code>NEXUS_GIT_SECONDS</code>', t('How long one run of <code>git</code> may take; 120 seconds without it.', 'เวลาสูงสุดของการรัน <code>git</code> หนึ่งครั้ง ถ้าไม่ตั้งคือ 120 วินาที')],
 ])}
 <h2 id="examples">${t('Examples', 'ตัวอย่าง')}</h2>
 ${block(`nexus new shop && cd shop && nexus run
