@@ -21,6 +21,10 @@ int32_t nxrt_failing(void);
 void nxrt_shield_enter(void);
 void nxrt_shield_leave(void);
 _Noreturn void nxrt_panic(const char *message, int32_t line);
+int32_t nxrt_tasks(void);
+void *nxrt_task_self(void);
+int32_t nxrt_task_start(void (*entry)(void *), void *context);
+void nxrt_task_yield(void);
 
 // The request to stop is in the runtime, where every wait can see it;
 // these hand it to `task.nx`.
@@ -55,9 +59,12 @@ void nxtask_shield_leave(void) { nxrt_shield_leave(); }
 int64_t nxtask_limit_enter(int64_t wait) { return nxrt_limit_enter(wait); }
 void nxtask_limit_leave(int64_t before) { nxrt_limit_leave(before); }
 
-// Lets another thread run, for a wait that is over in a few instructions
-// of that thread.
-void nxtask_yield(void) { sched_yield(); }
+// Lets another thread or task run, for a wait that is over in a few
+// instructions of that one.
+void nxtask_yield(void) {
+    if (nxrt_task_self() != NULL) nxrt_task_yield();
+    else sched_yield();
+}
 
 // A thread that has done its task is kept for the next one: starting a
 // thread costs about twice what waking one does, and a server starts a
@@ -125,11 +132,12 @@ static void *run(void *argument) {
     return NULL;
 }
 
-// Calls `entry(context)` on a thread other than this one, that nobody
-// waits for through the system; `task.nx` counts the tasks of a group
-// itself. False if the system gave no thread, and then `entry` is not
-// called.
+// Calls `entry(context)` on a thread other than this one, or as a task
+// of its own stack (`tasks.c`), that nobody waits for through the
+// system; `task.nx` counts the tasks of a group itself. False if the
+// system gave neither, and then `entry` is not called.
 int32_t nxtask_start(void (*entry)(void *), void *context) {
+    if (nxrt_tasks()) return nxrt_task_start(entry, context);
     pthread_mutex_lock(&kept_lock);
     struct worker *worker = kept;
     if (worker != NULL) {

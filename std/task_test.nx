@@ -456,8 +456,10 @@ fn spin(length: i64) {
     while time.steady() - began < length {}
 }
 
+// Slow by waiting: with tasks that share one thread, one that computes
+// is done before whoever is to wait for it has begun.
 fn slow_seven(unused: i32) -> i32 {
-    spin(100 * time.MILLISECOND)
+    time.sleep(100 * time.MILLISECOND)
     7
 }
 

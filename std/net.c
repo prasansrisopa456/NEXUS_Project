@@ -609,10 +609,7 @@ void nxnet_waker_free(int32_t waker) {
 #endif
 }
 
-// A socket of the set that is ready, after waiting at most `wait`
-// nanoseconds for one; -ETIMEDOUT if none was, NX_WOKEN if the wait was
-// ended by `nxnet_wake`.
-int32_t nxnet_poller_next(int32_t poller, int64_t wait) {
+static int32_t poller_take(int32_t poller, int64_t wait) {
     for (;;) {
 #ifdef __linux__
         struct epoll_event event;
@@ -631,6 +628,28 @@ int32_t nxnet_poller_next(int32_t poller, int64_t wait) {
 #endif
         if (count == 0) return -ETIMEDOUT;
         if (errno != EINTR) return -errno;
+    }
+}
+
+void *nxrt_task_self(void);
+void nxrt_task_park(int32_t fd, int32_t events, int64_t wait);
+void nxrt_task_yield(void);
+
+// A socket of the set that is ready, after waiting at most `wait`
+// nanoseconds for one; -ETIMEDOUT if none was, NX_WOKEN if the wait was
+// ended by `nxnet_wake`.
+int32_t nxnet_poller_next(int32_t poller, int64_t wait) {
+    if (nxrt_task_self() == NULL) return poller_take(poller, wait);
+    // The set can itself be waited for, so a task leaves the thread to
+    // others until one of its sockets is ready. They have their turn
+    // first also when one is ready already, as in `nxrt_wait_fd`.
+    nxrt_task_yield();
+    int64_t end = now_nanos() + wait;
+    for (;;) {
+        int32_t found = poller_take(poller, 0);
+        int64_t left = end - now_nanos();
+        if (found != -ETIMEDOUT || left <= 0) return found;
+        nxrt_task_park(poller, POLLIN, left);
     }
 }
 

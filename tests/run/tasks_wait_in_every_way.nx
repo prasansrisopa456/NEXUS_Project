@@ -1,0 +1,164 @@
+// Tasks that wait for each other and for time, in every way the library
+// has. `suite.rs` runs this with tasks as threads and, with NEXUS_TASKS
+// set, with tasks that share one thread, where a wait that did not put
+// its task down would keep the others from ever running.
+//
+// expect: 19900
+// expect: 2470
+// expect: 1
+// expect: 2
+// expect: list index out of range (line 76)
+// expect: the receive was given up
+// expect: asked to stop
+// expect: the limit ended the sleep
+// expect: in time
+
+import "std/task"
+import "std/time"
+import "std/sync"
+
+struct Work { jobs: Shared<sync.Channel<i32>>, done: Shared<sync.Mutex<i64>> }
+
+fn add(total: &mut i64, by: i64) -> i32 {
+    total += by
+    0
+}
+
+fn read_total(total: &mut i64, unused: i32) -> i64 {
+    let now: i64 = total
+    now
+}
+
+fn drain(work: Work) {
+    loop {
+        match sync.receive(&work.jobs) {
+            Option.Some(n) => {
+                time.sleep(1 * time.MILLISECOND)
+                sync.with(&work.done, n as i64, add)
+            },
+            Option.None => break,
+        }
+    }
+}
+
+fn square(n: i32) -> i32 { n * n }
+
+// A task that waits for tasks of its own.
+fn squares(n: i32) -> i32 {
+    let group = task.group()
+    let mut tasks: List<task.Task<i32>> = list_new()
+    for i in 0..n {
+        match task.spawn(&group, i, square) {
+            Option.Some(t) => list_push(&mut tasks, t),
+            Option.None => assert(false),
+        }
+    }
+    let mut sum = 0
+    while list_len(&tasks) > 0 { sum += task.join(list_pop(&mut tasks)) }
+    sum
+}
+
+// Sleeps while it holds the mutex: whoever wants it meanwhile waits.
+fn append_slowly(list: &mut List<i32>, value: i32) -> i32 {
+    time.sleep(20 * time.MILLISECOND)
+    list_push(list, value)
+    0
+}
+
+fn append(list: &mut List<i32>, value: i32) -> i32 {
+    list_push(list, value)
+    0
+}
+
+fn past_the_end(n: &i32) -> i32 {
+    let list: List<i32> = list_new()
+    list[0]
+}
+
+fn slow_first(list: Shared<sync.Mutex<List<i32>>>) {
+    sync.with(&list, 1, append_slowly)
+}
+
+fn quick_second(list: Shared<sync.Mutex<List<i32>>>) {
+    time.sleep(5 * time.MILLISECOND)
+    sync.with(&list, 2, append)
+}
+
+fn show(list: &mut List<i32>, unused: i32) -> i32 {
+    print(list[0])
+    print(list[1])
+    0
+}
+
+fn wait_for_nothing(jobs: Shared<sync.Channel<i32>>) {
+    match sync.receive(&jobs) {
+        Option.Some(n) => print(n),
+        Option.None => print("the receive was given up"),
+    }
+}
+
+fn wait_to_be_asked(unused: i32) {
+    while !task.stopped() { time.sleep(10 * time.SECOND) }
+    print("asked to stop")
+}
+
+fn sleep_long(unused: i32) {
+    time.sleep(10 * time.SECOND)
+    print("the limit ended the sleep")
+}
+
+fn main() {
+    let began = time.steady()
+
+    // More tasks than the channel has room, each asleep in turn.
+    let jobs: Shared<sync.Channel<i32>> = shared_new(sync.channel(4))
+    let done: Shared<sync.Mutex<i64>> = shared_new(sync.mutex(0 as i64))
+    let workers = task.group()
+    for i in 0..100 {
+        assert(task.start_with(&workers, Work { jobs: clone(&jobs), done: clone(&done) }, drain))
+    }
+    for n in 0..200 { assert(sync.send(&jobs, n)) }
+    sync.close(&jobs)
+    task.wait(&workers)
+    print(sync.with(&done, 0, read_total))
+
+    let group = task.group()
+    match task.spawn(&group, 20, squares) {
+        Option.Some(t) => print(task.join(t)),
+        Option.None => assert(false),
+    }
+
+    let order: Shared<sync.Mutex<List<i32>>> = shared_new(sync.mutex(list_new()))
+    assert(task.start_with(&group, clone(&order), slow_first))
+    assert(task.start_with(&group, clone(&order), quick_second))
+    task.wait(&group)
+    sync.with(&order, 0, show)
+
+    let zero = 0
+    match task.attempt(&zero, past_the_end) {
+        Result.Ok(n) => print(n),
+        Result.Err(failure) => print(&failure.message),
+    }
+
+    // A request to stop reaches a task that waits on a channel, and one
+    // that sleeps.
+    let silent: Shared<sync.Channel<i32>> = shared_new(sync.channel(1))
+    let listening = task.group()
+    assert(task.start_with(&listening, clone(&silent), wait_for_nothing))
+    time.sleep(20 * time.MILLISECOND)
+    task.stop(&listening)
+    task.wait(&listening)
+
+    let sleeping = task.group()
+    assert(task.start_with(&sleeping, 0, wait_to_be_asked))
+    time.sleep(20 * time.MILLISECOND)
+    task.stop(&sleeping)
+    task.wait(&sleeping)
+
+    let limited = task.group()
+    task.stop_after(&limited, 50 * time.MILLISECOND)
+    assert(task.start_with(&limited, 0, sleep_long))
+    task.wait(&limited)
+
+    if time.steady() - began < 5 * time.SECOND { print("in time") }
+}

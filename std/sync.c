@@ -16,6 +16,13 @@ const char *nxrt_failure_reason(void);
 int32_t nxrt_stoppable(void);
 int32_t nxrt_stopped(void);
 int64_t nxrt_stop_left(void);
+int32_t nxrt_tasks(void);
+void *nxrt_task_self(void);
+const void *nxrt_flow_self(void);
+void *nxrt_place_new(void);
+void nxrt_place_free(void *place);
+void nxrt_place_wait(void *place, pthread_mutex_t *guard, int64_t wait);
+void nxrt_place_wake(void *place);
 
 struct lock {
     pthread_mutex_t mutex;
@@ -26,6 +33,17 @@ struct lock {
     // Why the first call that failed while it held the lock failed, or
     // NULL. Read and written by the holder of the lock.
     char *failed;
+    // With tasks that share a thread, a lock of pthread cannot be held
+    // across a wait: the thread owns it, not the task. `mutex` is then
+    // held for a few instructions only, and these say who holds the
+    // lock, where those who want it wait, and where those in
+    // `nxsync_wait` do. They take it in the order they asked in: each
+    // takes a number, and `serving` is the number that has the lock or
+    // has it next. A task goes on until it waits, so one that let go
+    // and asked again would else have it for ever.
+    const void *owner;
+    uint64_t next, serving;
+    void *freed, *moved;
 };
 
 void *nxsync_lock_new(void) {
@@ -43,6 +61,10 @@ void *nxsync_lock_new(void) {
     pthread_mutexattr_destroy(&how);
     lock->waiting = 0;
     lock->failed = NULL;
+    lock->owner = NULL;
+    lock->next = lock->serving = 0;
+    lock->freed = nxrt_tasks() ? nxrt_place_new() : NULL;
+    lock->moved = nxrt_tasks() ? nxrt_place_new() : NULL;
     return lock;
 }
 
@@ -50,14 +72,62 @@ void nxsync_lock_free(void *handle) {
     struct lock *lock = handle;
     pthread_cond_destroy(&lock->changed);
     pthread_mutex_destroy(&lock->mutex);
+    if (lock->freed != NULL) {
+        nxrt_place_free(lock->freed);
+        nxrt_place_free(lock->moved);
+    }
     free(lock->failed);
     free(lock);
 }
 
+static _Noreturn void twice(void) {
+    nxrt_panic("a function that holds a mutex asked for the same mutex again", 0);
+    __builtin_unreachable();
+}
+
+// Called with `mutex` held: waits for the turn of the caller and takes
+// the lock.
+static void take_owner(struct lock *lock) {
+    uint64_t mine = lock->next++;
+    while (lock->serving != mine) {
+        nxrt_place_wait(lock->freed, &lock->mutex, -1);
+    }
+    lock->owner = nxrt_flow_self();
+}
+
+// Called with `mutex` held, by who has the lock.
+static void pass_on(struct lock *lock) {
+    lock->owner = NULL;
+    lock->serving++;
+    nxrt_place_wake(lock->freed);
+}
+
+// Lets go of the lock that tasks use. With `changed`, those that wait
+// for a change look again.
+static void give_up(struct lock *lock, int changed) {
+    pthread_mutex_lock(&lock->mutex);
+    pass_on(lock);
+    if (changed && lock->waiting > 0) {
+        nxrt_place_wake(lock->moved);
+    }
+    pthread_mutex_unlock(&lock->mutex);
+}
+
 void nxsync_acquire(void *handle) {
+    if (nxrt_tasks()) {
+        struct lock *lock = handle;
+        pthread_mutex_lock(&lock->mutex);
+        if (lock->owner == nxrt_flow_self()) {
+            pthread_mutex_unlock(&lock->mutex);
+            twice();
+        }
+        take_owner(lock);
+        pthread_mutex_unlock(&lock->mutex);
+        return;
+    }
     int code = pthread_mutex_lock(&((struct lock *)handle)->mutex);
     if (code == EDEADLK) {
-        nxrt_panic("a function that holds a mutex asked for the same mutex again", 0);
+        twice();
     }
     if (code != 0) {
         nxrt_die("the lock of a mutex failed", 0);
@@ -68,6 +138,10 @@ void nxsync_acquire(void *handle) {
 // what it guards: each looks again whether it can go on.
 void nxsync_release(void *handle) {
     struct lock *lock = handle;
+    if (nxrt_tasks()) {
+        give_up(lock, 1);
+        return;
+    }
     if (lock->waiting > 0) {
         pthread_cond_broadcast(&lock->changed);
     }
@@ -109,7 +183,8 @@ void nxsync_take(void *handle) {
         // The reason is copied while the lock is held.
         static _Thread_local char first[512];
         snprintf(first, sizeof first, "%s", lock->failed);
-        pthread_mutex_unlock(&lock->mutex);
+        if (nxrt_tasks()) give_up(lock, 0);
+        else pthread_mutex_unlock(&lock->mutex);
         refuse(first);
     }
 }
@@ -130,6 +205,30 @@ static int64_t clock_nanos(void) {
     return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
 }
 
+// `nxsync_wait` for the lock that tasks use. A task is woken when it is
+// asked to stop, so it does not look again by itself; a thread is not.
+static int32_t wait_owned(struct lock *lock, int64_t until, int watch) {
+    int64_t left = -1;
+    if (until >= 0) {
+        int64_t now = clock_nanos();
+        left = until > now ? until - now : 0;
+    }
+    if (watch) {
+        int64_t stop = nxrt_stop_left();
+        if (stop >= 0 && (left < 0 || stop < left)) left = stop;
+        if (nxrt_task_self() == NULL && (left < 0 || left > 20000000)) left = 20000000;
+    }
+    pthread_mutex_lock(&lock->mutex);
+    lock->waiting++;
+    pass_on(lock);
+    nxrt_place_wait(lock->moved, &lock->mutex, left);
+    lock->waiting--;
+    take_owner(lock);
+    pthread_mutex_unlock(&lock->mutex);
+    if (watch && nxrt_stopped()) return 0;
+    return until < 0 || clock_nanos() < until;
+}
+
 // Called with the lock held: lets go of it, waits for a release by
 // another thread, and holds the lock again when it returns. `until` is
 // a time of `nxsync_clock` after which it gives up, or below zero for
@@ -144,6 +243,7 @@ int32_t nxsync_wait(void *handle, int64_t until, int32_t stoppable) {
     int code = 0;
     int watch = stoppable && nxrt_stoppable();
     if (watch && nxrt_stopped()) return 0;
+    if (nxrt_tasks()) return wait_owned(lock, until, watch);
     lock->waiting++;
     if (!watch && until < 0) {
         code = pthread_cond_wait(&lock->changed, &lock->mutex);

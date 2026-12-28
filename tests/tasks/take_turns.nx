@@ -1,0 +1,128 @@
+// What tasks that share one thread must do for each other, and threads
+// do not need: nobody takes the worker, or a lock, for ever. `suite.rs`
+// runs this with NEXUS_TASKS set and 64 descriptors allowed. Each part
+// gives up by itself, so that a fault is a wrong line and not a test
+// that never ends.
+//
+// expect: the lock was handed on
+// expect: all received
+// expect: in time
+// expect: the other task had its turn
+
+import "std/task"
+import "std/time"
+import "std/net"
+import "std/sync"
+
+struct State { stop: bool, rounds: i32 }
+
+// Waits while it holds the lock, and is called again at once.
+fn round(state: &mut State, unused: i32) -> bool {
+    time.sleep(time.MILLISECOND)
+    state.rounds += 1
+    state.stop || state.rounds == 2000
+}
+
+fn ticker(state: Shared<sync.Mutex<State>>) {
+    loop {
+        if sync.with(&state, 0, round) { break }
+    }
+}
+
+fn ask(state: &mut State, unused: i32) -> i32 {
+    state.stop = true
+    state.rounds
+}
+
+fn stopper(state: Shared<sync.Mutex<State>>) {
+    time.sleep(20 * time.MILLISECOND)
+    if sync.with(&state, 0, ask) < 2000 { print("the lock was handed on") }
+}
+
+fn take(socket: Shared<net.Udp>) {
+    let mut got = string_new()
+    match net.receive(&socket, &mut got, 100, 10 * time.SECOND) {
+        Result.Ok(_) => {},
+        Result.Err(_) => print("not received"),
+    }
+}
+
+struct Echo { socket: Shared<net.Udp>, done: Shared<sync.Atomic> }
+
+// Its socket always has something to read.
+fn busy(echo: Echo) {
+    let host = string_from("127.0.0.1")
+    let text = string_from("x")
+    let port = net.udp_port(&echo.socket)
+    // Some ahead, so that there is never a moment with none.
+    for i in 0..10 {
+        match net.send_to(&echo.socket, &text, &host, port) {
+            Result.Ok(_) => {},
+            Result.Err(_) => print("not sent"),
+        }
+    }
+    time.sleep(5 * time.MILLISECOND)
+    let began = time.steady()
+    while sync.load(&echo.done) == 0 && time.steady() - began < 5 * time.SECOND {
+        match net.send_to(&echo.socket, &text, &host, port) {
+            Result.Ok(_) => {},
+            Result.Err(_) => print("not sent"),
+        }
+        let mut got = string_new()
+        match net.receive(&echo.socket, &mut got, 100, time.SECOND) {
+            Result.Ok(_) => {},
+            Result.Err(_) => print("not received"),
+        }
+    }
+    if sync.load(&echo.done) == 1 { print("the other task had its turn") }
+}
+
+fn finish(done: Shared<sync.Atomic>) {
+    time.sleep(10 * time.MILLISECOND)
+    sync.store(&done, 1)
+}
+
+fn main() {
+    let group = task.group()
+    let state: Shared<sync.Mutex<State>> = shared_new(sync.mutex(State { stop: false, rounds: 0 }))
+    assert(task.start_with(&group, clone(&state), ticker))
+    assert(task.start_with(&group, clone(&state), stopper))
+    task.wait(&group)
+
+    // More tasks on one socket than the descriptors allowed.
+    let host = string_from("127.0.0.1")
+    let text = string_from("x")
+    match net.udp(&host, 0) {
+        Result.Ok(listening) => match net.udp(&host, 0) {
+            Result.Ok(out) => {
+                let socket = shared_new(listening)
+                let port = net.udp_port(&socket)
+                for i in 0..100 { assert(task.start_with(&group, clone(&socket), take)) }
+                time.sleep(100 * time.MILLISECOND)
+                let began = time.steady()
+                for i in 0..100 {
+                    match net.send_to(&out, &text, &host, port) {
+                        Result.Ok(_) => {},
+                        Result.Err(_) => print("not sent"),
+                    }
+                    time.sleep(time.MILLISECOND)
+                }
+                task.wait(&group)
+                print("all received")
+                if time.steady() - began < 5 * time.SECOND { print("in time") }
+            },
+            Result.Err(_) => print("no socket"),
+        },
+        Result.Err(_) => print("no socket"),
+    }
+
+    match net.udp(&host, 0) {
+        Result.Ok(own) => {
+            let done: Shared<sync.Atomic> = shared_new(sync.atomic(0 as i64))
+            assert(task.start_with(&group, Echo { socket: shared_new(own), done: clone(&done) }, busy))
+            assert(task.start_with(&group, clone(&done), finish))
+            task.wait(&group)
+        },
+        Result.Err(_) => print("no socket"),
+    }
+}

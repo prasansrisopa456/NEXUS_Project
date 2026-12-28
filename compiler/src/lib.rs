@@ -54,6 +54,10 @@ pub struct Output {
 /// C source of the runtime library, compiled together with every program.
 pub const RUNTIME_C: &str = include_str!("runtime.c");
 
+/// The part of the runtime that runs tasks on stacks of their own, also
+/// compiled with every program.
+pub const TASKS_C: &str = include_str!("tasks.c");
+
 /// The main file and every module it imports, parsed into one program.
 struct Sources {
     program: ast::Program,

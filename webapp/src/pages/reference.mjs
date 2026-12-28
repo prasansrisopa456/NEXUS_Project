@@ -24,7 +24,7 @@ const GROUPS = [
     ['26-failure-isolation', 'ความผิดพลาดที่ไม่ทำให้โปรแกรมหยุดทั้งตัว ตามที่สร้างจริง'],
     ['29-waiting-connections', 'การส่งข้อมูลหาการเชื่อมต่อที่รออยู่ ตามที่สร้างจริง'],
     ['30-websocket-pubsub', 'WebSocket และ publish/subscribe: ค่าเริ่มต้นด้านความปลอดภัย สิ่งที่ตรวจแล้ว และผลวัด'],
-    ['31-light-tasks', 'task ที่ไม่ใช่ thread: เอกสารออกแบบ ผลวัดจากตัวต้นแบบ และเงื่อนไขหยุด ยังไม่ได้สร้าง'],
+    ['31-light-tasks', 'task ที่ไม่ใช่ thread: เอกสารออกแบบ ผลวัดจากตัวต้นแบบ เงื่อนไขหยุด และขั้นที่ 1 ที่สร้างแล้ว'],
   ]],
   ['Compiler and runtime', 'Compiler และ runtime', [
     ['06-compiler-and-ir', 'frontend, IR, การ optimize และ backend'],

@@ -765,6 +765,7 @@ fn link(output: &nexus::Output, path: &Path, options: &Options) {
     let link_text = link_flags.join(" ");
     let mut parts = units.clone();
     parts.push(nexus::RUNTIME_C);
+    parts.push(nexus::TASKS_C);
     parts.extend(c_files.iter().map(|(_, text, _, _)| text.as_str()));
     parts.push(&link_text);
     let whole = cached(&parts, "exe");
@@ -776,6 +777,7 @@ fn link(output: &nexus::Output, path: &Path, options: &Options) {
             many => many.iter().map(|unit| object(unit, "ll")).collect(),
         };
         inputs.push(runtime);
+        inputs.push(object(nexus::TASKS_C, "c"));
         for (c_path, text, flags, failure) in &c_files {
             inputs.push(c_object(c_path, text, flags, failure));
         }

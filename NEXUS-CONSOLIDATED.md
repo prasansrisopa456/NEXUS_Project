@@ -2964,7 +2964,7 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 to M10 are built; of M11 the first item is built and the rest is designed; M6, M7, and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 to M10 are built; of M11 the first item is built, and stage 1 of 4 of tasks that are not threads, which is off by default; M6, M7, and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -2985,7 +2985,7 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 | M8 | A failure that does not end the program | built, reviewed inside the project | a review from outside; what `26-failure-isolation.md`, section 17, still lists as not covered, x86-64 among it |
 | M9 | A connection another task can write to | built, four stages, the measurement among them (`29-waiting-connections.md`) | a review from outside |
 | M10 | WebSocket, publish and subscribe | built, four stages, the measurement among them (`30-websocket-pubsub.md`) | a review from outside |
-| M11 | Tasks that cost little | first item built: threads are kept; the rest designed (`31-light-tasks.md`) | the owner's decisions (section 9 there), then its stages |
+| M11 | Tasks that cost little | threads are kept; tasks that are not threads: stage 1 of 4 built, off unless `NEXUS_TASKS` is set (`31-light-tasks.md`) | stages 2 to 4, and the kill criterion, measured after stage 3 |
 | M12 | Running it, several machines | not started | all of it |
 
 **Next, in the order of section 6:**
@@ -3230,13 +3230,13 @@ Done when: a chat server passes the Autobahn test suite, and holds 10,000 client
 Today a task is a thread of the system with 8 MB of stack reserved, and every turn of `serve_turns` that has work takes one. An Erlang process is a few kilobytes, and its scheduler takes the processor from one that runs long.
 
 - **first, threads that are kept.** Done 2026-12-27: a thread that has done a task waits a second for the next (`25-concurrency-threads.md`, section 3). On Linux in Docker, starting a thread cost 18 microseconds and waking one 10. A connection of its own for each request is now answered 7.5% faster with 21% less processor, which leaves it behind Elixir still; what is left is mostly the system waking threads;
-- **then, tasks that are not threads**: a task that is put down where it waits and taken up again, worker threads with their queues, and a scheduler that no task can hold for ever. This changes how the compiler builds every function that waits, and what `extern` C that blocks does to a worker;
+- **then, tasks that are not threads**: a task that is put down where it waits and taken up again, worker threads with their queues, and a scheduler that no task can hold for ever. This was expected to change how the compiler builds every function that waits; the design gave each task a stack of its own, so it does not. What `extern` C that blocks does to a worker stays a question;
 - mailboxes for a task, or actors (`05-concurrency.md`, section 5), if channels turn out not to be enough;
 - beside it, from `25-concurrency-threads.md`, section 10: a borrow held by any task of a group, and closures.
 
 Size: the pool is small. The rest is the largest item of this plan after M7, may fail, and needs its own design document and kill criterion.
 
-The design is `31-light-tasks.md`, 2026-12-28, with measurements of a prototype and a kill criterion. Nothing of it is built; it waits for the owner's decisions.
+The design is `31-light-tasks.md`, 2026-12-28, with measurements of a prototype and a kill criterion. Stage 1 of its four is built (2026-12-28) and is off unless `NEXUS_TASKS` is set.
 
 Done when: 100,000 tasks that each wait on a connection run in one program, and one that computes without waiting does not stop the others.
 
@@ -4703,9 +4703,9 @@ Added 2026-12-28, so that a NEXUS program can connect to another server this way
 
 # 31 — Tasks that cost little
 
-**Status:** a design, written 2026-12-28. Nothing of it is built. It rests on a prototype, measured the same day (section 2), and waits for the decisions of section 9. This is the second item of milestone M11 of `24-production-plan.md`; the first, threads that are kept, is built (`25-concurrency-threads.md`, section 3).
+**Status:** stage 1 of section 7 is built (2026-12-28) and is not the default: a task is a thread unless the environment variable `NEXUS_TASKS` is set. Stages 2 to 4 are not built. The design was written the same day and rests on a prototype (section 2); what stage 1 is as built is in section 7.1. This is the second item of milestone M11 of `24-production-plan.md`; the first, threads that are kept, is built (`25-concurrency-threads.md`, section 3).
 
-## 1. What there is now
+## 1. What there is with threads
 
 A task is a thread of the system, with 8 MB of stack reserved. A thread that has done its task is kept for a second for the next. A connection that waits for its client holds no thread (`net.serve_turns`), so a quiet server is cheap. A task that waits *inside* a function, for a database, another service, a lock, or a channel, holds its thread for as long.
 
@@ -4773,7 +4773,7 @@ What this gives up: there is a most number of workers (256 is proposed, well bel
 
 ## 5. The stack
 
-8 MB of addresses for each task, as a thread has now, so that what runs in `main` runs in a task. The system gives memory only for the pages a task has used. The guard is `MADV_GUARD_INSTALL` where the system has it and a protected page where it has not; on Linux before 6.13 with the usual limit on mappings that allows about 30,000 tasks. A function whose frame is larger than a page can step over a guard of one page, which is so for threads today as well: the generated code and the C code are to be compiled with stack probes. A stack that was used deep keeps its pages until it is given back with `madvise`.
+8 MB of addresses for each task, as a thread has now, so that what runs in `main` runs in a task. The system gives memory only for the pages a task has used. The guard is `MADV_GUARD_INSTALL` where the system has it and a protected page where it has not; on Linux before 6.13 with the usual limit on mappings that allows about 30,000 tasks. A function whose frame is larger than a page can step over a guard of one page, which is so for threads today as well: the generated code and the C code are compiled with stack probes, as they already were for threads. A stack that was used deep keeps its pages until it is given back with `madvise`, which is not built: at most 64 stacks of tasks that ended are kept, with their pages.
 
 On Linux with `vm.overcommit_memory` set to 2 the reservations count as used, and far fewer tasks fit.
 
@@ -4789,10 +4789,21 @@ On Linux with `vm.overcommit_memory` set to 2 the reservations count as used, an
 
 Each ends with the whole suite, the address and thread sanitizers, and on both Linux and macOS.
 
-1. The switch for arm64 and x86-64, stacks with guards, what a thread keeps moved into a task, and one worker. Threads stay the default; an environment variable runs the tests with tasks.
-2. The waits of section 3: sockets and timers on one poller, locks, conditions, groups, channels.
+1. **Built.** The switch for arm64 and x86-64, stacks with guards, what a thread keeps moved into a task, one worker, and every wait of the library putting its task down: sockets, time, locks, conditions, groups, channels. Threads stay the default; an environment variable runs the tests with tasks. The first form of this section had the waits in stage 2. With one worker, a task that waits for what a queued task is to do would then never go on, and the tests could not have been run with tasks.
+2. What the waits cost with many tasks: the poller of the system (`kqueue` or `epoll`) in place of `poll`, times that are not searched one by one, and waking only the tasks that a request to stop or a change is for.
 3. Several workers and the thread that watches them.
 4. Tasks become the default, `serve_turns` uses them, and the measurement of section 8 is made.
+
+### 7.1 Stage 1 as built
+
+`compiler/src/tasks.c` has the switch, the stacks, the worker, and a place where tasks and threads wait for a change. `runtime.c` keeps what was a variable of each thread in one structure for each thread and each task. The compiler compiles both files with every program and builds the program as before; nothing is recompiled to change from one to the other.
+
+- **Waits.** A task that waits on a socket or for time is put down in `nxrt_wait_fd`, where every such wait of the library already ended. A `sync.Mutex` of a program with tasks is a field that says who holds it, not a lock of pthread, so that a task can wait while it holds one; `when`, channels, `join`, and the end of a group wait through it. It is taken in the order it was asked for: a task goes on until it waits, so one that let go of a lock and asked again would else have it for ever. `serve_turns` waits for its set of sockets as for one socket.
+- **Turns.** A wait lets the tasks that can run go first, also when what it waits for is there already, so that a listener that can never be emptied does not keep the worker.
+- **A request to stop** wakes every task, and each looks again at what it waits for.
+- **What holds the worker, and every task with it** until stage 3: a task that computes without waiting; one that reads a connection that never runs dry, or writes to one that never fills, since neither waits; a name lookup; reading a file or a pipe; `extern` C that blocks, among it the wait of SQLite for a locked database. A program whose task computes until another task has done something does not end.
+- **One test of the library was changed**: it had a task that was to be slow compute for 100 ms; it now sleeps for them.
+- **Tried**: a test of the suite runs a program that waits in every way with tasks and with threads and compares what they print, and counts the threads of 500 tasks that sleep, which are 2. A second program is run with tasks only, with 64 descriptors allowed: a lock that is taken again at once is handed on, 100 tasks on one socket all receive, and a task whose socket always has something lets another run. CI runs the suite a second time with `NEXUS_TASKS` set.
 
 ## 8. When to give it up
 
@@ -4806,12 +4817,14 @@ Decided before stage 1, measured after stage 3 on Linux arm64 in Docker, against
 
 If one of these is not met after one round of work on what the measurement names, the tasks are taken out and threads stay. The pool of kept threads remains the result of M11.
 
-## 9. Decisions for the owner
+## 9. What the owner decided
 
-1. **Build it?** The other choice is to stop at kept threads: simpler, one kind of task, and 29 KB and a thread for each task that waits.
-2. **No checks in the code** (section 4), against the design that Go has: recommended, for the numbers of section 2.
-3. **Linux before 6.13:** about 30,000 tasks and no more (recommended), or ask the user to raise `vm.max_map_count`.
-4. **Stage 1 only, then look again** (recommended), or all four.
+On 2026-12-28:
+
+1. **Build it**, and not stop at kept threads, which are simpler, one kind of task, and 29 KB and a thread for each task that waits.
+2. **No checks in the code** (section 4), against the design that Go has, for the numbers of section 2.
+3. **Linux before 6.13:** about 30,000 tasks and no more.
+4. **Stage 1, then look again** before the others.
 
 ## 10. Beside it: a borrow that the tasks of a group hold
 
@@ -4821,4 +4834,4 @@ A sketch, for which the borrow checker was not read and which no review has seen
 
 ## 11. Not measured
 
-A real handler on a task, and how much stack it uses: the 5.2 KB are for 2 KB of stack. A scheduler, its queue with several workers, and its poller. x86-64. More than 10,000 tasks on macOS. A Linux before 6.13. What the stack probes cost.
+A real handler on a task, and how much stack it uses: the 5.2 KB are for 2 KB of stack. How long a switch, a start, or a wait takes in stage 1, and what a task of it holds in memory. A queue with several workers, and a poller of the system. More than 10,000 tasks on macOS. A Linux before 6.13.

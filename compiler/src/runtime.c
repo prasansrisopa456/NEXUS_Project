@@ -73,11 +73,61 @@ typedef struct NxBoundary {
     char reason[512];
 } NxBoundary;
 
-static _Thread_local NxBoundary *boundary;
-static _Thread_local struct _Unwind_Exception unwinding;
-// Whether a failure is on its way to the boundary: what a `Drop` that
-// runs on the way can ask.
-static _Thread_local bool failing;
+// `tasks.c`: tasks with stacks of their own.
+void *nxrt_task_self(void);
+void nxrt_task_park(int32_t fd, int32_t events, int64_t wait);
+void nxrt_task_yield(void);
+void nxrt_tasks_wake(void);
+
+// A shared value that waits to be ended, and how.
+struct NxReleasing {
+    void *block;
+    void (*drop)(void *);
+};
+
+// What follows one line of calls: a thread, or a task that has a stack
+// of its own (`tasks.c`) and shares its thread with others.
+typedef struct NxFlow {
+    NxBoundary *boundary;
+    struct _Unwind_Exception unwinding;
+    // Whether a failure is on its way to the boundary: what a `Drop` that
+    // runs on the way can ask.
+    bool failing;
+    // Shared values that wait to be ended (`nxrt_shared_release`).
+    struct NxReleasing *releasing;
+    int64_t releasing_count, releasing_room;
+    bool in_release;
+    // The group whose task this is (`NxStop`), or NULL.
+    struct NxStop *stop;
+    // The time on the steady clock at which the waits of the call that
+    // runs give up, or 0 for none. It is not a group's: a limit on one
+    // call of a task, and gone when that ends.
+    int64_t limit;
+    // How many waits that must not be given up the flow is inside of.
+    int shields;
+} NxFlow;
+
+static _Thread_local NxFlow flow_of_thread;
+// The task that the thread runs now, or NULL for the thread itself.
+static _Thread_local NxFlow *flow_of_task;
+
+// Never inlined, and asked again after every wait: a task may go on on
+// another thread, and the compiler must not keep the address that a
+// variable of the thread had before.
+__attribute__((noinline)) static NxFlow *here(void) {
+    __asm__ volatile("" ::: "memory");
+    return flow_of_task != NULL ? flow_of_task : &flow_of_thread;
+}
+
+void *nxrt_flow_new(void) { return calloc(1, sizeof(NxFlow)); }
+
+void nxrt_flow_free(void *flow) { free(flow); }
+
+// The thread runs this task from here on; with NULL, itself again.
+void nxrt_flow_use(void *flow) { flow_of_task = flow; }
+
+// What tells one flow from every other that is alive.
+const void *nxrt_flow_self(void) { return here(); }
 
 static void write_reason(char *out, size_t size, const char *message, int32_t line) {
     int32_t file = line / 1000000;
@@ -108,6 +158,7 @@ _Noreturn void nxrt_die(const char *message, int32_t line) {
 // called, which cannot be left this way. The compiler calls this from
 // the landing block around each.
 _Noreturn void nxrt_fatal(void) {
+    NxBoundary *boundary = here()->boundary;
     end_program(boundary != NULL ? boundary->reason : "a failure that cannot be caught");
 }
 
@@ -120,6 +171,7 @@ static _Unwind_Reason_Code stop_at_boundary(int version, _Unwind_Action actions,
     (void)unused;
     // The stack grows down: the first frame that is not below the
     // boundary's is the boundary's or one of its callers.
+    NxBoundary *boundary = here()->boundary;
     if ((actions & _UA_END_OF_STACK) || (uintptr_t)_Unwind_GetCFA(context) >= boundary->frame) {
         _longjmp(boundary->back, 1);
     }
@@ -129,21 +181,24 @@ static _Unwind_Reason_Code stop_at_boundary(int version, _Unwind_Action actions,
 // Why the failure that is on its way out happened: what a `Drop` that
 // runs on the way can note.
 const char *nxrt_failure_reason(void) {
+    NxBoundary *boundary = here()->boundary;
     return boundary != NULL ? boundary->reason : "";
 }
 
 int32_t nxrt_failing(void) {
-    return failing;
+    return here()->failing;
 }
 
 _Noreturn void nxrt_panic(const char *message, int32_t line) {
+    NxFlow *flow = here();
+    NxBoundary *boundary = flow->boundary;
     if (boundary == NULL) {
         nxrt_die(message, line);
     }
     write_reason(boundary->reason, sizeof boundary->reason, message, line);
-    failing = true;
-    memset(&unwinding, 0, sizeof unwinding);
-    _Unwind_ForcedUnwind(&unwinding, stop_at_boundary, NULL);
+    flow->failing = true;
+    memset(&flow->unwinding, 0, sizeof flow->unwinding);
+    _Unwind_ForcedUnwind(&flow->unwinding, stop_at_boundary, NULL);
     // The unwind returns only if it could not go on.
     end_program(boundary->reason);
 }
@@ -153,23 +208,26 @@ void nxrt_string_from_ptr(NxString *out, const char *text, int32_t line);
 // Runs `work(context)`. True if it returned; then `failure` is empty.
 // False if it failed; then `failure` says why.
 bool nxrt_attempt(void (*work)(void *), void *context, NxString *failure) {
-    NxBoundary here;
-    here.outer = boundary;
-    here.frame = (uintptr_t)__builtin_frame_address(0);
+    // What a flow keeps is at one address for its whole life, on
+    // whichever thread it runs.
+    NxFlow *flow = here();
+    NxBoundary mine;
+    mine.outer = flow->boundary;
+    mine.frame = (uintptr_t)__builtin_frame_address(0);
     // A boundary can be set by a `Drop` while a failure is on its way:
     // what runs inside it has not failed.
-    const bool was_failing = failing;
-    failing = false;
-    if (_setjmp(here.back) != 0) {
-        failing = was_failing;
-        boundary = here.outer;
-        nxrt_string_from_ptr(failure, here.reason, 0);
+    const bool was_failing = flow->failing;
+    flow->failing = false;
+    if (_setjmp(mine.back) != 0) {
+        flow->failing = was_failing;
+        flow->boundary = mine.outer;
+        nxrt_string_from_ptr(failure, mine.reason, 0);
         return false;
     }
-    boundary = &here;
+    flow->boundary = &mine;
     work(context);
-    failing = was_failing;
-    boundary = here.outer;
+    flow->failing = was_failing;
+    flow->boundary = mine.outer;
     nxrt_string_from_ptr(failure, "", 0);
     return true;
 }
@@ -1231,42 +1289,38 @@ void *nxrt_shared_new(const void *value, int64_t size) {
 // here. Those are put on a list and handled by the call that is already
 // running, so a long chain of shared values does not use up the stack.
 void nxrt_shared_release(NxShared *block, void (*drop)(void *)) {
-    typedef struct {
-        NxShared *block;
-        void (*drop)(void *);
-    } Waiting;
-    static _Thread_local Waiting *waiting = NULL;
-    static _Thread_local int64_t count = 0, cap = 0;
-    static _Thread_local bool running = false;
-    if (running) {
-        if (count == cap) {
-            cap = cap < 16 ? 16 : cap * 2;
-            waiting = realloc(waiting, (size_t)cap * sizeof *waiting);
-            if (waiting == NULL) {
+    // The list is the flow's: a `drop` here may wait, and the values
+    // that another task releases meanwhile are not for this one.
+    NxFlow *flow = here();
+    if (flow->in_release) {
+        if (flow->releasing_count == flow->releasing_room) {
+            flow->releasing_room = flow->releasing_room < 16 ? 16 : flow->releasing_room * 2;
+            flow->releasing = realloc(flow->releasing, (size_t)flow->releasing_room * sizeof *flow->releasing);
+            if (flow->releasing == NULL) {
                 nxrt_die("out of memory", 0);
             }
         }
-        waiting[count++] = (Waiting){block, drop};
+        flow->releasing[flow->releasing_count++] = (struct NxReleasing){block, drop};
         return;
     }
-    running = true;
+    flow->in_release = true;
     for (;;) {
         if (drop != NULL) {
             drop(block + 1);
         }
         free(block);
         block_gone();
-        if (count == 0) {
+        if (flow->releasing_count == 0) {
             break;
         }
-        count--;
-        block = waiting[count].block;
-        drop = waiting[count].drop;
+        flow->releasing_count--;
+        block = flow->releasing[flow->releasing_count].block;
+        drop = flow->releasing[flow->releasing_count].drop;
     }
-    running = false;
-    free(waiting);
-    waiting = NULL;
-    cap = 0;
+    flow->in_release = false;
+    free(flow->releasing);
+    flow->releasing = NULL;
+    flow->releasing_room = 0;
 }
 
 // Makes `*slot` the only owner of its value. If there are other owners,
@@ -1330,15 +1384,9 @@ typedef struct NxStop {
 // The same both ways: a pipe end to what is kept, and back.
 #define PIPE_WAKE(end) (-(end) - 1)
 
-static _Thread_local NxStop *stop_of_thread = NULL;
 // The pipe of this thread's task: -1 until it is asked for, -2 if the
 // system gave none.
 static _Thread_local int wake_read = -1, wake_write = -1;
-
-// The time on the steady clock at which the waits of the call that
-// this thread runs give up, or 0 for none. It is the thread's and not
-// a group's: a limit on one call of a task, and gone when that ends.
-static _Thread_local int64_t limit_of_thread = 0;
 
 static int64_t steady_nanos(void) {
     struct timespec now;
@@ -1354,8 +1402,8 @@ void *nxrt_stop_new(void) {
     atomic_init(&stop->refs, 1);
     pthread_mutex_init(&stop->mutex, NULL);
     // A group made under a limit is inside it, like its tasks.
-    atomic_init(&stop->deadline, limit_of_thread);
-    NxStop *parent = stop_of_thread;
+    atomic_init(&stop->deadline, here()->limit);
+    NxStop *parent = here()->stop;
     stop->parent = parent;
     if (parent != NULL) {
         atomic_fetch_add(&parent->refs, 1);
@@ -1422,6 +1470,7 @@ void nxrt_stop_now(void *handle) {
     NxStop *stop = handle;
     atomic_store(&stop->stopped, 1);
     wake_all(stop);
+    nxrt_tasks_wake();
 }
 
 // A time `wait` nanoseconds after `now`, or the last time the clock can
@@ -1441,6 +1490,7 @@ void nxrt_stop_by(void *handle, int64_t wait) {
         if (atomic_compare_exchange_weak(&stop->deadline, &set, at)) {
             // A task that sleeps already has not seen this time.
             wake_all(stop);
+            nxrt_tasks_wake();
             return;
         }
     }
@@ -1457,30 +1507,32 @@ static bool stop_asked(NxStop *stop, int64_t now) {
 // True if what this thread runs is to give up its waits: its task was
 // asked to stop, or the call is over its limit.
 static bool here_asked(int64_t now) {
-    if (limit_of_thread != 0 && now >= limit_of_thread) return true;
-    return stop_of_thread != NULL && stop_asked(stop_of_thread, now);
+    NxFlow *flow = here();
+    if (flow->limit != 0 && now >= flow->limit) return true;
+    return flow->stop != NULL && stop_asked(flow->stop, now);
 }
 
 // Limits the call that this thread runs from here on to `wait`
 // nanoseconds; 0 or less sets none. A limit that ends sooner stays.
 // Returns what `nxrt_limit_leave` puts back.
 int64_t nxrt_limit_enter(int64_t wait) {
-    int64_t before = limit_of_thread;
+    NxFlow *flow = here();
+    int64_t before = flow->limit;
     if (wait > 0) {
         int64_t at = time_after(steady_nanos(), wait);
-        if (before == 0 || at < before) limit_of_thread = at;
+        if (before == 0 || at < before) flow->limit = at;
     }
     return before;
 }
 
 void nxrt_limit_leave(int64_t before) {
-    limit_of_thread = before;
+    here()->limit = before;
 }
 
 // Tells the group of this thread's task what wakes the task. False
 // without memory for it.
 static bool wake_known(int wake) {
-    NxStop *stop = stop_of_thread;
+    NxStop *stop = here()->stop;
     pthread_mutex_lock(&stop->mutex);
     if (stop->pipe_count == stop->pipe_room) {
         int room = stop->pipe_room == 0 ? 16 : stop->pipe_room * 2;
@@ -1522,7 +1574,7 @@ static int queue_of_thread(void) {
     int queue = kqueue();
     if (queue < 0) return -2;
     fcntl(queue, F_SETFD, FD_CLOEXEC);
-    if (stop_of_thread != NULL) {
+    if (here()->stop != NULL) {
         // The event that a request to stop sets off. It tells of one
         // trigger once; the flag and the times are what stay.
         struct kevent wake;
@@ -1550,7 +1602,7 @@ static int pipe_kept(int end) {
 // has run it: what wakes the task is taken from its group and closed.
 // The group is alive at both calls; the task owns it.
 void nxrt_stop_enter(void *handle) {
-    NxStop *old = stop_of_thread;
+    NxStop *old = here()->stop;
 #ifdef NX_KQUEUE
     if (thread_queue >= 0) {
         if (old != NULL) wake_forgotten(old, thread_queue);
@@ -1564,7 +1616,7 @@ void nxrt_stop_enter(void *handle) {
         close(wake_write);
     }
     wake_read = wake_write = -1;
-    stop_of_thread = handle;
+    here()->stop = handle;
 }
 
 // The end of this task's pipe to wait on, or -1 if there is none.
@@ -1600,18 +1652,16 @@ int32_t nxrt_stopped(void) {
     return here_asked(steady_nanos());
 }
 
-// How many waits that must not be given up the thread is inside of.
-static _Thread_local int shields;
+void nxrt_shield_enter(void) { here()->shields++; }
 
-void nxrt_shield_enter(void) { shields++; }
-
-void nxrt_shield_leave(void) { shields--; }
+void nxrt_shield_leave(void) { here()->shields--; }
 
 // True if a wait of this thread is to be given up when asked: it runs a
 // task, which can be asked to stop, or a call with a limit, and is not
 // behind a shield.
 int32_t nxrt_stoppable(void) {
-    return shields == 0 && (stop_of_thread != NULL || limit_of_thread != 0);
+    NxFlow *flow = here();
+    return flow->shields == 0 && (flow->stop != NULL || flow->limit != 0);
 }
 
 // How long until the nearest time at which this thread's task is to
@@ -1619,8 +1669,9 @@ int32_t nxrt_stoppable(void) {
 int64_t nxrt_stop_left(void) {
     int64_t now = steady_nanos();
     int64_t nearest = -1;
-    if (limit_of_thread != 0) nearest = limit_of_thread > now ? limit_of_thread - now : 0;
-    for (NxStop *stop = stop_of_thread; stop != NULL; stop = stop->parent) {
+    NxFlow *flow = here();
+    if (flow->limit != 0) nearest = flow->limit > now ? flow->limit - now : 0;
+    for (NxStop *stop = flow->stop; stop != NULL; stop = stop->parent) {
         int64_t deadline = atomic_load(&stop->deadline);
         if (deadline != 0) {
             int64_t left = deadline > now ? deadline - now : 0;
@@ -1641,8 +1692,9 @@ int64_t nxrt_stop_left(void) {
 // -1 for no end.
 static int64_t wait_left(int64_t wait, int64_t end, int64_t now) {
     int64_t left = wait < 0 ? -1 : end > now ? end - now : 0;
-    if (limit_of_thread != 0 && (left < 0 || limit_of_thread - now < left)) left = limit_of_thread > now ? limit_of_thread - now : 0;
-    for (NxStop *stop = stop_of_thread; stop != NULL; stop = stop->parent) {
+    NxFlow *flow = here();
+    if (flow->limit != 0 && (left < 0 || flow->limit - now < left)) left = flow->limit > now ? flow->limit - now : 0;
+    for (NxStop *stop = flow->stop; stop != NULL; stop = stop->parent) {
         int64_t deadline = atomic_load(&stop->deadline);
         if (deadline != 0 && (left < 0 || deadline - now < left)) left = deadline > now ? deadline - now : 0;
     }
@@ -1663,7 +1715,7 @@ static int32_t wait_with_poll(int32_t fd, int32_t events, int64_t wait) {
     // are over by then, and the pipe beside the socket was measured to
     // cost a server a tenth of its requests. A wait that lasts longer
     // has the pipe from then on and is woken at once.
-    bool blind = stop_of_thread != NULL;
+    bool blind = here()->stop != NULL;
     for (;;) {
         if (blind && (fd < 0 || steady_nanos() - start >= 10000000)) {
             int wake = task_wake();
@@ -1702,12 +1754,37 @@ static int32_t wait_with_poll(int32_t fd, int32_t events, int64_t wait) {
     }
 }
 
+// The wait of a task: it is put down until there is something to see,
+// and the worker goes on with others. Nothing of the thread is used,
+// which the other tasks share.
+static int32_t wait_in_task(int32_t fd, int32_t events, int64_t wait) {
+    int64_t end = wait < 0 ? 0 : time_after(steady_nanos(), wait);
+    // The others have their turn also when there is something to see
+    // at once. A socket that is always ready, as a listener is when no
+    // descriptor is left to take its connections with, would else never
+    // let its task give the worker up.
+    nxrt_task_yield();
+    for (;;) {
+        int64_t now = steady_nanos();
+        if (here_asked(now)) return 2;
+        if (fd >= 0) {
+            struct pollfd set = {fd, (short)events, 0};
+            int ready = poll(&set, 1, 0);
+            if (ready > 0) return 0;
+            if (ready < 0 && errno != EINTR) return -errno;
+        }
+        if (wait >= 0 && end <= now) return 1;
+        nxrt_task_park(fd, events, wait_left(wait, end, now));
+    }
+}
+
 // Waits until `fd` is ready for `events` (as `poll` names them: POLLIN
 // or POLLOUT), for at most `wait` nanoseconds; below zero waits without
 // end. `fd` below zero waits for the time alone. Returns 0 when ready,
 // 1 when the time is over, 2 when the task of this thread was asked to
 // stop, or an error number negated.
 int32_t nxrt_wait_fd(int32_t fd, int32_t events, int64_t wait) {
+    if (nxrt_task_self() != NULL) return wait_in_task(fd, events, wait);
 #ifdef NX_KQUEUE
     int queue = queue_of_thread();
     if (queue < 0) return wait_with_poll(fd, events, wait);

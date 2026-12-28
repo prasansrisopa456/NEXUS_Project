@@ -100,6 +100,58 @@ fn programs_run_with_expected_output() {
     report("run", files.len(), 50, run_all(&files, check_run));
 }
 
+/// With NEXUS_TASKS set, tasks have stacks of their own and share one
+/// thread (`tasks.c`). A program that waits in every way the library has
+/// prints what it prints with threads, and many tasks that wait are not
+/// many threads.
+#[test]
+fn tasks_that_share_a_thread_wait_as_threads_do() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let file = root.join("tests/run/tasks_wait_in_every_way.nx");
+    let output = Command::new(env!("CARGO_BIN_EXE_nexus")).arg("run").arg(&file).env("NEXUS_LEAK_CHECK", "1").env("NEXUS_TASKS", "1").output().unwrap();
+    let expected: String = directives(&std::fs::read_to_string(&file).unwrap(), "expect").iter().map(|line| format!("{line}\n")).collect();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success());
+
+    // 500, so that a mistake that gives each task a thread again does
+    // no harm to the machine.
+    let scratch = std::env::temp_dir().join(format!("nexus-tasks-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let program = "import \"std/task\"\nimport \"std/time\"\n\nfn nap(n: i32) {\n    time.sleep(3 * time.SECOND)\n}\n\nfn main() {\n    let group = task.group()\n    for i in 0..500 { assert(task.start_with(&group, i, nap)) }\n    task.wait(&group)\n}\n";
+    std::fs::write(scratch.join("many.nx"), program).unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_nexus")).args(["build", "many.nx", "-o", "many"]).current_dir(&scratch).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut child = Command::new(scratch.join("many")).env("NEXUS_TASKS", "1").spawn().unwrap();
+    // All are asleep long before this, and awake again long after.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let threads = threads_of(child.id());
+    assert!(child.wait().unwrap().success());
+    // The first thread and the worker.
+    assert!((2..10).contains(&threads), "500 tasks that wait run on {threads} threads");
+
+    // What only tasks that share a thread must do for each other, with
+    // fewer descriptors allowed than there are tasks on one socket.
+    let file = root.join("tests/tasks/take_turns.nx");
+    let built = Command::new(env!("CARGO_BIN_EXE_nexus")).arg("build").arg(&file).args(["-o", "turns"]).current_dir(&scratch).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let output = Command::new("sh").args(["-c", "ulimit -n 64 && exec ./turns"]).current_dir(&scratch).env("NEXUS_LEAK_CHECK", "1").env("NEXUS_TASKS", "1").output().unwrap();
+    let expected: String = directives(&std::fs::read_to_string(&file).unwrap(), "expect").iter().map(|line| format!("{line}\n")).collect();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success());
+    std::fs::remove_dir_all(&scratch).unwrap();
+}
+
+/// How many threads a process has now.
+fn threads_of(process: u32) -> usize {
+    if cfg!(target_os = "linux") {
+        return std::fs::read_dir(format!("/proc/{process}/task")).unwrap().count();
+    }
+    let output = Command::new("ps").args(["-M", "-p", &process.to_string()]).output().unwrap();
+    // A line of headings, then one for each thread.
+    String::from_utf8_lossy(&output.stdout).lines().count().saturating_sub(1)
+}
+
 #[test]
 fn invalid_programs_are_rejected() {
     let files = cases("tests/errors");
@@ -229,7 +281,10 @@ fn a_large_frame_does_not_step_into_the_stack_of_another_task() {
     let output = Command::new(env!("CARGO_BIN_EXE_nexus")).args(["run", "deep.nx"]).current_dir(&scratch).output().unwrap();
     let said = String::from_utf8_lossy(&output.stderr);
     let printed = String::from_utf8_lossy(&output.stdout);
-    assert!(!output.status.success() && said.contains("stopped by the system"), "the program was not stopped at the end of its stack: {printed}{said}");
+    // With `-fsanitize=address` on Linux, the sanitizer is told of the
+    // fault first and says so itself.
+    let stopped = said.contains("stopped by the system") || said.contains("AddressSanitizer: stack-overflow");
+    assert!(!output.status.success() && stopped, "the program was not stopped at the end of its stack: {printed}{said}");
     std::fs::remove_dir_all(&scratch).unwrap();
 }
 
@@ -698,13 +753,13 @@ fn changed_file_is_the_only_one_compiled_again() {
         let objects = std::fs::read_dir(cache.join("nexus-cache")).unwrap();
         objects.filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|ext| ext == "o")).count()
     };
-    // Three source files and the runtime.
-    assert_eq!(build(), 4);
-    assert_eq!(build(), 4, "a build with no change compiled something");
+    // Three source files and the two of the runtime.
+    assert_eq!(build(), 5);
+    assert_eq!(build(), 5, "a build with no change compiled something");
     let map = sources.join("map.nx");
     let text = std::fs::read_to_string(&map).unwrap();
     std::fs::write(&map, format!("{text}\nfn added_later() -> i32 {{\n    1\n}}\n")).unwrap();
-    assert_eq!(build(), 5, "a change to one file must compile exactly that file again");
+    assert_eq!(build(), 6, "a change to one file must compile exactly that file again");
     let output = Command::new(sources.join("demo")).output().unwrap();
     assert!(output.status.success(), "the program built after the change failed");
     let _ = std::fs::remove_dir_all(&work);
