@@ -31,7 +31,7 @@ ${table([t('Step', 'ขั้น'), t('Contents', 'เนื้อหา'), t('S
   ['M6', 'HTTP/2', no, t('All of it', 'ทั้งหมด')],
   ['M7', 'HTTP/3', no, t('All of it, only if a user needs it', 'ทั้งหมด ทำเมื่อมีผู้ใช้ต้องการ')],
   ['M8', t('A failure that does not end the program', 'ความผิดพลาดที่ไม่ทำให้โปรแกรมหยุดทั้งตัว'), done, t('A review from outside the project', 'ให้คนนอกโครงการตรวจทาน')],
-  ['M9', t('A connection another task can write to', 'การเชื่อมต่อที่ task อื่นเขียนได้'), partly, t('Built in <code>std/net</code> and <code>std/net/http</code> (server-sent events), and measured beside Elixir; left: <code>when</code> and a listener from the parent program', 'สร้างใน <code>std/net</code> และ <code>std/net/http</code> แล้ว (server-sent events) และวัดเทียบ Elixir แล้ว เหลือ <code>when</code> และการรับ listener จากโปรแกรมแม่')],
+  ['M9', t('A connection another task can write to', 'การเชื่อมต่อที่ task อื่นเขียนได้'), done, t('A review from outside the project', 'ให้คนนอกโครงการตรวจทาน')],
   ['M10', t('WebSocket, publish and subscribe', 'WebSocket และ publish/subscribe'), no, t('All of it', 'ทั้งหมด')],
   ['M11', t('Tasks that cost little', 'task ต้นทุนต่ำ'), partly, t('Tasks that are not threads; a design comes first', 'task ที่ไม่ใช่ thread โดยต้องออกแบบก่อน')],
   ['M12', t('Operating it, several machines', 'การดูแลระบบและหลายเครื่อง'), no, t('All of it', 'ทั้งหมด')],
@@ -39,7 +39,7 @@ ${table([t('Step', 'ขั้น'), t('Contents', 'เนื้อหา'), t('S
 <p><a href="${href(lang, 'docs/24-production-plan/')}">${t('The full plan', 'อ่านแผนฉบับเต็ม')}</a></p>
 <h2 id="next">${t('What comes next', 'งานถัดไป')}</h2>
 <ol>
-<li>${t('M9, then M10: send to a waiting connection, then WebSocket and publish and subscribe.', 'M9 แล้ว M10: ส่งข้อมูลหาการเชื่อมต่อที่รออยู่ จากนั้น WebSocket และ publish/subscribe')}</li>
+<li>${t('M10: WebSocket and publish and subscribe.', 'M10: WebSocket และ publish/subscribe')}</li>
 <li>${t('M11, then M12: tasks that cost little, then running it and several machines.', 'M11 แล้ว M12: task ต้นทุนต่ำ จากนั้นการดูแลระบบและหลายเครื่อง')}</li>
 </ol>
 <p>${t('M6 and M7 run beside these; a proxy in front covers both until then.', 'M6 และ M7 ทำคู่ขนานไป ระหว่างนี้ใช้ proxy ด้านหน้าแทนได้')}</p>

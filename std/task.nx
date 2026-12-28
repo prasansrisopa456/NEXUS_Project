@@ -41,6 +41,8 @@ extern "task.c" "pthread" fn nxtask_yield()
 extern "task.c" "pthread" fn nxtask_report(what: Ptr, message: Ptr)
 extern "task.c" "pthread" fn nxtask_fail(message: Ptr)
 extern "task.c" "pthread" fn nxtask_failing() -> bool
+extern "task.c" "pthread" fn nxtask_shield_enter()
+extern "task.c" "pthread" fn nxtask_shield_leave()
 
 // The request to stop, which the runtime keeps so that every wait can
 // see it.
@@ -67,6 +69,34 @@ struct Core {
     stop: Stop,
 }
 
+// While one is held, the waits of this thread do not hear a request to
+// stop. It is taken away also when the call that holds it fails.
+struct Shield {}
+
+impl Drop for Shield {
+    fn drop(self: &mut Shield) {
+        unsafe { nxtask_shield_leave() }
+    }
+}
+
+fn shield() -> Shield {
+    unsafe { nxtask_shield_enter() }
+    Shield {}
+}
+
+// `sync.when`, for the waits of this module that must not be given up:
+// for the tasks of a group to end, and for the result of one.
+fn wait_until<T, A, R>(mutex: &sync.Mutex<T>, ready: fn(&T) -> bool, with: A, work: fn(&mut T, A) -> R) -> R {
+    let held = shield()
+    let mut returned: List<R> = list_new()
+    match sync.when(mutex, ready, with, work) {
+        Option.Some(value) => list_push(&mut returned, value),
+        // Not reached: behind the shield, `when` does not give up.
+        Option.None => {},
+    }
+    list_pop(&mut returned)
+}
+
 /// The owner of tasks. When it ends, at the end of the block that
 /// holds it, it waits until every task it started is done.
 pub struct Group {
@@ -82,7 +112,7 @@ impl Drop for Group {
         if unsafe { nxtask_failing() } {
             unsafe { nxtask_stop_now(self.core.stop.handle) }
         }
-        sync.when(&self.core.tally, none_left, 0, nothing)
+        let waited = wait_until(&self.core.tally, none_left, 0, nothing)
         // A task takes itself off the count, and only then lets go of
         // its share of `core`. The group is the last to let go, so
         // nothing of it is left once it has ended.
@@ -115,7 +145,10 @@ fn none_left(tally: &Tally) -> bool {
     tally.running == 0
 }
 
-fn nothing(tally: &mut Tally, unused: i32) {
+// The work of a wait that is for `ready` alone. It gives a number
+// because what `when` gives back has to be a value.
+fn nothing(tally: &mut Tally, unused: i32) -> i32 {
+    unused
 }
 
 fn keep_first(tally: &mut Tally, message: String) {
@@ -359,12 +392,28 @@ pub fn spawn<S, R>(group: &Group, value: S, work: fn(S) -> R) -> Option<Task<R>>
 /// it, and `stop` on the group is what makes the work end sooner. If the
 /// task failed, `join` fails with what it failed with.
 pub fn join<R>(task: Task<R>) -> R {
-    let mut returned: List<R> = list_new()
+    returned(wait_until(&task.result, has_one, 0, pop_one))
+}
+
+/// `join`, for a caller that has something else to do when it is asked
+/// to stop: nothing if the caller was asked before the task was done.
+/// The task goes on, its group waits for it, and its result is ended
+/// unseen. A result that is there is given, asked or not.
+pub fn join_or_stopped<R>(task: Task<R>) -> Option<R> {
     match sync.when(&task.result, has_one, 0, pop_one) {
-        Result.Ok(value) => list_push(&mut returned, value),
+        Option.Some(outcome) => Option.Some(returned(outcome)),
+        Option.None => Option.None,
+    }
+}
+
+// What the work returned; fails with what the task failed with.
+fn returned<R>(outcome: Result<R, Failure>) -> R {
+    let mut value: List<R> = list_new()
+    match outcome {
+        Result.Ok(had) => list_push(&mut value, had),
         Result.Err(failure) => fail(&failure.message),
     }
-    list_pop(&mut returned)
+    list_pop(&mut value)
 }
 
 // What the threads of one `map` share: the values not yet taken, the
@@ -577,7 +626,7 @@ pub fn each<T, S>(items: &mut List<T>, tasks: i32, state: S, work: fn(&S, &mut T
 /// Waits until every task of the group is done. The group can start
 /// tasks again after it.
 pub fn wait(group: &Group) {
-    sync.when(&group.core.tally, none_left, 0, nothing)
+    let waited = wait_until(&group.core.tally, none_left, 0, nothing)
 }
 
 /// How many tasks of the group are running now.

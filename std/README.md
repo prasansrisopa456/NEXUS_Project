@@ -701,14 +701,14 @@ Values that threads share and change. A NEXUS value has one owner and a `&` borr
 |---|---|
 | `mutex(value)` | a `Mutex<T>` that owns `value` |
 | `with(&mutex, argument, work)` | calls `work(&mut value, argument)` while no other thread is inside, and gives what it returns |
-| `when(&mutex, ready, argument, work)` | the same, once `ready(&value)` is true; until then the thread waits |
+| `when(&mutex, ready, argument, work)` | the same, once `ready(&value)` is true; until then the thread waits. `Option.None`, with `work` not called, if the task was asked to stop first |
 | `when_within(&mutex, ready, wait, argument, work)` | the same for at most `wait` nanoseconds; `Option.None` if the value was not ready by then |
 | `into_value(mutex)` | the value, from a mutex that has no other owner |
 | `repair(&mutex, argument, work)` | for a mutex that a failed call marked: calls `work` as `with` does and takes the mark away; `Option.None`, with `work` not called, if there is none |
 | `atomic(number)`, `load`, `store`, `add`, `swap_if` | an `i64` that threads change without a lock |
 | `channel(room)`, `send`, `receive`, `receive_within`, `close` | a queue between threads that holds at most `room` values |
 
-In a task that was asked to stop (`task.stop`), `when_within`, `receive`, and `receive_within` give nothing instead of waiting longer, and `send` to a full channel gives false, within 20 milliseconds. `when` waits on, since it has no way to say that it did not run `work`.
+In a task that was asked to stop (`task.stop`), `when`, `when_within`, `receive`, and `receive_within` give nothing instead of waiting longer, and `send` to a full channel gives false, within 20 milliseconds. A value that is ready is worked on all the same. What `when` and `when_within` give is an `Option`, so their `work` returns a value; one that has nothing to tell returns a number.
 
 The value of a `Mutex` is a private field: no code outside `std/sync` can name it, so the only way to it is `with` and its kin, which hold the lock. `work` is a plain function and gets what it needs from outside as `argument`, moved in. It cannot hand out a borrow of the value, since a borrow cannot be stored or returned past the call.
 
@@ -822,6 +822,7 @@ Work on other threads. A task is a function with state, made with `bind`, that r
 | `start_with(&group, value, work)` | runs `work(value)` on a new thread; the task owns `value` and can change and end it |
 | `spawn(&group, value, work)` | the same for a `work` that returns a result (one that returns nothing goes to `start_with`); a `Task<R>`, or nothing if the system gave no thread |
 | `join(task)` | waits for the task and gives its result; if the task failed, fails with the same reason |
+| `join_or_stopped(task)` | the same, but `Option.None` if the caller was asked to stop before the task was done; the task goes on |
 | `map(items, tasks, state, work)` | calls `work(&state, item)` for each item of a list on up to `tasks` threads, the calling one among them, and gives the results in the order of the items |
 | `each(&mut items, tasks, state, work)` | the same for a list that is borrowed and not moved: calls `work(&state, &mut item)` for each element, which it can change where it is |
 | `wait(&group)` | waits until every task of the group is done |
@@ -937,7 +938,7 @@ Every task has the same boundary around it. A task that fails ends alone: what i
 
 Who needs the result of a task fails with it: `join` of a failed task, and `map` and `each` with a failed call, fail in the caller, with the same reason, after every call that was started has ended. No further value is taken from the list once a call has failed, so `map` never gives a shorter list. Nothing else fails: a receiver of a channel, or a `when`, that counts on a task that failed waits until the channel is closed or it is asked to stop.
 
-A group that ends because the call that owns it failed asks its tasks to stop before it waits for them: what the call still had to do for them, such as to close a channel that they read, will not be done. A task that waits with `sync.when` does not hear this, so a group whose tasks wait that way for their owner still waits for ever.
+A group that ends because the call that owns it failed asks its tasks to stop before it waits for them: what the call still had to do for them, such as to close a channel that they read, will not be done. Its tasks hear this in `sync.when` as in the other waits. The end of a group, `wait`, and `join` are the waits that go on when their own task is asked to stop, since what they wait for has to happen.
 
 What still ends the program: out of memory, a stack that overflows, a failure inside a `Drop`, a failure in a function that C called, and a failure in `main` outside every `attempt`. `work` is given its state to read only, so what it changes and leaves behind is behind a `sync.Mutex`, an `Atomic`, or a `Channel`. A mutex whose `work` failed is marked, so that the next to lock it is told (`std/sync`, `repair`). A handle of C that is held as a bare `Ptr`, with no struct with a `Drop` around it, is not released. A handler of `std/net/http` that fails is answered with 500, and its connection goes on. A route of the router that fails is answered inside the middleware around the router, so its 500 is logged and has their headers. A value behind a `Shared` is ended only after the `Drop` of the value that holds it has returned, so a `Drop` that waits, as that of a group does, cannot count on one inside the same `Shared` to run first.
 
@@ -1263,6 +1264,18 @@ A service that has no module is asked with `aws.send` or `aws.json_call`.
 `listen(host, port)` gives a `Listener` and `accept(listener, wait)` its next connection; `connect(host, port, wait)` gives a connection to a name or an address. A `Conn` is a `Reader` and a `Writer`. Waits are in nanoseconds, and below zero means without end. For `connect` the wait is for each address of the name, below zero leaves it to the system, and finding the addresses is not counted. Each is closed when its owner ends.
 
 Reading and writing wait without end unless a time is set: `read_within(conn, length)` gives all reads from now on that long together, after which a read fails with an error for which `timed_out(error)` is true; `write_within(conn, length)` is the same for writes. Less than a microsecond is no time: `read_within(conn, 1)` makes a read take what is there and not wait. A server sets these, or a client that says nothing holds a thread for ever.
+
+`inherited_listener()` is the `Listener` on a socket that the parent program opened and passed on, as systemd does for a socket unit: the first of the descriptors that `LISTEN_FDS` counts, if `LISTEN_PID` names this process and it is a TCP socket that listens. It is `Option.None` if there is none, and once it has been given. The parent holds the socket while the program is restarted, so who connects meanwhile waits and is not refused; `serve_turns` and `net/http` on it take no new connection once `stop` was called, and leave it to the next program.
+
+```ini
+# app.socket
+[Socket]
+ListenStream=8080
+
+# app.service
+[Service]
+ExecStart=/usr/local/bin/app
+```
 
 `lookup(name)` gives the addresses of a name. `udp(host, port)`, `send_to`, and `receive` are for packets. `serve(listener, handler, most)` is what a server is built on: a thread for every connection, with a limit on how many are open. A connection counts until it is closed; while `most` calls of the handler run although fewer are open, the next connection waits for one to end. `handler` is a `Bound<fn(Conn)>`, and every thread is an owner of it: its state is only read, and what the connections change together is a `sync.Mutex` or a `sync.Atomic` in that state. The loop that accepts and the threads are NEXUS on `std/task`; `stop()` makes `serve` return once the open connections have ended.
 
@@ -1690,10 +1703,10 @@ X-Request-Id: req-7
 
 `bearer` knows nothing of how a token is made: `check` is a function from the token to who it stands for. For a JWT it calls `jwt.verify` (see `packages/jwt` and `examples/service`).
 
-Nothing stops a handler from outside, so `time_limit` limits what it waits for. At the limit `task.stopped()` is true, a read or a write of a connection fails with an error for which `net.stopped` is true, `time.sleep` returns, `sync.receive` and `sync.when_within` give nothing, and the tasks that the handler started see the same. The handler then answers what it answers, 503 or what it has; its answer is not replaced, since it may have changed something that the client is told of. A handler that only computes goes on until it asks `task.stopped()`, and `sync.when`, `task.join`, and a wait inside C (SQLite waiting for a lock) do not look. Of two limits the one that ends first holds.
+Nothing stops a handler from outside, so `time_limit` limits what it waits for. At the limit `task.stopped()` is true, a read or a write of a connection fails with an error for which `net.stopped` is true, `time.sleep` returns, `sync.receive`, `sync.when`, and `task.join_or_stopped` give nothing, and the tasks that the handler started see the same. The handler then answers what it answers, 503 or what it has; its answer is not replaced, since it may have changed something that the client is told of. A handler that only computes goes on until it asks `task.stopped()`, and `task.join`, `task.wait`, and a wait inside C (SQLite waiting for a lock) do not look. Of two limits the one that ends first holds.
 
 One thing a reader may look for is not here: gzip, which waits for `compress/gzip`. Each `rate_limit` has a table of 8192 addresses of its own, in a `sync.Mutex` that the threads of the server share; with more addresses than that at a time, some share a count, which can refuse a client early and never lets one through. The address is that of the connection: behind a proxy it is the proxy's for every client, and the limit belongs in the proxy.
 
 ## What is not here
 
-The plan in `docs/24-production-plan.md` has what comes next: HTTP/2 and HTTP/3, sending to a waiting connection, WebSocket, and tasks that cost little (M6 to M12). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, and no way to start another program.
+The plan in `docs/24-production-plan.md` has what comes next: HTTP/2 and HTTP/3, WebSocket, tasks that cost little, and several machines (M6, M7, and M10 to M12). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, and no way to start another program.

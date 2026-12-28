@@ -1,6 +1,6 @@
 # NEXUS — Sending to a Waiting Connection
 
-Status: proposed 2026-12-28, and the three points of section 9 decided by the owner the same day. Stages 1 to 3 of section 7 are built (sections 11 to 13); stage 4 is not. This is the design of M9 in `24-production-plan.md`.
+Status: proposed 2026-12-28, and the three points of section 9 decided by the owner the same day. The four stages of section 7 are built (sections 11 to 14). This is the design of M9 in `24-production-plan.md`.
 
 ## 1. What cannot be written today
 
@@ -179,3 +179,26 @@ That is 0.97 times the time of Elixir, within the bar of section 9. The first ru
 **Cost, for section 8.** The server of `examples/http`, against the last commit before M9, medians of 10 runs in turns: on Linux arm64 in Docker 0.4% more requests a second on kept connections and 1.2% fewer with a new connection for each; on macOS 1.2% and 0.6% fewer. All within the difference between two runs.
 
 **Not measured.** x86-64, and a network between client and server: over loopback a `send` includes the work of the receiving side. A broadcast to fewer than 256, which the loop writes alone. After the messages the server holds 82 MB, 31 more than before them: the threads are kept for the next time.
+
+## 14. Stage 4: the two smaller items
+
+Done 2026-12-28.
+
+**A wait that says it was stopped.** `sync.when` returns `Option<R>`: nothing, with `work` not called, when the task was asked to stop and the value is not ready. It is `when_within` with no end of time, and the two share their loop; in a task, a long wait in it looks every 20 milliseconds whether the task was asked to stop, as `receive` does. `task.join_or_stopped` is the second function beside `join`. The case that M8 left open, a call that fails while it owns a task in `when`, now ends (`std/task_test.nx`).
+
+**What `std/task` needed.** The end of a group, `wait`, and `join` must go on waiting. A private function of another module cannot be called, so the private form of section 5 is in `std/task`: a shield that the runtime counts for the thread (`compiler/src/runtime.c`), behind which no wait gives up. It is taken away by a `Drop`, so a failure inside takes it away too.
+
+**Programs that call `when` change**, as section 9 decided: they now take the value out of an `Option`. A `work` that returned nothing no longer compiles with `when`, because an `Option` holds a value; `std/task` had one, and it returns a number now.
+
+**A listener that the parent passed on.** `net.inherited_listener()` gives the socket number 3 if `LISTEN_PID` names this process, `LISTEN_FDS` is at least 1, and it is a TCP socket that listens. It is looked at before `main`: a number that is open then cannot be taken by anything the program opens later, so safe code cannot make two owners of one socket. macOS has no answer to `SO_ACCEPTCONN`, and the state of TCP is asked there instead.
+
+**What differs from the design.**
+
+- Only the first socket is given. A program with two, such as HTTP and HTTPS, gets one of them this way.
+- A socket that is not TCP, such as a local one, is not taken: `std/net` has no listener of that kind.
+- The passed socket is set not to block. Two programs may wait on it while one takes over from the other, and `accept` would otherwise hold the one that comes second.
+- `serve_turns`, and so `net/http`, stops watching a passed socket when `stop` is called. It used to accept a connection while stopping and close it at once, which for a socket that the next program will serve is a refusal. A listener that the program opened itself is treated as before.
+
+**Checked** by `a_listener_passed_on_by_the_parent_is_served` in `compiler/tests/suite.rs`: a server on a socket that the test holds is stopped while a request runs, and started again. A connection made while it stopped and five made while no server ran are all answered by the second one. It fails if the stopping server still watches the socket. A socket named for another process, a connection, a local socket, and a file are not taken.
+
+**Not covered.** No signal is handled: how a running server is told to stop is the program's own matter, a request as in the test. Tried by hand, and not part of the tests: behind `systemd-socket-activate` of systemd 257 on Linux arm64, an IPv4 and an IPv6 socket were served, and a local one was not taken. Not tried: a socket unit under a running `systemd`.

@@ -803,6 +803,107 @@ fn read_answer(stream: &mut std::net::TcpStream, with_body: bool) -> Option<Answ
     Some(Answer { status, head, body })
 }
 
+/// `net.inherited_listener`: a server takes the socket that its parent
+/// passes on, and a restart under a parent that holds the socket refuses
+/// no connection.
+#[cfg(unix)]
+#[test]
+fn a_listener_passed_on_by_the_parent_is_served() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixListener;
+    use std::process::{Child, Stdio};
+    use std::time::Duration;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let exe = std::env::temp_dir().join(format!("nexus-passed-{}", std::process::id()));
+    let status = Command::new(env!("CARGO_BIN_EXE_nexus"))
+        .args(["build", "tests/serve/passed_listener.nx", "-o"])
+        .arg(&exe)
+        .current_dir(root)
+        .status()
+        .unwrap();
+    assert!(status.success(), "the server did not build");
+
+    // `sh` moves the socket, which it is given as its standard input, to
+    // number 3 and names a process in `LISTEN_PID`; `$$` is its own,
+    // which is the server's after `exec`.
+    let start = |socket: OwnedFd, pid: &str, version: &str| -> Child {
+        Command::new("sh")
+            .args(["-c", &format!("LISTEN_PID={pid} LISTEN_FDS=1 exec \"$0\" 3<&0 0</dev/null")])
+            .arg(&exe)
+            .env("VERSION", version)
+            .env("NEXUS_LEAK_CHECK", "1")
+            .stdin(Stdio::from(socket))
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let first_line = |server: &mut Child| {
+        let mut line = String::new();
+        BufReader::new(server.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        line.trim().to_string()
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let held = || OwnedFd::from(listener.try_clone().unwrap());
+    let send = |path: &str| {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("a connection");
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(stream, "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+        stream
+    };
+    let answer = |mut stream: TcpStream| {
+        let answer = read_answer(&mut stream, true).expect("an answer");
+        String::from_utf8_lossy(&answer.body).into_owned()
+    };
+
+    let mut first = start(held(), "$$", "one");
+    assert_eq!(first_line(&mut first), port.to_string());
+    assert_eq!(answer(send("/")), "one");
+    // It stops while a request runs. Who connects meanwhile is not taken
+    // and turned away, but left to the next one.
+    let slow = send("/slow");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(answer(send("/quit")), "one");
+    std::thread::sleep(Duration::from_millis(150));
+    let during = send("/during");
+    assert_eq!(answer(slow), "one");
+    assert!(first.wait().unwrap().success(), "the first server failed");
+    // And with no server at all.
+    let between: Vec<TcpStream> = (0..5).map(|_| send("/between")).collect();
+    let mut second = start(held(), "$$", "two");
+    assert_eq!(first_line(&mut second), port.to_string());
+    assert_eq!(answer(during), "two");
+    for stream in between {
+        assert_eq!(answer(stream), "two");
+    }
+    assert_eq!(answer(send("/quit")), "two");
+    assert!(second.wait().unwrap().success(), "the second server failed");
+
+    // Nothing is taken that was not passed to this process, or is not a
+    // TCP socket that listens.
+    let refused = |mut server: Child, what: &str| {
+        assert_eq!(first_line(&mut server), "none", "{what}");
+        assert!(server.wait().unwrap().success(), "{what}");
+    };
+    refused(start(held(), "1", "three"), "for another process");
+    let connected = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    refused(start(OwnedFd::from(connected), "$$", "three"), "a connection");
+    let path = std::env::temp_dir().join(format!("nexus-passed-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let local = UnixListener::bind(&path).unwrap();
+    refused(start(OwnedFd::from(local), "$$", "three"), "a local socket");
+    let _ = std::fs::remove_file(&path);
+    refused(start(OwnedFd::from(std::fs::File::open(&exe).unwrap()), "$$", "three"), "a file");
+    let mut plain = Command::new(&exe).env("NEXUS_LEAK_CHECK", "1").stdout(Stdio::piped()).spawn().unwrap();
+    assert_eq!(first_line(&mut plain), "none", "with nothing passed");
+    assert!(plain.wait().unwrap().success());
+    let _ = std::fs::remove_file(&exe);
+}
+
 /// The HTTP server of `examples/http`, which is `std/net/http`, with real connections: requests
 /// that are right, requests that are wrong, many clients at once, and a
 /// stop that leaves no memory behind.

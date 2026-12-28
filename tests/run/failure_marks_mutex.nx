@@ -75,7 +75,10 @@ fn adding(account: &Shared<Account>) -> i32 {
 }
 
 fn waiting(account: &Shared<Account>) -> i32 {
-    sync.when(&account.value, never, 1, add)
+    match sync.when(&account.value, never, 1, add) {
+        Option.Some(value) => value,
+        Option.None => 0,
+    }
 }
 
 fn waiter(account: &Shared<Account>) {
@@ -86,7 +89,10 @@ fn waiter(account: &Shared<Account>) {
 }
 
 fn asking(value: &sync.Mutex<i32>) -> i32 {
-    sync.when(value, cannot_say, 1, add)
+    match sync.when(value, cannot_say, 1, add) {
+        Option.Some(sum) => sum,
+        Option.None => 0,
+    }
 }
 
 fn again(value: &mut i32, mutex: Shared<sync.Mutex<i32>>) -> i32 {

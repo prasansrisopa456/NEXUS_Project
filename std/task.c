@@ -18,6 +18,8 @@ int32_t nxrt_stopped(void);
 int64_t nxrt_limit_enter(int64_t wait);
 void nxrt_limit_leave(int64_t before);
 int32_t nxrt_failing(void);
+void nxrt_shield_enter(void);
+void nxrt_shield_leave(void);
 _Noreturn void nxrt_panic(const char *message, int32_t line);
 
 // The request to stop is in the runtime, where every wait can see it;
@@ -43,6 +45,11 @@ void nxtask_report(const char *what, const char *message) {
 void nxtask_fail(const char *message) { nxrt_panic(message, 0); }
 
 int32_t nxtask_failing(void) { return nxrt_failing(); }
+
+// Around a wait that must not be given up when the task is asked to
+// stop.
+void nxtask_shield_enter(void) { nxrt_shield_enter(); }
+void nxtask_shield_leave(void) { nxrt_shield_leave(); }
 
 // The limit on the time of one call, which the runtime keeps.
 int64_t nxtask_limit_enter(int64_t wait) { return nxrt_limit_enter(wait); }

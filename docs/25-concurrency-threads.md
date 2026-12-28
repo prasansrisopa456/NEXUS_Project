@@ -129,10 +129,10 @@ A task is asked to stop, never made to. Ending a thread from outside would leave
 |---|---|
 | a read or a write of a connection, `connect` | an error for which `net.stopped` is true |
 | `accept`, and the loop of `serve` | an error; the loop ends |
-| `sync.receive`, `receive_within`, `when_within` | nothing, unless what was waited for is there |
+| `sync.receive`, `receive_within`, `when`, `when_within`, `task.join_or_stopped` | nothing, unless what was waited for is there |
 | `sync.send` to a full channel | false |
 | `time.sleep` | returns early |
-| `sync.when`, `task.wait`, `task.join`, the end of a group | they wait on: none has a way to say that the thing did not happen |
+| `task.wait`, `task.join`, the end of a group | they wait on: what they wait for has to happen |
 
 So a task leaves by the ways out it already has, and `Drop` runs as always. `stop(&group)` and `stop_after(&group, time)` reach the tasks of the group and of every group made inside those tasks. The flag is never cleared. A request to stop is therefore as strong as the loop that looks at it: a task that computes without waiting goes on until it asks `task.stopped()`.
 
@@ -254,8 +254,7 @@ A second, softer criterion: if a server written this way is slower than the one 
 
 - **More than one element for each borrower.** `each` lends elements one by one. Two tasks that each work on a half of one list, as two slices, still cannot be written: a part of a list can only be read, not lent with `&mut`, and `start` takes owned values. A borrow held by any task of a group, as `std::thread::scope` of Rust allows, needs the checker to know that a group ends before a borrow does.
 - **Tasks that are not threads.** A handler that waits holds its thread. Ending that needs a task that can be put down and taken up again in the middle of a function, which changes how the compiler builds every function that waits.
-- **A wait that says it was stopped.** `sync.when` and `task.join` wait on. A `when` that returns an `Option` would end them, and is `when_within` with a long time today.
 - **Closures.** `work` gets what it needs from outside as one argument, moved in. Three values need a struct. This is the cost of having no closures, and it is paid at every `with`.
 - **Deadlock.** Two mutexes taken in two orders wait for ever, and nothing checks it. Go and Rust do not either.
 - **A wait that a failed task was to end.** A task that fails ends alone (`26-failure-isolation.md`). A receiver of a channel, or a `when`, that counts on it waits until the channel is closed or it is asked to stop.
-- **A listener from a socket that the parent program made** (`net.listener_of`) is gone. It made an owner from a number in safe code, and with `net.conn_of`, which is private now, it could make two owners of one socket. A program that is handed its socket by a supervisor needs it back, as a function that asks the system whether the number is a listener.
+- **A second socket from the parent program.** `net.inherited_listener` gives the first that was passed (`29-waiting-connections.md`, section 14).

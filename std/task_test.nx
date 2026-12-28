@@ -416,6 +416,140 @@ fn test_a_stop_time_set_while_a_task_sleeps() {
     assert(time.steady() - began < 2 * time.SECOND)
 }
 
+// ---- waits that hear a request to stop, and waits that do not ----
+
+fn is_one(value: &i32) -> bool {
+    value == 1
+}
+
+fn read_it(value: &mut i32, unused: i32) -> i32 {
+    value
+}
+
+fn waits_for_what_never_comes(value: Shared<sync.Mutex<i32>>) {
+    let unused = sync.when(&*value, is_one, 0, read_it)
+}
+
+fn fails_while_its_task_waits(value: &Shared<sync.Mutex<i32>>) -> i32 {
+    let group = task.group()
+    assert(task.start_with(&group, clone(value), waits_for_what_never_comes))
+    time.sleep(20 * time.MILLISECOND)
+    assert(false)
+    0
+}
+
+// The group of the call that failed asks the task to stop, and `when`
+// hears it: the call ends.
+fn test_a_failed_call_that_owns_a_waiting_task_ends() {
+    let began = time.steady()
+    let value: Shared<sync.Mutex<i32>> = shared_new(sync.mutex(0))
+    match task.attempt(&value, fails_while_its_task_waits) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    assert(time.steady() - began < 2 * time.SECOND)
+}
+
+// Busy, since a task that was asked to stop does not sleep.
+fn spin(length: i64) {
+    let began = time.steady()
+    while time.steady() - began < length {}
+}
+
+fn slow_seven(unused: i32) -> i32 {
+    spin(100 * time.MILLISECOND)
+    7
+}
+
+fn gives_up_joining(slow: task.Task<i32>) -> bool {
+    match task.join_or_stopped(slow) {
+        Option.Some(_) => false,
+        Option.None => true,
+    }
+}
+
+fn joins_to_the_end(slow: task.Task<i32>) -> bool {
+    let seven = task.join(slow)
+    // The task hears the request again after the wait.
+    let began = time.steady()
+    time.sleep(time.HOUR)
+    seven == 7 && time.steady() - began < time.SECOND
+}
+
+fn spin_and_count(done: Shared<sync.Atomic>) {
+    spin(100 * time.MILLISECOND)
+    sync.add(&*done, 1)
+}
+
+// `wait`, and the end of a group, in a task that was asked to stop.
+fn waits_for_its_own(done: Shared<sync.Atomic>) -> bool {
+    let group = task.group()
+    assert(task.start_with(&group, clone(&done), spin_and_count))
+    task.wait(&group)
+    let after_wait = sync.load(&*done) == 1
+    {
+        let inner = task.group()
+        assert(task.start_with(&inner, clone(&done), spin_and_count))
+    }
+    after_wait && sync.load(&*done) == 2
+}
+
+fn test_join_and_wait_go_on_when_asked_to_stop() {
+    let outside = task.group()
+    let asked = task.group()
+    task.stop(&asked)
+    let done: Shared<sync.Atomic> = shared_new(sync.atomic(0))
+    match task.spawn(&asked, clone(&done), waits_for_its_own) {
+        Option.Some(waiting) => assert(task.join(waiting)),
+        Option.None => assert(false),
+    }
+    match task.spawn(&outside, 0, slow_seven) {
+        Option.Some(slow) => {
+            match task.spawn(&asked, slow, joins_to_the_end) {
+                Option.Some(waiting) => assert(task.join(waiting)),
+                Option.None => assert(false),
+            }
+        },
+        Option.None => assert(false),
+    }
+}
+
+fn test_join_or_stopped_gives_up_when_asked_to_stop() {
+    let outside = task.group()
+    let asked = task.group()
+    task.stop(&asked)
+    match task.spawn(&outside, 0, slow_seven) {
+        Option.Some(slow) => {
+            match task.spawn(&asked, slow, gives_up_joining) {
+                Option.Some(waiting) => assert(task.join(waiting)),
+                Option.None => assert(false),
+            }
+        },
+        Option.None => assert(false),
+    }
+    // Not asked to stop, it is `join`.
+    match task.spawn(&outside, 0, slow_seven) {
+        Option.Some(slow) => {
+            match task.join_or_stopped(slow) {
+                Option.Some(seven) => assert(seven == 7),
+                Option.None => assert(false),
+            }
+        },
+        Option.None => assert(false),
+    }
+    // A result that is there is given, asked or not.
+    match task.spawn(&outside, 0, slow_seven) {
+        Option.Some(slow) => {
+            task.wait(&outside)
+            match task.spawn(&asked, slow, gives_up_joining) {
+                Option.Some(waiting) => assert(!task.join(waiting)),
+                Option.None => assert(false),
+            }
+        },
+        Option.None => assert(false),
+    }
+}
+
 fn slept_longest(unused: i32) -> bool {
     time.sleep(9223372036854775807)
     task.stopped()

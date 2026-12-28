@@ -102,27 +102,21 @@ pub fn with<T, A, R>(mutex: &Mutex<T>, with: A, work: fn(&mut T, A) -> R) -> R {
 /// `with`, once `ready` says that the value is as `work` needs it: a
 /// queue that is not empty, a count that is zero. Until then the
 /// thread waits, and looks again each time another thread has been
-/// inside the mutex. This wait does not end when the task is asked to
-/// stop, since it has no way to say so; `when_within` does.
-pub fn when<T, A, R>(mutex: &Mutex<T>, ready: fn(&T) -> bool, with: A, work: fn(&mut T, A) -> R) -> R {
-    let mut held = hold(&mutex.lock)
-    while !ready(&mutex.value) {
-        unsafe { nxsync_wait(mutex.lock.handle, -1, false) }
-        // Another call may have failed with the value meanwhile.
-        unsafe { nxsync_sound(held.handle) }
-    }
-    held.working = true
-    let result = unsafe { work(mut_of(&mutex.value), with) }
-    held.working = false
-    result
+/// inside the mutex. In a task that was asked to stop (`task.stop`),
+/// the wait ends within 20 milliseconds, with nothing, and `work` not
+/// called, unless the value is ready.
+pub fn when<T, A, R>(mutex: &Mutex<T>, ready: fn(&T) -> bool, with: A, work: fn(&mut T, A) -> R) -> Option<R> {
+    ready_by(mutex, ready, -1, with, work)
 }
 
-/// `when`, but for at most `wait` nanoseconds: if the value is not
-/// ready by then, `work` is not called and the result is nothing. In a
-/// task that was asked to stop (`task.stop`), the wait ends within 20
-/// milliseconds, with nothing unless the value is ready.
+/// `when`, but for at most `wait` nanoseconds: nothing also if the
+/// value is not ready by then.
 pub fn when_within<T, A, R>(mutex: &Mutex<T>, ready: fn(&T) -> bool, wait: i64, with: A, work: fn(&mut T, A) -> R) -> Option<R> {
-    let until = end_of(wait)
+    ready_by(mutex, ready, end_of(wait), with, work)
+}
+
+// `until` is a time of the clock, or below zero for no end.
+fn ready_by<T, A, R>(mutex: &Mutex<T>, ready: fn(&T) -> bool, until: i64, with: A, work: fn(&mut T, A) -> R) -> Option<R> {
     let mut held = hold(&mutex.lock)
     while !ready(&mutex.value) {
         let woken = unsafe { nxsync_wait(mutex.lock.handle, until, true) }

@@ -1600,10 +1600,18 @@ int32_t nxrt_stopped(void) {
     return here_asked(steady_nanos());
 }
 
-// True if this thread runs a task, which can be asked to stop, or a
-// call with a limit.
+// How many waits that must not be given up the thread is inside of.
+static _Thread_local int shields;
+
+void nxrt_shield_enter(void) { shields++; }
+
+void nxrt_shield_leave(void) { shields--; }
+
+// True if a wait of this thread is to be given up when asked: it runs a
+// task, which can be asked to stop, or a call with a limit, and is not
+// behind a shield.
 int32_t nxrt_stoppable(void) {
-    return stop_of_thread != NULL || limit_of_thread != 0;
+    return shields == 0 && (stop_of_thread != NULL || limit_of_thread != 0);
 }
 
 // How long until the nearest time at which this thread's task is to

@@ -1,12 +1,12 @@
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 are built, M1 without a package fetched from a real host and M2 without two things named under it; M6, M7, and M9 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5, M8, and M9 are built, M1 without a package fetched from a real host and M2 without two things named under it; M6, M7, and M10 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
 ## Where it stands
 
-As of 2026-12-27. "Built" means the code is in this repository and its tests pass in CI; nobody outside the project has reviewed any of it.
+As of 2026-12-28. "Built" means the code is in this repository and its tests pass in CI; nobody outside the project has reviewed any of it.
 
 | Step | What | State | Left to do |
 |---|---|---|---|
@@ -19,14 +19,14 @@ As of 2026-12-27. "Built" means the code is in this repository and its tests pas
 | M6 | HTTP/2 | not started | all of it |
 | M7 | HTTP/3 | not started | all of it, and only if a user needs it |
 | M8 | A failure that does not end the program | built, reviewed inside the project | a review from outside; what `26-failure-isolation.md`, section 17, lists as not covered |
-| M9 | A connection another task can write to | three of four stages built, the measurement among them (`29-waiting-connections.md`) | `when`, `join_or_stopped`, and the inherited listener |
+| M9 | A connection another task can write to | built, four stages, the measurement among them (`29-waiting-connections.md`) | a second passed socket; a review from outside |
 | M10 | WebSocket, publish and subscribe | not started | all of it |
 | M11 | Tasks that cost little | first item built: threads are kept | tasks that are not threads, which needs a design document and a kill criterion first |
 | M12 | Running it, several machines | not started | all of it |
 
 **Next, in the order of section 6:**
 
-1. M9, then M10.
+1. M10.
 2. M11, then M12.
 
 M6 and M7 run beside these; a proxy in front covers both until then. The owner put the milestones before the tuning of speed.
@@ -243,7 +243,7 @@ A connection of `serve_turns` gets a turn when bytes come, when there is room to
 - an answer sent in parts (another of the things M2 left out; gzip, the last of them, is in section 7), and server-sent events on it;
 - in passing: `sync.when` and `task.join` that can say they were stopped, and a listener made from a socket that the parent program passed on, for a restart that drops no connection (`25-concurrency-threads.md`, section 10).
 
-Size: medium. The design is `29-waiting-connections.md`, with the owner's decisions of 2026-12-28. Three of its four stages are built: a mailbox of a connection of `net.serve_turns` that any task can post to, answers of `std/net/http` sent as they are made, server-sent events among them, and the measurement below: 16.4 ms to the last of 10,000 streams, against 16.9 for Elixir in the same Docker (section 13 there).
+Size: medium. The design is `29-waiting-connections.md`, with the owner's decisions of 2026-12-28. It is built: a mailbox of a connection of `net.serve_turns` that any task can post to; answers of `std/net/http` sent as they are made, server-sent events among them; the measurement below, 16.4 ms to the last of 10,000 streams against 16.9 for Elixir in the same Docker (section 13 there); and `sync.when` and `task.join_or_stopped` that say they were stopped, with `net.inherited_listener` (section 14).
 
 Done when: one task sends a message to 10,000 connections that wait, with no thread for each, and the time until the last has it is measured beside Elixir.
 

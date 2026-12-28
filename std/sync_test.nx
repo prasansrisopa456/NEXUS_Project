@@ -105,7 +105,10 @@ fn test_when_waits_until_the_value_is_ready() {
 
     let group = task.group()
     assert(task.start(&group, bind(Late { count: clone(&count) }, late)))
-    assert(sync.when(&*count, is_ready, 0, take_all) == 3)
+    match sync.when(&*count, is_ready, 0, take_all) {
+        Option.Some(had) => assert(had == 3),
+        Option.None => assert(false),
+    }
     task.wait(&group)
 
     // A wait longer than the clock can tell is a long wait, and not
@@ -122,6 +125,36 @@ fn test_when_waits_until_the_value_is_ready() {
     sync.with(&*count, three, add)
     match sync.when_within(&*count, is_ready, 0, 0, take_all) {
         Option.Some(had) => assert(had == 3),
+        Option.None => assert(false),
+    }
+}
+
+fn gives_up_waiting(count: Shared<sync.Mutex<i64>>) -> bool {
+    match sync.when(&*count, is_ready, 0, take_all) {
+        Option.Some(_) => false,
+        Option.None => true,
+    }
+}
+
+fn test_when_gives_up_when_the_task_is_asked_to_stop() {
+    let count: Shared<sync.Mutex<i64>> = shared_new(sync.mutex(0))
+    let began = time.steady()
+    let group = task.group()
+    match task.spawn(&group, clone(&count), gives_up_waiting) {
+        Option.Some(waiting) => {
+            time.sleep(50 * time.MILLISECOND)
+            task.stop(&group)
+            assert(task.join(waiting))
+        },
+        Option.None => assert(false),
+    }
+    assert(time.steady() - began < 2 * time.SECOND)
+
+    // A value that is ready is worked on, asked to stop or not.
+    let three: i64 = 3
+    sync.with(&*count, three, add)
+    match task.spawn(&group, clone(&count), gives_up_waiting) {
+        Option.Some(waiting) => assert(!task.join(waiting)),
         Option.None => assert(false),
     }
 }

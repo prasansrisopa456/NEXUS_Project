@@ -27,6 +27,7 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #else
+#include <netinet/tcp_fsm.h>
 #include <sys/event.h>
 #endif
 
@@ -198,6 +199,56 @@ static int32_t bound(const char *host, int32_t port, int type) {
 int32_t nxnet_listen(const char *host, int32_t port) { return bound(host, port, SOCK_STREAM); }
 
 int32_t nxnet_udp(const char *host, int32_t port) { return bound(host, port, SOCK_DGRAM); }
+
+// ---- a socket that the parent passed on ----
+
+static bool tcp_listening(int fd) {
+    struct sockaddr_storage address;
+    socklen_t size = sizeof address;
+    if (getsockname(fd, (struct sockaddr *)&address, &size) < 0) return false;
+    if (address.ss_family != AF_INET && address.ss_family != AF_INET6) return false;
+    int type = 0;
+    socklen_t length = sizeof type;
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) < 0 || type != SOCK_STREAM) return false;
+#ifdef __linux__
+    int listening = 0;
+    length = sizeof listening;
+    return getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &length) == 0 && listening != 0;
+#else
+    // macOS has no answer to `SO_ACCEPTCONN`; the state of TCP tells.
+    struct tcp_connection_info info;
+    length = sizeof info;
+    return getsockopt(fd, IPPROTO_TCP, TCP_CONNECTION_INFO, &info, &length) == 0 && info.tcpi_state == TCPS_LISTEN;
+#endif
+}
+
+// The number of the passed socket until it is taken, else -1.
+static atomic_int passed = -1;
+
+// The first socket that a parent passes is number 3, and `LISTEN_PID`
+// says for whom. It is looked at before `main`: nothing that the
+// program opens can have that number while it is in use, so what is
+// found there is the parent's, and only the one `Listener` made of it
+// closes it.
+__attribute__((constructor)) static void find_passed(void) {
+    const char *pid = getenv("LISTEN_PID");
+    const char *sockets = getenv("LISTEN_FDS");
+    if (pid == NULL || sockets == NULL) return;
+    if (strtol(pid, NULL, 10) != (long)getpid() || strtol(sockets, NULL, 10) < 1) return;
+    if (tcp_listening(3)) atomic_store(&passed, 3);
+}
+
+int32_t nxnet_inherited(void) {
+    int fd = atomic_exchange(&passed, -1);
+    if (fd < 0) return -1;
+    no_pipe_signal();
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    // Another process may wait on the same socket, as while one takes
+    // over from the other: `accept` is not to hold the one that comes
+    // second to a connection.
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    return fd;
+}
 
 // The port that a socket has on this machine.
 int32_t nxnet_port(int32_t fd) {
@@ -476,6 +527,19 @@ int32_t nxnet_poller_add(int32_t poller, int32_t fd, int32_t once, int32_t writi
     struct kevent change;
     EV_SET(&change, fd, writing ? EVFILT_WRITE : EVFILT_READ, EV_ADD | (once ? EV_ONESHOT : 0), 0, 0, NULL);
     return kevent(poller, &change, 1, NULL, 0, NULL) < 0 ? -errno : 0;
+#endif
+}
+
+// Stops watching `fd` for something to read, while it stays open. Closing
+// it would not do on Linux while another process holds it too.
+void nxnet_poller_remove(int32_t poller, int32_t fd) {
+#ifdef __linux__
+    struct epoll_event event = {0};
+    epoll_ctl(poller, EPOLL_CTL_DEL, fd, &event);
+#else
+    struct kevent change;
+    EV_SET(&change, fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+    kevent(poller, &change, 1, NULL, 0, NULL);
 #endif
 }
 

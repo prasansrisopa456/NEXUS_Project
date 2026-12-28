@@ -2956,13 +2956,13 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 are built, M1 without a package fetched from a real host and M2 without two things named under it; M6, M7, and M9 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5, M8, and M9 are built, M1 without a package fetched from a real host and M2 without two things named under it; M6, M7, and M10 to M12 are not. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
 ## Where it stands
 
-As of 2026-12-27. "Built" means the code is in this repository and its tests pass in CI; nobody outside the project has reviewed any of it.
+As of 2026-12-28. "Built" means the code is in this repository and its tests pass in CI; nobody outside the project has reviewed any of it.
 
 | Step | What | State | Left to do |
 |---|---|---|---|
@@ -2975,14 +2975,14 @@ As of 2026-12-27. "Built" means the code is in this repository and its tests pas
 | M6 | HTTP/2 | not started | all of it |
 | M7 | HTTP/3 | not started | all of it, and only if a user needs it |
 | M8 | A failure that does not end the program | built, reviewed inside the project | a review from outside; what `26-failure-isolation.md`, section 17, lists as not covered |
-| M9 | A connection another task can write to | three of four stages built, the measurement among them (`29-waiting-connections.md`) | `when`, `join_or_stopped`, and the inherited listener |
+| M9 | A connection another task can write to | built, four stages, the measurement among them (`29-waiting-connections.md`) | a second passed socket; a review from outside |
 | M10 | WebSocket, publish and subscribe | not started | all of it |
 | M11 | Tasks that cost little | first item built: threads are kept | tasks that are not threads, which needs a design document and a kill criterion first |
 | M12 | Running it, several machines | not started | all of it |
 
 **Next, in the order of section 6:**
 
-1. M9, then M10.
+1. M10.
 2. M11, then M12.
 
 M6 and M7 run beside these; a proxy in front covers both until then. The owner put the milestones before the tuning of speed.
@@ -3199,7 +3199,7 @@ A connection of `serve_turns` gets a turn when bytes come, when there is room to
 - an answer sent in parts (another of the things M2 left out; gzip, the last of them, is in section 7), and server-sent events on it;
 - in passing: `sync.when` and `task.join` that can say they were stopped, and a listener made from a socket that the parent program passed on, for a restart that drops no connection (`25-concurrency-threads.md`, section 10).
 
-Size: medium. The design is `29-waiting-connections.md`, with the owner's decisions of 2026-12-28. Three of its four stages are built: a mailbox of a connection of `net.serve_turns` that any task can post to, answers of `std/net/http` sent as they are made, server-sent events among them, and the measurement below: 16.4 ms to the last of 10,000 streams, against 16.9 for Elixir in the same Docker (section 13 there).
+Size: medium. The design is `29-waiting-connections.md`, with the owner's decisions of 2026-12-28. It is built: a mailbox of a connection of `net.serve_turns` that any task can post to; answers of `std/net/http` sent as they are made, server-sent events among them; the measurement below, 16.4 ms to the last of 10,000 streams against 16.9 for Elixir in the same Docker (section 13 there); and `sync.when` and `task.join_or_stopped` that say they were stopped, with `net.inherited_listener` (section 14).
 
 Done when: one task sends a message to 10,000 connections that wait, with no thread for each, and the time until the last has it is measured beside Elixir.
 
@@ -3459,10 +3459,10 @@ A task is asked to stop, never made to. Ending a thread from outside would leave
 |---|---|
 | a read or a write of a connection, `connect` | an error for which `net.stopped` is true |
 | `accept`, and the loop of `serve` | an error; the loop ends |
-| `sync.receive`, `receive_within`, `when_within` | nothing, unless what was waited for is there |
+| `sync.receive`, `receive_within`, `when`, `when_within`, `task.join_or_stopped` | nothing, unless what was waited for is there |
 | `sync.send` to a full channel | false |
 | `time.sleep` | returns early |
-| `sync.when`, `task.wait`, `task.join`, the end of a group | they wait on: none has a way to say that the thing did not happen |
+| `task.wait`, `task.join`, the end of a group | they wait on: what they wait for has to happen |
 
 So a task leaves by the ways out it already has, and `Drop` runs as always. `stop(&group)` and `stop_after(&group, time)` reach the tasks of the group and of every group made inside those tasks. The flag is never cleared. A request to stop is therefore as strong as the loop that looks at it: a task that computes without waiting goes on until it asks `task.stopped()`.
 
@@ -3584,11 +3584,10 @@ A second, softer criterion: if a server written this way is slower than the one 
 
 - **More than one element for each borrower.** `each` lends elements one by one. Two tasks that each work on a half of one list, as two slices, still cannot be written: a part of a list can only be read, not lent with `&mut`, and `start` takes owned values. A borrow held by any task of a group, as `std::thread::scope` of Rust allows, needs the checker to know that a group ends before a borrow does.
 - **Tasks that are not threads.** A handler that waits holds its thread. Ending that needs a task that can be put down and taken up again in the middle of a function, which changes how the compiler builds every function that waits.
-- **A wait that says it was stopped.** `sync.when` and `task.join` wait on. A `when` that returns an `Option` would end them, and is `when_within` with a long time today.
 - **Closures.** `work` gets what it needs from outside as one argument, moved in. Three values need a struct. This is the cost of having no closures, and it is paid at every `with`.
 - **Deadlock.** Two mutexes taken in two orders wait for ever, and nothing checks it. Go and Rust do not either.
 - **A wait that a failed task was to end.** A task that fails ends alone (`26-failure-isolation.md`). A receiver of a channel, or a `when`, that counts on it waits until the channel is closed or it is asked to stop.
-- **A listener from a socket that the parent program made** (`net.listener_of`) is gone. It made an owner from a number in safe code, and with `net.conn_of`, which is private now, it could make two owners of one socket. A program that is handed its socket by a supervisor needs it back, as a function that asks the system whether the number is a listener.
+- **A second socket from the parent program.** `net.inherited_listener` gives the first that was passed (`29-waiting-connections.md`, section 14).
 
 ---
 
@@ -3861,7 +3860,7 @@ Done 2026-12-27. `middleware.time_limit(next, most)` of `std/net/http/middleware
 - The middleware sets the time in a value whose `Drop` puts back the one before, so it is taken away when the handler returns and when it fails, and of two limits the one that ends first holds.
 - The server sends what the handler answers. It does not answer 503 in its place: the handler may have changed something, and a client told otherwise would ask again.
 
-What it does not reach: a handler that computes without asking `task.stopped()`, `sync.when` and `task.join`, and C that waits on its own, as SQLite does for a lock. After the limit every wait of the handler gives up, those of its cleaning up too.
+What it does not reach: a handler that computes without asking `task.stopped()`, `sync.when` (reached since M9, `29-waiting-connections.md`, section 14) and `task.join`, and C that waits on its own, as SQLite does for a lock. After the limit every wait of the handler gives up, those of its cleaning up too.
 
 Checked by `tests/run/handler_time_limit.nx`, with the leak check: a sleep, a channel, a read of a connection, a task started by the handler, a handler that fails under a limit, two limits in both orders, no limit, and requests after each on the same connection that are not limited. The test fails with the limit taken out. It ran 10 times each under the address and the thread sanitizer on macOS with no report, and in the suite on macOS arm64 and Linux arm64.
 
@@ -3886,7 +3885,7 @@ Done 2026-12-27. Two reviewers that had not written the code, each another sessi
 **What is written down and not changed.**
 
 - A `Drop` inside a marked mutex sees the value half changed (section 4).
-- A task that waits with `sync.when` does not hear that its group asks it to stop, so a call that fails while it owns one still waits for ever. `receive`, `send`, and `when_within` hear it.
+- A task that waits with `sync.when` does not hear that its group asks it to stop, so a call that fails while it owns one still waits for ever. `receive`, `send`, and `when_within` hear it. (Closed by M9, `29-waiting-connections.md`, section 14: `when` hears it too.)
 - A value behind a `Shared` is ended after the `Drop` of the value that holds it has returned (the runtime releases one inside another by a queue, so that a long chain does not run out of stack). A `Drop` that waits for what such a value would do waits for ever. This is not about failures.
 
 **Not covered.** The fault injection ran on macOS arm64 only, without the tests that need a network. The handles that `std/crypto/tls` and `pkey` hold as a bare `Ptr` across a failure were not read. The mark of a Redis connection that owes an answer has no test: the overflow was the one way found to fail between a command and its answer.
@@ -4238,7 +4237,7 @@ This is not part of the first version. The specification asks for intelligence t
 
 # NEXUS — Sending to a Waiting Connection
 
-Status: proposed 2026-12-28, and the three points of section 9 decided by the owner the same day. Stages 1 to 3 of section 7 are built (sections 11 to 13); stage 4 is not. This is the design of M9 in `24-production-plan.md`.
+Status: proposed 2026-12-28, and the three points of section 9 decided by the owner the same day. The four stages of section 7 are built (sections 11 to 14). This is the design of M9 in `24-production-plan.md`.
 
 ## 1. What cannot be written today
 
@@ -4417,3 +4416,26 @@ That is 0.97 times the time of Elixir, within the bar of section 9. The first ru
 **Cost, for section 8.** The server of `examples/http`, against the last commit before M9, medians of 10 runs in turns: on Linux arm64 in Docker 0.4% more requests a second on kept connections and 1.2% fewer with a new connection for each; on macOS 1.2% and 0.6% fewer. All within the difference between two runs.
 
 **Not measured.** x86-64, and a network between client and server: over loopback a `send` includes the work of the receiving side. A broadcast to fewer than 256, which the loop writes alone. After the messages the server holds 82 MB, 31 more than before them: the threads are kept for the next time.
+
+## 14. Stage 4: the two smaller items
+
+Done 2026-12-28.
+
+**A wait that says it was stopped.** `sync.when` returns `Option<R>`: nothing, with `work` not called, when the task was asked to stop and the value is not ready. It is `when_within` with no end of time, and the two share their loop; in a task, a long wait in it looks every 20 milliseconds whether the task was asked to stop, as `receive` does. `task.join_or_stopped` is the second function beside `join`. The case that M8 left open, a call that fails while it owns a task in `when`, now ends (`std/task_test.nx`).
+
+**What `std/task` needed.** The end of a group, `wait`, and `join` must go on waiting. A private function of another module cannot be called, so the private form of section 5 is in `std/task`: a shield that the runtime counts for the thread (`compiler/src/runtime.c`), behind which no wait gives up. It is taken away by a `Drop`, so a failure inside takes it away too.
+
+**Programs that call `when` change**, as section 9 decided: they now take the value out of an `Option`. A `work` that returned nothing no longer compiles with `when`, because an `Option` holds a value; `std/task` had one, and it returns a number now.
+
+**A listener that the parent passed on.** `net.inherited_listener()` gives the socket number 3 if `LISTEN_PID` names this process, `LISTEN_FDS` is at least 1, and it is a TCP socket that listens. It is looked at before `main`: a number that is open then cannot be taken by anything the program opens later, so safe code cannot make two owners of one socket. macOS has no answer to `SO_ACCEPTCONN`, and the state of TCP is asked there instead.
+
+**What differs from the design.**
+
+- Only the first socket is given. A program with two, such as HTTP and HTTPS, gets one of them this way.
+- A socket that is not TCP, such as a local one, is not taken: `std/net` has no listener of that kind.
+- The passed socket is set not to block. Two programs may wait on it while one takes over from the other, and `accept` would otherwise hold the one that comes second.
+- `serve_turns`, and so `net/http`, stops watching a passed socket when `stop` is called. It used to accept a connection while stopping and close it at once, which for a socket that the next program will serve is a refusal. A listener that the program opened itself is treated as before.
+
+**Checked** by `a_listener_passed_on_by_the_parent_is_served` in `compiler/tests/suite.rs`: a server on a socket that the test holds is stopped while a request runs, and started again. A connection made while it stopped and five made while no server ran are all answered by the second one. It fails if the stopping server still watches the socket. A socket named for another process, a connection, a local socket, and a file are not taken.
+
+**Not covered.** No signal is handled: how a running server is told to stop is the program's own matter, a request as in the test. Tried by hand, and not part of the tests: behind `systemd-socket-activate` of systemd 257 on Linux arm64, an IPv4 and an IPv6 socket were served, and a local one was not taken. Not tried: a socket unit under a running `systemd`.

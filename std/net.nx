@@ -20,6 +20,7 @@ extern "net.c" "pthread" fn nxnet_timeout_code() -> i32
 extern "net.c" "pthread" fn nxnet_stopped_code() -> i32
 extern "net.c" "pthread" fn nxnet_listen(host: Ptr, port: i32) -> i32
 extern "net.c" "pthread" fn nxnet_udp(host: Ptr, port: i32) -> i32
+extern "net.c" "pthread" fn nxnet_inherited() -> i32
 extern "net.c" "pthread" fn nxnet_port(fd: i32) -> i32
 extern "net.c" "pthread" fn nxnet_accept(listener: i32, wait: i64) -> i32
 extern "net.c" "pthread" fn nxnet_connect(host: Ptr, port: i32, wait: i64) -> i32
@@ -39,6 +40,7 @@ extern "net.c" "pthread" fn nxnet_receive(fd: i32, into: Ptr, room: i32, wait: i
 extern "net.c" "pthread" fn nxnet_poller_new() -> i32
 extern "net.c" "pthread" fn nxnet_poller_add(poller: i32, fd: i32, once: bool, writing: bool) -> i32
 extern "net.c" "pthread" fn nxnet_poller_next(poller: i32, wait: i64) -> i32
+extern "net.c" "pthread" fn nxnet_poller_remove(poller: i32, fd: i32)
 extern "net.c" "pthread" fn nxnet_woken_code() -> i32
 extern "net.c" "pthread" fn nxnet_waker_new(poller: i32) -> i32
 extern "net.c" "pthread" fn nxnet_wake(waker: i32)
@@ -110,6 +112,8 @@ fn address_of(text: &String) -> Address {
 /// ends.
 pub struct Listener {
     private fd: i32,
+    // From the parent program, which holds it too.
+    private passed: bool,
 }
 
 impl Drop for Listener {
@@ -163,7 +167,21 @@ pub fn listen(host: &String, port: i32) -> Result<Listener, io.Error> {
     if fd < 0 {
         return Result.Err(failure(fd))
     }
-    Result.Ok(Listener { fd: fd })
+    Result.Ok(Listener { fd: fd, passed: false })
+}
+
+/// The socket that the parent program has opened and passed on, as
+/// systemd does for a socket unit: the first of `LISTEN_FDS`, if
+/// `LISTEN_PID` names this process and it is a TCP socket that
+/// listens. Nothing if there is none, and nothing once it has been
+/// given. The parent holds the socket while the program is restarted:
+/// who connects meanwhile waits in it and is not refused.
+pub fn inherited_listener() -> Option<Listener> {
+    let fd = unsafe { nxnet_inherited() }
+    if fd < 0 {
+        return Option.None
+    }
+    Option.Some(Listener { fd: fd, passed: true })
 }
 
 /// The port that a listener has.
@@ -1347,9 +1365,16 @@ pub fn serve_turns<S>(listener: Listener, turn: Bound<fn(&mut Conn, &mut S, On) 
     unsafe { nxnet_poller_add(poller, listener.fd, false, false) }
     let group = task.group()
     let mut looked = time.steady()
+    let mut watching = true
     while !task.stopped() {
         let stopping = unsafe { nxnet_stopping() }
         if stopping {
+            // Who connects from now on is for the next program that the
+            // parent starts, and is left to wait for it.
+            if watching && listener.passed {
+                unsafe { nxnet_poller_remove(poller, listener.fd) }
+                watching = false
+            }
             // Counted before the table is looked through: with no task
             // running, nothing more can come to wait.
             let running = task.running(&group)

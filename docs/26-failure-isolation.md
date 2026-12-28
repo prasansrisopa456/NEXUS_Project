@@ -267,7 +267,7 @@ Done 2026-12-27. `middleware.time_limit(next, most)` of `std/net/http/middleware
 - The middleware sets the time in a value whose `Drop` puts back the one before, so it is taken away when the handler returns and when it fails, and of two limits the one that ends first holds.
 - The server sends what the handler answers. It does not answer 503 in its place: the handler may have changed something, and a client told otherwise would ask again.
 
-What it does not reach: a handler that computes without asking `task.stopped()`, `sync.when` and `task.join`, and C that waits on its own, as SQLite does for a lock. After the limit every wait of the handler gives up, those of its cleaning up too.
+What it does not reach: a handler that computes without asking `task.stopped()`, `sync.when` (reached since M9, `29-waiting-connections.md`, section 14) and `task.join`, and C that waits on its own, as SQLite does for a lock. After the limit every wait of the handler gives up, those of its cleaning up too.
 
 Checked by `tests/run/handler_time_limit.nx`, with the leak check: a sleep, a channel, a read of a connection, a task started by the handler, a handler that fails under a limit, two limits in both orders, no limit, and requests after each on the same connection that are not limited. The test fails with the limit taken out. It ran 10 times each under the address and the thread sanitizer on macOS with no report, and in the suite on macOS arm64 and Linux arm64.
 
@@ -292,7 +292,7 @@ Done 2026-12-27. Two reviewers that had not written the code, each another sessi
 **What is written down and not changed.**
 
 - A `Drop` inside a marked mutex sees the value half changed (section 4).
-- A task that waits with `sync.when` does not hear that its group asks it to stop, so a call that fails while it owns one still waits for ever. `receive`, `send`, and `when_within` hear it.
+- A task that waits with `sync.when` does not hear that its group asks it to stop, so a call that fails while it owns one still waits for ever. `receive`, `send`, and `when_within` hear it. (Closed by M9, `29-waiting-connections.md`, section 14: `when` hears it too.)
 - A value behind a `Shared` is ended after the `Drop` of the value that holds it has returned (the runtime releases one inside another by a queue, so that a long chain does not run out of stack). A `Drop` that waits for what such a value would do waits for ever. This is not about failures.
 
 **Not covered.** The fault injection ran on macOS arm64 only, without the tests that need a network. The handles that `std/crypto/tls` and `pkey` hold as a bare `Ptr` across a failure were not read. The mark of a Redis connection that owes an answer has no test: the overflow was the one way found to fail between a command and its answer.

@@ -1,0 +1,41 @@
+// An HTTP server on the socket that its parent passes on, for the test
+// `a_listener_passed_on_by_the_parent_is_served`. It answers with the
+// environment variable `VERSION`; `/quit` stops it, and `/slow` answers
+// late, so that a stop has something to wait for.
+
+import "std/net"
+import "std/net/http"
+import "std/os"
+import "std/time"
+
+fn answer(version: &String, request: &mut http.Request) -> http.Response {
+    if string_eq(&request.path, &string_from("/quit")) {
+        net.stop()
+    }
+    if string_eq(&request.path, &string_from("/slow")) {
+        time.sleep(700 * time.MILLISECOND)
+    }
+    http.respond(200, "text/plain", string_clone(version))
+}
+
+fn main() {
+    let listener = match net.inherited_listener() {
+        Option.Some(listener) => listener,
+        Option.None => {
+            print("none")
+            return
+        },
+    }
+    // It is given once.
+    match net.inherited_listener() {
+        Option.Some(_) => print("given twice"),
+        Option.None => {},
+    }
+    let version = os.env_or("VERSION", "unnamed")
+    // Written at once, since the test waits for it.
+    let mut line = string_new()
+    string_push_int(&mut line, net.port(&listener) as i64)
+    string_push(&mut line, '\n')
+    os.write_out(&line)
+    http.run(listener, bind(version, answer), http.limits())
+}
