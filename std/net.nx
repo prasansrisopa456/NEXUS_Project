@@ -51,6 +51,7 @@ extern "net.c" "pthread" fn nxnet_count(by: i32)
 extern "task.c" "pthread" fn nxtask_report(what: Ptr, message: Ptr)
 extern "net.c" "pthread" fn nxnet_stop()
 extern "net.c" "pthread" fn nxnet_open() -> i32
+extern "net.c" "pthread" fn nxnet_processors() -> i32
 
 // The error of a result of `net.c`, which is below zero.
 fn failure(result: i32) -> io.Error {
@@ -194,6 +195,8 @@ pub fn connect(host: &String, port: i32, wait: i64) -> Result<Conn, io.Error> {
 /// Everything read from now on must be done within `length`
 /// nanoseconds, all reads together: a read after that fails with an
 /// error for which `timed_out` is true. 0 or less takes the end away.
+/// Less than a microsecond is no time: a read takes what is there and
+/// does not wait, and so does not say that its task was asked to stop.
 pub fn read_within(conn: &mut Conn, length: i64) {
     conn.read_by = if length > 0 { by_time(length) } else { 0 }
 }
@@ -213,12 +216,16 @@ fn by_time(length: i64) -> i64 {
 }
 
 // How long is left until `by`: below zero for no end, and at least 0.
+// Less than a microsecond is nothing. A caller that is to wait for
+// nothing gives 1 (0 is no end), and the clock may still read the same
+// on the way here: the system would then sleep for it, a millisecond
+// where it waits with `poll`.
 fn left(by: i64) -> i64 {
     if by == 0 {
         return -1
     }
     let left = by - time.steady()
-    if left < 0 { 0 } else { left }
+    if left < time.MICROSECOND { 0 } else { left }
 }
 
 /// The address and port of the other side.
@@ -756,11 +763,11 @@ pub enum Turn {
 
 /// Where a turn of `serve_turns` runs.
 pub enum On {
-    /// On the thread that watches the sockets, which serves no other
-    /// connection meanwhile. A turn here must not wait, and must run
-    /// nothing that could: it takes what has come or writes what there
-    /// is room for, and asks for a thread with `Turn.Thread` when there
-    /// is work to do.
+    /// On the thread that watches the sockets, or, when many
+    /// connections have mail at once, on one of a few threads beside
+    /// it. A turn here must not wait, and must run nothing that could:
+    /// it takes what has come or writes what there is room for, and
+    /// asks for a thread with `Turn.Thread` when there is work to do.
     Loop,
     /// On a thread of its own.
     Thread,
@@ -980,9 +987,10 @@ fn one_turn<S>(turns: &Turns<S>, waiting: &mut Parked<S>, on_loop: bool) -> Opti
     Option.Some(list_pop(&mut out))
 }
 
-// Gives a connection a turn, here, and does what the turn says about it.
-// The number under which it now waits for a thread, or -1.
-fn give_turn<S>(turns: &Turns<S>, taken: Parked<S>, on: On) -> i32 {
+// Gives a connection a turn, here, and does what the turn says about
+// it, but for putting it back in the table: nothing if it was closed,
+// and `handed` if it is to have a thread.
+fn run_turn<S>(turns: &Turns<S>, taken: Parked<S>, on: On) -> Option<Parked<S>> {
     let mut waiting = taken
     let on_loop = match on {
         On.Loop => true,
@@ -991,7 +999,8 @@ fn give_turn<S>(turns: &Turns<S>, taken: Parked<S>, on: On) -> i32 {
     // What a layer does before bytes pass is work, which the thread
     // that watches all the sockets must not do.
     if on_loop && unsafe { nxnet_settling(waiting.conn.fd) != 0 } {
-        return into_table(turns, waiting)
+        waiting.handed = true
+        return Option.Some(waiting)
     }
     waiting.writing = false
     waiting.handed = false
@@ -1004,7 +1013,7 @@ fn give_turn<S>(turns: &Turns<S>, taken: Parked<S>, on: On) -> i32 {
     let mut lost = Open { counted: true }
     let mut said = match one_turn(turns, &mut waiting, on_loop) {
         Option.Some(said) => said,
-        Option.None => return -1,
+        Option.None => return Option.None,
     }
     // What a layer of the connection has read from the socket and not
     // yet given out does not wake the set, so a turn that would wait
@@ -1025,7 +1034,7 @@ fn give_turn<S>(turns: &Turns<S>, taken: Parked<S>, on: On) -> i32 {
         }
         match one_turn(turns, &mut waiting, on_loop) {
             Option.Some(next) => said = next,
-            Option.None => return -1,
+            Option.None => return Option.None,
         }
         if unsafe { nxnet_pending(waiting.conn.fd) } >= held {
             break
@@ -1036,7 +1045,7 @@ fn give_turn<S>(turns: &Turns<S>, taken: Parked<S>, on: On) -> i32 {
         // The connection is closed with `waiting`, here.
         Turn.Close => {
             unsafe { nxnet_count(-1) }
-            return -1
+            return Option.None
         },
         Turn.Wait => waiting.until = 0,
         Turn.WaitUntil(until) => waiting.until = until,
@@ -1047,18 +1056,36 @@ fn give_turn<S>(turns: &Turns<S>, taken: Parked<S>, on: On) -> i32 {
         Turn.Thread => {
             waiting.until = 0
             if on_loop {
-                return into_table(turns, waiting)
+                waiting.handed = true
             }
         },
     }
     waiting.since = time.steady()
-    let mail = mail_of(&waiting.conn)
-    sync.with(&turns.parked, Parking { waiting: waiting, poller: turns.poller.fd }, park_and_watch)
-    // What was posted while the turn ran found no connection to wake.
+    Option.Some(waiting)
+}
+
+// What was posted while the turn ran found no connection to wake: once
+// the connection is back in the table, it is looked for.
+fn ring_missed(mail: Option<Shared<sync.Mutex<Mail>>>) {
     match mail {
         Option.Some(mail) => ring(sync.with(&*mail, 0, missed)),
         Option.None => {},
     }
+}
+
+// A turn for one connection, and back into the table with it. The
+// number under which it now waits for a thread, or -1.
+fn give_turn<S>(turns: &Turns<S>, taken: Parked<S>, on: On) -> i32 {
+    let waiting = match run_turn(turns, taken, on) {
+        Option.Some(waiting) => waiting,
+        Option.None => return -1,
+    }
+    if waiting.handed {
+        return into_table(turns, waiting)
+    }
+    let mail = mail_of(&waiting.conn)
+    sync.with(&turns.parked, Parking { waiting: waiting, poller: turns.poller.fd }, park_and_watch)
+    ring_missed(mail)
     -1
 }
 
@@ -1129,6 +1156,135 @@ fn look_at<S>(group: &task.Group, turns: &Shared<Turns<S>>, taken: Option<Parked
     }
 }
 
+// Mail for many connections at once is more than one thread should
+// write. A thread is given this many of them, or more.
+const SHARE: i32 = 128
+// The most threads that write at once: with 16 processors, more than 8
+// did not send 10,000 messages sooner.
+const WRITERS: i32 = 8
+
+// How many threads are to write to `count` connections.
+fn writers(count: i32) -> i32 {
+    let mut most = unsafe { nxnet_processors() }
+    if most > WRITERS {
+        most = WRITERS
+    }
+    let shares = count / SHARE
+    if shares < most { shares } else { most }
+}
+
+fn take_all<S>(parked: &mut List<Option<Parked<S>>>, ats: List<i32>) -> List<Parked<S>> {
+    let mut taken: List<Parked<S>> = list_new()
+    for at in &ats {
+        match unpark_waiting(parked, at) {
+            Option.Some(waiting) => list_push(&mut taken, waiting),
+            Option.None => {},
+        }
+    }
+    taken
+}
+
+// Connections that go back into the table after their turns.
+struct Back<S> {
+    all: List<Parked<S>>,
+    poller: i32,
+}
+
+// Puts them back, and says which of them wait for a thread.
+fn put_back<S>(parked: &mut List<Option<Parked<S>>>, back: Back<S>) -> List<i32> {
+    let mut back = back
+    let mut threads: List<i32> = list_new()
+    while list_len(&back.all) > 0 {
+        let mut waiting = list_pop(&mut back.all)
+        if waiting.handed {
+            list_push(&mut threads, waiting.conn.fd)
+            waiting.since = time.steady()
+            park(parked, waiting)
+        } else {
+            park_and_watch(parked, Parking { waiting: waiting, poller: back.poller })
+        }
+    }
+    threads
+}
+
+// The turns of every `step`th connection of `rung`, from the `first`.
+// They are taken out of the table at once and put back at once: a lock
+// for each would have the threads wait for one another. Says which
+// want a thread.
+fn serve_share<S>(turns: &Turns<S>, rung: &List<i32>, first: i32, step: i32) -> List<i32> {
+    let mut ats: List<i32> = list_new()
+    let mut at = first
+    while at < list_len(rung) {
+        list_push(&mut ats, rung[at])
+        at += step
+    }
+    let mut taken: List<Parked<S>> = sync.with(&turns.parked, ats, take_all)
+    let mut done: List<Parked<S>> = list_new()
+    let mut mails: List<Shared<sync.Mutex<Mail>>> = list_new()
+    while list_len(&taken) > 0 {
+        match run_turn(turns, list_pop(&mut taken), On.Loop) {
+            Option.Some(waiting) => {
+                if !waiting.handed {
+                    match mail_of(&waiting.conn) {
+                        Option.Some(mail) => list_push(&mut mails, mail),
+                        Option.None => {},
+                    }
+                }
+                list_push(&mut done, waiting)
+            },
+            Option.None => {},
+        }
+    }
+    let threads = sync.with(&turns.parked, Back { all: done, poller: turns.poller.fd }, put_back)
+    while list_len(&mails) > 0 {
+        ring_missed(Option.Some(list_pop(&mut mails)))
+    }
+    threads
+}
+
+// A share of a batch for a thread beside the loop.
+struct Share<S> {
+    rung: Shared<List<i32>>,
+    first: i32,
+    step: i32,
+    turns: Shared<Turns<S>>,
+}
+
+fn write_share<S>(share: &Share<S>) {
+    let turns = &*share.turns
+    for fd in &serve_share(turns, &*share.rung, share.first, share.step) {
+        take_turn(&Ready { fd: fd, turns: clone(&share.turns) })
+    }
+}
+
+// The turns of the connections that have mail: here if they are few,
+// else by threads beside the loop, which hands them their shares and
+// goes back to its sockets, so that others are not kept waiting.
+fn serve_rung<S>(group: &task.Group, turns: &Shared<Turns<S>>, rung: List<i32>) {
+    let count = writers(list_len(&rung))
+    if count < 2 {
+        for at in &rung {
+            look_at(group, turns, sync.with(&turns.parked, at, unpark_waiting))
+        }
+        return
+    }
+    let rung = shared_new(rung)
+    // The shares for which there is no thread, which the loop writes
+    // itself.
+    let mut own: List<i32> = list_new()
+    for first in 0..count {
+        let share = Share { rung: clone(&rung), first: first, step: count, turns: clone(turns) }
+        if !task.start(group, bind(share, write_share)) {
+            list_push(&mut own, first)
+        }
+    }
+    for first in &own {
+        for fd in &serve_share(&*turns, &*rung, first, count) {
+            start_turn(group, turns, fd)
+        }
+    }
+}
+
 fn made_by<S>(fresh: &fn() -> S) -> S {
     let make: fn() -> S = fresh
     make()
@@ -1166,6 +1322,10 @@ fn made_by<S>(fresh: &fn() -> S) -> S {
 /// something of its own still to write: a message that a turn leaves
 /// wakes it again only when another is posted. With
 /// `most` connections open, one more is closed at once.
+///
+/// Mail for many connections at once is written by several threads, so
+/// turns on `On.Loop` can run beside one another, as those on threads
+/// do; the threads are free again when it is written.
 ///
 /// Every thread is an owner of `turn`, and its state is only read. A
 /// turn that fails, or a `fresh`, closes its connection, with a line on
@@ -1233,9 +1393,7 @@ pub fn serve_turns<S>(listener: Listener, turn: Bound<fn(&mut Conn, &mut S, On) 
         } else if fd >= 0 {
             look_at(&group, &turns, sync.with(&turns.parked, fd, unpark))
         } else if fd == unsafe { nxnet_woken_code() } {
-            for at in &sync.with(&turns.bell, 0, take_rung) {
-                look_at(&group, &turns, sync.with(&turns.parked, at, unpark_waiting))
-            }
+            serve_rung(&group, &turns, sync.with(&turns.bell, 0, take_rung))
         }
         let now = time.steady()
         if now - looked >= 100 * time.MILLISECOND {

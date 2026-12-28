@@ -31,7 +31,7 @@ ${table([t('Step', 'ขั้น'), t('Contents', 'เนื้อหา'), t('S
   ['M6', 'HTTP/2', no, t('All of it', 'ทั้งหมด')],
   ['M7', 'HTTP/3', no, t('All of it, only if a user needs it', 'ทั้งหมด ทำเมื่อมีผู้ใช้ต้องการ')],
   ['M8', t('A failure that does not end the program', 'ความผิดพลาดที่ไม่ทำให้โปรแกรมหยุดทั้งตัว'), done, t('A review from outside the project', 'ให้คนนอกโครงการตรวจทาน')],
-  ['M9', t('A connection another task can write to', 'การเชื่อมต่อที่ task อื่นเขียนได้'), partly, t('Built in <code>std/net</code> and <code>std/net/http</code> (server-sent events); left: the measurement, <code>when</code>', 'สร้างใน <code>std/net</code> และ <code>std/net/http</code> แล้ว (server-sent events) เหลือการวัดผล และ <code>when</code>')],
+  ['M9', t('A connection another task can write to', 'การเชื่อมต่อที่ task อื่นเขียนได้'), partly, t('Built in <code>std/net</code> and <code>std/net/http</code> (server-sent events), and measured beside Elixir; left: <code>when</code> and a listener from the parent program', 'สร้างใน <code>std/net</code> และ <code>std/net/http</code> แล้ว (server-sent events) และวัดเทียบ Elixir แล้ว เหลือ <code>when</code> และการรับ listener จากโปรแกรมแม่')],
   ['M10', t('WebSocket, publish and subscribe', 'WebSocket และ publish/subscribe'), no, t('All of it', 'ทั้งหมด')],
   ['M11', t('Tasks that cost little', 'task ต้นทุนต่ำ'), partly, t('Tasks that are not threads; a design comes first', 'task ที่ไม่ใช่ thread โดยต้องออกแบบก่อน')],
   ['M12', t('Operating it, several machines', 'การดูแลระบบและหลายเครื่อง'), no, t('All of it', 'ทั้งหมด')],

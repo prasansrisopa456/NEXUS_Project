@@ -1,0 +1,81 @@
+// The NEXUS side of `benchmarks/broadcast.py`: one message to every
+// client that waits for server-sent events.
+//
+// `GET /events` opens a stream and keeps its sender. `GET /publish?n=7`
+// posts the event of round 7 to every stream and answers with how many
+// took it. `GET /hello` is the request of a bystander. The server in
+// Elixir (`benchmarks/beam`) answers the same, with the same bytes in
+// an event.
+
+import "std/net"
+import "std/net/http"
+import "std/os"
+import "std/sync"
+
+struct Feed {
+    senders: List<net.Sender>,
+}
+
+fn join(feed: &mut Feed, sender: net.Sender) {
+    list_push(&mut feed.senders, sender)
+}
+
+fn events(feed: &Shared<sync.Mutex<Feed>>, request: &mut http.Request) -> http.Response {
+    let box = net.mailbox(64 * 1024)
+    sync.with(&*feed, net.sender(&box), join)
+    http.events(box)
+}
+
+fn broadcast(feed: &mut Feed, message: Shared<String>) -> i32 {
+    let mut taken = 0
+    for sender in &feed.senders {
+        if net.post_shared(sender, &message) {
+            taken += 1
+        }
+    }
+    taken
+}
+
+fn publish(feed: &Shared<sync.Mutex<Feed>>, request: &mut http.Request) -> http.Response {
+    let mut data = match http.query_value(request, "n") {
+        Option.Some(n) => n,
+        Option.None => return http.text(400, "the query needs `n`"),
+    }
+    string_push_str(&mut data, " ................................................................")
+    let message = shared_new(http.event("price", &data))
+    let taken = sync.with(&*feed, message, broadcast)
+    let mut body = string_new()
+    string_push_int(&mut body, taken as i64)
+    http.respond(200, "text/plain", body)
+}
+
+fn hello(request: &mut http.Request) -> http.Response {
+    http.text(200, "Hello, world!")
+}
+
+fn main() -> i32 {
+    let port = match string_to_int(&os.env_or("PORT", "8080")) {
+        Option.Some(port) => port as i32,
+        Option.None => 8080,
+    }
+    match net.listen(&string_from("127.0.0.1"), port) {
+        Result.Ok(listener) => {
+            let feed: Shared<sync.Mutex<Feed>> = shared_new(sync.mutex(Feed { senders: list_new() }))
+            let mut router = http.router()
+            http.route(&mut router, "GET", "/events", bind(clone(&feed), events))
+            http.route(&mut router, "GET", "/publish", bind(feed, publish))
+            http.route(&mut router, "GET", "/hello", bound(hello))
+            let mut limits = http.limits()
+            match string_to_int(&os.env_or("CONNECTIONS", "")) {
+                Option.Some(most) => limits.connections = most as i32,
+                Option.None => {},
+            }
+            http.run(listener, http.handler(router), limits)
+            0
+        }
+        Result.Err(error) => {
+            print(&error.message)
+            1
+        }
+    }
+}

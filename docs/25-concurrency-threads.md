@@ -146,7 +146,7 @@ The first design gave a group one pipe that all its tasks polled. The benchmark 
 
 `net.serve` gives a connection a thread for as long as it is open. `net.serve_turns` gives it one only while there is work for it. The server keeps for each connection a value of its own, and the handler is called for a turn with both, and with where the turn runs.
 
-- **`On.Loop`** is the thread that accepts and watches all the sockets, in one `kqueue` or `epoll` set. A turn there follows bytes that came, room to write, or a time of the connection. It reads what is there or writes what fits, never waits, and runs nothing of the program.
+- **`On.Loop`** is the thread that accepts and watches all the sockets, in one `kqueue` or `epoll` set. A turn there follows bytes that came, room to write, or a time of the connection. It reads what is there or writes what fits, never waits, and runs nothing of the program. (Since M9, when many connections have mail at once their turns on `On.Loop` run on a few threads beside the loop: `29-waiting-connections.md`, section 13.)
 - **`On.Thread`** is a task of its own. A new connection gets one at once, and a turn on the loop asks for one (`Turn.Thread`) when there is work.
 
 A turn says what is to become of the connection: `Wait`, `WaitUntil(time)`, `WaitToWrite(time)`, `Thread`, or `Close`. One that waits is put into a table behind a mutex and its socket into the set, for one event. Ten times a second the loop closes those that waited longer than the time allowed, and gives a turn to those whose own time has come.

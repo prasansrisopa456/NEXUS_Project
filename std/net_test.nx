@@ -481,16 +481,20 @@ struct Feed {
     turns: Shared<sync.Atomic>,
 }
 
-// What is still to be written on a connection, and whether its client
-// asked for a turn that takes long.
+// What is still to be written on a connection, and what its client
+// asked of its turns: one that takes long, a thread for every turn
+// from then on, a failure, or to hold the loop up once.
 struct Writing {
     out: String,
     sent: i32,
     nap: bool,
+    threaded: bool,
+    broken: bool,
+    stall: bool,
 }
 
 fn writing() -> Writing {
-    Writing { out: string_new(), sent: 0, nap: false }
+    Writing { out: string_new(), sent: 0, nap: false, threaded: false, broken: false, stall: false }
 }
 
 // Writes what the connection takes now. True once all of it is gone.
@@ -512,10 +516,25 @@ fn flush(conn: &mut net.Conn, pending: &mut Writing) -> bool {
 }
 
 // A client says "join" for a mailbox, "nap" for a turn that takes its
-// mail and then works for a while, "fail" for a turn that fails.
-// What is posted to it is written to it as it is.
+// mail and then works for a while, "fail" for a turn that fails,
+// "thread" to be given a thread for every turn from then on, "break"
+// to have the next turn fail, and "stall" to have the next turn hold
+// up whoever runs it. What is posted to it is written to it as it is.
 fn relay(feed: &Feed, conn: &mut net.Conn, pending: &mut Writing, on: net.On) -> net.Turn {
     sync.add(&*feed.turns, 1)
+    if pending.broken {
+        assert(false)
+    }
+    if pending.stall {
+        pending.stall = false
+        time.sleep(300 * time.MILLISECOND)
+    }
+    if pending.threaded {
+        match on {
+            net.On.Loop => return net.Turn.Thread,
+            net.On.Thread => {},
+        }
+    }
     if !flush(conn, pending) {
         return net.Turn.WaitToWrite(time.steady() + 20 * time.SECOND)
     }
@@ -551,6 +570,12 @@ fn relay(feed: &Feed, conn: &mut net.Conn, pending: &mut Writing, on: net.On) ->
         return net.Turn.Thread
     } else if is(&said, "fail") {
         assert(false)
+    } else if is(&said, "thread") {
+        pending.threaded = true
+    } else if is(&said, "break") {
+        pending.broken = true
+    } else if is(&said, "stall") {
+        pending.stall = true
     }
     for message in &net.take_mail(conn) {
         string_append(&mut pending.out, &*message)
@@ -576,7 +601,7 @@ fn serve_relay(state: &Relaying) {
     match sync.receive(&*state.listener) {
         Option.Some(listener) => {
             let feed = Feed { senders: clone(&state.senders), most: state.most, turns: clone(&state.turns) }
-            net.serve_turns(listener, bind(feed, relay), writing, 200, state.idle)
+            net.serve_turns(listener, bind(feed, relay), writing, 1000, state.idle)
         },
         Option.None => assert(false),
     }
@@ -774,6 +799,85 @@ fn test_one_message_reaches_many_connections() {
     }
     assert(net.busy_connections() == 0)
     stop_relay(&posting)
+}
+
+// 20 numbered lines of 4 bytes.
+fn numbered() -> String {
+    let mut text = string_new()
+    for i in 0..20 {
+        string_push_int(&mut text, (100 + i) as i64)
+        string_push(&mut text, '\n')
+    }
+    text
+}
+
+// Mail for hundreds of connections at once is written by several
+// threads: each still gets all of its own, in order, also one whose
+// turns want a thread, and a turn that fails ends its connection only.
+fn test_mail_for_many_connections_at_once() {
+    assert(unsafe { nxfs_test_limit(4096) } == 0)
+    let posting = start_relay(1000, 0)
+    let mut holds = join(&posting)
+    let mut all: List<Joined> = list_new()
+    for i in 0..600 {
+        let mut one = join(&posting)
+        if i == 1 {
+            // The second to have mail: a thread beside the loop writes
+            // it, and is held up with the rest of its share in hand.
+            say(&mut one.conn, "stall")
+        } else if i % 50 == 7 {
+            say(&mut one.conn, "thread")
+        } else if i % 97 == 3 {
+            say(&mut one.conn, "break")
+        }
+        list_push(&mut all, one)
+    }
+    say(&mut holds.conn, "stall")
+    time.sleep(200 * time.MILLISECOND)
+    // The turn for this holds the loop up while the rest is posted, so
+    // that the loop finds mail for all of them at once.
+    assert(net.post(&holds.sender, string_from("x")))
+    time.sleep(50 * time.MILLISECOND)
+    for i in 0..20 {
+        // The second half is posted while that thread holds its share:
+        // those posts find no connection to wake.
+        if i == 10 {
+            time.sleep(400 * time.MILLISECOND)
+        }
+        let mut line = string_new()
+        string_push_int(&mut line, (100 + i) as i64)
+        string_push(&mut line, '\n')
+        let message = shared_new(line)
+        for j in 0..600 {
+            // Those that a failed turn has closed take no more.
+            let taken = net.post_shared(&all[j].sender, &message)
+            assert(taken || (j % 97 == 3 && j % 50 != 7))
+        }
+    }
+    let lines = numbered()
+    for i in 0..600 {
+        let one = &mut all[i]
+        if i % 97 == 3 && i % 50 != 7 {
+            read_end(&mut one.conn)
+            assert(refused(&one.sender))
+        } else {
+            let mut got = string_new()
+            read_count(&mut one.conn, &mut got, 80)
+            assert(string_eq(&got, &lines))
+        }
+    }
+    let mut got = string_new()
+    read_count(&mut holds.conn, &mut got, 1)
+    time.sleep(100 * time.MILLISECOND)
+    assert(net.busy_connections() == 0)
+    // A stop while they are being written to leaves none behind.
+    let last = shared_new(string_from("bye\n"))
+    for one in &all {
+        net.post_shared(&one.sender, &last)
+    }
+    stop_relay(&posting)
+    assert(net.open_connections() == 0)
+    assert(refused(&holds.sender))
 }
 
 // A client that does not read fills its mailbox, and then a post is

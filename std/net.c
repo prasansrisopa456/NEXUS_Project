@@ -125,6 +125,12 @@ int32_t nxnet_timeout_code(void) { return ETIMEDOUT; }
 
 int32_t nxnet_stopped_code(void) { return ECANCELED; }
 
+// How many processors the machine has, at least 1.
+int32_t nxnet_processors(void) {
+    long count = sysconf(_SC_NPROCESSORS_ONLN);
+    return count < 1 ? 1 : (int32_t)count;
+}
+
 // Writing to a connection that the other side closed is an error to
 // report, not a signal that ends the program.
 static void no_pipe_signal(void) { signal(SIGPIPE, SIG_IGN); }
@@ -275,6 +281,9 @@ int32_t nxnet_read(int32_t fd, char *into, int32_t room, int64_t wait) {
         if (count >= 0) return (int32_t)count;
         if (errno == EINTR) continue;
         if (errno != EAGAIN && errno != EWOULDBLOCK) return -errno;
+        // With no time to wait, `recv` has given the answer: the system
+        // is not asked a second time, as in `nxnet_write_some`.
+        if (wait == 0) return -ETIMEDOUT;
         int32_t ready = wait_for(fd, POLLIN, wait);
         if (ready < 0) return ready;
     }

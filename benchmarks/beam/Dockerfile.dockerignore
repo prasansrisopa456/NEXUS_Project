@@ -7,4 +7,6 @@
 !benchmarks/http
 !benchmarks/beam
 !benchmarks/beam.py
+!benchmarks/broadcast
+!benchmarks/broadcast.py
 !benchmarks/idle.py

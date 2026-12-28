@@ -2975,7 +2975,7 @@ As of 2026-12-27. "Built" means the code is in this repository and its tests pas
 | M6 | HTTP/2 | not started | all of it |
 | M7 | HTTP/3 | not started | all of it, and only if a user needs it |
 | M8 | A failure that does not end the program | built, reviewed inside the project | a review from outside; what `26-failure-isolation.md`, section 17, lists as not covered |
-| M9 | A connection another task can write to | two of four stages built (`29-waiting-connections.md`) | the measurement, `when` and the inherited listener |
+| M9 | A connection another task can write to | three of four stages built, the measurement among them (`29-waiting-connections.md`) | `when`, `join_or_stopped`, and the inherited listener |
 | M10 | WebSocket, publish and subscribe | not started | all of it |
 | M11 | Tasks that cost little | first item built: threads are kept | tasks that are not threads, which needs a design document and a kill criterion first |
 | M12 | Running it, several machines | not started | all of it |
@@ -3199,7 +3199,7 @@ A connection of `serve_turns` gets a turn when bytes come, when there is room to
 - an answer sent in parts (another of the things M2 left out; gzip, the last of them, is in section 7), and server-sent events on it;
 - in passing: `sync.when` and `task.join` that can say they were stopped, and a listener made from a socket that the parent program passed on, for a restart that drops no connection (`25-concurrency-threads.md`, section 10).
 
-Size: medium. The design is `29-waiting-connections.md`, with the owner's decisions of 2026-12-28. Two of its four stages are built: a mailbox of a connection of `net.serve_turns` that any task can post to, and answers of `std/net/http` sent as they are made, server-sent events among them.
+Size: medium. The design is `29-waiting-connections.md`, with the owner's decisions of 2026-12-28. Three of its four stages are built: a mailbox of a connection of `net.serve_turns` that any task can post to, answers of `std/net/http` sent as they are made, server-sent events among them, and the measurement below: 16.4 ms to the last of 10,000 streams, against 16.9 for Elixir in the same Docker (section 13 there).
 
 Done when: one task sends a message to 10,000 connections that wait, with no thread for each, and the time until the last has it is measured beside Elixir.
 
@@ -3476,7 +3476,7 @@ The first design gave a group one pipe that all its tasks polled. The benchmark 
 
 `net.serve` gives a connection a thread for as long as it is open. `net.serve_turns` gives it one only while there is work for it. The server keeps for each connection a value of its own, and the handler is called for a turn with both, and with where the turn runs.
 
-- **`On.Loop`** is the thread that accepts and watches all the sockets, in one `kqueue` or `epoll` set. A turn there follows bytes that came, room to write, or a time of the connection. It reads what is there or writes what fits, never waits, and runs nothing of the program.
+- **`On.Loop`** is the thread that accepts and watches all the sockets, in one `kqueue` or `epoll` set. A turn there follows bytes that came, room to write, or a time of the connection. It reads what is there or writes what fits, never waits, and runs nothing of the program. (Since M9, when many connections have mail at once their turns on `On.Loop` run on a few threads beside the loop: `29-waiting-connections.md`, section 13.)
 - **`On.Thread`** is a task of its own. A new connection gets one at once, and a turn on the loop asks for one (`Turn.Thread`) when there is work.
 
 A turn says what is to become of the connection: `Wait`, `WaitUntil(time)`, `WaitToWrite(time)`, `Thread`, or `Close`. One that waits is put into a table behind a mutex and its socket into the set, for one event. Ten times a second the loop closes those that waited longer than the time allowed, and gives a turn to those whose own time has come.
@@ -4238,7 +4238,7 @@ This is not part of the first version. The specification asks for intelligence t
 
 # NEXUS — Sending to a Waiting Connection
 
-Status: proposed 2026-12-28, and the three points of section 9 decided by the owner the same day. Stages 1 and 2 of section 7 are built (sections 11 and 12); the rest is not. This is the design of M9 in `24-production-plan.md`.
+Status: proposed 2026-12-28, and the three points of section 9 decided by the owner the same day. Stages 1 to 3 of section 7 are built (sections 11 to 13); stage 4 is not. This is the design of M9 in `24-production-plan.md`.
 
 ## 1. What cannot be written today
 
@@ -4377,7 +4377,7 @@ The tests of `std`, of the packages, and of `tests/run` passed on macOS arm64 an
 
 **Cost.** The HTTP server, which does not use mail yet, answered 0.2% fewer requests a second on kept connections, within the 2% between two runs (macOS, 10 rounds in turns). Its figure for a new connection for each request varied too much between runs to say anything (47%). Not measured on Linux.
 
-**Not yet there.** No program outside the tests uses a mailbox, `std/net/http` does not know of one, and the broadcast to 10,000 connections has not been measured. That the ring leaves alone a connection that waits for its thread has no test of its own. A turn on the loop that is woken for a message runs on the loop, so one post to very many connections holds the loop until all their turns have run; how long that is comes with stage 3.
+**Not yet there.** No program outside the tests uses a mailbox, `std/net/http` does not know of one, and the broadcast to 10,000 connections has not been measured. That the ring leaves alone a connection that waits for its thread has no test of its own. A turn on the loop that is woken for a message runs on the loop, so one post to very many connections holds the loop until all their turns have run; how long that is came with stage 3, which changed it (section 13).
 
 ## 12. Stage 2: answers in parts and server-sent events
 
@@ -4392,3 +4392,28 @@ The tests of `std`, of the packages, and of `tests/run` passed on macOS arm64 an
 **Cost.** The server of `examples/http` answered 0.2% more requests a second on kept connections than before this stage, within the 2% between two runs (macOS, 10 rounds in turns); the figure for new connections varied too much to say anything (52%). Not measured on Linux.
 
 **Not yet there.** No browser has read a stream of these, only `curl` and programs in NEXUS. What a waiting stream costs in memory, and a broadcast to 10,000 of them, come with stage 3.
+
+## 13. Stage 3: the measurement
+
+Done 2026-12-28. `python3 benchmarks/broadcast.py` holds 10,000 streams of server-sent events, asks the server to publish, and takes the time until the last stream has the event; the server in Elixir is `benchmarks/beam` on Bandit, with its processes in a `Registry`. Both send the same bytes in an event. In Docker on the Apple M4 Max, Linux arm64, 16 processors, the client in the same container; 5 runs of each in turns, 20 messages a run (`benchmarks/results/linux-arm64-docker/broadcast.md`):
+
+| | NEXUS | Elixir |
+|---|---:|---:|
+| To the last of 10,000, ms (median, range of the runs) | 16.4 (16.1 to 17.1) | 16.9 (16.1 to 17.0) |
+| A request on another connection, 2 ms after the publish, ms | 7.2 | 5.6 |
+| Memory with the streams, MB (a stream, KB) | 50.9 (5.0) | 355.7 (17.9) |
+| Threads with the streams, and after the messages | 3, then 37 | 48, 48 |
+
+That is 0.97 times the time of Elixir, within the bar of section 9. The first run of the measurement gave 209 ms. Two things made the difference.
+
+**A wait of no time slept.** To read what is there and no more, a turn of the loop gives `read_within` 1 nanosecond. The clock often reads the same again when the wait is worked out, and the system was then asked to wait that nanosecond: a millisecond or more with `poll` on Linux (590 of 60,000 such reads in one profile, 1.4 ms each, which was most of the time the loop was not on the processor), and on macOS, whose clock has steps of a microsecond, nearly every one of them, 25 µs on average. It was so since M4, for every request that the loop read. Now a wait of less than a microsecond is none (`std/net.nx`), and a read with no time to wait does not ask the system a second time (`std/net.c`). 20,000 such reads on macOS took 500 ms and take 5. The broadcast went from about 230 ms to 48.
+
+**One thread wrote to all.** What was left was processor time of the loop, most of it `send`. Threads beside the loop alone helped little, 48 to 41 ms with 8: they waited for one another at the lock of the table of waiting connections. With each thread taking its connections out of the table at once and putting them back at once, 8 threads wrote in 17 ms.
+
+**What differs from the design.** When 256 connections or more have mail at once, their turns are shared by up to 8 threads, or as many as there are processors, and the loop only hands the shares out. So turns on `On.Loop` can run beside one another and beside the loop; they could already run beside turns on threads, and share nothing that they could change. Fewer than 256 are written by the loop, as before. Had the loop taken a share itself, a request on another connection would have waited for the whole broadcast (99th of 100 such requests: 23 ms, against 10 to 14 without). A part of a share that was put back in pieces of 128, to hold the lock for less, was slower (20 ms against 15 in that sitting) and was not kept.
+
+**Checked** by a new test in `std/net_test.nx`: 600 connections get 20 messages each while one of the threads is held up, with connections among them that ask for a thread and others whose turn fails; every one gets all of its own in order, and a `stop` in the middle of a broadcast leaves none behind. It fails if a share is not written, and if the second look after a batch (section 3) is left out. Also, by a script that is not in the repository: 200 events in a row to 10,000 streams, of which every stream got all in order, 0.5 to 0.6 s in all against 1.85 for Elixir, with at most 25 threads in the server.
+
+**Cost, for section 8.** The server of `examples/http`, against the last commit before M9, medians of 10 runs in turns: on Linux arm64 in Docker 0.4% more requests a second on kept connections and 1.2% fewer with a new connection for each; on macOS 1.2% and 0.6% fewer. All within the difference between two runs.
+
+**Not measured.** x86-64, and a network between client and server: over loopback a `send` includes the work of the receiving side. A broadcast to fewer than 256, which the loop writes alone. After the messages the server holds 82 MB, 31 more than before them: the threads are kept for the next time.
