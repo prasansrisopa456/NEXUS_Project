@@ -12,8 +12,11 @@ import "std/net"
 import "std/io"
 import "std/fs"
 import "std/os"
+import "std/sync"
 import "std/task"
 import "std/time"
+
+extern "link_test.c" fn nxlink_test_fail_reads(port: i32) -> i32
 
 fn is(text: &String, expected: str) -> bool {
     string_eq(text, &string_from(expected))
@@ -481,4 +484,120 @@ fn test_the_longest_wait_still_takes_its_job() {
             assert(false)
         },
     }
+}
+
+// Hears one command and does not answer it. Then the client either sends
+// another on the same connection, and both are answered, or comes with a
+// new connection, and that one is.
+fn answer_late(listener: Shared<net.Listener>) {
+    let mut first = heard_on(&*listener)
+    let mut command = string_new()
+    let again = match first.read(&mut command, 4096) {
+        Result.Ok(count) => count > 0,
+        Result.Err(_) => false,
+    }
+    if again {
+        first.write(&string_from("$3\r\nold\r\n$3\r\nnew\r\n"))
+        return
+    }
+    let mut second = heard_on(&*listener)
+    second.write(&string_from("$3\r\nnew\r\n"))
+}
+
+// The next connection, with its first command read.
+fn heard_on(listener: &net.Listener) -> net.Conn {
+    match net.accept(listener, 5 * time.SECOND) {
+        Result.Ok(conn) => {
+            let mut conn = conn
+            net.read_within(&mut conn, 5 * time.SECOND)
+            let mut command = string_new()
+            match conn.read(&mut command, 4096) {
+                Result.Ok(count) => assert(count > 0),
+                Result.Err(_) => assert(false),
+            }
+            conn
+        },
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+struct Asked {
+    pool: redis.Pool,
+    port: i32,
+}
+
+fn asks_and_fails(asked: &Asked) -> i32 {
+    let mut db = ok(redis.take(&asked.pool))
+    assert(unsafe { nxlink_test_fail_reads(asked.port) } == 0)
+    redis.get(&mut db, &string_from("first"))
+    0
+}
+
+// A call that fails between a command and its answer: its connection
+// does not go back to the pool, where the next user would read the
+// answer to that command as its own.
+fn test_a_connection_that_owes_an_answer_is_not_given_back() {
+    let listener = listener()
+    let port = net.port(&*listener)
+    let group = task.group()
+    assert(task.start_with(&group, clone(&listener), answer_late))
+    let asked = Asked { pool: redis.pool(plain(port), 1), port: port }
+    match task.attempt(&asked, asks_and_fails) {
+        Result.Ok(_) => assert(false),
+        Result.Err(failure) => assert(is(&failure.message, "the read of the test failed")),
+    }
+    {
+        let mut db = ok(redis.take(&asked.pool))
+        assert(is(&text(ok(redis.get(&mut db, &string_from("second")))), "new"))
+    }
+    assert(redis.drain_pool(&asked.pool) == 1)
+}
+
+fn first_get(client: &mut redis.Client, port: i32) -> i32 {
+    assert(unsafe { nxlink_test_fail_reads(port) } == 0)
+    redis.get(client, &string_from("first"))
+    0
+}
+
+fn second_get(client: &mut redis.Client, unused: i32) -> String {
+    match redis.get(client, &string_from("second")) {
+        Result.Ok(value) => text(value),
+        Result.Err(error) => {
+            assert(lost(&error))
+            assert(!redis.usable(client))
+            string_from("(refused)")
+        },
+    }
+}
+
+struct Kept {
+    client: sync.Mutex<redis.Client>,
+    port: i32,
+}
+
+fn get_in_the_mutex(kept: &Kept) -> i32 {
+    sync.with(&kept.client, kept.port, first_get)
+}
+
+// The same without a pool: a connection in a mutex that is repaired
+// refuses the next command, and does not take the late answer for its
+// own.
+fn test_a_repaired_connection_that_owes_an_answer_is_broken() {
+    let listener = listener()
+    let port = net.port(&*listener)
+    let group = task.group()
+    assert(task.start_with(&group, clone(&listener), answer_late))
+    let kept = Kept { client: sync.mutex(ok(redis.connect(&plain(port)))), port: port }
+    match task.attempt(&kept, get_in_the_mutex) {
+        Result.Ok(_) => assert(false),
+        Result.Err(failure) => assert(is(&failure.message, "the read of the test failed")),
+    }
+    match sync.repair(&kept.client, 0, second_get) {
+        Option.Some(value) => assert(is(&value, "(refused)")),
+        Option.None => assert(false),
+    }
+    task.stop(&group)
 }

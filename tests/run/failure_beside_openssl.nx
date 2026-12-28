@@ -1,0 +1,35 @@
+// A failure that ends the program while tasks are inside OpenSSL: the
+// program ends with the reason and 101. OpenSSL cleans up after itself
+// when a program ends, unless it is told not to, and a task that was
+// still in it then used what was gone.
+//
+// expect: the tasks are at work
+// panic: assertion failed (line 34)
+// exit: 101
+
+import "std/crypto/pkey"
+import "std/sync"
+import "std/task"
+import "std/time"
+
+fn make_keys(made: &Shared<sync.Atomic>) {
+    while !task.stopped() {
+        match pkey.generate_p256() {
+            Result.Ok(_) => sync.add(&*made, 1),
+            Result.Err(_) => return,
+        }
+    }
+}
+
+fn main() {
+    let made: Shared<sync.Atomic> = shared_new(sync.atomic(0))
+    let group = task.group()
+    for _ in 0..32 {
+        assert(task.start(&group, bind(clone(&made), make_keys)))
+    }
+    while sync.load(&*made) < 100 {
+        time.sleep(time.MILLISECOND)
+    }
+    print("the tasks are at work")
+    assert(false)
+}

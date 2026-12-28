@@ -261,4 +261,3 @@ A second, softer criterion: if a server written this way is slower than the one 
 - **Closures.** `work` gets what it needs from outside as one argument, moved in. Three values need a struct. This is the cost of having no closures, and it is paid at every `with`.
 - **Deadlock.** Two mutexes taken in two orders wait for ever, and nothing checks it. Go and Rust do not either.
 - **A wait that a failed task was to end.** A task that fails ends alone (`26-failure-isolation.md`). A receiver of a channel, or a `when`, that counts on it waits until the channel is closed or it is asked to stop.
-- **A second socket from the parent program.** `net.inherited_listener` gives the first that was passed (`29-waiting-connections.md`, section 14).

@@ -1,0 +1,274 @@
+// Middleware for `std/net/http` that sends answers compressed with gzip
+// to the clients that take it.
+//
+//     let handler = middleware.access_log(
+//         compress.gzip(http.handler(router), compress.rules()),
+//         log.json())
+//
+// It is apart from `std/net/http/middleware` so that a program without
+// it needs no zlib. What it is put around decides what it compresses:
+// the whole router, or the handler of one route.
+//
+// A secret in a compressed answer can be read from outside (the attack
+// is called BREACH), TLS or not. It takes an answer that has the secret
+// and also repeats something the attacker chose, such as a search word
+// from the query: a guess that is like the secret makes the answer
+// shorter, and the length can be seen. An answer with a token against
+// forged forms, a key, or the data of a person beside text from the
+// request is to stay as it is: call `leave` in its handler, or do not
+// put this around its route.
+
+import "std/net/http"
+import "std/compress/gzip"
+
+/// What to compress, and how hard.
+pub struct Rules {
+    /// From 1, the fastest, to 9, the shortest result.
+    level: i32,
+    /// The fewest bytes of a body worth it. A short one gains nothing:
+    /// it goes in one packet either way.
+    least: i32,
+}
+
+/// Level 6, and bodies from 1024 bytes on.
+pub fn rules() -> Rules {
+    Rules { level: gzip.LEVEL, least: 1024 }
+}
+
+// The value of a request that `leave` stores.
+const LEFT: str = "compress.leave"
+
+/// Keeps the answer to this request uncompressed, for a handler whose
+/// answer has a secret beside something the client sent.
+pub fn leave(request: &mut http.Request) {
+    http.set_value(request, LEFT, string_from("yes"))
+}
+
+fn lowered(text: &String) -> String {
+    let mut out = string_new()
+    for i in 0..string_len(text) {
+        let byte = string_byte(text, i)
+        string_push(&mut out, if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte })
+    }
+    out
+}
+
+// The parts of `text` between `mark`, in lower case, without the spaces
+// around them.
+fn split(text: &String, mark: i32) -> List<String> {
+    let mut parts = list_new()
+    let length = string_len(text)
+    let mut start = 0
+    for i in 0..length + 1 {
+        if i < length && string_byte(text, i) != mark {
+            continue
+        }
+        let mut from = start
+        let mut to = i
+        while from < to && is_space(string_byte(text, from)) {
+            from += 1
+        }
+        while to > from && is_space(string_byte(text, to - 1)) {
+            to -= 1
+        }
+        list_push(&mut parts, lowered(&string_slice(text, from, to)))
+        start = i + 1
+    }
+    parts
+}
+
+fn is_space(byte: i32) -> bool {
+    byte == ' ' || byte == '\t'
+}
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+fn starts(text: &String, with: str) -> bool {
+    string_len(text) >= str_len(with) && is(&string_slice(text, 0, str_len(with)), with)
+}
+
+fn ends(text: &String, with: str) -> bool {
+    let from = string_len(text) - str_len(with)
+    from >= 0 && is(&string_slice(text, from, string_len(text)), with)
+}
+
+// Whether a weight such as `q=0.5` is above 0. One that is not written
+// as RFC 9110, 12.4.2 says counts as 0: an answer that is not
+// compressed is right for every client.
+fn wanted(weight: &String) -> bool {
+    let length = string_len(weight)
+    if !starts(weight, "q=") || length < 3 || length > 7 {
+        return false
+    }
+    let whole = string_byte(weight, 2)
+    if whole != '0' && whole != '1' || length > 3 && string_byte(weight, 3) != '.' {
+        return false
+    }
+    let mut above = whole == '1'
+    for i in 4..length {
+        let digit = string_byte(weight, i)
+        if digit < '0' || digit > '9' || whole == '1' && digit != '0' {
+            return false
+        }
+        if digit != '0' {
+            above = true
+        }
+    }
+    above
+}
+
+// Whether the client takes gzip: it names it, or `*` and not gzip, with
+// a weight above 0. The header may be there more than once.
+fn takes_gzip(request: &http.Request) -> bool {
+    let mut named = false
+    let mut by_name = false
+    let mut by_star = false
+    for header in &request.headers {
+        if !is(&lowered(&header.name), "accept-encoding") {
+            continue
+        }
+        for entry in &split(&header.value, ',') {
+            let parts = split(entry, ';')
+            let mut good = true
+            for i in 1..list_len(&parts) {
+                good = good && wanted(&parts[i])
+            }
+            // `x-gzip` is an old name of the same (RFC 9110, 8.4.1.3).
+            if is(&parts[0], "gzip") || is(&parts[0], "x-gzip") {
+                named = true
+                by_name = by_name || good
+            }
+            if is(&parts[0], "*") {
+                by_star = good
+            }
+        }
+    }
+    if named { by_name } else { by_star }
+}
+
+// Whether a body of this type gets shorter. Pictures, sound, archives,
+// and fonts for the web are compressed as they are.
+fn shrinks(content_type: &String) -> bool {
+    let parts = split(content_type, ';')
+    let kind = &parts[0]
+    starts(kind, "text/") || ends(kind, "+json") || ends(kind, "+xml") || is(kind, "application/json") || is(kind, "application/javascript") || is(kind, "application/xml") || is(kind, "application/x-ndjson") || is(kind, "application/yaml") || is(kind, "application/wasm")
+}
+
+fn has(response: &http.Response, name: str) -> bool {
+    match http.response_header(response, name) {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+}
+
+// Whether the answer is one to compress for a client that takes it. One
+// that is a part of something, or that comes with a checksum of the
+// bytes as they are, is not.
+fn fits(rules: &Rules, response: &http.Response) -> bool {
+    let status = response.status
+    if status < 200 || status == 204 || status == 206 || status == 304 || !http.is_whole(response) {
+        return false
+    }
+    let length = string_len(&response.body)
+    if length == 0 || length < rules.least {
+        return false
+    }
+    if has(response, "Content-Encoding") || has(response, "Content-Range") || has(response, "Content-Digest") || has(response, "Repr-Digest") {
+        return false
+    }
+    match http.response_header(response, "Content-Type") {
+        Option.Some(kind) => shrinks(kind),
+        Option.None => false,
+    }
+}
+
+// Tells caches that the answer depends on what the client takes.
+fn vary(response: &mut http.Response) {
+    for header in &response.headers {
+        if is(&lowered(&header.name), "vary") {
+            for name in &split(&header.value, ',') {
+                if is(name, "accept-encoding") || is(name, "*") {
+                    return
+                }
+            }
+        }
+    }
+    http.add_header(response, "Vary", "Accept-Encoding")
+}
+
+// A strong ETag stands for one row of bytes, and there are two now. A
+// weak one says that they mean the same.
+fn weaken(response: &mut http.Response) {
+    let mut weak = string_from("W/")
+    match http.response_header(response, "ETag") {
+        Option.Some(tag) => {
+            if starts(tag, "W/") {
+                return
+            }
+            string_append(&mut weak, tag)
+        }
+        Option.None => return,
+    }
+    http.set_header(response, "ETag", &weak)
+}
+
+struct Compressed {
+    next: Bound<fn(&mut http.Request) -> http.Response>,
+    rules: Rules,
+}
+
+fn compressed(state: &Compressed, request: &mut http.Request) -> http.Response {
+    let mut response = state.next(request)
+    match http.value(request, LEFT) {
+        Option.Some(_) => return response,
+        Option.None => {},
+    }
+    // "Not changed" has the headers that the whole answer would have
+    // (RFC 9110, 15.4.5).
+    let unchanged = response.status == 304
+    if !unchanged && !fits(&state.rules, &response) {
+        return response
+    }
+    vary(&mut response)
+    if !takes_gzip(request) {
+        return response
+    }
+    if !unchanged {
+        let small = gzip.compress(&response.body, state.rules.level)
+        if string_len(&small) >= string_len(&response.body) {
+            return response
+        }
+        response.body = small
+        http.add_header(&mut response, "Content-Encoding", "gzip")
+    }
+    weaken(&mut response)
+    response
+}
+
+/// Compresses an answer with gzip if the `Accept-Encoding` of the
+/// request takes it (`gzip`, or `*`, with a weight that is not 0), the
+/// body has at least `rules.least` bytes, and its `Content-Type` is
+/// text, JSON, XML, JavaScript, YAML, or WebAssembly. An answer stays as
+/// it is if it is streamed or switches the protocol, has status 204,
+/// 206, or 304, has a `Content-Encoding`, a `Content-Range`, or a
+/// checksum of its bytes, would not get shorter, or if its handler
+/// called `leave`.
+///
+/// An answer that is compressed for some clients gets `Vary:
+/// Accept-Encoding` for all. A strong `ETag` becomes a weak one when the
+/// body is compressed: `"a"` is sent as `W/"a"`, which the client sends
+/// back in `If-None-Match`, so a handler that compares it must pass over
+/// `W/`. The answer to `HEAD` has the headers of the answer to `GET`,
+/// with the compressed length, if its handler gives the body that `GET`
+/// has, as the router lets it.
+///
+/// Do not put this around an answer that has a secret and repeats
+/// something from the request: its length then tells the secret, over
+/// TLS too (BREACH). See `leave`. The program stops if the level is not
+/// from 1 to 9 or `least` is below 0.
+pub fn gzip(next: Bound<fn(&mut http.Request) -> http.Response>, rules: Rules) -> Bound<fn(&mut http.Request) -> http.Response> {
+    assert(rules.level >= 1 && rules.level <= 9 && rules.least >= 0)
+    bind(Compressed { next: next, rules: rules }, compressed)
+}

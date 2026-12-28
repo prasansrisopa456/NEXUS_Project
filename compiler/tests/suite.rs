@@ -901,6 +901,32 @@ fn a_listener_passed_on_by_the_parent_is_served() {
     let mut plain = Command::new(&exe).env("NEXUS_LEAK_CHECK", "1").stdout(Stdio::piped()).spawn().unwrap();
     assert_eq!(first_line(&mut plain), "none", "with nothing passed");
     assert!(plain.wait().unwrap().success());
+
+    // Two sockets, as a unit for HTTP and HTTPS passes them: each is
+    // given once, in order, and one that is no TCP listener is passed over.
+    let second = TcpListener::bind("127.0.0.1:0").unwrap();
+    let other = second.local_addr().unwrap().port();
+    let listed = |three: OwnedFd, four: OwnedFd| {
+        let server = Command::new("sh")
+            .args(["-c", "LISTEN_PID=$$ LISTEN_FDS=2 exec \"$0\" 3<&0 4<&2 0</dev/null 2>/dev/null"])
+            .arg(&exe)
+            .env("LIST", "yes")
+            .env("NEXUS_LEAK_CHECK", "1")
+            .stdin(Stdio::from(three))
+            .stderr(Stdio::from(four))
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = server.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let two = || OwnedFd::from(second.try_clone().unwrap());
+    assert_eq!(listed(held(), two()), format!("{port}\n{other}\nend\n"));
+    let _ = std::fs::remove_file(&path);
+    let local = UnixListener::bind(&path).unwrap();
+    assert_eq!(listed(OwnedFd::from(local), two()), format!("{other}\nend\n"));
+    let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(&exe);
 }
 

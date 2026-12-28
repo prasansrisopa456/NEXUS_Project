@@ -9,17 +9,29 @@
 //     }
 //
 // The defaults are the safe ones, and each is a field of `Options`.
+//
+// And a client, on a connection of its own, for the task that calls it:
+//
+//     let mut client = websocket.connect(&url, &websocket.client_options())?
+//     websocket.client_send(&mut client, &websocket.text(&line))?
+//     match websocket.receive(&mut client, 5 * time.SECOND)? { ... }
+//
+// It speaks `ws://`; `std/net/wss` opens one of `wss://`.
 
 import "std/net"
 import "std/net/http"
+import "std/io"
 import "std/sync"
+import "std/task"
 import "std/time"
 import "std/os"
+import "std/crypto/rand"
 import "std/crypto/sha1"
 import "std/encoding/base64"
 import "std/collections/map"
 
 extern "../task.c" "pthread" fn nxtask_report(what: Ptr, message: Ptr)
+extern "../net.c" "pthread" fn nxnet_stopped_code() -> i32
 
 // The opcodes of a frame.
 const CONTINUES: i32 = 0
@@ -309,6 +321,13 @@ fn close_frame(code: i32, reason: &String) -> String {
 }
 
 // ---- the handshake ----
+
+// What the server answers to the key of a client.
+fn proof_of(key: &String) -> String {
+    let mut ground = string_clone(key)
+    string_push_str(&mut ground, "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    base64.encode(&sha1.sum(&ground))
+}
 
 fn lower(byte: i32) -> i32 {
     if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }
@@ -1481,11 +1500,541 @@ pub fn accept<S>(sockets: &Shared<Sockets>, request: &http.Request, state: S, on
     let data = Data { turnout: Turnout { state: state, socket: socket, event: Option.None }, call: Call { on: on }, ticket: ticket, request: kept, box: Option.Some(box), kind: 0, message: string_new(), letter: Utf8 { need: 0, low: 0, high: 0 }, in_frame: false, fin: false, left: 0, key: string_new(), key_at: 0, end_code: -1, end_why: "", ready: list_new(), message_by: 0, spent: spent, parts: 0, pinged: false, heard: now, ping_by: 0, out: string_new(), sent: 0, out_by: 0, closing: false, last: false, close_by: 0, farewell: string_new(), ended: false, dropped: 0, heard_close: false, check_at: check_at, opened: false, over: false }
     let mut held: List<Data<S>> = list_new()
     list_push(&mut held, data)
-    let mut ground = string_clone(&key)
-    string_push_str(&mut ground, "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
     let mut answer = http.status_only(101)
     http.add_header(&mut answer, "Upgrade", "websocket")
-    let proof = base64.encode(&sha1.sum(&ground))
-    http.set_header(&mut answer, "Sec-WebSocket-Accept", &proof)
+    http.set_header(&mut answer, "Sec-WebSocket-Accept", &proof_of(&key))
     http.switch_protocols(answer, bind(Session { data: sync.mutex(held) }, drive))
+}
+
+// ---- a client ----
+
+// The longest head of an answer to a handshake.
+const MAX_ANSWER: i32 = 16384
+
+/// How a client connects, and what it takes. Times are in nanoseconds.
+pub struct ClientOptions {
+    /// What else to send with the handshake, such as `Authorization`,
+    /// `Cookie`, or `Origin`. The headers of the handshake itself
+    /// (`Host`, `Upgrade`, `Connection`, those of a body, and all of
+    /// `Sec-WebSocket-`) are not for the program to give, and a value may
+    /// hold no control byte: `connect` fails with either.
+    headers: List<http.Header>,
+    /// The largest message of the server, in bytes. A larger one ends the
+    /// socket with 1009 before its bytes are kept.
+    message: i32,
+    /// The time for connecting, and again for the handshake. Below zero
+    /// waits without end.
+    wait: i64,
+    /// How long the server may take to accept what is written to it; 0 or
+    /// less waits without end.
+    write_time: i64,
+}
+
+/// No headers more, messages of up to 1 MiB, and 30 seconds for each of
+/// the times.
+pub fn client_options() -> ClientOptions {
+    ClientOptions { headers: list_new(), message: 1024 * 1024, wait: 30 * time.SECOND, write_time: 30 * time.SECOND }
+}
+
+/// The client's end of a WebSocket. It is of one task, which waits in the
+/// calls below. When its owner ends, the connection is closed, without a
+/// word to the server: `client_close` says one first.
+pub struct Client {
+    private conn: net.Conn,
+    private most: i32,
+    private write_time: i64,
+    // What was read, and how much of it was used.
+    private buffer: String,
+    private at: i32,
+    // A message of which some has come: its opcode or 0, its bytes, and
+    // where a letter of it stands.
+    private kind: i32,
+    private message: String,
+    private letter: Utf8,
+    // The frame of it that is being read: whether it is the last, and how
+    // much is still to come.
+    private in_frame: bool,
+    private fin: bool,
+    private left: i32,
+    // A frame of close has been sent: nothing more is.
+    private closing: bool,
+    // Nothing more comes, and after `Received.Closed` what it said.
+    private over: bool,
+    private code: i32,
+    private reason: String,
+}
+
+/// What `receive` found.
+pub enum Received {
+    /// A message of text, which is UTF-8.
+    Text(String),
+    /// A message of bytes.
+    Binary(String),
+    /// The server has closed the socket, or has answered `client_close`:
+    /// its code, which is 1005 if it gave none, and its reason.
+    Closed(i32, String),
+    /// The wait is over, and no whole message has come. What has come of
+    /// one is kept for the next call.
+    Nothing,
+}
+
+fn failed(message: str) -> io.Error {
+    io.Error { code: 0, message: string_from(message) }
+}
+
+// A wait as `net.read_within` takes it, for which 0 is no end.
+fn span(wait: i64) -> i64 {
+    if wait == 0 { 1 } else { wait }
+}
+
+/// The parts of a URL of `ws://` or `wss://`, as `http.parse_url` gives
+/// them; `secure` is for `wss://`. Nothing for any other URL.
+pub fn parse_url(url: &String) -> Option<http.Url> {
+    let mut start = 0
+    while start < string_len(url) && string_byte(url, start) != ':' {
+        start += 1
+    }
+    let scheme = &url[..start]
+    let mut other = if alike(scheme, &string_from("ws")) {
+        string_from("http")
+    } else if alike(scheme, &string_from("wss")) {
+        string_from("https")
+    } else {
+        return Option.None
+    }
+    string_append(&mut other, &url[start..])
+    http.parse_url(&other)
+}
+
+/// Opens a WebSocket to a URL of `ws://`: connects, and does the
+/// handshake. The error is for a URL that is wrong, a server that cannot
+/// be reached, a header that may not be sent, time that ran out, and an
+/// answer that does not agree to the socket. A redirect is not followed.
+/// A URL of `wss://` is for `std/net/wss`.
+pub fn connect(url: &String, options: &ClientOptions) -> Result<Client, io.Error> {
+    let to = match parse_url(url) {
+        Option.Some(to) => to,
+        Option.None => return Result.Err(failed("the URL is not one of `ws://`")),
+    }
+    if to.secure {
+        return Result.Err(failed("a URL of `wss://` is opened with `std/net/wss`"))
+    }
+    open_over(net.connect(&to.host, to.port, options.wait)?, url, options)
+}
+
+/// Does the handshake on a connection that is already to the host of
+/// `url`: `connect` without the connecting. With a URL of `wss://` there
+/// must be TLS on the connection already.
+pub fn open_over(conn: net.Conn, url: &String, options: &ClientOptions) -> Result<Client, io.Error> {
+    let to = match parse_url(url) {
+        Option.Some(to) => to,
+        Option.None => return Result.Err(failed("the URL is not one of `ws://` or `wss://`")),
+    }
+    let mut conn = conn
+    // Never sent in the clear what was to be sent encrypted.
+    if to.secure && !net.encrypted(&conn) {
+        return Result.Err(failed("a URL of `wss://` needs a connection with TLS"))
+    }
+    let key = base64.encode(&rand.bytes(16))
+    let asked = handshake(&to, &key, &options.headers)?
+    net.write_within(&mut conn, span(options.wait))
+    conn.write(&asked)?
+    net.read_within(&mut conn, span(options.wait))
+    let mut buffer = string_new()
+    let mut end = -1
+    while end < 0 {
+        let looked = string_len(&buffer)
+        if looked >= MAX_ANSWER {
+            return Result.Err(failed("the head of the answer is too long"))
+        }
+        if conn.read(&mut buffer, MAX_ANSWER - looked)? == 0 {
+            return Result.Err(failed("the connection ended before the answer"))
+        }
+        end = http.head_end(&buffer, looked)
+    }
+    agreed(&buffer[..end], &key)?
+    // What came behind the answer are frames.
+    Result.Ok(Client { conn: conn, most: options.message, write_time: options.write_time, buffer: buffer, at: end, kind: 0, message: string_new(), letter: Utf8 { need: 0, low: 0, high: 0 }, in_frame: false, fin: false, left: 0, closing: false, over: false, code: 0, reason: string_new() })
+}
+
+// Whether a program may give this header with a handshake: its name is a
+// word and not one of the handshake, and nothing in it starts a line.
+fn may_be_given(header: &http.Header) -> bool {
+    if string_len(&header.name) == 0 {
+        return false
+    }
+    for at in 0..string_len(&header.name) {
+        let byte = lower(string_byte(&header.name, at))
+        if !((byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9') || byte == '-' || byte == '_' || byte == '.') {
+            return false
+        }
+    }
+    for at in 0..string_len(&header.value) {
+        let byte = string_byte(&header.value, at)
+        if (byte < 32 && byte != '\t') || byte == 127 {
+            return false
+        }
+    }
+    let own = parts(&string_from("Host,Upgrade,Connection,Content-Length,Transfer-Encoding"))
+    let ours = string_from("Sec-WebSocket-")
+    let size = string_len(&ours)
+    !listed(&own, &header.name) && !(string_len(&header.name) >= size && alike(&header.name[..size], &ours))
+}
+
+fn handshake(to: &http.Url, key: &String, headers: &List<http.Header>) -> Result<String, io.Error> {
+    let mut out = string_from("GET ")
+    string_append(&mut out, &to.target)
+    string_push_str(&mut out, " HTTP/1.1\r\nHost: ")
+    // An address of version 6 stands in brackets.
+    let mut six = false
+    for at in 0..string_len(&to.host) {
+        if string_byte(&to.host, at) == ':' {
+            six = true
+        }
+    }
+    string_push_str(&mut out, if six { "[" } else { "" })
+    string_append(&mut out, &to.host)
+    string_push_str(&mut out, if six { "]" } else { "" })
+    if to.port != (if to.secure { 443 } else { 80 }) {
+        string_push(&mut out, ':')
+        string_push_int(&mut out, to.port as i64)
+    }
+    string_push_str(&mut out, "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ")
+    string_append(&mut out, key)
+    string_push_str(&mut out, "\r\n")
+    for header in &headers {
+        if !may_be_given(header) {
+            return Result.Err(failed("a header that may not be sent with a handshake"))
+        }
+        string_append(&mut out, &header.name)
+        string_push_str(&mut out, ": ")
+        string_append(&mut out, &header.value)
+        string_push_str(&mut out, "\r\n")
+    }
+    string_push_str(&mut out, "\r\n")
+    Result.Ok(out)
+}
+
+// Whether the head of an answer agrees to the socket that `key` asked for.
+fn agreed(head: &String, key: &String) -> Result<bool, io.Error> {
+    // `HTTP/1.1 101` and a space, or the end of the line.
+    if string_len(head) < 14 || !starts(head, "HTTP/1.1 ") || (string_byte(head, 12) != ' ' && string_byte(head, 12) != '\r') {
+        return Result.Err(failed("the answer is not HTTP/1.1"))
+    }
+    let status = string_slice(head, 9, 12)
+    if !is(&status, "101") {
+        let mut why = string_from("the server refused the handshake with status ")
+        string_append(&mut why, &plain_word(&status))
+        return Result.Err(io.Error { code: 0, message: why })
+    }
+    // The headers of an answer are written as those of a request, which
+    // `http` reads; one of HTTP/1.0 needs no `Host`.
+    let mut line = 0
+    while string_byte(head, line) != '\n' {
+        line += 1
+    }
+    let mut request = string_from("GET / HTTP/1.0\r\n")
+    string_append(&mut request, &head[line + 1..])
+    let answer = match http.parse_head(&request) {
+        Result.Ok(answer) => answer,
+        Result.Err(_) => return Result.Err(failed("the answer is not HTTP/1.1")),
+    }
+    if !has_word(&answer, "Upgrade", "websocket") || !has_word(&answer, "Connection", "upgrade") {
+        return Result.Err(failed("the answer does not switch to WebSocket"))
+    }
+    let proof = all_of(&answer, "Sec-WebSocket-Accept")
+    if list_len(&proof) != 1 || !string_eq(&proof[0], &proof_of(key)) {
+        return Result.Err(failed("the answer is not to this handshake"))
+    }
+    if has_header(&answer, "Sec-WebSocket-Extensions") || has_header(&answer, "Sec-WebSocket-Protocol") {
+        return Result.Err(failed("the answer has an extension or a protocol that was not asked for"))
+    }
+    Result.Ok(true)
+}
+
+// The frame of a client: that of a server with a mask, which is drawn
+// anew for each.
+fn with_mask(frame: &String) -> String {
+    let short = string_byte(frame, 1)
+    let head = if short < 126 { 2 } else if short == 126 { 4 } else { 10 }
+    let key = rand.bytes(4)
+    let mut out = string_new()
+    string_push(&mut out, string_byte(frame, 0))
+    string_push(&mut out, 128 + short)
+    string_append(&mut out, &frame[2..head])
+    string_append(&mut out, &key)
+    for at in head..string_len(frame) {
+        string_push(&mut out, string_byte(frame, at) ^ string_byte(&key, (at - head) % 4))
+    }
+    out
+}
+
+// Writes a frame whole. One that was cut off leaves nothing to go on with.
+fn put(client: &mut Client, frame: &String) -> Result<i32, io.Error> {
+    net.write_within(&mut client.conn, client.write_time)
+    match client.conn.write(&with_mask(frame)) {
+        Result.Ok(_) => Result.Ok(0),
+        Result.Err(error) => {
+            client.over = true
+            Result.Err(error)
+        },
+    }
+}
+
+/// Sends `message`, which `text` or `binary` made, and waits until the
+/// connection has taken it. After an error, or a close from either side,
+/// the socket takes no more.
+pub fn client_send(client: &mut Client, message: &Message) -> Result<i32, io.Error> {
+    if client.over || client.closing {
+        return Result.Err(failed("the socket is closed"))
+    }
+    put(client, &*message.bytes)
+}
+
+/// Tells the server that the client ends the socket, with `code` as for
+/// `close`: 1000 for a normal end. It does not wait for the answer, and
+/// what the server had sent before it still comes: a program that wants
+/// either calls `receive` until it says `Received.Closed`. Any code
+/// outside 1000 to 1003, 1007 to 1011, and 3000 to 4999 fails the call. A
+/// reason longer than 123 bytes is cut. Nothing happens on a socket that
+/// is closed or closing.
+pub fn client_close(client: &mut Client, code: i32, reason: str) -> Result<i32, io.Error> {
+    assert(may_be_sent(code))
+    if client.over || client.closing {
+        return Result.Ok(0)
+    }
+    client.closing = true
+    put(client, &close_frame(code, &string_from(reason)))
+}
+
+// What the server did wrong, and the code to close with.
+struct Fault {
+    code: i32,
+    why: str,
+}
+
+fn fault(code: i32, why: str) -> Result<Step, Fault> {
+    Result.Err(Fault { code: code, why: why })
+}
+
+// What the bytes that are here come to.
+enum Step {
+    // More must be read first.
+    More,
+    // A pong, which nobody asked for.
+    Pong,
+    Ping(String),
+    Give(Received),
+}
+
+/// Waits at most `wait` nanoseconds for a message of the server, or for
+/// the end of the socket; below zero waits without end, and 0 takes what
+/// is there. Pings are answered here and nowhere else, so a program that
+/// only sends calls it now and then too. The answer to a ping, or to a close, may
+/// take `write_time` more if the server takes nothing.
+///
+/// The error is for a connection that ended without a close, a task that
+/// was asked to stop (`net.stopped`), and a server that broke the
+/// protocol, which is told so with the code for it. The socket is of no
+/// use after any of them but a stop. After `Received.Closed` each call
+/// says that again.
+pub fn receive(client: &mut Client, wait: i64) -> Result<Received, io.Error> {
+    if client.over {
+        if client.code == 0 {
+            return Result.Err(failed("the socket is closed"))
+        }
+        return Result.Ok(Received.Closed(client.code, clone(&client.reason)))
+    }
+    let now = time.steady()
+    let by = if wait < 0 || wait > NEVER - now { NEVER } else { now + wait }
+    net.read_within(&mut client.conn, span(wait))
+    let mut looked = false
+    loop {
+        match next_step(client) {
+            Result.Ok(Step.Give(received)) => return Result.Ok(received),
+            Result.Ok(Step.Ping(payload)) => if !client.closing {
+                put(client, &frame(PONG, &payload))?
+            },
+            Result.Ok(Step.Pong) => {},
+            Result.Ok(Step.More) => {
+                // A read that finds something does not wait, so a server
+                // that never stops sending would hold the task here.
+                if looked && task.stopped() {
+                    return Result.Err(net.error_of(0 - unsafe { nxnet_stopped_code() }))
+                }
+                if looked && time.steady() >= by {
+                    return Result.Ok(Received.Nothing)
+                }
+                looked = true
+                let rest = string_slice(&client.buffer, client.at, string_len(&client.buffer))
+                client.buffer = rest
+                client.at = 0
+                match client.conn.read(&mut client.buffer, READ) {
+                    Result.Ok(count) => if count == 0 {
+                        client.over = true
+                        return Result.Err(failed("the connection ended without a close"))
+                    },
+                    Result.Err(error) => {
+                        if net.timed_out(&error) {
+                            return Result.Ok(Received.Nothing)
+                        }
+                        client.over = !net.stopped(&error)
+                        return Result.Err(error)
+                    },
+                }
+            },
+            Result.Err(fault) => {
+                if !client.closing {
+                    client.closing = true
+                    // The fault is what the program is told, also if the
+                    // server does not take the close.
+                    put(client, &close_frame(fault.code, &string_new()))
+                    net.end_writing(&mut client.conn)
+                }
+                client.over = true
+                let mut why = string_from("the server sent ")
+                string_push_str(&mut why, fault.why)
+                return Result.Err(io.Error { code: 0, message: why })
+            },
+        }
+    }
+}
+
+fn next_step(client: &mut Client) -> Result<Step, Fault> {
+    loop {
+        if !client.in_frame {
+            match next_frame(client)? {
+                Option.Some(step) => return Result.Ok(step),
+                Option.None => {},
+            }
+        }
+        // The bytes of the frame, as far as they have come.
+        let here = string_len(&client.buffer) - client.at
+        let count = if client.left < here { client.left } else { here }
+        if client.kind == TEXT {
+            for at in client.at..client.at + count {
+                if !fits(&mut client.letter, string_byte(&client.buffer, at)) {
+                    return fault(1007, "text that is not UTF-8")
+                }
+            }
+        }
+        string_append(&mut client.message, &client.buffer[client.at..client.at + count])
+        client.at += count
+        client.left -= count
+        if client.left > 0 {
+            return Result.Ok(Step.More)
+        }
+        client.in_frame = false
+        if client.fin {
+            if client.kind == TEXT && client.letter.need != 0 {
+                return fault(1007, "text that is not UTF-8")
+            }
+            let kind = exchange(&mut client.kind, 0)
+            let message = exchange(&mut client.message, string_new())
+            return Result.Ok(Step.Give(if kind == TEXT { Received.Text(message) } else { Received.Binary(message) }))
+        }
+    }
+}
+
+fn wrong(code: i32, why: str) -> Result<Option<Step>, Fault> {
+    Result.Err(Fault { code: code, why: why })
+}
+
+// Reads the head of the next frame. Nothing if one of a message has
+// begun; else what a frame of control, which is read whole, comes to.
+fn next_frame(client: &mut Client) -> Result<Option<Step>, Fault> {
+    let have = string_len(&client.buffer) - client.at
+    let at = client.at
+    if have < 2 {
+        return Result.Ok(Option.Some(Step.More))
+    }
+    let first = string_byte(&client.buffer, at)
+    let short = string_byte(&client.buffer, at + 1)
+    let fin = first >= 128
+    let opcode = first % 16
+    if first / 16 % 8 != 0 {
+        return wrong(1002, "a reserved bit")
+    }
+    if short >= 128 {
+        return wrong(1002, "a frame with a mask")
+    }
+    if (opcode > BINARY && opcode < CLOSE) || opcode > PONG {
+        return wrong(1002, "an opcode that means nothing")
+    }
+    if opcode >= CLOSE {
+        if !fin || short > 125 {
+            return wrong(1002, "a control frame that is split or too long")
+        }
+        if have < 2 + short {
+            return Result.Ok(Option.Some(Step.More))
+        }
+        client.at += 2 + short
+        let payload = string_slice(&client.buffer, at + 2, at + 2 + short)
+        if opcode == CLOSE {
+            return closed(client, &payload)
+        }
+        if opcode == PING {
+            return Result.Ok(Option.Some(Step.Ping(payload)))
+        }
+        return Result.Ok(Option.Some(Step.Pong))
+    }
+    if opcode == CONTINUES && client.kind == 0 {
+        return wrong(1002, "a part of a message that was not started")
+    }
+    if opcode != CONTINUES && client.kind != 0 {
+        return wrong(1002, "a message inside a message")
+    }
+    let head = if short < 126 { 2 } else if short == 126 { 4 } else { 10 }
+    if have < head {
+        return Result.Ok(Option.Some(Step.More))
+    }
+    let mut length: i64 = if head == 2 { short as i64 } else { 0 }
+    for i in 2..head {
+        // Once it is more than any limit it stays so.
+        if length < 4294967296 {
+            length = length * 256 + string_byte(&client.buffer, at + i) as i64
+        }
+    }
+    // Said before the bytes are waited for.
+    if length > (client.most - string_len(&client.message)) as i64 {
+        return wrong(1009, "a message that is too large")
+    }
+    if opcode != CONTINUES {
+        client.kind = opcode
+    }
+    client.at += head
+    client.in_frame = true
+    client.fin = fin
+    client.left = length as i32
+    Result.Ok(Option.None)
+}
+
+// The server's frame of close, which is answered with its code.
+fn closed(client: &mut Client, payload: &String) -> Result<Option<Step>, Fault> {
+    let length = string_len(payload)
+    if length == 1 {
+        return wrong(1002, "a close with half a code")
+    }
+    let code = if length == 0 { 0 } else { string_byte(payload, 0) * 256 + string_byte(payload, 1) }
+    if length > 0 && !may_be_sent(code) {
+        return wrong(1002, "a close with a code that may not be sent")
+    }
+    let mut letter = Utf8 { need: 0, low: 0, high: 0 }
+    for at in 2..length {
+        if !fits(&mut letter, string_byte(payload, at)) {
+            return wrong(1007, "a reason that is not UTF-8")
+        }
+    }
+    if letter.need != 0 {
+        return wrong(1007, "a reason that is not UTF-8")
+    }
+    if !client.closing {
+        client.closing = true
+        // It may have gone already: it has said its last word either way.
+        put(client, &close_frame(code, &string_new()))
+    }
+    client.over = true
+    client.code = if code == 0 { 1005 } else { code }
+    client.reason = if length > 2 { string_slice(payload, 2, length) } else { string_new() }
+    Result.Ok(Option.Some(Step.Give(Received.Closed(client.code, clone(&client.reason)))))
 }

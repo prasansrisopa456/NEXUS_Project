@@ -1,0 +1,92 @@
+// The client that the Autobahn test suite talks to: it asks the server
+// how many cases there are, sends back what it is sent in each, and asks
+// for the report. `run-client.sh` builds and runs it, with the port of the
+// server as its argument.
+
+import "std/net/websocket"
+import "std/os"
+import "std/time"
+
+fn open(port: &String, target: &String) -> Option<websocket.Client> {
+    let mut url = string_from("ws://127.0.0.1:")
+    string_append(&mut url, port)
+    string_append(&mut url, target)
+    let mut options = websocket.client_options()
+    options.message = 32 * 1024 * 1024
+    match websocket.connect(&url, &options) {
+        Result.Ok(client) => Option.Some(client),
+        Result.Err(error) => {
+            print(&error.message)
+            Option.None
+        },
+    }
+}
+
+// Sends back what comes until the socket ends, and gives the last text.
+fn talk(client: &mut websocket.Client, back: bool) -> String {
+    let mut last = string_new()
+    loop {
+        let message = match websocket.receive(client, 2 * time.MINUTE) {
+            Result.Ok(websocket.Received.Text(line)) => {
+                let message = websocket.text(&line)
+                last = line
+                message
+            },
+            Result.Ok(websocket.Received.Binary(bytes)) => websocket.binary(&bytes),
+            Result.Ok(_) => return last,
+            // What a case does wrong is for the report to judge.
+            Result.Err(_) => return last,
+        }
+        if back {
+            match websocket.client_send(client, &message) {
+                Result.Ok(_) => {},
+                Result.Err(_) => return last,
+            }
+        }
+    }
+}
+
+fn ask(port: &String, target: &String, back: bool) -> Option<String> {
+    match open(port, target) {
+        Option.Some(client) => {
+            let mut client = client
+            Option.Some(talk(&mut client, back))
+        },
+        Option.None => Option.None,
+    }
+}
+
+fn main() {
+    let args = os.args()
+    assert(list_len(&args) == 2)
+    let port = &args[1]
+    // The server may not listen yet.
+    let mut count: i64 = 0
+    for _ in 0..60 {
+        match ask(port, &string_from("/getCaseCount"), false) {
+            Option.Some(line) => match string_to_int(&line) {
+                Option.Some(number) => {
+                    count = number
+                    break
+                },
+                Option.None => {},
+            },
+            Option.None => {},
+        }
+        time.sleep(time.SECOND)
+    }
+    assert(count > 0)
+    for at in 1..count as i32 + 1 {
+        let mut target = string_from("/runCase?case=")
+        string_push_int(&mut target, at as i64)
+        string_push_str(&mut target, "&agent=nexus")
+        match ask(port, &target, true) {
+            Option.Some(_) => {},
+            Option.None => assert(false),
+        }
+    }
+    match ask(port, &string_from("/updateReports?agent=nexus"), false) {
+        Option.Some(_) => {},
+        Option.None => assert(false),
+    }
+}

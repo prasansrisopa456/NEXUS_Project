@@ -1,4 +1,4 @@
-<!-- source: b3ac344c8e31d3cb -->
+<!-- source: f73a24d1589b6a08 -->
 # ไลบรารีมาตรฐาน
 
 `std` มาพร้อมกับ compiler โปรแกรม import module ด้วย path ของมัน และไม่ต้องมีทั้ง `require` และ `nexus.mod`:
@@ -13,8 +13,8 @@ compiler หาไลบรารีใน directory ที่ `NEXUS_STD` ร�
 
 - **ข้อมูลแบบ byte คือ `String`** `String` เก็บ byte อะไรก็ได้ เหมือน string ใน Go; ข้อความเป็น UTF-8 ตามข้อตกลง `string_byte` อ่านหนึ่ง byte และ `string_push` เพิ่มหนึ่ง byte
 - **สิ่งที่ fail ได้จะคืน `Option` หรือ `Result`** และ `?` ส่งความผิดพลาดต่อขึ้นไป ไม่มีอะไรในนี้ทำให้โปรแกรมหยุดเพราะ input ที่ไม่ดีจากภายนอก function จะหยุดโปรแกรมเฉพาะเมื่อผู้เรียกทำผิดเท่านั้น และ comment ของ function นั้นบอกไว้
-- **`unsafe` มีเฉพาะจุดที่ module ต่อกับ C**: `fs`, `os`, `time`, `net`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `task` และ `sync` ในจำนวนนี้มีสองตัวที่มีมากกว่านั้น: `sync` เป็นจุดที่ lock ซึ่งถืออยู่คือสิ่งที่ทำให้การยืมแบบ `&mut` ถูกต้อง และ `task` ส่งงานของมัน รวมถึง element ของ list ใน `each` ไปให้ thread อื่นด้วย address ส่วน `database/sql`, `net/http` และ middleware ของมัน, `net/websocket` และ `net/pubsub` ใช้ `unsafe` เพื่อเรียก task runtime เท่านั้น: เพื่อรายงานหรือส่งต่อความผิดพลาด และเพื่อจำกัดเวลาของ handler ที่เหลือทั้งหมดเป็น NEXUS ที่ compiler ตรวจ
-- **มีแค่ TLS และ public key ที่ต้องใช้ library ซึ่งระบบอาจไม่มี**: OpenSSL 3.0 ขึ้นไป พร้อม header และ `pkg-config` โปรแกรมที่ไม่ได้ import ทั้ง `crypto/tls`, `crypto/pkey` และสิ่งที่สร้างบนสองตัวนี้ (`net/https`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) จะถูก build โดยไม่ใช้ OpenSSL
+- **`unsafe` มีเฉพาะจุดที่ module ต่อกับ C**: `fs`, `os`, `time`, `net`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `task` และ `sync` ในจำนวนนี้มีสองตัวที่มีมากกว่านั้น: `sync` เป็นจุดที่ lock ซึ่งถืออยู่คือสิ่งที่ทำให้การยืมแบบ `&mut` ถูกต้อง และ `task` ส่งงานของมัน รวมถึง element ของ list ใน `each` ไปให้ thread อื่นด้วย address ส่วน `database/sql`, `net/http` และ middleware ของมัน, `net/websocket` และ `net/pubsub` ใช้ `unsafe` เพื่อเรียก task runtime เท่านั้น: เพื่อรายงานหรือส่งต่อความผิดพลาด และเพื่อจำกัดเวลาของ handler ที่เหลือทั้งหมดเป็น NEXUS ที่ compiler ตรวจ
+- **มีแค่ TLS, public key และ gzip ที่ต้องใช้ library ของระบบ** สองอย่างแรกต้องใช้ OpenSSL 3.0 ขึ้นไป พร้อม header และ `pkg-config`: โปรแกรมที่ไม่ได้ import ทั้ง `crypto/tls`, `crypto/pkey` และสิ่งที่สร้างบนสองตัวนี้ (`net/https`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) จะถูก build โดยไม่ใช้ OpenSSL ส่วน `compress/gzip` และ `net/http/compress` ต้องใช้ zlib พร้อม header ของมัน (`zlib1g-dev` บน Debian)
 - **สิ่งที่ถือของของระบบอยู่จะคืนให้เอง** file, connection และ listener ถูกปิดเมื่อเจ้าของจบ ในทุกทางที่ออกจาก function นี่คือ trait `Drop` ของภาษา ซึ่งโปรแกรมใช้กับชนิดข้อมูลของตัวเองได้ (ดู `docs/20-v0.1-scope.md`)
 
 ตัวอย่างทุกตัวในหน้านี้ที่มีผลลัพธ์อยู่ข้างใต้ ถูกรันโดยชุด test `nexus doc std/<file>.nx` พิมพ์ชื่อ public ทุกชื่อของ module พร้อม comment
@@ -25,6 +25,7 @@ compiler หาไลบรารีใน directory ที่ `NEXUS_STD` ร�
 | [`std/encoding/base64`](#stdencodingbase64) | byte ในรูปฐาน 64 ทั้งแบบมาตรฐานและแบบสำหรับ URL |
 | [`std/encoding/json`](#stdencodingjson) | ข้อความและค่าของ JSON |
 | [`std/collections/map`](#stdcollectionsmap) | hash map |
+| [`std/compress/gzip`](#stdcompressgzip) | gzip ด้วย zlib ของระบบ |
 | [`std/crypto/sha256`](#stdcryptosha256-sha512-sha1) | SHA-256 |
 | [`std/crypto/sha512`](#stdcryptosha256-sha512-sha1) | SHA-512 และ SHA-384 |
 | [`std/crypto/sha1`](#stdcryptosha256-sha512-sha1) | SHA-1 สำหรับ protocol เก่าเท่านั้น |
@@ -49,9 +50,19 @@ compiler หาไลบรารีใน directory ที่ `NEXUS_STD` ร�
 | [`std/net`](#stdnet) | TCP, UDP และ address ของชื่อ |
 | [`std/net/http`](#stdnethttp) | server HTTP/1.1, router และ client |
 | [`std/net/https`](#stdnethttps) | server และ client ตัวนั้นบน TLS |
-| [`std/net/websocket`](#stdnetwebsocket) | WebSocket บน server ตัวนั้น |
+| [`std/net/websocket`](#stdnetwebsocket-stdnetwss) | WebSocket บน server ตัวนั้น และ client |
+| [`std/net/wss`](#stdnetwebsocket-stdnetwss) | client ของ WebSocket บน TLS |
 | [`std/net/pubsub`](#stdnetpubsub) | ห้องตามชื่อ ส่งหนึ่งข้อความถึงหลายคน |
 | [`std/net/http/middleware`](#stdnethttpmiddleware) | request id, access log, CORS, security header, token และ rate limit |
+| [`std/net/http/compress`](#stdnethttpcompress) | คำตอบที่ส่งด้วย gzip |
+
+## error หลายชนิด
+
+แต่ละ module บอกว่าอะไรผิดพลาดด้วยชนิดของตัวเอง: `io.Error`, `json.Error`, `sql.Error` และอื่น ๆ function ที่เจอหลายชนิดคืน `enum` ของตัวเองซึ่งมีหนึ่ง variant ต่อหนึ่งชนิด และ `?` ห่อ error ที่ส่งต่อไว้ใน variant ที่ถือชนิดนั้น ไม่มีชนิด error เดียวที่ครอบทุกชนิด
+
+@@code@@
+
+@@code@@
 
 ## `std/encoding/hex`
 
@@ -88,6 +99,16 @@ hash map จาก key ชนิดใดก็ได้ไปยังค่า
 @@code@@
 
 @@code@@
+
+## `std/compress/gzip`
+
+gzip (RFC 1952) ผ่าน zlib ของระบบ `compress(bytes, level)` ให้สิ่งที่ `gunzip` อ่านได้; `level` มีตั้งแต่ 1 ซึ่งเร็วที่สุด ถึง 9 ซึ่งสั้นที่สุด และ `gzip.LEVEL` คือ 6 เท่ากับคำสั่ง `gzip` ส่วน `decompress(bytes, most)` ให้ byte กลับมา หรือให้ `Refusal` ซึ่ง `reason` แปลงเป็นข้อความ: `TooLong`, `Truncated`, `Corrupt` หรือ `Trailing`
+
+@@code@@
+
+@@code@@
+
+ขีดจำกัดไม่มีค่าเริ่มต้น เพราะ gzip ไม่กี่ byte อาจแทนข้อมูลได้มากกว่าเป็นพันเท่า: ผู้ที่รับข้อมูลจากภายนอกเป็นคนบอกว่าเท่าไรคือมากเกินไป และการคลายหยุดที่ขีดจำกัดนั้น ข้อมูลบีบอัดหลายชิ้นที่ต่อกัน อย่างที่ `cat a.gz b.gz` สร้าง ถูกอ่านเป็นชิ้นเดียวภายใต้ขีดจำกัดเดียว สิ่งอื่นหลังจุดจบถูกปฏิเสธ และข้อมูลที่ถูกปฏิเสธจะไม่ถูกส่งออกมาเลย input ทั้งหมดและผลลัพธ์ทั้งหมดอยู่ในหน่วยความจำ: ไม่มีการอ่านทีละส่วน
 
 ## `std/crypto/sha256`, `sha512`, `sha1`
 
@@ -483,7 +504,7 @@ item ของ DynamoDB คือ `json.Value` ในรูปแบบที่
 
 การอ่านและเขียนรอได้ไม่มีสิ้นสุด เว้นแต่จะตั้งเวลาไว้: `read_within(conn, length)` ให้เวลารวมเท่านั้นกับการอ่านทั้งหมดนับจากนี้ หลังจากนั้นการอ่านจะ fail ด้วย error ที่ `timed_out(error)` เป็นจริง; `write_within(conn, length)` ทำแบบเดียวกันกับการเขียน ค่าที่น้อยกว่าหนึ่ง microsecond ถือว่าไม่มีเวลาเลย: `read_within(conn, 1)` ทำให้การอ่านรับสิ่งที่มีอยู่แล้วโดยไม่รอ server ต้องตั้งค่าเหล่านี้ ไม่อย่างนั้น client ที่ไม่ส่งอะไรมาจะถือ thread ไว้ตลอดไป
 
-`inherited_listener()` คือ `Listener` บน socket ที่โปรแกรมแม่เปิดไว้และส่งต่อมาให้ อย่างที่ systemd ทำกับ socket unit: คือ descriptor ตัวแรกในบรรดาที่ `LISTEN_FDS` นับไว้ ถ้า `LISTEN_PID` ระบุ process นี้ และมันเป็น TCP socket ที่กำลัง listen อยู่ ได้ `Option.None` ถ้าไม่มี และเมื่อเคยให้ไปแล้ว โปรแกรมแม่ถือ socket ไว้ระหว่างที่โปรแกรมถูก restart ดังนั้นคนที่เชื่อมต่อเข้ามาในช่วงนั้นจะรอ ไม่ถูกปฏิเสธ; `serve_turns` และ `net/http` ที่ทำงานบน socket นี้จะไม่รับ connection ใหม่เมื่อมีการเรียก `stop` แล้ว และปล่อยไว้ให้โปรแกรมตัวถัดไป
+`inherited_listener()` คือ `Listener` บน socket ที่โปรแกรมแม่เปิดไว้และส่งต่อมาให้ อย่างที่ systemd ทำกับ socket unit: การเรียกแต่ละครั้งได้หนึ่งตัว ตามลำดับที่ `LISTEN_FDS` นับไว้ ถ้า `LISTEN_PID` ระบุ process นี้; descriptor ที่ไม่ใช่ TCP socket ที่กำลัง listen ถูกข้ามไป และดูอย่างมาก 16 ตัว ได้ `Option.None` ถ้าไม่มี และเมื่อให้ครบทุกตัวแล้ว โปรแกรมแม่ถือ socket เหล่านั้นไว้ระหว่างที่โปรแกรมถูก restart ดังนั้นคนที่เชื่อมต่อเข้ามาในช่วงนั้นจะรอ ไม่ถูกปฏิเสธ; `serve_turns` และ `net/http` ที่ทำงานบน socket นี้จะไม่รับ connection ใหม่เมื่อมีการเรียก `stop` แล้ว และปล่อยไว้ให้โปรแกรมตัวถัดไป
 
 @@code@@
 
@@ -563,7 +584,7 @@ connection รอโดยไม่ใช้ thread เหมือนภาย�
     let answer = https.get(&http.client(), &string_from("https://example.com/"))?
     print(answer.status)
 
-## `std/net/websocket`
+## `std/net/websocket`, `std/net/wss`
 
 WebSocket (RFC 6455) บน server ของ `std/net/http` handler ตอบ request ด้วย socket และนับจากนั้น function ของโปรแกรมจะได้รับข้อความแต่ละข้อความของ client สิ่งที่โปรแกรมเก็บไว้ให้ socket หนึ่งตัวคือค่าชนิดข้อมูลของโปรแกรมเอง ซึ่ง function นั้นแก้ได้; ไม่ต้องใช้ lock เพราะ event ของ socket ตัวเดียวกันมาทีละตัว บน thread
 
@@ -598,9 +619,34 @@ WebSocket (RFC 6455) บน server ของ `std/net/http` handler ตอบ re
 
 **สิ่งที่ยังเป็นหน้าที่ของโปรแกรม**: password, cookie หรือ token ถูกต้องหรือไม่; ผู้ใช้ทำอะไรกับข้อความแต่ละอันได้บ้าง; รูปร่างของสิ่งที่มัน parse; การไม่ใส่ token ใน query ซึ่งจะไปโผล่ใน log
 
-**สิ่งที่มันไม่ทำ** ไม่มี client ของ WebSocket ไม่มีการบีบอัด และไม่มี extension อื่น ไม่มี WebSocket บน HTTP/2
+**สิ่งที่ server ไม่ทำ** ไม่มีการบีบอัด และไม่มี extension อื่น ไม่มี WebSocket บน HTTP/2
 
-`tests/autobahn/run.sh` รันชุด test Autobahn กับ server ของ module นี้
+`tests/autobahn/run.sh` รันชุด test Autobahn กับ server ของ module นี้ และ `tests/autobahn/run-client.sh` รันกับ client ของมัน
+
+### ฝั่ง client
+
+`connect(url, options)` เปิด socket ไปยัง server บน connection ของตัวเอง ให้ task ที่เรียกมัน การเรียกเหล่านี้รอ เหมือนของ `std/net`
+
+@@code@@
+
+@@code@@
+
+`receive(client, wait)` ให้สิ่งถัดไป: `Text` (ซึ่งเป็น UTF-8), `Binary`, `Closed` พร้อม code และเหตุผลของ server (1005 ถ้ามันไม่ได้ให้ code) หรือ `Nothing` เมื่อหมดเวลารอ; ส่วนของข้อความที่มาถึงแล้วถูกเก็บไว้สำหรับการเรียกครั้งถัดไป ค่าต่ำกว่าศูนย์คือรอไม่จำกัด และ 0 คือรับเท่าที่มีอยู่ โปรแกรมที่มีเรื่องของตัวเองจะส่งระหว่างนั้นให้เวลารอสั้น ๆ การเรียกนี้ยังเป็นตัวตอบ ping ของ server ด้วย โปรแกรมที่ส่งอย่างเดียวจึงต้องเรียกมันเป็นระยะ
+
+`client_send` รอจนกว่า connection รับข้อความไปแล้ว และ `client_close(client, code, reason)` บอกว่า client จบ socket ทั้งสองไม่รอคำตอบ: เรียก `receive` จนได้ `Closed` เพื่อรับสิ่งที่ server ยังจะพูด `Client` ที่ถูก drop ปิด connection ของมันโดยไม่มี frame ของ close
+
+**`wss://`** เปิดด้วย `std/net/wss` ซึ่งเป็น module ของตัวเอง โปรแกรมที่ไม่ใช้จึงไม่ต้องมี OpenSSL: `wss.connect(url, options)` และ `wss.connect_with(&config, url, options)` สำหรับ root ที่ระบบไม่รู้จัก certificate ของ server และชื่อของมันถูกตรวจ `websocket.connect` ปฏิเสธ URL แบบนี้ และ `open_over(conn, url, options)` ซึ่งทำ handshake บน connection ที่มีอยู่แล้ว ก็ปฏิเสธบน connection ที่ไม่มี TLS
+
+| field ของ `ClientOptions` | สิ่งที่ `client_options` ให้ |
+|---|---|
+| `headers`: ส่งไปกับ handshake เช่น `Authorization` หรือ `Origin` ตัวที่เป็น header ของ handshake เอง หรือมี control byte อยู่ข้างใน ถือเป็น error | ไม่มี |
+| `message`: ข้อความใหญ่ที่สุดของ server เห็นได้จากหัวของ frame ก่อนจะเก็บ byte ของมัน (1009) | 1 MiB |
+| `wait`: สำหรับการเชื่อมต่อ และอีกครั้งสำหรับ handshake | 30 วินาที |
+| `write_time`: เวลาที่ server ใช้รับสิ่งที่เขียนได้นานที่สุด | 30 วินาที |
+
+ไม่ไว้ใจ server คำตอบที่ไม่ใช่ 101, ไม่ใช่คำตอบของ handshake นี้ (`Sec-WebSocket-Accept`) หรือตกลงใช้ extension หรือ protocol ที่ไม่มีใครขอ เป็น error ของ `connect` frame ที่มี mask, bit ที่สงวนไว้, opcode ที่ไม่มีความหมาย, control frame ที่ถูกแบ่งหรือยาวเกิน, ส่วนของข้อความที่ผิดลำดับ และ close ที่ผิดรูป จบ socket ด้วย 1002 และข้อความที่ไม่ใช่ UTF-8 ด้วย 1007: `receive` ให้ error ที่บอกว่าเป็นข้อไหน connection ที่จบโดยไม่มี close ก็เป็น error เช่นกัน task ที่ถูกขอให้หยุดได้ error ซึ่ง `net.stopped` เป็นจริง
+
+**สิ่งที่ client ไม่ทำ** ไม่เชื่อมต่อใหม่เอง ไม่ตาม redirect และไม่เสนอ subprotocol หรือการบีบอัด
 
 ## `std/net/pubsub`
 
@@ -643,6 +689,18 @@ middleware รับ handler แล้วให้ handler ที่ทำบา
 
 `rate_limit` แต่ละตัวมีตารางของ address 8192 ตัวของตัวเอง อยู่ใน `sync.Mutex` ที่ thread ของ server ใช้ร่วมกัน; ถ้ามี address มากกว่านั้นในเวลาเดียวกัน บาง address จะใช้ตัวนับร่วมกัน ซึ่งอาจปฏิเสธ client เร็วกว่าที่ควร และไม่มีวันปล่อยให้ผ่านเกิน address ที่ใช้คือ address ของ connection: ถ้าอยู่หลัง proxy จะเป็น address ของ proxy สำหรับ client ทุกราย และขีดจำกัดควรอยู่ใน proxy
 
+## `std/net/http/compress`
+
+`compress.gzip(next, compress.rules())` คือ middleware ที่บีบอัดคำตอบให้ client ซึ่ง `Accept-Encoding` ของมันรับ gzip แยกจาก `std/net/http/middleware` เพื่อให้โปรแกรมที่ไม่ใช้ไม่ต้องมี zlib ส่วน `rules()` คือ level 6 สำหรับ body ตั้งแต่ 1024 byte ขึ้นไป
+
+@@code@@
+
+@@code@@
+
+ข้อความ, JSON, XML, JavaScript, YAML และ WebAssembly ถูกบีบอัด คำตอบจะถูกปล่อยไว้ตามเดิมถ้าส่งเป็นส่วน ๆ (`streamed`, `events`), เปลี่ยน protocol, มี status 204, 206 หรือ 304, มี `Content-Encoding`, `Content-Range` หรือ checksum ของ byte ของมัน หรือบีบแล้วไม่สั้นลง `ETag` แบบ strong จะกลายเป็นแบบ weak เมื่อ body ถูกบีบอัด handler ที่เปรียบเทียบ `If-None-Match` จึงต้องข้าม `W/` ส่วน `HEAD` มี header เหมือน `GET` พร้อมความยาวหลังบีบอัด
+
+**อย่าบีบอัดคำตอบที่มีความลับและมีส่วนที่ทวนสิ่งที่มาจาก request** การเดาที่คล้ายความลับทำให้คำตอบแบบนั้นสั้นลง และความยาวมองเห็นได้จากภายนอก แม้ผ่าน TLS (การโจมตีนี้ชื่อ BREACH) เรียก `compress.leave(request)` ใน handler หรือครอบ middleware ไว้เฉพาะ route อื่น
+
 ## สิ่งที่ไม่มีในนี้
 
-แผนใน `docs/24-production-plan.md` บอกว่าอะไรจะมาต่อไป: HTTP/2 และ HTTP/3, task ที่มีต้นทุนต่ำ และการทำงานหลายเครื่อง (M6, M7, M11 และ M12) ในบรรดาสิ่งที่ผู้อ่านอาจมองหาในวันนี้: ไม่มีการพิมพ์แบบจัดรูปแบบนอกเหนือจาก `print` และ function กลุ่ม `string_push_...`, ไม่มี time zone แบบเรียกตามชื่อ, ไม่มีการ sort, ไม่มีวิธีจบ task ที่ไม่ดูว่าตัวเองถูกขอให้หยุดหรือไม่ และไม่มีวิธีเริ่มโปรแกรมอื่น ใน `std/net/http/middleware` ยังไม่มี gzip ซึ่งต้องรอ `compress/gzip`
+แผนใน `docs/24-production-plan.md` บอกว่าอะไรจะมาต่อไป: HTTP/2 และ HTTP/3, task ที่มีต้นทุนต่ำ และการทำงานหลายเครื่อง (M6, M7, M11 และ M12) ในบรรดาสิ่งที่ผู้อ่านอาจมองหาในวันนี้: ไม่มีการพิมพ์แบบจัดรูปแบบนอกเหนือจาก `print` และ function กลุ่ม `string_push_...`, ไม่มี time zone แบบเรียกตามชื่อ, ไม่มีการ sort, ไม่มีวิธีจบ task ที่ไม่ดูว่าตัวเองถูกขอให้หยุดหรือไม่ ไม่มีวิธีเริ่มโปรแกรมอื่น ไม่มี gzip แบบทีละส่วน และไม่มี zstd หรือ brotli

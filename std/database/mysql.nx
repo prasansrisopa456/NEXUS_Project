@@ -1232,7 +1232,12 @@ fn started(link: &mut Link, running: &mut Running, text: &String, with: &sql.Par
         return Result.Err(gone("the connection is broken"))
     }
     let count = list_len(&with.values)
-    let prepared = prepare(link, text)?
+    // The server owes an answer while it prepares: a call that fails
+    // before it is read must not give the connection back to its pool.
+    running.done = false
+    let answered = prepare(link, text)
+    running.done = true
+    let prepared = answered?
     let mut fresh = idle_running()
     fresh.done = false
     if prepared {

@@ -18,7 +18,22 @@ fn answer(version: &String, request: &mut http.Request) -> http.Response {
     http.respond(200, "text/plain", string_clone(version))
 }
 
+// Writes the port of every socket that was passed, one on a line.
+fn list() {
+    loop {
+        match net.inherited_listener() {
+            Option.Some(listener) => print(net.port(&listener)),
+            Option.None => return,
+        }
+    }
+}
+
 fn main() {
+    if string_eq(&os.env_or("LIST", "no"), &string_from("yes")) {
+        list()
+        print("end")
+        return
+    }
     let listener = match net.inherited_listener() {
         Option.Some(listener) => listener,
         Option.None => {
@@ -26,7 +41,7 @@ fn main() {
             return
         },
     }
-    // It is given once.
+    // One was passed, and it is given once.
     match net.inherited_listener() {
         Option.Some(_) => print("given twice"),
         Option.None => {},

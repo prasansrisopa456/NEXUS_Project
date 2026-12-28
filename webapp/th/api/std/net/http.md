@@ -1,4 +1,4 @@
-<!-- source: e2f017ffd0c3893a -->
+<!-- source: cddfddb61accef9f -->
 ### ชนิดข้อมูล
 
 #### Chunks
@@ -137,6 +137,13 @@ router ในรูปของ handler โดย request จะไปที่ 
 
 ค่าของ header หนึ่งของ request ในตำแหน่งที่มันอยู่ โดยไม่มีการคัดลอก
 การเทียบชื่อไม่สนตัวพิมพ์เล็กใหญ่
+
+#### is_whole
+
+@@code@@
+
+body ของ response คือคำตอบทั้งหมดหรือไม่: false สำหรับคำตอบ
+ของ `streamed`, `events` หรือ `switch_protocols`
 
 #### json_response
 

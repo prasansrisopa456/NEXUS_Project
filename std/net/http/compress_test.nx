@@ -1,0 +1,301 @@
+// Which answers are compressed and which are left, and both over a real
+// connection.
+
+import "std/net/http"
+import "std/net/http/compress"
+import "std/compress/gzip"
+import "std/net"
+import "std/sync"
+import "std/task"
+import "std/time"
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+fn long() -> String {
+    let mut body = string_new()
+    for _ in 0..200 {
+        string_push_str(&mut body, "hello, NEXUS ")
+    }
+    body
+}
+
+// The parts of `text` between its `|`.
+fn each(text: str) -> List<String> {
+    let mut parts = list_new()
+    let mut part = string_new()
+    for i in 0..str_len(text) {
+        if str_byte(text, i) == '|' {
+            list_push(&mut parts, exchange(&mut part, string_new()))
+        } else {
+            string_push(&mut part, str_byte(text, i))
+        }
+    }
+    list_push(&mut parts, part)
+    parts
+}
+
+fn page(request: &mut http.Request) -> http.Response {
+    let mut response = http.respond(200, "text/html; charset=utf-8", long())
+    http.add_header(&mut response, "ETag", "\"v1\"")
+    response
+}
+
+// An answer with a header, a status, or a type of its own.
+struct Kind {
+    status: i32,
+    content_type: String,
+    name: String,
+    value: String,
+    length: i32,
+}
+
+fn make(kind: &Kind, request: &mut http.Request) -> http.Response {
+    let mut response = http.respond(kind.status, "x", string_slice(&long(), 0, kind.length))
+    http.set_header(&mut response, "Content-Type", &kind.content_type)
+    if string_len(&kind.name) > 0 {
+        let name = string_clone(&kind.name)
+        list_push(&mut response.headers, http.Header { name: name, value: string_clone(&kind.value) })
+    }
+    response
+}
+
+fn answer(status: i32, content_type: str, name: str, value: str, length: i32) -> http.Response {
+    answer_with(status, &string_from(content_type), &string_from(name), &string_from(value), length)
+}
+
+fn answer_with(status: i32, content_type: &String, name: &String, value: &String, length: i32) -> http.Response {
+    let kind = Kind { status: status, content_type: string_clone(content_type), name: string_clone(name), value: string_clone(value), length: length }
+    ask(bind(kind, make), "GET", "gzip")
+}
+
+fn ask(handler: Bound<fn(&mut http.Request) -> http.Response>, method: str, accept: str) -> http.Response {
+    ask_with(handler, method, &string_from(accept))
+}
+
+fn ask_with(handler: Bound<fn(&mut http.Request) -> http.Response>, method: str, accept: &String) -> http.Response {
+    let around = compress.gzip(handler, compress.rules())
+    let mut request = http.request(method, "/", string_new())
+    if string_len(accept) > 0 {
+        http.set_request_header(&mut request, "Accept-Encoding", accept)
+    }
+    around(&mut request)
+}
+
+fn header_of(response: &http.Response, name: str) -> String {
+    match http.response_header(response, name) {
+        Option.Some(value) => string_clone(value),
+        Option.None => string_from("(none)"),
+    }
+}
+
+fn is_small(response: &http.Response) -> bool {
+    is(&header_of(response, "Content-Encoding"), "gzip")
+}
+
+fn unpacked(body: &String) -> String {
+    match gzip.decompress(body, 1024 * 1024) {
+        Result.Ok(text) => text,
+        Result.Err(why) => string_from(gzip.reason(&why)),
+    }
+}
+
+fn test_a_page_is_compressed() {
+    let response = ask(bound(page), "GET", "gzip, deflate, br")
+    assert(response.status == 200 && is_small(&response))
+    assert(string_len(&response.body) < 200 && string_eq(&unpacked(&response.body), &long()))
+    assert(is(&header_of(&response, "Vary"), "Accept-Encoding"))
+    assert(is(&header_of(&response, "ETag"), "W/\"v1\""))
+    // The answer to HEAD has the same headers and the same length.
+    let head = ask(bound(page), "HEAD", "gzip, deflate, br")
+    assert(is_small(&head) && string_len(&head.body) == string_len(&response.body))
+}
+
+fn test_what_the_client_takes() {
+    for accept in &each("gzip|GZIP|x-gzip|br, gzip|gzip;q=0.001|gzip ; Q=1.000|br;q=1,\tgzip;q=0.5|*|*;q=0.1|*;q=0, gzip|gzip;q=1.") {
+        assert(is_small(&ask_with(bound(page), "GET", accept)))
+    }
+    for accept in &each("|br|gzip;q=0|gzip;q=0.000|*, gzip;q=0|*;q=0|identity|gzipped|gzip;q=|gzip;q=2|gzip;q=1.5|gzip;q=0.5555|gzip;q=x|gzip;x=1|,|;q=1") {
+        let response = ask_with(bound(page), "GET", accept)
+        assert(!is_small(&response) && string_eq(&response.body, &long()))
+        // A cache must know that others get something else.
+        assert(is(&header_of(&response, "Vary"), "Accept-Encoding"))
+        assert(is(&header_of(&response, "ETag"), "\"v1\""))
+    }
+    // The header twice.
+    let mut request = http.request("GET", "/", string_new())
+    list_push(&mut request.headers, http.Header { name: string_from("accept-encoding"), value: string_from("br") })
+    list_push(&mut request.headers, http.Header { name: string_from("ACCEPT-ENCODING"), value: string_from("gzip") })
+    let handler = compress.gzip(bound(page), compress.rules())
+    assert(is_small(&handler(&mut request)))
+}
+
+fn left(response: &http.Response, length: i32) -> bool {
+    !is_small(response) && string_eq(&response.body, &string_slice(&long(), 0, length)) && is(&header_of(response, "Vary"), "(none)")
+}
+
+fn test_which_answers_are_left() {
+    assert(is_small(&answer(200, "application/json", "", "", 1024)))
+    assert(left(&answer(200, "application/json", "", "", 1023), 1023))
+    assert(is_small(&answer(404, "text/plain", "", "", 2000)))
+
+    for kind in &each("text/css|TEXT/HTML|application/problem+json; charset=utf-8|image/svg+xml|application/javascript|application/wasm") {
+        assert(is_small(&answer_with(200, kind, &string_new(), &string_new(), 2000)))
+    }
+    for kind in &each("image/png|application/zip|application/octet-stream|font/woff2|application/jsonish|") {
+        assert(left(&answer_with(200, kind, &string_new(), &string_new(), 2000), 2000))
+    }
+
+    assert(left(&answer(204, "text/plain", "", "", 2000), 2000))
+    assert(left(&answer(206, "text/plain", "", "", 2000), 2000))
+    for name in &each("Content-Range|Content-Digest|Repr-Digest") {
+        assert(left(&answer_with(200, &string_from("text/plain"), name, &string_from("x"), 2000), 2000))
+    }
+    let encoded = answer(200, "text/plain", "content-encoding", "br", 2000)
+    assert(is(&header_of(&encoded, "Content-Encoding"), "br") && string_len(&encoded.body) == 2000)
+}
+
+fn noise(request: &mut http.Request) -> http.Response {
+    // Already compressed, and said to be text.
+    let mut body = string_new()
+    let mut state: i64 = 1
+    for _ in 0..2000 {
+        state = (state * 48271) % 2147483647
+        string_push(&mut body, (state / 256 % 256) as i32)
+    }
+    http.respond(200, "text/plain", body)
+}
+
+fn test_a_body_that_does_not_get_shorter() {
+    let response = ask(bound(noise), "GET", "gzip")
+    assert(!is_small(&response) && string_len(&response.body) == 2000)
+    assert(is(&header_of(&response, "Vary"), "Accept-Encoding"))
+}
+
+fn test_headers_that_are_there() {
+    // Not named twice, and beside another name.
+    for value in &each("Accept-Encoding|Origin, accept-encoding|*") {
+        let response = answer_with(200, &string_from("text/plain"), &string_from("Vary"), value, 2000)
+        let mut count = 0
+        for header in &response.headers {
+            if is(&header.name, "Vary") {
+                count += 1
+            }
+        }
+        assert(is_small(&response) && count == 1 && string_eq(&header_of(&response, "Vary"), value))
+    }
+    let beside = answer(200, "text/plain", "Vary", "Origin", 2000)
+    let mut names = string_new()
+    for header in &beside.headers {
+        if is(&header.name, "Vary") {
+            string_append(&mut names, &header.value)
+            string_push(&mut names, ' ')
+        }
+    }
+    assert(is(&names, "Origin Accept-Encoding "))
+    // A tag that is weak already.
+    assert(is(&header_of(&answer(200, "text/plain", "ETag", "W/\"a\"", 2000), "ETag"), "W/\"a\""))
+}
+
+fn test_not_changed() {
+    // The headers that the whole answer would have, and nothing else.
+    let response = answer(304, "text/plain", "ETag", "\"v1\"", 0)
+    assert(!is_small(&response) && string_len(&response.body) == 0)
+    assert(is(&header_of(&response, "Vary"), "Accept-Encoding") && is(&header_of(&response, "ETag"), "W/\"v1\""))
+}
+
+fn secret(request: &mut http.Request) -> http.Response {
+    compress.leave(request)
+    page(request)
+}
+
+fn test_a_handler_that_says_no() {
+    let response = ask(bound(secret), "GET", "gzip")
+    assert(left(&response, string_len(&long())) && is(&header_of(&response, "ETag"), "\"v1\""))
+}
+
+fn streamed(request: &mut http.Request) -> http.Response {
+    let box = net.mailbox(65536)
+    let to = net.sender(&box)
+    assert(net.post(&to, long()))
+    net.finish(&to)
+    let mut response = http.streamed(200, "text/plain", box)
+    // Not sent, and no reason to call the stream compressed.
+    response.body = long()
+    response
+}
+
+fn over(conn: &mut net.Conn, buffer: &mut String, on: net.On) -> net.Turn {
+    net.Turn.Close
+}
+
+fn switching(request: &mut http.Request) -> http.Response {
+    http.switch_protocols(page(request), bound(over))
+}
+
+fn test_streams_and_other_protocols() {
+    assert(left(&ask(bound(streamed), "GET", "gzip"), string_len(&long())))
+    let switched = ask(bound(switching), "GET", "gzip")
+    assert(switched.status == 101 && !is_small(&switched) && !http.is_whole(&switched))
+}
+
+// ---- over a connection ----
+
+fn stop(request: &mut http.Request) -> http.Response {
+    net.stop()
+    http.text(200, "stopping")
+}
+
+fn serve(hand: &Shared<sync.Channel<net.Listener>>) {
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/page", bound(page))
+    http.route(&mut router, "GET", "/stream", bound(streamed))
+    http.route(&mut router, "POST", "/stop", bound(stop))
+    match sync.receive(&*hand) {
+        Option.Some(listener) => http.run(listener, compress.gzip(http.handler(router), compress.rules()), http.limits()),
+        Option.None => assert(false),
+    }
+}
+
+fn fetched(method: str, port: i32, target: str) -> http.Response {
+    let mut url = string_from("http://127.0.0.1:")
+    string_push_int(&mut url, port as i64)
+    string_push_str(&mut url, target)
+    let mut headers = list_new()
+    list_push(&mut headers, http.Header { name: string_from("Accept-Encoding"), value: string_from("gzip") })
+    match http.fetch(&http.client(), method, &url, &headers, &string_new()) {
+        Result.Ok(response) => response,
+        Result.Err(_) => {
+            assert(false)
+            http.status_only(500)
+        },
+    }
+}
+
+fn test_over_a_connection() {
+    let listener = match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            return
+        },
+    }
+    let port = net.port(&listener)
+    let hand: Shared<sync.Channel<net.Listener>> = shared_new(sync.channel(1))
+    assert(sync.send(&*hand, listener))
+    let group = task.group()
+    assert(task.start(&group, bind(hand, serve)))
+
+    let got = fetched("GET", port, "/page")
+    assert(is_small(&got) && string_eq(&unpacked(&got.body), &long()))
+    let mut length = string_new()
+    string_push_int(&mut length, string_len(&got.body) as i64)
+    assert(string_eq(&header_of(&got, "Content-Length"), &length))
+    let head = fetched("HEAD", port, "/page")
+    assert(is_small(&head) && string_len(&head.body) == 0 && string_eq(&header_of(&head, "Content-Length"), &length))
+    let stream = fetched("GET", port, "/stream")
+    assert(!is_small(&stream) && string_eq(&stream.body, &long()))
+    assert(fetched("POST", port, "/stop").status == 200)
+    task.wait(&group)
+}

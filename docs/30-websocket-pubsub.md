@@ -1,6 +1,6 @@
 # NEXUS — WebSocket, and Publish and Subscribe
 
-Status: built 2026-12-28: `std/net/websocket`, `std/net/pubsub`, `http.switch_protocols`, `examples/chat`. This is M10 in `24-production-plan.md`. Its defaults follow RFC 6455 and the WebSocket Security Cheat Sheet of OWASP, and take the safer way where they leave a choice (section 6). Sections 1 to 8 say what it is; section 9 what was checked; section 10 the measurement; section 11 what differs from the design; section 12 what it does not do.
+Status: built 2026-12-28: `std/net/websocket`, `std/net/pubsub`, `http.switch_protocols`, `examples/chat`. This is M10 in `24-production-plan.md`. Its defaults follow RFC 6455 and the WebSocket Security Cheat Sheet of OWASP, and take the safer way where they leave a choice (section 6). Sections 1 to 8 say what it is; section 9 what was checked; section 10 the measurement; section 11 what differs from the design; section 12 what it does not do; section 13 the client, added after the four stages.
 
 ## 1. What could not be written before
 
@@ -193,6 +193,18 @@ To the last, NEXUS takes 1.02 times the time of Elixir for the room of 10,000 an
 
 ## 12. What this does not do
 
-No WebSocket client, so NEXUS cannot connect to another server this way. No compression (section 6). No WebSocket over HTTP/2. No Socket.IO, which is a package of its own (section 7 of the plan). No history: a client that connects again gets what is published from then on. No rooms across machines.
+No compression (section 6). The client (section 13) does not connect again by itself, follow a redirect, or offer a subprotocol. No WebSocket over HTTP/2. No Socket.IO, which is a package of its own (section 7 of the plan). No history: a client that connects again gets what is published from then on. No rooms across machines.
 
 A fault older than M10, seen in the review and not fixed: in a program with two servers, one `net.stop` may end only one of them.
+
+## 13. The client
+
+Added 2026-12-28, so that a NEXUS program can connect to another server this way. `std/README.md` has the guide, with a program that the suite runs.
+
+`websocket.connect(url, options)` opens a `ws://` socket for the task that calls it, and `websocket.receive`, `client_send`, and `client_close` use it. The calls wait, as those of `std/net` do. `wss://` is opened by `std/net/wss`, a module of its own, so that a program without it needs no OpenSSL; the certificate of the server and its name are checked. `websocket.open_over` does the handshake on a connection that is there, and refuses `wss://` on one without TLS.
+
+**The server is not trusted.** The handshake is refused for a status other than 101, HTTP other than 1.1, no `Upgrade: websocket` or `Connection: upgrade`, a missing, wrong, or second `Sec-WebSocket-Accept`, an extension or a protocol that nobody asked for, and a head over 16 KiB. A header of the program that is one of the handshake itself, or has a control byte in it, is refused before anything is sent. Frames are refused with the codes of section 3: a mask, a reserved bit, an opcode that means nothing, a control frame that is split or too long, parts out of order, and a bad close (1002); text that is not UTF-8, at the first wrong byte (1007); a message over the limit, 1 MiB, seen from the head of a frame (1009). A connection that ends without a close is an error, and so is a stop of the task, also while the server never stops sending.
+
+**Checked** on macOS arm64 and on Linux arm64 in Docker: the 20 tests of `websocket_client_test.nx` and the one of `wss_test.nx`, and on macOS with the address sanitizer, without a report. 31 checks were taken out of a copy of the client one at a time, and the tests failed for each. The Autobahn test suite as a server against the client (`tests/autobahn/run-client.sh`, sections 1 to 7, 9, and 10): 301 cases, 298 passed, 3 informational, none failed, and the same for how the connections close. Sections 12 and 13 are of compression and were left out.
+
+**Not measured, not checked.** Its speed; x86-64 by hand (CI runs the tests there once they are committed); the thread sanitizer. There is no limit on the number of parts of a message of the server, which the server side has.

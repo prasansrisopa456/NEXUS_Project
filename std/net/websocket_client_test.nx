@@ -1,0 +1,846 @@
+// The client of WebSocket: against the server of `std/net/websocket`, and
+// against one that is written by hand and breaks the protocol.
+
+import "std/net/websocket"
+import "std/net/http"
+import "std/net"
+import "std/io"
+import "std/task"
+import "std/time"
+import "std/crypto/sha1"
+import "std/encoding/base64"
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+fn has(text: &String, part: str) -> bool {
+    let part = string_from(part)
+    let size = string_len(&part)
+    for at in 0..string_len(text) - size + 1 {
+        if string_eq(&text[at..at + size], &part) {
+            return true
+        }
+    }
+    false
+}
+
+fn repeat(byte: i32, count: i32) -> String {
+    let mut out = string_new()
+    for at in 0..count {
+        string_push(&mut out, byte)
+    }
+    out
+}
+
+fn local() -> String {
+    string_from("127.0.0.1")
+}
+
+fn listener() -> net.Listener {
+    match net.listen(&local(), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+fn address(port: i32) -> String {
+    let mut url = string_from("ws://127.0.0.1:")
+    string_push_int(&mut url, port as i64)
+    string_push_str(&mut url, "/ws?room=1")
+    url
+}
+
+fn header(name: str, value: str) -> http.Header {
+    http.Header { name: string_from(name), value: string_from(value) }
+}
+
+fn opened(result: Result<websocket.Client, io.Error>) -> websocket.Client {
+    match result {
+        Result.Ok(client) => client,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+fn dial(port: i32, options: &websocket.ClientOptions) -> websocket.Client {
+    opened(websocket.connect(&address(port), options))
+}
+
+fn hears(client: &mut websocket.Client, text: &String) -> bool {
+    match websocket.receive(client, 5 * time.SECOND) {
+        Result.Ok(websocket.Received.Text(line)) => string_eq(&line, text),
+        Result.Ok(_) => false,
+        Result.Err(error) => {
+            print(&error.message)
+            false
+        },
+    }
+}
+
+fn hears_bytes(client: &mut websocket.Client, bytes: &String) -> bool {
+    match websocket.receive(client, 5 * time.SECOND) {
+        Result.Ok(websocket.Received.Binary(got)) => string_eq(&got, bytes),
+        _ => false,
+    }
+}
+
+fn hears_nothing(client: &mut websocket.Client, wait: i64) -> bool {
+    match websocket.receive(client, wait) {
+        Result.Ok(websocket.Received.Nothing) => true,
+        _ => false,
+    }
+}
+
+fn is_closed(client: &mut websocket.Client, code: i32, reason: str) -> bool {
+    match websocket.receive(client, 5 * time.SECOND) {
+        Result.Ok(websocket.Received.Closed(got, why)) => got == code && is(&why, reason),
+        _ => false,
+    }
+}
+
+fn says(client: &mut websocket.Client, line: &String) -> bool {
+    match websocket.client_send(client, &websocket.text(line)) {
+        Result.Ok(_) => true,
+        Result.Err(_) => false,
+    }
+}
+
+fn closes(client: &mut websocket.Client, code: i32, reason: str) -> bool {
+    match websocket.client_close(client, code, reason) {
+        Result.Ok(_) => true,
+        Result.Err(_) => false,
+    }
+}
+
+// ---- against the server of `std` ----
+
+fn signed_in(request: &http.Request) -> Option<String> {
+    match http.header(request, "X-User") {
+        Option.Some(user) => Option.Some(clone(user)),
+        Option.None => Option.None,
+    }
+}
+
+fn hear(seen: &mut i32, socket: &mut websocket.Socket, event: websocket.Event) {
+    match event {
+        websocket.Event.Open => {},
+        websocket.Event.Text(line) => if is(&line, "close") {
+            websocket.send(socket, websocket.text(&string_from("closing")))
+            websocket.close(socket, 3001, "done")
+        } else if is(&line, "who") {
+            let user = websocket.user(socket)
+            websocket.send(socket, websocket.text(&user))
+        } else {
+            websocket.send(socket, websocket.text(&line))
+        },
+        websocket.Event.Binary(bytes) => websocket.send(socket, websocket.binary(&bytes)),
+    }
+}
+
+struct App {
+    sockets: Shared<websocket.Sockets>,
+}
+
+fn to_socket(app: &App, request: &mut http.Request) -> http.Response {
+    websocket.accept(&app.sockets, request, 0, hear)
+}
+
+fn serve(listener: net.Listener) {
+    let mut origins: List<String> = list_new()
+    list_push(&mut origins, string_from("https://app.example"))
+    let mut options = websocket.options(origins)
+    options.message = 300000
+    options.rate = 0
+    // A client that does not answer its pings is closed soon.
+    options.ping = 200 * time.MILLISECOND
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/ws", bind(App { sockets: websocket.sockets(options, bound(signed_in)) }, to_socket))
+    http.run(listener, http.handler(router), http.limits())
+}
+
+struct Server {
+    port: i32,
+    group: task.Group,
+}
+
+fn start() -> Server {
+    let listener = listener()
+    let port = net.port(&listener)
+    let group = task.group()
+    assert(task.start_with(&group, listener, serve))
+    Server { port: port, group: group }
+}
+
+fn finish(server: &Server) {
+    net.stop()
+    task.wait(&server.group)
+}
+
+fn as_ann() -> websocket.ClientOptions {
+    let mut options = websocket.client_options()
+    list_push(&mut options.headers, header("X-User", "ann"))
+    list_push(&mut options.headers, header("Origin", "https://app.example"))
+    options
+}
+
+fn test_messages_of_every_size() {
+    let server = start()
+    let mut client = dial(server.port, &as_ann())
+    assert(says(&mut client, &string_from("who")) && hears(&mut client, &string_from("ann")))
+    let thai = string_from("สวัสดี")
+    assert(says(&mut client, &thai) && hears(&mut client, &thai))
+    // Each side of where the length is written in another way.
+    let sizes = parts_of("0 1 125 126 127 65535 65536 200000")
+    for size in &sizes {
+        let line = repeat('x', number(size))
+        assert(says(&mut client, &line) && hears(&mut client, &line))
+        let bytes = repeat(255, number(size))
+        match websocket.client_send(&mut client, &websocket.binary(&bytes)) {
+            Result.Ok(_) => {},
+            Result.Err(_) => assert(false),
+        }
+        assert(hears_bytes(&mut client, &bytes))
+    }
+    // Several on the way at once come in their order.
+    for at in 0..50 {
+        assert(says(&mut client, &to_string(&at)))
+    }
+    for at in 0..50 {
+        assert(hears(&mut client, &to_string(&at)))
+    }
+    assert(hears_nothing(&mut client, 0))
+    finish(&server)
+}
+
+fn parts_of(line: str) -> List<String> {
+    let mut out: List<String> = list_new()
+    let mut word = string_new()
+    for at in 0..str_len(line) {
+        if str_byte(line, at) == ' ' {
+            list_push(&mut out, exchange(&mut word, string_new()))
+        } else {
+            string_push(&mut word, str_byte(line, at))
+        }
+    }
+    list_push(&mut out, word)
+    out
+}
+
+fn number(text: &String) -> i32 {
+    match string_to_int(text) {
+        Option.Some(number) => number as i32,
+        Option.None => 0,
+    }
+}
+
+fn test_pings_of_the_server_are_answered() {
+    let server = start()
+    let mut client = dial(server.port, &as_ann())
+    // Longer than a client that says nothing is kept.
+    assert(hears_nothing(&mut client, 1200 * time.MILLISECOND))
+    let line = string_from("still here")
+    assert(says(&mut client, &line) && hears(&mut client, &line))
+    finish(&server)
+}
+
+fn test_a_close_from_each_side() {
+    let server = start()
+    let mut client = dial(server.port, &as_ann())
+    assert(says(&mut client, &string_from("close")))
+    assert(hears(&mut client, &string_from("closing")))
+    assert(is_closed(&mut client, 3001, "done"))
+    // It stays so, and takes nothing more.
+    assert(is_closed(&mut client, 3001, "done"))
+    assert(!says(&mut client, &string_from("late")))
+    assert(closes(&mut client, 1000, ""))
+
+    let mut client = dial(server.port, &as_ann())
+    assert(says(&mut client, &string_from("before")))
+    assert(closes(&mut client, 3002, "enough"))
+    assert(!says(&mut client, &string_from("late")))
+    // What the server had to say before it knew still comes.
+    assert(hears(&mut client, &string_from("before")))
+    assert(is_closed(&mut client, 3002, ""))
+    finish(&server)
+}
+
+fn test_a_server_that_refuses() {
+    let server = start()
+    match websocket.connect(&address(server.port), &websocket.client_options()) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(has(&error.message, "status 403")),
+    }
+    let mut options = websocket.client_options()
+    list_push(&mut options.headers, header("Origin", "https://app.example"))
+    match websocket.connect(&address(server.port), &options) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(has(&error.message, "status 401")),
+    }
+    finish(&server)
+}
+
+// ---- against a server written by hand ----
+
+// What the server does with its one connection.
+struct Script {
+    listener: net.Listener,
+    // The answer, in which `PROOF` is what the key asks for.
+    answer: String,
+    // What it sends behind that, and how long it waits after each byte;
+    // 0 sends it with the answer.
+    frames: String,
+    pause: i64,
+    // Sends `frames` until the client is gone.
+    forever: bool,
+    // Ends the connection behind them.
+    cut: bool,
+}
+
+const RIGHT: str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: PROOF\r\n\r\n"
+
+fn find(text: &String, part: str) -> i32 {
+    let part = string_from(part)
+    let size = string_len(&part)
+    for at in 0..string_len(text) - size + 1 {
+        if string_eq(&text[at..at + size], &part) {
+            return at
+        }
+    }
+    -1
+}
+
+fn written(conn: &mut net.Conn, bytes: &String) -> bool {
+    match conn.write(bytes) {
+        Result.Ok(_) => true,
+        Result.Err(_) => false,
+    }
+}
+
+// Plays the script, and gives all that the client sent until its end.
+fn play(script: Script) -> String {
+    let mut heard = string_new()
+    let mut conn = match net.accept(&script.listener, 5 * time.SECOND) {
+        Result.Ok(conn) => conn,
+        Result.Err(_) => return heard,
+    }
+    net.read_within(&mut conn, 10 * time.SECOND)
+    while http.head_end(&heard, 0) < 0 {
+        match conn.read(&mut heard, 4096) {
+            Result.Ok(count) => if count == 0 {
+                return heard
+            },
+            Result.Err(_) => return heard,
+        }
+    }
+    let key_at = find(&heard, "Sec-WebSocket-Key: ") + 19
+    let mut ground = string_slice(&heard, key_at, key_at + 24)
+    string_push_str(&mut ground, "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    let proof = base64.encode(&sha1.sum(&ground))
+    let mut out = string_new()
+    let place = find(&script.answer, "PROOF")
+    if place >= 0 {
+        string_append(&mut out, &script.answer[..place])
+        string_append(&mut out, &proof)
+        string_append(&mut out, &script.answer[place + 5..])
+    } else {
+        string_append(&mut out, &script.answer)
+    }
+    if script.pause == 0 {
+        string_append(&mut out, &script.frames)
+    }
+    written(&mut conn, &out)
+    if script.pause > 0 {
+        for at in 0..string_len(&script.frames) {
+            written(&mut conn, &script.frames[at..at + 1])
+            time.sleep(script.pause)
+        }
+    }
+    while script.forever && written(&mut conn, &script.frames) {}
+    if script.cut {
+        return heard
+    }
+    loop {
+        match conn.read(&mut heard, 4096) {
+            Result.Ok(count) => if count == 0 {
+                break
+            },
+            Result.Err(_) => break,
+        }
+    }
+    heard
+}
+
+fn script(frames: &String) -> Script {
+    Script { listener: listener(), answer: string_from(RIGHT), frames: clone(frames), pause: 0, forever: false, cut: false }
+}
+
+struct Fake {
+    port: i32,
+    heard: task.Task<String>,
+}
+
+fn playing(group: &task.Group, script: Script) -> Fake {
+    let port = net.port(&script.listener)
+    match task.spawn(group, script, play) {
+        Option.Some(heard) => Fake { port: port, heard: heard },
+        Option.None => {
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+// What the client sent behind its handshake.
+fn after_head(fake: Fake) -> String {
+    let heard = task.join(fake.heard)
+    string_slice(&heard, http.head_end(&heard, 0), string_len(&heard))
+}
+
+fn bytes(numbers: str) -> String {
+    let mut out = string_new()
+    let numbers = parts_of(numbers)
+    for each in &numbers {
+        string_push(&mut out, number(each))
+    }
+    out
+}
+
+// A frame of a server: its first byte, and a payload below 126 bytes.
+fn frame(first: i32, payload: &String) -> String {
+    let mut out = string_new()
+    string_push(&mut out, first)
+    string_push(&mut out, string_len(payload))
+    string_append(&mut out, payload)
+    out
+}
+
+fn framed(first: i32, payload: str) -> String {
+    frame(first, &string_from(payload))
+}
+
+fn joined(one: String, two: String) -> String {
+    let mut out = one
+    string_append(&mut out, &two)
+    out
+}
+
+// The payload of the first frame in `sent`, whose first byte is `first`,
+// without the mask that it must have. What follows is left in `sent`.
+fn unmasked(sent: &mut String, first: i32) -> String {
+    assert(string_len(sent) >= 6 && string_byte(sent, 0) == first)
+    let size = string_byte(sent, 1) - 128
+    assert(size >= 0 && size < 126 && string_len(sent) >= 6 + size)
+    let mut out = string_new()
+    for at in 0..size {
+        string_push(&mut out, string_byte(sent, 6 + at) ^ string_byte(sent, 2 + at % 4))
+    }
+    let rest = string_slice(sent, 6 + size, string_len(sent))
+    exchange(sent, rest)
+    out
+}
+
+// Whether a client that is sent `frames` ends with an error that says
+// `why`, closes with `code`, and is of no use after it.
+fn faulted(frames: &String, code: i32, why: str) -> bool {
+    let group = task.group()
+    let fake = playing(&group, script(frames))
+    let mut right = false
+    {
+        let mut client = dial(fake.port, &small())
+        loop {
+            match websocket.receive(&mut client, 2 * time.SECOND) {
+                Result.Ok(websocket.Received.Nothing) => break,
+                Result.Ok(websocket.Received.Closed(_, _)) => break,
+                Result.Ok(_) => {},
+                Result.Err(error) => {
+                    right = has(&error.message, why)
+                    if !right {
+                        print(&error.message)
+                    }
+                    break
+                },
+            }
+        }
+        match websocket.receive(&mut client, time.SECOND) {
+            Result.Ok(_) => right = false,
+            Result.Err(error) => right = right && is(&error.message, "the socket is closed"),
+        }
+        right = right && !says(&mut client, &string_from("more"))
+    }
+    let mut sent = after_head(fake)
+    if !right {
+        return false
+    }
+    let payload = unmasked(&mut sent, 136)
+    string_len(&sent) == 0 && string_byte(&payload, 0) * 256 + string_byte(&payload, 1) == code
+}
+
+fn small() -> websocket.ClientOptions {
+    let mut options = websocket.client_options()
+    options.message = 1000
+    options
+}
+
+fn test_frames_that_break_the_protocol() {
+    assert(faulted(&bytes("129 129 1 2 3 4 96"), 1002, "a frame with a mask"))
+    assert(faulted(&framed(193, "x"), 1002, "a reserved bit"))
+    assert(faulted(&framed(161, "x"), 1002, "a reserved bit"))
+    assert(faulted(&framed(145, "x"), 1002, "a reserved bit"))
+    assert(faulted(&framed(131, "x"), 1002, "an opcode"))
+    assert(faulted(&framed(135, "x"), 1002, "an opcode"))
+    assert(faulted(&framed(139, "x"), 1002, "an opcode"))
+    assert(faulted(&framed(143, "x"), 1002, "an opcode"))
+    assert(faulted(&framed(9, "x"), 1002, "a control frame"))
+    assert(faulted(&framed(8, ""), 1002, "a control frame"))
+    assert(faulted(&joined(bytes("137 126 0 126"), repeat('x', 126)), 1002, "a control frame"))
+    assert(faulted(&framed(128, "x"), 1002, "was not started"))
+    assert(faulted(&joined(framed(1, "x"), framed(129, "y")), 1002, "inside a message"))
+}
+
+fn test_text_that_is_not_utf8() {
+    assert(faulted(&frame(129, &bytes("104 255")), 1007, "text that is not UTF-8"))
+    // A letter that is not whole when the message is.
+    assert(faulted(&frame(129, &bytes("224 184")), 1007, "text that is not UTF-8"))
+    // A half of a pair of UTF-16.
+    assert(faulted(&frame(129, &bytes("237 160 128")), 1007, "text that is not UTF-8"))
+    // Said as soon as the wrong byte has come: the frame is not whole.
+    assert(faulted(&bytes("129 100 255"), 1007, "text that is not UTF-8"))
+}
+
+fn test_messages_that_are_too_large() {
+    // From the head alone, for each way of writing a length.
+    assert(faulted(&bytes("130 126 3 233"), 1009, "too large"))
+    assert(faulted(&bytes("130 127 0 0 0 0 0 1 0 0"), 1009, "too large"))
+    assert(faulted(&bytes("130 127 0 0 0 1 0 0 0 1"), 1009, "too large"))
+    assert(faulted(&bytes("130 127 255 255 255 255 255 255 255 255"), 1009, "too large"))
+    // In parts, of which none is too large.
+    let part = joined(bytes("126 3 0"), repeat('x', 768))
+    let begun = joined(bytes("2"), clone(&part))
+    assert(faulted(&joined(begun, joined(bytes("128"), part)), 1009, "too large"))
+}
+
+fn coded(code: i32, reason: &String) -> String {
+    let mut payload = string_new()
+    string_push(&mut payload, code / 256)
+    string_push(&mut payload, code % 256)
+    string_append(&mut payload, reason)
+    frame(136, &payload)
+}
+
+fn test_a_close_that_is_wrong() {
+    assert(faulted(&framed(136, "x"), 1002, "half a code"))
+    let codes = parts_of("0 999 1004 1005 1006 1012 1015 1016 2999 5000 65535")
+    for code in &codes {
+        assert(faulted(&coded(number(code), &string_new()), 1002, "may not be sent"))
+    }
+    assert(faulted(&coded(1000, &bytes("104 255")), 1007, "a reason"))
+    assert(faulted(&coded(1000, &bytes("224 184")), 1007, "a reason"))
+}
+
+fn test_a_close_is_answered_with_its_code() {
+    let group = task.group()
+    let mut frames = framed(129, "last")
+    string_append(&mut frames, &coded(1001, &string_from("going")))
+    string_append(&mut frames, &framed(129, "after the end"))
+    let fake = playing(&group, script(&frames))
+    {
+        let mut client = dial(fake.port, &small())
+        assert(hears(&mut client, &string_from("last")))
+        assert(is_closed(&mut client, 1001, "going") && is_closed(&mut client, 1001, "going"))
+    }
+    let mut sent = after_head(fake)
+    assert(string_eq(&unmasked(&mut sent, 136), &bytes("3 233")) && string_len(&sent) == 0)
+
+    // One with no code.
+    let fake = playing(&group, script(&framed(136, "")))
+    {
+        let mut client = dial(fake.port, &small())
+        assert(is_closed(&mut client, 1005, ""))
+    }
+    let mut sent = after_head(fake)
+    assert(string_len(&unmasked(&mut sent, 136)) == 0 && string_len(&sent) == 0)
+}
+
+fn test_parts_and_pings_between_them() {
+    let group = task.group()
+    let mut frames = framed(1, "one ")
+    string_append(&mut frames, &framed(137, "are you there"))
+    string_append(&mut frames, &framed(0, ""))
+    string_append(&mut frames, &framed(138, "a pong of nothing"))
+    string_append(&mut frames, &framed(128, "message"))
+    let fake = playing(&group, script(&frames))
+    {
+        let mut client = dial(fake.port, &small())
+        assert(hears(&mut client, &string_from("one message")))
+        assert(says(&mut client, &string_from("same")) && says(&mut client, &string_from("same")))
+    }
+    let mut sent = after_head(fake)
+    assert(is(&unmasked(&mut sent, 138), "are you there"))
+    // Every frame has a mask of its own.
+    let first = string_slice(&sent, 2, 6)
+    assert(is(&unmasked(&mut sent, 129), "same"))
+    assert(!string_eq(&first, &sent[2..6]))
+    assert(is(&unmasked(&mut sent, 129), "same") && string_len(&sent) == 0)
+}
+
+// What has come of a message is kept while the program does other things.
+fn test_a_message_that_comes_byte_by_byte() {
+    let group = task.group()
+    let mut frames = framed(1, "ก")
+    string_append(&mut frames, &bytes("128 126 0 3"))
+    string_append(&mut frames, &string_from("end"))
+    let mut slow = script(&frames)
+    slow.pause = 5 * time.MILLISECOND
+    let fake = playing(&group, slow)
+    let mut client = dial(fake.port, &small())
+    let mut nothing = 0
+    let end = time.steady() + 5 * time.SECOND
+    while time.steady() < end {
+        match websocket.receive(&mut client, time.MILLISECOND) {
+            Result.Ok(websocket.Received.Nothing) => nothing += 1,
+            Result.Ok(websocket.Received.Text(line)) => {
+                assert(is(&line, "กend") && nothing > 3)
+                return
+            },
+            _ => assert(false),
+        }
+    }
+    assert(false)
+}
+
+fn test_a_connection_that_ends_without_a_close() {
+    let group = task.group()
+    // Half a message, and the server is gone.
+    let mut script = script(&bytes("129 5 104"))
+    script.cut = true
+    let fake = playing(&group, script)
+    let mut client = dial(fake.port, &small())
+    match websocket.receive(&mut client, 5 * time.SECOND) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(has(&error.message, "without a close")),
+    }
+    assert(!says(&mut client, &string_from("more")))
+}
+
+// Whether the client does not take `answer`, and says `why`.
+fn not_taken(answer: String, why: str) -> bool {
+    let group = task.group()
+    let mut script = script(&framed(129, "hello"))
+    script.answer = answer
+    let fake = playing(&group, script)
+    match websocket.connect(&address(fake.port), &small()) {
+        Result.Ok(_) => false,
+        Result.Err(error) => {
+            if !has(&error.message, why) {
+                print(&error.message)
+            }
+            has(&error.message, why)
+        },
+    }
+}
+
+fn answer(status: str, headers: str) -> String {
+    let mut out = string_from(status)
+    string_push_str(&mut out, "\r\n")
+    string_push_str(&mut out, headers)
+    string_push_str(&mut out, "\r\n")
+    out
+}
+
+fn test_answers_that_do_not_agree() {
+    let line = "HTTP/1.1 101 Switching Protocols"
+    assert(not_taken(answer("HTTP/1.1 200 OK", "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: PROOF\r\n"), "status 200"))
+    assert(not_taken(answer("HTTP/1.1 302 Found", "Location: ws://127.0.0.1:1/\r\n"), "status 302"))
+    assert(not_taken(answer("HTTP/1.0 101 Switching", "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: PROOF\r\n"), "not HTTP/1.1"))
+    assert(not_taken(string_from("SSH-2.0-OpenSSH_9.9\r\n\r\n"), "not HTTP/1.1"))
+    assert(not_taken(string_from("\r\n\r\n"), "not HTTP/1.1"))
+    assert(not_taken(answer(line, "Upgrade: websocket\r\nConnection: Upgrade\r\n"), "not to this handshake"))
+    // The example of the RFC, which is right for another key.
+    assert(not_taken(answer(line, "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"), "not to this handshake"))
+    assert(not_taken(answer(line, "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: PROOF\r\nSec-WebSocket-Accept: other\r\n"), "not to this handshake"))
+    assert(not_taken(answer(line, "Connection: Upgrade\r\nSec-WebSocket-Accept: PROOF\r\n"), "does not switch"))
+    assert(not_taken(answer(line, "Upgrade: h2c\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: PROOF\r\n"), "does not switch"))
+    assert(not_taken(answer(line, "Upgrade: websocket\r\nSec-WebSocket-Accept: PROOF\r\n"), "does not switch"))
+    assert(not_taken(answer(line, "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: PROOF\r\nSec-WebSocket-Extensions: permessage-deflate\r\n"), "not asked for"))
+    assert(not_taken(answer(line, "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: PROOF\r\nSec-WebSocket-Protocol: chat\r\n"), "not asked for"))
+    assert(not_taken(answer(line, "Upgrade: websocket\r\nno colon\r\n"), "not HTTP/1.1"))
+    // A head that does not end.
+    let mut long = string_from("HTTP/1.1 101 Switching Protocols\r\nX-Long: ")
+    string_append(&mut long, &repeat('x', 20000))
+    assert(not_taken(long, "too long"))
+}
+
+fn test_headers_that_may_not_be_given() {
+    // The connection is made by the system; nothing is written to it.
+    let listener = listener()
+    let port = net.port(&listener)
+    let names = parts_of("Host Upgrade connection Content-Length Transfer-Encoding Sec-WebSocket-Key sec-websocket-protocol")
+    for name in &names {
+        assert(refuses(port, http.Header { name: clone(name), value: string_from("x") }))
+    }
+    assert(refuses(port, header("", "x")))
+    assert(refuses(port, header("X Y", "x")))
+    assert(refuses(port, header("X:", "x")))
+    assert(refuses(port, header("X\r\nY", "x")))
+    assert(refuses(port, header("X-Token", "a\r\nX-Admin: 1")))
+    assert(refuses(port, header("X-Token", "a\nX-Admin: 1")))
+    assert(refuses(port, header("X-Token", "a\rb")))
+    assert(refuses(port, http.Header { name: string_from("X-Token"), value: bytes("97 0 98") }))
+}
+
+fn refuses(port: i32, header: http.Header) -> bool {
+    let mut options = small()
+    // Were it sent, no answer would come.
+    options.wait = 200 * time.MILLISECOND
+    list_push(&mut options.headers, header)
+    match websocket.connect(&address(port), &options) {
+        Result.Ok(_) => false,
+        Result.Err(error) => has(&error.message, "may not be sent"),
+    }
+}
+
+fn test_what_the_handshake_says() {
+    let group = task.group()
+    let fake = playing(&group, script(&string_new()))
+    let mut expected = string_from("GET /ws?room=1 HTTP/1.1\r\nHost: 127.0.0.1:")
+    string_push_int(&mut expected, fake.port as i64)
+    string_push_str(&mut expected, "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ")
+    {
+        let mut options = small()
+        list_push(&mut options.headers, header("X-Token", "a\tb"))
+        let client = dial(fake.port, &options)
+    }
+    let heard = task.join(fake.heard)
+    let size = string_len(&expected)
+    assert(string_eq(&heard[..size], &expected))
+    assert(is(&string_slice(&heard, size + 24, string_len(&heard)), "\r\nX-Token: a\tb\r\n\r\n"))
+}
+
+fn test_urls() {
+    match websocket.parse_url(&string_from("WS://example.com/a?b=1")) {
+        Option.Some(url) => assert(!url.secure && is(&url.host, "example.com") && url.port == 80 && is(&url.target, "/a?b=1")),
+        Option.None => assert(false),
+    }
+    match websocket.parse_url(&string_from("wss://[::1]:8443")) {
+        Option.Some(url) => assert(url.secure && is(&url.host, "::1") && url.port == 8443 && is(&url.target, "/")),
+        Option.None => assert(false),
+    }
+    let wrong = parts_of("http://example.com/ https://example.com/ example.com ws ws: ws:// ws://:80/ ws://a:0/ ws://a:99999/")
+    for url in &wrong {
+        match websocket.parse_url(url) {
+            Option.Some(_) => assert(false),
+            Option.None => {},
+        }
+    }
+    match websocket.parse_url(&string_from("ws://a/b\r\nX-Admin:1")) {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+    // What was to be encrypted does not go in the clear.
+    match websocket.connect(&string_from("wss://127.0.0.1:1/"), &small()) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(has(&error.message, "std/net/wss")),
+    }
+    let listener = listener()
+    match net.connect(&local(), net.port(&listener), time.SECOND) {
+        Result.Ok(conn) => match websocket.open_over(conn, &string_from("wss://127.0.0.1/"), &small()) {
+            Result.Ok(_) => assert(false),
+            Result.Err(error) => assert(has(&error.message, "needs a connection with TLS")),
+        },
+        Result.Err(_) => assert(false),
+    }
+}
+
+// ---- times, and a stop ----
+
+fn test_a_server_that_says_nothing() {
+    let listener = listener()
+    let mut options = small()
+    options.wait = 200 * time.MILLISECOND
+    let began = time.steady()
+    match websocket.connect(&address(net.port(&listener)), &options) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(net.timed_out(&error)),
+    }
+    assert(time.steady() - began < 2 * time.SECOND)
+}
+
+fn test_a_server_that_takes_nothing() {
+    let group = task.group()
+    let mut script = script(&framed(138, ""))
+    script.pause = time.SECOND
+    let fake = playing(&group, script)
+    let mut options = small()
+    options.write_time = 200 * time.MILLISECOND
+    let mut client = dial(fake.port, &options)
+    // More than the two systems hold between them.
+    match websocket.client_send(&mut client, &websocket.binary(&repeat('x', 16 * 1024 * 1024))) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(net.timed_out(&error)),
+    }
+    // Half a frame has gone: another would be read as its rest, so none is
+    // tried.
+    match websocket.client_send(&mut client, &websocket.text(&string_from("more"))) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(is(&error.message, "the socket is closed")),
+    }
+}
+
+fn endless() -> Script {
+    let mut frames = string_new()
+    for at in 0..1000 {
+        string_append(&mut frames, &framed(138, "noise"))
+    }
+    let mut script = script(&frames)
+    script.forever = true
+    script
+}
+
+fn test_a_server_that_never_stops_sending() {
+    let group = task.group()
+    let fake = playing(&group, endless())
+    let mut client = dial(fake.port, &small())
+    let began = time.steady()
+    assert(hears_nothing(&mut client, 300 * time.MILLISECOND))
+    let took = time.steady() - began
+    assert(took >= 300 * time.MILLISECOND && took < 3 * time.SECOND)
+}
+
+// Waits without end, and says whether a stop was what ended it.
+fn waits(client: websocket.Client) -> bool {
+    let mut client = client
+    match websocket.receive(&mut client, -1) {
+        Result.Ok(_) => false,
+        Result.Err(error) => net.stopped(&error),
+    }
+}
+
+fn ends_by_a_stop(script: Script) -> bool {
+    let servers = task.group()
+    let fake = playing(&servers, script)
+    let group = task.group()
+    let client = dial(fake.port, &small())
+    match task.spawn(&group, client, waits) {
+        Option.Some(waiting) => {
+            time.sleep(100 * time.MILLISECOND)
+            let began = time.steady()
+            task.stop(&group)
+            let stopped = task.join(waiting)
+            stopped && time.steady() - began < 2 * time.SECOND
+        },
+        Option.None => false,
+    }
+}
+
+fn test_a_stop_ends_the_wait() {
+    assert(ends_by_a_stop(script(&string_new())))
+    assert(ends_by_a_stop(endless()))
+}

@@ -160,6 +160,30 @@ fn test_servers_that_are_not_one() {
     assert(contains(&error.message, "the connection failed"))
 }
 
+fn takes(pool: &postgres.Pool) -> i32 {
+    match postgres.take(pool) {
+        Result.Ok(_) => 1,
+        Result.Err(_) => 0,
+    }
+}
+
+// A pool of one: a place that was not given back would make the second
+// take wait and be refused, and not fail as the first did.
+fn test_a_connection_that_failed_to_open_gives_its_place_back() {
+    let mut config = postgres.config("127.0.0.1", "nexus", "secret", "nexus")
+    config.port = 1
+    config.wait = 2 * time.SECOND
+    postgres.without_tls(&mut config)
+    string_push(&mut config.host, 0)
+    let pool = postgres.pool(config, 1)
+    for _ in 0..3 {
+        match task.attempt(&pool, takes) {
+            Result.Ok(_) => assert(false),
+            Result.Err(failure) => assert(contains(&failure.message, "0 byte")),
+        }
+    }
+}
+
 // ---- with a server ----
 
 fn port() -> i32 {

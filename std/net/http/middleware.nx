@@ -10,8 +10,9 @@
 // The first one named is the first to see a request and the last to
 // see its answer. Put `request_id` first, so that the log has the id.
 //
-// Not here, and why: gzip (no `compress/gzip` yet). A handler that
-// fails needs no middleware: the server answers 500.
+// Compressed answers are in `std/net/http/compress`, so that a program
+// without them needs no zlib. A handler that fails needs no middleware:
+// the server answers 500.
 
 import "std/net/http"
 import "std/log"

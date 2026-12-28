@@ -171,12 +171,13 @@ pub fn listen(host: &String, port: i32) -> Result<Listener, io.Error> {
     Result.Ok(Listener { fd: fd, passed: false })
 }
 
-/// The socket that the parent program has opened and passed on, as
-/// systemd does for a socket unit: the first of `LISTEN_FDS`, if
-/// `LISTEN_PID` names this process and it is a TCP socket that
-/// listens. Nothing if there is none, and nothing once it has been
-/// given. The parent holds the socket while the program is restarted:
-/// who connects meanwhile waits in it and is not refused.
+/// A socket that the parent program has opened and passed on, as
+/// systemd does for a socket unit. Each call gives the next of those
+/// that `LISTEN_FDS` counts, in their order, if `LISTEN_PID` names this
+/// process; a socket that is not a TCP socket that listens is passed
+/// over, and at most 16 are looked at. Nothing once each has been
+/// given. The parent holds the sockets while the program is restarted:
+/// who connects meanwhile waits in them and is not refused.
 pub fn inherited_listener() -> Option<Listener> {
     let fd = unsafe { nxnet_inherited() }
     if fd < 0 {
@@ -1403,11 +1404,14 @@ pub fn serve_turns<S>(listener: Listener, turn: Bound<fn(&mut Conn, &mut S, On) 
     // Without a set of sockets from the system there is nothing to
     // watch with. Not reached unless the program is out of sockets.
     assert(poller >= 0)
+    // Owned before the waker is made: with one descriptor left that
+    // fails, and the set must be closed on the way out.
+    let owned = Poller { fd: poller }
     let waker = unsafe { nxnet_waker_new(poller) }
     assert(waker >= 0)
     let bell: Shared<sync.Mutex<Bell>> = shared_new(sync.mutex(Bell { rung: list_new(), waker: waker }))
     let ringing = Ringing { bell: clone(&bell) }
-    let turns = shared_new(Turns { parked: sync.mutex(list_new()), poller: Poller { fd: poller }, turn: turn, bell: bell })
+    let turns = shared_new(Turns { parked: sync.mutex(list_new()), poller: owned, turn: turn, bell: bell })
     unsafe { nxnet_poller_add(poller, listener.fd, false, false) }
     let group = task.group()
     let mut looked = time.steady()

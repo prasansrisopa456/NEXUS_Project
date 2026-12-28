@@ -1,7 +1,7 @@
-<!-- source: 81d9f5aed40a1563 -->
+<!-- source: 4f82dd0a08f740fa -->
 # 24 — แผน: package ที่ service ใน production ต้องใช้
 
-**สถานะ:** เป็นแผน เขียนเมื่อ 2026-12-26 ตามคำขอของเจ้าของโปรเจกต์ M0 ถึง M5 และ M8 ถึง M10 สร้างแล้ว โดย M1 ยังขาดการ fetch package จาก host จริง และ M2 ยังขาด gzip; ของ M11 สร้างแล้วเฉพาะข้อแรก; M6, M7 และ M12 ยังไม่เริ่ม M8 ถึง M12 เพิ่มเข้ามาเมื่อ 2026-12-27 จากการเปรียบเทียบกับ Erlang/Elixir เอกสารนี้ระบุว่าระหว่างภาษาตามที่เป็นอยู่กับ service ที่ใครสักคนจะรันใน production ได้ยังขาดอะไร และลำดับที่จะสร้างมัน ขนาดของงานเป็นการประมาณโดยคนที่เขียน compiler ไม่ใช่การวัด
+**สถานะ:** เป็นแผน เขียนเมื่อ 2026-12-26 ตามคำขอของเจ้าของโปรเจกต์ M0 ถึง M5 และ M8 ถึง M10 สร้างแล้ว โดย M1 ยังขาดการ fetch package จาก host จริง; ของ M11 สร้างแล้วเฉพาะข้อแรก และส่วนที่เหลือออกแบบแล้ว; M6, M7 และ M12 ยังไม่เริ่ม M8 ถึง M12 เพิ่มเข้ามาเมื่อ 2026-12-27 จากการเปรียบเทียบกับ Erlang/Elixir เอกสารนี้ระบุว่าระหว่างภาษาตามที่เป็นอยู่กับ service ที่ใครสักคนจะรันใน production ได้ยังขาดอะไร และลำดับที่จะสร้างมัน ขนาดของงานเป็นการประมาณโดยคนที่เขียน compiler ไม่ใช่การวัด
 
 เอกสารนี้ไม่ได้แทนที่ `16-roadmap-and-team.md` แต่เติม Phase 4 ถึง 6 ของเอกสารนั้นด้วย package โดยระบุชื่อ
 
@@ -11,18 +11,18 @@
 
 | ขั้น | อะไร | สถานะ | ที่เหลือต้องทำ |
 |---|---|---|---|
-| M0 | สิ่งที่ภาษาต้องมีสำหรับส่วนที่เหลือ | สร้างแล้ว | ชนิด error กลาง |
+| M0 | สิ่งที่ภาษาต้องมีสำหรับส่วนที่เหลือ | สร้างแล้ว | ไม่มี; error หลายชนิดมีข้อตกลงร่วม และไม่มีชนิดกลาง (`std/README.md`) |
 | M1 | Encoding, hash, `jwt` | สร้างแล้ว | `nexus get` ดึง package จาก git host จริง ซึ่งยังไม่เคยทำ; `jwt` ใน repository ของตัวเอง |
-| M2 | เวลา, ไฟล์, เครือข่าย, HTTP/1.1 | สร้างแล้วบางส่วน | gzip |
+| M2 | เวลา, ไฟล์, เครือข่าย, HTTP/1.1 | สร้างแล้ว | ไม่มี |
 | M3 | interface ของ SQL และ SQLite | สร้างแล้ว | `sqlite` ใน repository ของตัวเอง |
-| M4 | การทำงานพร้อมกัน | สร้างแล้ว สามขั้น | การยืมที่ task ใดก็ได้ของ group ถือไว้; task ที่ไม่ใช่ thread คือ M11 |
+| M4 | การทำงานพร้อมกัน | สร้างแล้ว สามขั้น | การยืมที่ task ใดก็ได้ของ group ถือไว้ (ร่างไว้ใน `31-light-tasks.md` หัวข้อที่ 10 ยังไม่ได้ตรวจ); task ที่ไม่ใช่ thread คือ M11 |
 | M5 | TLS, PostgreSQL, MySQL | สร้างแล้ว | การรีวิว protocol ทั้งสองและการใช้ OpenSSL โดยคนภายนอก; `postgres` ใน repository ของตัวเอง |
 | M6 | HTTP/2 | ยังไม่เริ่ม | ทั้งหมด |
 | M7 | HTTP/3 | ยังไม่เริ่ม | ทั้งหมด และทำก็ต่อเมื่อมีผู้ใช้ต้องการ |
-| M8 | ความผิดพลาดที่ไม่ทำให้โปรแกรมจบ | สร้างแล้ว รีวิวภายในโปรเจกต์แล้ว | การรีวิวจากภายนอก; สิ่งที่ `26-failure-isolation.md` หัวข้อที่ 17 ระบุว่ายังไม่ครอบคลุม |
-| M9 | connection ที่ task อื่นเขียนใส่ได้ | สร้างแล้ว สี่ขั้น รวมการวัดด้วย (`29-waiting-connections.md`) | socket ที่ส่งต่อมาตัวที่สอง; การรีวิวจากภายนอก |
-| M10 | WebSocket, publish และ subscribe | สร้างแล้ว สี่ขั้น รวมการวัดด้วย (`30-websocket-pubsub.md`) | WebSocket client; การรีวิวจากภายนอก |
-| M11 | task ที่มีต้นทุนต่ำ | สร้างข้อแรกแล้ว: เก็บ thread ไว้ใช้ซ้ำ | task ที่ไม่ใช่ thread ซึ่งต้องมีเอกสารออกแบบและเกณฑ์หยุดโครงการก่อน |
+| M8 | ความผิดพลาดที่ไม่ทำให้โปรแกรมจบ | สร้างแล้ว รีวิวภายในโปรเจกต์แล้ว | การรีวิวจากภายนอก; สิ่งที่ `26-failure-isolation.md` หัวข้อที่ 17 ยังระบุว่าไม่ครอบคลุม ซึ่งรวมถึง x86-64 |
+| M9 | connection ที่ task อื่นเขียนใส่ได้ | สร้างแล้ว สี่ขั้น รวมการวัดด้วย (`29-waiting-connections.md`) | การรีวิวจากภายนอก |
+| M10 | WebSocket, publish และ subscribe | สร้างแล้ว สี่ขั้น รวมการวัดด้วย (`30-websocket-pubsub.md`) | การรีวิวจากภายนอก |
+| M11 | task ที่มีต้นทุนต่ำ | สร้างข้อแรกแล้ว: เก็บ thread ไว้ใช้ซ้ำ; ส่วนที่เหลือออกแบบแล้ว (`31-light-tasks.md`) | การตัดสินใจของเจ้าของ (หัวข้อที่ 9 ในเอกสารนั้น) แล้วจึงถึงขั้นต่าง ๆ ของมัน |
 | M12 | การรันระบบ, หลายเครื่อง | ยังไม่เริ่ม | ทั้งหมด |
 
 **ต่อไป ตามลำดับของหัวข้อที่ 6:**
@@ -48,15 +48,15 @@ M6 และ M7 ทำคู่ขนานไปกับสองข้อน�
 |---|---|
 | compiler สำหรับ macOS Apple Silicon และ Linux x86-64 พร้อม ownership, การยืม, arena, generic, trait แบบ static dispatch, `Option`/`Result`, `for`, C FFI, operator ระดับ bit และ destructor (`Drop`) | task ที่ไม่ใช่ thread ตั้งแต่ M4 มี thread ที่ group เป็นเจ้าของและถูก group สั่งให้หยุดได้, mutex ที่เป็นเจ้าของค่าของมัน, ตัวเลข atomic, channel และ connection ที่รอได้โดยไม่ใช้ thread (`std/task`, `std/sync`, `std/net`, `25-concurrency-threads.md`) |
 | Package: `nexus.mod`, `nexus get`, `nexus.sum`, `nexus doc`, `nexus serve` | package ที่ fetch จาก git host จริง `jwt` อยู่ใน repository นี้ โดยไม่มี tag |
-| ไลบรารีมาตรฐาน `std/` ที่โปรแกรม import ได้โดยไม่ต้องมี `require`: encoding, JSON, hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random byte, `io`, `fs`, `os`, `time`, `log` | byte ในฐานะชนิดข้อมูล, ชนิด error กลาง, struct ที่เติมค่าจาก JSON ตามชื่อ field |
-| `std/net`, `std/net/http` และ `std/net/https`: TCP, UDP, การค้นชื่อ; HTTP/1.1 server พร้อม router และ middleware; client; TLS 1.2 และ 1.3 สำหรับทั้งสองฝั่ง | HTTP/2, HTTP/3, gzip |
+| ไลบรารีมาตรฐาน `std/` ที่โปรแกรม import ได้โดยไม่ต้องมี `require`: encoding, gzip, JSON, hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random byte, `io`, `fs`, `os`, `time`, `log` | byte ในฐานะชนิดข้อมูล, ชนิด error กลาง, struct ที่เติมค่าจาก JSON ตามชื่อ field |
+| `std/net`, `std/net/http` และ `std/net/https`: TCP, UDP, การค้นชื่อ; HTTP/1.1 server พร้อม router และ middleware; client; TLS 1.2 และ 1.3 สำหรับทั้งสองฝั่ง | HTTP/2, HTTP/3, zstd และ brotli, gzip ของ body ระหว่างที่สร้าง |
 | `std/crypto/tls`, `rsa`, `ecdsa`, `ed25519`, `x509` บน OpenSSL | |
 | `packages/jwt`: รองรับ HS256, HS384, HS512, ML-DSA-44, 65, 87, RS256, ES256, EdDSA, JWKS | การรีวิวโค้ด ML-DSA โดยใครก็ตามนอกโปรเจกต์ |
 | `std/database/sql` ซึ่งเป็น interface ของฐานข้อมูล และ driver ที่มี pool: `packages/sqlite`, `packages/postgres`, `std/database/mysql`; `std/database/redis` และ `std/aws` | Migration |
 | `examples/service`: REST service ที่ใช้ JSON, JWT และเก็บข้อมูลใน SQLite, PostgreSQL หรือ MySQL วัดเทียบกับ Go บน SQLite | cache หรือ session ใน service; สิ่งที่ thread ของมันแก้ไขร่วมกันจนถึงตอนนี้คือ rate limit และ pool |
 | test runner (`nexus test`) และคู่มือที่ชุด test รันตัวอย่างของมันจริง | |
 | ความผิดพลาดที่จบแค่หนึ่ง task ไม่ใช่ทั้งโปรแกรม, คำตอบ 500 สำหรับ handler ที่ fail และ `task.supervise` (`26-failure-isolation.md`) | |
-| การส่งข้อความจาก task ใดก็ได้ไปยัง connection ที่กำลังรอ, server-sent events, WebSocket และ publish กับ subscribe (`29-waiting-connections.md`, `30-websocket-pubsub.md`) | สิ่งอื่นที่ Erlang/Elixir มีสำหรับ server ที่รันยาวนาน: task ที่มีต้นทุนต่ำ, การมองเข้าไปในโปรแกรมที่กำลังรัน, หลายเครื่อง (M11, M12) |
+| การส่งข้อความจาก task ใดก็ได้ไปยัง connection ที่กำลังรอ, server-sent events, WebSocket ทั้งฝั่ง server และ client และ publish กับ subscribe (`29-waiting-connections.md`, `30-websocket-pubsub.md`) | สิ่งอื่นที่ Erlang/Elixir มีสำหรับ server ที่รันยาวนาน: task ที่มีต้นทุนต่ำ, การมองเข้าไปในโปรแกรมที่กำลังรัน, หลายเครื่อง (M11, M12) |
 
 ตารางนี้เขียนพร้อมกับแผน และปรับให้เป็นปัจจุบันหลัง M10
 
@@ -89,7 +89,7 @@ Milestone 1 ถึง 3 เริ่มได้เลยอย่างปล�
 
 ### M0 — สิ่งที่ภาษาต้องมีสำหรับส่วนที่เหลือ
 
-**เสร็จแล้ว โดยมีการเปลี่ยนหนึ่งอย่าง:** ไม่มีชนิดข้อมูลใหม่สำหรับ byte; `String` ก็คือ byte ดู "The production plan, first part" ใน `20-v0.1-scope.md` คำถามว่า interface ของฐานข้อมูลต้องใช้ dynamic dispatch หรือไม่ ได้คำตอบใน M3: ไม่ต้อง ที่ยังค้าง: ชนิด error กลาง
+**เสร็จแล้ว โดยมีการเปลี่ยนหนึ่งอย่าง:** ไม่มีชนิดข้อมูลใหม่สำหรับ byte; `String` ก็คือ byte ดู "The production plan, first part" ใน `20-v0.1-scope.md` คำถามว่า interface ของฐานข้อมูลต้องใช้ dynamic dispatch หรือไม่ ได้คำตอบใน M3: ไม่ต้อง สำหรับ error หลายชนิด ได้เขียนข้อตกลงร่วมไว้เมื่อ 2026-12-28 (`std/README.md`, "Errors of several kinds"): `enum` ของโปรแกรมที่ถือ error เหล่านั้น ซึ่ง `?` ใส่ค่าให้ ไม่มีชนิดกลาง
 
 สิ่งที่ต้องตรวจหรือเพิ่มก่อน package ตัวแรก เพราะทุกตัวหลังจากนั้นพึ่งพามัน:
 
@@ -121,7 +121,7 @@ Milestone 1 ถึง 3 เริ่มได้เลยอย่างปล�
 
 ### M2 — เวลา ไฟล์ เครือข่าย และ HTTP/1.1 ในรูป package
 
-**เสร็จแล้ว** ยกเว้น gzip: ทุกแถวด้านล่างอยู่ใน `std/` โดยมี `examples/service` เป็น service ของหัวข้อที่ 2 ซึ่งได้ฐานข้อมูลมากับ M3 มันตอบได้ประมาณ 132,000 request ต่อวินาทีโดยตรวจ JWT ทุกครั้ง คิดเป็น 1.50 เท่าของ service เดียวกันที่เขียนด้วย Go (`benchmarks/results/service.md`) ที่ยังไม่ได้สร้าง: gzip ขีดจำกัดเวลาของ handler มาพร้อม M8 และ response ที่ส่งเป็นส่วนๆ มาพร้อม M9 ไฟล์, listener และ connection ปิดตัวเองผ่าน `Drop` ซึ่งภาษาได้มาเพื่องานนี้ ดู "The production plan, third part" ใน `20-v0.1-scope.md`
+**เสร็จแล้ว:** ทุกแถวด้านล่างอยู่ใน `std/` โดยมี `examples/service` เป็น service ของหัวข้อที่ 2 ซึ่งได้ฐานข้อมูลมากับ M3 มันตอบได้ประมาณ 132,000 request ต่อวินาทีโดยตรวจ JWT ทุกครั้ง คิดเป็น 1.50 เท่าของ service เดียวกันที่เขียนด้วย Go (`benchmarks/results/service.md`) gzip มาเมื่อ 2026-12-28: `std/compress/gzip` บน zlib และ middleware `std/net/http/compress` ซึ่งแยกจากตัวอื่น เพื่อให้โปรแกรมที่ไม่ใช้ไม่ต้องมี zlib ขีดจำกัดเวลาของ handler มาพร้อม M8 และ response ที่ส่งเป็นส่วนๆ มาพร้อม M9 ไฟล์, listener และ connection ปิดตัวเองผ่าน `Drop` ซึ่งภาษาได้มาเพื่องานนี้ ดู "The production plan, third part" ใน `20-v0.1-scope.md`
 
 | Package | เนื้อหา | เขียนหรือห่อ |
 |---|---|---|
@@ -242,7 +242,7 @@ NEXUS นำ Elixir ในเรื่อง connection ที่เปิดค
 
 - handle ของ connection ที่ task ใดก็ได้ส่งข้อมูลใส่ได้ โดยมีขีดจำกัดของสิ่งที่รอส่ง;
 - loop ตื่นขึ้นมาเพื่อมัน เหมือนที่ทำกับ socket;
-- คำตอบที่ส่งเป็นส่วนๆ (อีกอย่างหนึ่งที่ M2 เว้นไว้; gzip ซึ่งเป็นอย่างสุดท้ายในนั้น อยู่ในหัวข้อที่ 7) และ server-sent events บนมัน;
+- คำตอบที่ส่งเป็นส่วนๆ (อีกอย่างหนึ่งที่ M2 เว้นไว้; gzip ซึ่งเป็นอย่างสุดท้ายในนั้น มาหลัง M10) และ server-sent events บนมัน;
 - ทำไปพร้อมกัน: `sync.when` และ `task.join` แบบที่บอกได้ว่าตัวเองถูกสั่งหยุด และ listener ที่สร้างจาก socket ที่โปรแกรมแม่ส่งต่อมาให้ เพื่อการ restart ที่ไม่ทำ connection หลุด (`25-concurrency-threads.md` หัวข้อที่ 10)
 
 ขนาด: กลาง การออกแบบอยู่ใน `29-waiting-connections.md` พร้อมการตัดสินใจของเจ้าของเมื่อ 2026-12-28 สร้างแล้ว: mailbox ของ connection ใน `net.serve_turns` ที่ task ใดก็ได้ `post` ใส่ได้; คำตอบของ `std/net/http` ที่ส่งไปตามที่สร้างขึ้น รวมถึง server-sent events; การวัดด้านล่าง ได้ 16.4 ms จนถึง stream สุดท้ายจาก 10,000 stream เทียบกับ 16.9 ของ Elixir ใน Docker เดียวกัน (หัวข้อที่ 13 ของเอกสารนั้น); และ `sync.when` กับ `task.join_or_stopped` ที่บอกได้ว่าถูกสั่งหยุด พร้อม `net.inherited_listener` (หัวข้อที่ 14)
@@ -258,7 +258,7 @@ NEXUS นำ Elixir ในเรื่อง connection ที่เปิดค
 
 wire protocol ของ Socket.IO เป็น package แยกของตัวเองในหัวข้อที่ 7 สำหรับผู้ใช้ที่ client ของเขาพูด protocol นั้น
 
-ขนาด: กลาง การออกแบบและสิ่งที่สร้างอยู่ใน `30-websocket-pubsub.md` ลงวันที่ 2026-12-28: `std/net/websocket`, `std/net/pubsub` (อยู่ใน `std` ไม่ใช่ package แยก) และ `examples/chat`; ค่าเริ่มต้นด้านความปลอดภัยอยู่ในหัวข้อที่ 6 ของเอกสารนั้น, Autobahn ในหัวข้อที่ 9 และการวัดเทียบกับ Elixir ในหัวข้อที่ 10
+ขนาด: กลาง การออกแบบและสิ่งที่สร้างอยู่ใน `30-websocket-pubsub.md` ลงวันที่ 2026-12-28: `std/net/websocket`, `std/net/pubsub` (อยู่ใน `std` ไม่ใช่ package แยก) และ `examples/chat`; ค่าเริ่มต้นด้านความปลอดภัยอยู่ในหัวข้อที่ 6 ของเอกสารนั้น, Autobahn ในหัวข้อที่ 9 และการวัดเทียบกับ Elixir ในหัวข้อที่ 10 client เพิ่มเข้ามาหลังขั้นทั้งหมดในวันเดียวกัน (หัวข้อที่ 13 ในเอกสารนั้น)
 
 ถือว่าเสร็จเมื่อ: chat server ผ่านชุด test ของ Autobahn และถือ client 10,000 รายในห้องต่างๆ โดยมีการส่งข้อความไปยังห้องตามแบบที่การวัดของ M9 มี
 
@@ -272,6 +272,8 @@ wire protocol ของ Socket.IO เป็น package แยกของตั�
 - ทำควบคู่กัน จาก `25-concurrency-threads.md` หัวข้อที่ 10: การยืมที่ task ใดก็ได้ของ group ถือไว้ และ closure
 
 ขนาด: ส่วน pool เล็ก ส่วนที่เหลือเป็นรายการที่ใหญ่ที่สุดของแผนนี้รองจาก M7 อาจล้มเหลว และต้องมีเอกสารออกแบบกับเกณฑ์หยุดโครงการของตัวเอง
+
+การออกแบบคือ `31-light-tasks.md` ลงวันที่ 2026-12-28 พร้อมผลวัดจากตัวต้นแบบและเกณฑ์หยุดโครงการ ยังไม่ได้สร้างส่วนใดของมัน และกำลังรอการตัดสินใจของเจ้าของ
 
 ถือว่าเสร็จเมื่อ: task 100,000 ตัวที่แต่ละตัวรอ connection รันอยู่ในโปรแกรมเดียว และตัวที่คำนวณโดยไม่มีการรอไม่ทำให้ตัวอื่นหยุด
 
@@ -314,7 +316,7 @@ M8 ถึง M12 แตกกิ่งออกหลัง M5 และเด�
 | `bcrypt`, `argon2` | — | ห่อ |
 | config: flag, TOML, YAML ส่วน environment และไฟล์ `.env` อยู่ใน `std/os` ตั้งแต่ M2 | `os` | เขียน |
 | `validate` สำหรับ body ของ request | `json` | เขียน |
-| `compress/gzip`, `zstd` | — | ห่อ zlib, zstd |
+| `compress/gzip` (ตั้งแต่ 2026-12-28 คือ `std/compress/gzip`), `zstd` | — | ห่อ zlib, zstd |
 | `redis` (ตั้งแต่ 2026-12-27 คือ `std/database/redis`) | `net`, M4 สำหรับ pool | เขียน |
 | `migrate` สำหรับ schema ของฐานข้อมูล | `database/sql` | เขียน |
 | `socketio` (ฝั่ง server ของ Socket.IO) | `websocket` (M10) | เขียน |

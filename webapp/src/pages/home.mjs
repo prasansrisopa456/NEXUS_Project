@@ -53,7 +53,7 @@ ${table([t('Goal', 'เป้าหมาย'), t('There today', 'มีแล�
   [`<b>${t('Simple to write, like Go', 'เขียนง่ายแบบ Go')}</b>`, t('No lifetimes to write. Tasks, groups, and channels. One <code>nexus</code> command to build, test, and fetch packages.', 'ไม่ต้องเขียน lifetime มี task, group และ channel ใช้คำสั่ง <code>nexus</code> ตัวเดียวทั้ง build ทดสอบ และดึงแพ็กเกจ'), t('The syntax is closer to Rust than to Go. No Go developer has tried the tutorial.', 'ไวยากรณ์ใกล้ Rust มากกว่า Go และยังไม่มีนักพัฒนา Go ทดลองบทเรียน')],
   [`<b>${t('Safe, like Rust', 'ปลอดภัยแบบ Rust')}</b>`, t('The compiler checks ownership and borrows and refuses data races. No garbage collector.', 'compiler ตรวจความเป็นเจ้าของและการยืม ไม่ยอมให้เกิด data race และไม่ใช้ garbage collector'), t('No review from outside the project.', 'ยังไม่มีคนนอกโครงการตรวจทาน')],
   [`<b>${t('A runtime like Erlang/Elixir', 'Runtime แบบ Erlang/Elixir')}</b>`, t('Quiet connections wait without a thread. A group owns its tasks and can ask them to stop. A task that fails ends alone, the server answers 500 for a failed handler, and <code>task.supervise</code> runs a failed task again. Any task can send to a connection that waits, also to a whole room.', 'การเชื่อมต่อที่เงียบรอได้โดยไม่ถือ thread group เป็นเจ้าของ task และสั่งให้หยุดได้ task ที่พังจบเฉพาะตัวมัน server ตอบ 500 เมื่อ handler พัง และ <code>task.supervise</code> รัน task ที่พังใหม่ task ใดก็ส่งข้อความไปยังการเชื่อมต่อที่รออยู่ได้ รวมถึงส่งทั้งห้อง'), t('Low-cost tasks, a look into the running program, and several machines.', 'task ต้นทุนต่ำ การส่องดูโปรแกรมขณะรัน และการทำงานหลายเครื่อง')],
-  [`<b>${t('Core modules included', 'โมดูลหลักมาพร้อม')}</b>`, t('HTTP/1.1, server-sent events, WebSocket, publish and subscribe, TLS, JSON, cryptography, SQL, MySQL, Redis, AWS, and logging in <code>std</code>. PostgreSQL, SQLite, and JWT as packages.', 'HTTP/1.1, server-sent events, WebSocket, publish/subscribe, TLS, JSON, การเข้ารหัส, SQL, MySQL, Redis, AWS และ log อยู่ใน <code>std</code> ส่วน PostgreSQL, SQLite และ JWT เป็นแพ็กเกจ'), t('HTTP/2, HTTP/3, gzip, and a WebSocket client.', 'HTTP/2, HTTP/3, gzip และ WebSocket client')],
+  [`<b>${t('Core modules included', 'โมดูลหลักมาพร้อม')}</b>`, t('HTTP/1.1, gzip, server-sent events, WebSocket, publish and subscribe, TLS, JSON, cryptography, SQL, MySQL, Redis, AWS, and logging in <code>std</code>. PostgreSQL, SQLite, and JWT as packages.', 'HTTP/1.1, gzip, server-sent events, WebSocket, publish/subscribe, TLS, JSON, การเข้ารหัส, SQL, MySQL, Redis, AWS และ log อยู่ใน <code>std</code> ส่วน PostgreSQL, SQLite และ JWT เป็นแพ็กเกจ'), t('HTTP/2 and HTTP/3.', 'HTTP/2 และ HTTP/3')],
 ])}
 <p><a href="${href(lang, 'status/')}">${t('Status and roadmap', 'สถานะและแผนงาน')}</a></p>
 </div>
@@ -94,7 +94,7 @@ ${timeChart(ctx, t)}
 <div class="wrap split">
 <div>
 <h2>${t('Written for backend services', 'ออกแบบมาเพื่องาน backend')}</h2>
-<p>${t('The standard library has an HTTP/1.1 server and client, WebSocket with publish and subscribe, TLS, JSON, hashes and signatures, MySQL, Redis, and AWS. PostgreSQL, SQLite, and JWT are packages in the repository.', 'ไลบรารีมาตรฐานมี HTTP/1.1 ทั้ง server และ client, WebSocket พร้อม publish/subscribe, TLS, JSON, hash และลายเซ็นดิจิทัล, MySQL, Redis และ AWS ส่วน PostgreSQL, SQLite และ JWT เป็นแพ็กเกจใน repository')}</p>
+<p>${t('The standard library has an HTTP/1.1 server and client, gzip, a WebSocket server and client with publish and subscribe, TLS, JSON, hashes and signatures, MySQL, Redis, and AWS. PostgreSQL, SQLite, and JWT are packages in the repository.', 'ไลบรารีมาตรฐานมี HTTP/1.1 ทั้ง server และ client, gzip, WebSocket ทั้ง server และ client พร้อม publish/subscribe, TLS, JSON, hash และลายเซ็นดิจิทัล, MySQL, Redis และ AWS ส่วน PostgreSQL, SQLite และ JWT เป็นแพ็กเกจใน repository')}</p>
 <ul class="links"><li><a href="${href(lang, 'std/')}">${t('Standard library', 'ไลบรารีมาตรฐาน')}</a></li><li><a href="${href(lang, 'packages/')}">${t('Packages', 'แพ็กเกจ')}</a></li></ul>
 </div>
 <div>${example(ctx.web, t, 'server', { output: false })}${block('nexus run server.nx\ncurl "http://127.0.0.1:8080/hello?name=NEXUS"\n# Hello, NEXUS', 'text')}</div>
@@ -111,7 +111,7 @@ ${timeChart(ctx, t)}
 <ul class="plain-list">
 <li>${t('Nothing stops a handler that only computes; a time limit ends its waits.', 'หยุด handler ที่คำนวณอย่างเดียวไม่ได้ การจำกัดเวลาทำได้แค่ให้เลิกรอ')}</li>
 <li>${t('A task is a system thread. There are no green threads.', 'task คือ thread ของระบบ ยังไม่มี green thread')}</li>
-<li>${t('No HTTP/2, HTTP/3, or gzip. Put a reverse proxy in front.', 'ยังไม่มี HTTP/2, HTTP/3 และ gzip ต้องใช้ reverse proxy ช่วย')}</li>
+<li>${t('No HTTP/2 or HTTP/3. Put a reverse proxy in front.', 'ยังไม่มี HTTP/2 และ HTTP/3 ต้องใช้ reverse proxy ช่วย')}</li>
 <li>${t('No formatter, language server, debugger support, or Windows build.', 'ยังไม่มี formatter, language server, การรองรับ debugger และรุ่น Windows')}</li>
 <li>${t('Nobody outside the project has reviewed the code.', 'ยังไม่มีคนนอกโครงการตรวจทานโค้ด')}</li>
 <li>${t('No license file is in the repository yet.', 'repository ยังไม่มีไฟล์ license')}</li>

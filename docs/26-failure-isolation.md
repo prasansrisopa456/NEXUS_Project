@@ -297,8 +297,38 @@ Done 2026-12-27. Two reviewers that had not written the code, each another sessi
 - A task that waits with `sync.when` does not hear that its group asks it to stop, so a call that fails while it owns one still waits for ever. `receive`, `send`, and `when_within` hear it. (Closed by M9, `29-waiting-connections.md`, section 14: `when` hears it too.)
 - A value behind a `Shared` is ended after the `Drop` of the value that holds it has returned (the runtime releases one inside another by a queue, so that a long chain does not run out of stack). A `Drop` that waits for what such a value would do waits for ever. This is not about failures.
 
-**Not covered.** The fault injection ran on macOS arm64 only, without the tests that need a network. The handles that `std/crypto/tls` and `pkey` hold as a bare `Ptr` across a failure were not read. The mark of a Redis connection that owes an answer has no test: the overflow was the one way found to fail between a command and its answer.
+**What was left, and was done on 2026-12-28.** The fault injection had run on macOS only, and without the tests that need a network. It was done again on Linux arm64 (Debian 13, OpenSSL 3.5, in Docker), with those tests: the HTTP, HTTPS, WebSocket, and stream servers and clients, the drivers against servers that the tests play, and the drivers over TLS against a real Redis, PostgreSQL, and MySQL. Each place a run reaches failed at its first, its middle, and its last pass, one failure in each process.
 
-Each fix but that of the limit and the last mark has a test that fails without it: `tests/run/failure_owner_of_tasks.nx`, `failure_through_middleware.nx`, and tests in `packages/sqlite/lib_test.nx` and `std/database/redis_test.nx`. The fix of the MySQL and PostgreSQL pools is the same code as that of Redis and has no test of its own.
+| Run | Failures |
+|---|---|
+| `tests/run`, `tests/modules`, and the tests of `std` and `packages`, under the address sanitizer with its leak check | 298,124 |
+| the Redis, PostgreSQL, and MySQL tests against real servers, under the same | 36,586 |
+| the AWS clients against a stand-in for AWS, one place in 15, under the same | 1,412 |
+| the network, driver, and package tests and the programs named `failure_` and `handler_`, with the runtime's own leak check and a count of the open file descriptors | 153,305 |
+| the Redis, MySQL, TLS, and key tests again, with the fixes below | 20,748 |
+
+About four in five of these fail at a statement that cannot fail in a program, such as a move. At a statement that can fail by itself they showed two faults, both in the table below: the end of the program inside OpenSSL, and the descriptor that `net.serve_turns` left open. All other reports are at places where a program has no failure, unless it is out of memory:
+
+- between a call in C that returns a handle and the struct with a `Drop` that takes it, where there are only moves, the test for null, and an `assert` that holds. `tls.client`, `tls.server`, the keys of `pkey`, `task.group`, `sync.mutex`, `sync.atomic`, `os.env`, the other descriptors of `std/net`, and the pool of `packages/sqlite` are built like this. A check, a call of the program's code, or anything else that can fail must not be added there;
+- between the release of an old value and the store of the new one, which is one assignment, and whose index was checked before the release;
+- in `tests/run/ffi_memory.nx`, `ffi_header.nx`, and `tests/modules/ffi_c_structs`, which hold memory of C by hand.
+
+Runs that did not end, looked at by the function that failed and, for one of each kind, in a debugger, were of three kinds: a task or a handler failed that another waits for without a limit (section 3); the failure was put between the count of a new task and its start, or between `accept` and the boundary of the connection; or it was put inside the code of `std/task` that hands the failure on. The last two have no statement that can fail by itself.
+
+`std/crypto/tls.nx` and `pkey.nx` were read as a whole. No failure is possible while one of their handles is a bare `Ptr`, and they were not changed.
+
+**What this found, and fixed.**
+
+| Found | What a program saw | Fix |
+|---|---|---|
+| a failure that ends the program while tasks are inside OpenSSL | OpenSSL cleaned up at `exit` while the tasks still used it: on Linux the program ended by signal 11 and not with 101, in 66 of 100 runs with 8 tasks that make keys and in 97 of 100 with 32 | OpenSSL is told not to clean up at the end (`tls.c`, `pkey.c`): 0 of 100 and 0 of 100 |
+| a call that failed between a Redis command and its answer, on a connection that the program keeps in a mutex and repairs | the next command took the answer to the one before | a connection that owes an answer refuses the next command, and is broken |
+| a call that failed between MySQL's request to prepare a statement and its answer | the connection went back to the pool with an answer on its way | it is not given back until that answer is read |
+| a root certificate that OpenSSL refused, which happens only without memory | the certificate was released twice | it is released once |
+| `net.serve_turns` in a program with one file descriptor left, on Linux | it failed, as it must, and left the set of sockets that it watches open | the set has its owner before the waker is made (`net.nx`) |
+
+**The tests.** Each fix but that of the limit of instantiation, that of the root certificate, and that of `net.serve_turns` has a test that fails without it: `tests/run/failure_owner_of_tasks.nx`, `failure_through_middleware.nx`, `failure_beside_openssl.nx` (it fails on Linux, and not on macOS, where all of 60 runs ended with 101 before the fix too), and tests in `packages/sqlite/lib_test.nx`, `packages/postgres/lib_test.nx`, `std/database/redis_test.nx`, and `std/database/mysql_test.nx`. No failure is known that a program can cause between a command and its answer, so the tests of the drivers make one: `std/database/link_test.c` puts a layer on the socket of the client, as TLS does, whose first read fails as a call in NEXUS does.
+
+**Not covered.** The fault injection has not run on Linux x86-64. A failure inside a `Drop` or in a call from C ends the program and was not injected, nor were two failures in one run, nor a failure inside C code. Of the places in the AWS clients one in 15 was tried. The real servers and AWS were not part of the run that counts file descriptors. The end of a program still runs what a C library registered for `exit` while tasks run: that is closed for OpenSSL only, and a library that a program brings itself can crash there.
 
 **What the fixes cost (section 8).** The first fix of `sql.each` set a boundary around each row, and 20,000,000 rows read from SQLite in memory took 0.96 s where they had taken 0.51 s. With the list that each row allocated taken out of the loop it was 0.59 s against 0.48 s. `each` now sets one boundary around all the rows, through a built-in that only `std` can call, `catch_call_both`, which takes two things to change, the connection and the caller's state: 0.48 s against 0.48 s (medians of 20 runs on macOS). The six programs compile to the same code as before, but for the path of the file. The HTTP server with kept connections, which now has a boundary around each route, answered 0.4% more requests a second on macOS, within the 1% between two runs; this was not measured on Linux.

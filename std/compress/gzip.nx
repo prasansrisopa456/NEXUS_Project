@@ -1,0 +1,131 @@
+// gzip (RFC 1952): bytes made shorter, and back, by the zlib of the
+// system. A program that imports this links `-lz`.
+//
+//     let small = gzip.compress(&text, gzip.LEVEL)
+//     match gzip.decompress(&small, 1024 * 1024) {
+//         Result.Ok(text) => print(&text),
+//         Result.Err(refusal) => print(gzip.reason(&refusal)),
+//     }
+//
+// Answers of a server are compressed by `std/net/http/compress`.
+
+extern "gzip.c" "z" fn nxgzip_begin(level: i32) -> Ptr
+extern "gzip.c" "z" fn nxgzip_room(z: Ptr, count: i32) -> i64
+extern "gzip.c" "z" fn nxgzip_all(z: Ptr, from: Ptr, count: i32, into: Ptr, room: i32) -> i32
+extern "gzip.c" "z" fn nxgunzip_begin(from: Ptr, count: i32) -> Ptr
+extern "gzip.c" "z" fn nxgunzip_some(inflater: Ptr, into: Ptr, room: i32) -> i32
+extern "gzip.c" "z" fn nxgunzip_state(inflater: Ptr) -> i32
+extern "gzip.c" "z" fn nxgunzip_end(inflater: Ptr)
+
+/// The level to use when there is no reason for another: the one that
+/// the `gzip` command uses.
+pub const LEVEL: i32 = 6
+
+/// Why bytes were not decompressed.
+pub enum Refusal {
+    /// The result would be longer than the limit.
+    TooLong,
+    /// The bytes end before the compressed data does.
+    Truncated,
+    /// The bytes are not gzip, or are damaged: the checksum and the
+    /// length at the end of the data must be right.
+    Corrupt,
+    /// Something that is not gzip follows the compressed data.
+    Trailing,
+}
+
+/// The reason in words.
+pub fn reason(refusal: &Refusal) -> str {
+    match refusal {
+        Refusal.TooLong => "the decompressed data is longer than the limit",
+        Refusal.Truncated => "the compressed data ends too early",
+        Refusal.Corrupt => "the data is not gzip, or is damaged",
+        Refusal.Trailing => "something else follows the compressed data",
+    }
+}
+
+/// `bytes` in the form that `gunzip` reads, with no file name and no
+/// time in it, so the same bytes give the same result on one version of
+/// zlib. `level` goes from 1, the fastest, to 9, the shortest result;
+/// the program stops if it is another number. Bytes that do not get
+/// shorter, such as a JPEG, get a little longer: 18 bytes, and 5 for
+/// about every 16 KiB.
+pub fn compress(bytes: &String, level: i32) -> String {
+    assert(level >= 1 && level <= 9)
+    let mut out = string_new()
+    unsafe {
+        let z = nxgzip_begin(level)
+        let room = nxgzip_room(z, string_len(bytes))
+        // A `String` holds less than 2 GiB.
+        assert(room <= 0x7fffffff)
+        let wrote = nxgzip_all(z, string_ptr(bytes), string_len(bytes), string_spare(&mut out, room as i32), room as i32)
+        string_added(&mut out, wrote)
+    }
+    out
+}
+
+// What `nxgunzip_state` says; gzip.c has the same numbers.
+const MORE: i32 = 0
+const DONE: i32 = 1
+const TRUNCATED: i32 = 2
+const TRAILING: i32 = 4
+
+// The state of zlib, which is given back when its owner ends.
+struct Inflater {
+    state: Ptr,
+}
+
+impl Drop for Inflater {
+    fn drop(self: &mut Inflater) {
+        unsafe { nxgunzip_end(self.state) }
+    }
+}
+
+/// The bytes that were compressed, if they are at most `most`. A few
+/// bytes of gzip can stand for a thousand times as many, so whoever
+/// takes them from outside must say how many are too many: at the limit
+/// it stops, with no more memory used than for about twice `most`.
+///
+/// Several compressed pieces one after the other, as `cat a.gz b.gz`
+/// makes them, give their contents one after the other, and `most` is
+/// for all of them together. Anything else after the end is refused,
+/// zero bytes too, and nothing is given of data that is refused.
+pub fn decompress(bytes: &String, most: i32) -> Result<String, Refusal> {
+    assert(most >= 0)
+    let inflater = Inflater { state: unsafe { nxgunzip_begin(string_ptr(bytes), string_len(bytes)) } }
+    let mut out = string_new()
+    loop {
+        // As much again as there is, up to the limit. Then a place for
+        // one byte more: data that needs it is too long, and data that
+        // ends at the limit ends without it.
+        let have = string_len(&out)
+        let mut room = if have < 4096 { 4096 } else { have }
+        if room > most - have {
+            room = most - have
+        }
+        let full = room == 0
+        if full {
+            room = 1
+        }
+        let state = unsafe {
+            let wrote = nxgunzip_some(inflater.state, string_spare(&mut out, room), room)
+            if full && wrote > 0 {
+                return Result.Err(Refusal.TooLong)
+            }
+            string_added(&mut out, wrote)
+            nxgunzip_state(inflater.state)
+        }
+        if state == DONE {
+            return Result.Ok(out)
+        }
+        if state == TRUNCATED {
+            return Result.Err(Refusal.Truncated)
+        }
+        if state == TRAILING {
+            return Result.Err(Refusal.Trailing)
+        }
+        if state != MORE {
+            return Result.Err(Refusal.Corrupt)
+        }
+    }
+}

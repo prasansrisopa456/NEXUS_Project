@@ -16,6 +16,7 @@
 #include <sys/socket.h>
 #include <time.h>
 
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
@@ -31,6 +32,11 @@ int32_t nxrt_wait_fd(int32_t fd, int32_t events, int64_t wait);
 #else
 #define set_expected_name SSL_set1_host
 #endif
+
+// A failure can end the program while tasks are inside OpenSSL. What it
+// holds for the whole program must then stay, or they would use it after
+// it is gone; the system takes it back.
+__attribute__((constructor)) static void keep_until_the_end(void) { OPENSSL_init_crypto(OPENSSL_INIT_NO_ATEXIT, NULL); }
 
 // ---- errors ----
 
@@ -122,9 +128,11 @@ static int32_t certificates(const char *pem, int32_t length, X509 **first, int (
 
 static int add_root(void *ctx, X509 *certificate) {
     X509_STORE *store = SSL_CTX_get_cert_store(ctx);
-    int added = X509_STORE_add_cert(store, certificate);
+    // The store has a share of its own; one that it refused is freed by
+    // the caller.
+    if (!X509_STORE_add_cert(store, certificate)) return 0;
     X509_free(certificate);
-    return added;
+    return 1;
 }
 
 int32_t nxtls_add_root(void *ctx, const char *pem, int32_t length) {

@@ -13,6 +13,7 @@
 #include <openssl/core_names.h>
 #include <openssl/ec.h>
 #include <openssl/ecdsa.h>
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/param_build.h>
@@ -22,6 +23,11 @@
 
 // The kinds of key, as `pkey.nx` numbers them.
 enum { OTHER = 0, RSA_KEY = 1, P256_KEY = 2, ED25519_KEY = 3 };
+
+// A failure can end the program while tasks are inside OpenSSL. What it
+// holds for the whole program must then stay, or they would use it after
+// it is gone; the system takes it back.
+__attribute__((constructor)) static void keep_until_the_end(void) { OPENSSL_init_crypto(OPENSSL_INIT_NO_ATEXIT, NULL); }
 
 int32_t nxpk_kind(void *key) {
     if (EVP_PKEY_is_a(key, "RSA")) return RSA_KEY;

@@ -2964,7 +2964,7 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 to M10 are built, M1 without a package fetched from a real host and M2 without gzip; of M11 the first item is built; M6, M7, and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 to M10 are built, M1 without a package fetched from a real host; of M11 the first item is built and the rest is designed; M6, M7, and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -2974,18 +2974,18 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 
 | Step | What | State | Left to do |
 |---|---|---|---|
-| M0 | What the language needs for the rest | built | a common error type |
+| M0 | What the language needs for the rest | built | nothing; errors of several kinds have a convention and no common type (`std/README.md`) |
 | M1 | Encodings, hashes, `jwt` | built | `nexus get` of a package from a real git host, which has never been done; `jwt` in a repository of its own |
-| M2 | Time, files, network, HTTP/1.1 | built in part | gzip |
+| M2 | Time, files, network, HTTP/1.1 | built | nothing |
 | M3 | SQL interface and SQLite | built | `sqlite` in a repository of its own |
-| M4 | Concurrency | built, three stages | a borrow held by any task of a group; tasks that are not threads are M11 |
+| M4 | Concurrency | built, three stages | a borrow held by any task of a group (sketched in `31-light-tasks.md`, section 10, not checked); tasks that are not threads are M11 |
 | M5 | TLS, PostgreSQL, MySQL | built | a review of the two protocols and of the use of OpenSSL by someone outside; `postgres` in a repository of its own |
 | M6 | HTTP/2 | not started | all of it |
 | M7 | HTTP/3 | not started | all of it, and only if a user needs it |
-| M8 | A failure that does not end the program | built, reviewed inside the project | a review from outside; what `26-failure-isolation.md`, section 17, lists as not covered |
-| M9 | A connection another task can write to | built, four stages, the measurement among them (`29-waiting-connections.md`) | a second passed socket; a review from outside |
-| M10 | WebSocket, publish and subscribe | built, four stages, the measurement among them (`30-websocket-pubsub.md`) | a WebSocket client; a review from outside |
-| M11 | Tasks that cost little | first item built: threads are kept | tasks that are not threads, which needs a design document and a kill criterion first |
+| M8 | A failure that does not end the program | built, reviewed inside the project | a review from outside; what `26-failure-isolation.md`, section 17, still lists as not covered, x86-64 among it |
+| M9 | A connection another task can write to | built, four stages, the measurement among them (`29-waiting-connections.md`) | a review from outside |
+| M10 | WebSocket, publish and subscribe | built, four stages, the measurement among them (`30-websocket-pubsub.md`) | a review from outside |
+| M11 | Tasks that cost little | first item built: threads are kept; the rest designed (`31-light-tasks.md`) | the owner's decisions (section 9 there), then its stages |
 | M12 | Running it, several machines | not started | all of it |
 
 **Next, in the order of section 6:**
@@ -3011,15 +3011,15 @@ M6 and M7 run beside these; a proxy in front covers both until then. The owner p
 |---|---|
 | A compiler for macOS Apple Silicon and Linux x86-64, with ownership, borrows, arenas, generics, traits with static dispatch, `Option`/`Result`, `for`, C FFI, operators on bits, and a destructor (`Drop`) | Tasks that are not threads. Since M4 there are threads owned by a group and asked to stop by it, a mutex that owns its value, an atomic number, a channel, and connections that wait without a thread (`std/task`, `std/sync`, `std/net`, `25-concurrency-threads.md`) |
 | Packages: `nexus.mod`, `nexus get`, `nexus.sum`, `nexus doc`, `nexus serve` | A package fetched from a real git host. `jwt` is in this repository, without a tag |
-| A standard library, `std/`, that a program imports without a `require`: encodings, JSON, a hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random bytes, `io`, `fs`, `os`, `time`, `log` | Bytes as a type, a common error type, a struct filled from JSON by its field names |
-| `std/net`, `std/net/http`, and `std/net/https`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client; TLS 1.2 and 1.3 for both | HTTP/2, HTTP/3, gzip |
+| A standard library, `std/`, that a program imports without a `require`: encodings, gzip, JSON, a hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random bytes, `io`, `fs`, `os`, `time`, `log` | Bytes as a type, a common error type, a struct filled from JSON by its field names |
+| `std/net`, `std/net/http`, and `std/net/https`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client; TLS 1.2 and 1.3 for both | HTTP/2, HTTP/3, zstd and brotli, gzip of a body as it is made |
 | `std/crypto/tls`, `rsa`, `ecdsa`, `ed25519`, `x509`, on OpenSSL | |
 | `packages/jwt`: HS256, HS384, HS512, ML-DSA-44, 65, 87, RS256, ES256, EdDSA, JWKS | A review of the ML-DSA code by anyone outside the project |
 | `std/database/sql`, a database interface, and drivers with pools: `packages/sqlite`, `packages/postgres`, `std/database/mysql`; `std/database/redis` and `std/aws` | Migrations |
 | `examples/service`: a REST service with JSON, JWT, and its data in SQLite, PostgreSQL, or MySQL, measured against Go on SQLite | A cache or a session in the service; what its threads change together so far is the rate limit and the pools |
 | A test runner (`nexus test`), and guides whose examples the suite runs | |
 | A failure that ends one task and not the program, an answer of 500 for a handler that failed, and `task.supervise` (`26-failure-isolation.md`) | |
-| A message from any task to a waiting connection, server-sent events, WebSocket, and publish and subscribe (`29-waiting-connections.md`, `30-websocket-pubsub.md`) | What else Erlang/Elixir have for a server that runs for long: tasks that cost little, a look into the running program, several machines (M11, M12) |
+| A message from any task to a waiting connection, server-sent events, WebSocket as server and client, and publish and subscribe (`29-waiting-connections.md`, `30-websocket-pubsub.md`) | What else Erlang/Elixir have for a server that runs for long: tasks that cost little, a look into the running program, several machines (M11, M12) |
 
 This table was written with the plan and brought up to date after M10.
 
@@ -3052,7 +3052,7 @@ It did start before: the owner ordered it, with both points still open. The firs
 
 ### M0 — What the language needs for the rest
 
-**Done, with one change:** no new type for bytes; a `String` is the bytes. See "The production plan, first part" in `20-v0.1-scope.md`. Whether a database interface needs dynamic dispatch was answered in M3: it does not. Open: a common error type.
+**Done, with one change:** no new type for bytes; a `String` is the bytes. See "The production plan, first part" in `20-v0.1-scope.md`. Whether a database interface needs dynamic dispatch was answered in M3: it does not. For errors of several kinds a convention was written 2026-12-28 (`std/README.md`, "Errors of several kinds"): an `enum` of the program that holds them, which `?` fills. There is no common type.
 
 To be checked or added before the first package, because every later one leans on them:
 
@@ -3084,7 +3084,7 @@ Done when: `nexus get` fetches `jwt` from a real git host, which has never been 
 
 ### M2 — Time, files, the network, and HTTP/1.1 as a package
 
-**Done**, but for gzip: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers about 132,000 requests a second with a JWT checked on each, 1.50 times the same service in Go (`benchmarks/results/service.md`). Not built: gzip. A limit on the time of a handler came with M8, and a response sent in parts with M9. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
+**Done:** every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers about 132,000 requests a second with a JWT checked on each, 1.50 times the same service in Go (`benchmarks/results/service.md`). gzip came 2026-12-28: `std/compress/gzip` on zlib, and the middleware `std/net/http/compress`, apart from the others so that a program without it needs no zlib. A limit on the time of a handler came with M8, and a response sent in parts with M9. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -3205,7 +3205,7 @@ Before M9, a connection of `serve_turns` got a turn when bytes came, when there 
 
 - a handle of a connection that any task can send to, with a limit on what waits to be sent;
 - the loop wakes for it, as it does for a socket;
-- an answer sent in parts (another of the things M2 left out; gzip, the last of them, is in section 7), and server-sent events on it;
+- an answer sent in parts (another of the things M2 left out; gzip, the last of them, came after M10), and server-sent events on it;
 - in passing: `sync.when` and `task.join` that can say they were stopped, and a listener made from a socket that the parent program passed on, for a restart that drops no connection (`25-concurrency-threads.md`, section 10).
 
 Size: medium. The design is `29-waiting-connections.md`, with the owner's decisions of 2026-12-28. It is built: a mailbox of a connection of `net.serve_turns` that any task can post to; answers of `std/net/http` sent as they are made, server-sent events among them; the measurement below, 16.4 ms to the last of 10,000 streams against 16.9 for Elixir in the same Docker (section 13 there); and `sync.when` and `task.join_or_stopped` that say they were stopped, with `net.inherited_listener` (section 14).
@@ -3221,7 +3221,7 @@ Done when: one task sends a message to 10,000 connections that wait, with no thr
 
 The wire protocol of Socket.IO is a package of its own in section 7, for a user whose clients speak it.
 
-Size: medium. The design and what was built are `30-websocket-pubsub.md`, 2026-12-28: `std/net/websocket`, `std/net/pubsub` (in `std`, not a package), and `examples/chat`; the defaults for safety are in its section 6, Autobahn in its section 9, and the measurement beside Elixir in its section 10.
+Size: medium. The design and what was built are `30-websocket-pubsub.md`, 2026-12-28: `std/net/websocket`, `std/net/pubsub` (in `std`, not a package), and `examples/chat`; the defaults for safety are in its section 6, Autobahn in its section 9, and the measurement beside Elixir in its section 10. A client was added after the stages, the same day (section 13 there).
 
 Done when: a chat server passes the Autobahn test suite, and holds 10,000 clients in rooms with a message to a room as the measurement of M9 has it.
 
@@ -3235,6 +3235,8 @@ Today a task is a thread of the system with 8 MB of stack reserved, and every tu
 - beside it, from `25-concurrency-threads.md`, section 10: a borrow held by any task of a group, and closures.
 
 Size: the pool is small. The rest is the largest item of this plan after M7, may fail, and needs its own design document and kill criterion.
+
+The design is `31-light-tasks.md`, 2026-12-28, with measurements of a prototype and a kill criterion. Nothing of it is built; it waits for the owner's decisions.
 
 Done when: 100,000 tasks that each wait on a connection run in one program, and one that computes without waiting does not stop the others.
 
@@ -3289,7 +3291,7 @@ In their own repositories, in the rough order that services ask for them:
 | `bcrypt`, `argon2` | — | wrap |
 | config: flags, TOML, YAML. The environment and a `.env` file are in `std/os` since M2 | `os` | write |
 | `validate` for request bodies | `json` | write |
-| `compress/gzip`, `zstd` | — | wrap zlib, zstd |
+| `compress/gzip` (since 2026-12-28 `std/compress/gzip`), `zstd` | — | wrap zlib, zstd |
 | `redis` (since 2026-12-27 `std/database/redis`) | `net`, M4 for the pool | write |
 | `migrate` for database schemas | `database/sql` | write |
 | `socketio` (the server side of Socket.IO) | `websocket` (M10) | write |
@@ -3600,7 +3602,6 @@ A second, softer criterion: if a server written this way is slower than the one 
 - **Closures.** `work` gets what it needs from outside as one argument, moved in. Three values need a struct. This is the cost of having no closures, and it is paid at every `with`.
 - **Deadlock.** Two mutexes taken in two orders wait for ever, and nothing checks it. Go and Rust do not either.
 - **A wait that a failed task was to end.** A task that fails ends alone (`26-failure-isolation.md`). A receiver of a channel, or a `when`, that counts on it waits until the channel is closed or it is asked to stop.
-- **A second socket from the parent program.** `net.inherited_listener` gives the first that was passed (`29-waiting-connections.md`, section 14).
 
 ---
 
@@ -3903,9 +3904,39 @@ Done 2026-12-27. Two reviewers that had not written the code, each another sessi
 - A task that waits with `sync.when` does not hear that its group asks it to stop, so a call that fails while it owns one still waits for ever. `receive`, `send`, and `when_within` hear it. (Closed by M9, `29-waiting-connections.md`, section 14: `when` hears it too.)
 - A value behind a `Shared` is ended after the `Drop` of the value that holds it has returned (the runtime releases one inside another by a queue, so that a long chain does not run out of stack). A `Drop` that waits for what such a value would do waits for ever. This is not about failures.
 
-**Not covered.** The fault injection ran on macOS arm64 only, without the tests that need a network. The handles that `std/crypto/tls` and `pkey` hold as a bare `Ptr` across a failure were not read. The mark of a Redis connection that owes an answer has no test: the overflow was the one way found to fail between a command and its answer.
+**What was left, and was done on 2026-12-28.** The fault injection had run on macOS only, and without the tests that need a network. It was done again on Linux arm64 (Debian 13, OpenSSL 3.5, in Docker), with those tests: the HTTP, HTTPS, WebSocket, and stream servers and clients, the drivers against servers that the tests play, and the drivers over TLS against a real Redis, PostgreSQL, and MySQL. Each place a run reaches failed at its first, its middle, and its last pass, one failure in each process.
 
-Each fix but that of the limit and the last mark has a test that fails without it: `tests/run/failure_owner_of_tasks.nx`, `failure_through_middleware.nx`, and tests in `packages/sqlite/lib_test.nx` and `std/database/redis_test.nx`. The fix of the MySQL and PostgreSQL pools is the same code as that of Redis and has no test of its own.
+| Run | Failures |
+|---|---|
+| `tests/run`, `tests/modules`, and the tests of `std` and `packages`, under the address sanitizer with its leak check | 298,124 |
+| the Redis, PostgreSQL, and MySQL tests against real servers, under the same | 36,586 |
+| the AWS clients against a stand-in for AWS, one place in 15, under the same | 1,412 |
+| the network, driver, and package tests and the programs named `failure_` and `handler_`, with the runtime's own leak check and a count of the open file descriptors | 153,305 |
+| the Redis, MySQL, TLS, and key tests again, with the fixes below | 20,748 |
+
+About four in five of these fail at a statement that cannot fail in a program, such as a move. At a statement that can fail by itself they showed two faults, both in the table below: the end of the program inside OpenSSL, and the descriptor that `net.serve_turns` left open. All other reports are at places where a program has no failure, unless it is out of memory:
+
+- between a call in C that returns a handle and the struct with a `Drop` that takes it, where there are only moves, the test for null, and an `assert` that holds. `tls.client`, `tls.server`, the keys of `pkey`, `task.group`, `sync.mutex`, `sync.atomic`, `os.env`, the other descriptors of `std/net`, and the pool of `packages/sqlite` are built like this. A check, a call of the program's code, or anything else that can fail must not be added there;
+- between the release of an old value and the store of the new one, which is one assignment, and whose index was checked before the release;
+- in `tests/run/ffi_memory.nx`, `ffi_header.nx`, and `tests/modules/ffi_c_structs`, which hold memory of C by hand.
+
+Runs that did not end, looked at by the function that failed and, for one of each kind, in a debugger, were of three kinds: a task or a handler failed that another waits for without a limit (section 3); the failure was put between the count of a new task and its start, or between `accept` and the boundary of the connection; or it was put inside the code of `std/task` that hands the failure on. The last two have no statement that can fail by itself.
+
+`std/crypto/tls.nx` and `pkey.nx` were read as a whole. No failure is possible while one of their handles is a bare `Ptr`, and they were not changed.
+
+**What this found, and fixed.**
+
+| Found | What a program saw | Fix |
+|---|---|---|
+| a failure that ends the program while tasks are inside OpenSSL | OpenSSL cleaned up at `exit` while the tasks still used it: on Linux the program ended by signal 11 and not with 101, in 66 of 100 runs with 8 tasks that make keys and in 97 of 100 with 32 | OpenSSL is told not to clean up at the end (`tls.c`, `pkey.c`): 0 of 100 and 0 of 100 |
+| a call that failed between a Redis command and its answer, on a connection that the program keeps in a mutex and repairs | the next command took the answer to the one before | a connection that owes an answer refuses the next command, and is broken |
+| a call that failed between MySQL's request to prepare a statement and its answer | the connection went back to the pool with an answer on its way | it is not given back until that answer is read |
+| a root certificate that OpenSSL refused, which happens only without memory | the certificate was released twice | it is released once |
+| `net.serve_turns` in a program with one file descriptor left, on Linux | it failed, as it must, and left the set of sockets that it watches open | the set has its owner before the waker is made (`net.nx`) |
+
+**The tests.** Each fix but that of the limit of instantiation, that of the root certificate, and that of `net.serve_turns` has a test that fails without it: `tests/run/failure_owner_of_tasks.nx`, `failure_through_middleware.nx`, `failure_beside_openssl.nx` (it fails on Linux, and not on macOS, where all of 60 runs ended with 101 before the fix too), and tests in `packages/sqlite/lib_test.nx`, `packages/postgres/lib_test.nx`, `std/database/redis_test.nx`, and `std/database/mysql_test.nx`. No failure is known that a program can cause between a command and its answer, so the tests of the drivers make one: `std/database/link_test.c` puts a layer on the socket of the client, as TLS does, whose first read fails as a call in NEXUS does.
+
+**Not covered.** The fault injection has not run on Linux x86-64. A failure inside a `Drop` or in a call from C ends the program and was not injected, nor were two failures in one run, nor a failure inside C code. Of the places in the AWS clients one in 15 was tried. The real servers and AWS were not part of the run that counts file descriptors. The end of a program still runs what a C library registered for `exit` while tasks run: that is closed for OpenSSL only, and a library that a program brings itself can crash there.
 
 **What the fixes cost (section 8).** The first fix of `sql.each` set a boundary around each row, and 20,000,000 rows read from SQLite in memory took 0.96 s where they had taken 0.51 s. With the list that each row allocated taken out of the loop it was 0.59 s against 0.48 s. `each` now sets one boundary around all the rows, through a built-in that only `std` can call, `catch_call_both`, which takes two things to change, the connection and the caller's state: 0.48 s against 0.48 s (medians of 20 runs on macOS). The six programs compile to the same code as before, but for the path of the file. The HTTP server with kept connections, which now has a boundary around each route, answered 0.4% more requests a second on macOS, within the 1% between two runs; this was not measured on Linux.
 
@@ -4442,11 +4473,11 @@ Done 2026-12-28.
 
 **Programs that call `when` change**, as section 9 decided: they now take the value out of an `Option`. A `work` that returned nothing no longer compiles with `when`, because an `Option` holds a value; `std/task` had one, and it returns a number now.
 
-**A listener that the parent passed on.** `net.inherited_listener()` gives the socket number 3 if `LISTEN_PID` names this process, `LISTEN_FDS` is at least 1, and it is a TCP socket that listens. It is looked at before `main`: a number that is open then cannot be taken by anything the program opens later, so safe code cannot make two owners of one socket. macOS has no answer to `SO_ACCEPTCONN`, and the state of TCP is asked there instead.
+**A listener that the parent passed on.** `net.inherited_listener()` gave the socket number 3 if `LISTEN_PID` names this process, `LISTEN_FDS` is at least 1, and it is a TCP socket that listens. It is looked at before `main`: a number that is open then cannot be taken by anything the program opens later, so safe code cannot make two owners of one socket. macOS has no answer to `SO_ACCEPTCONN`, and the state of TCP is asked there instead.
 
 **What differs from the design.**
 
-- Only the first socket is given. A program with two, such as HTTP and HTTPS, gets one of them this way.
+- Only the first socket was given when the stage was done. Since 2026-12-28 each call gives the next passed socket, so a program with two, such as HTTP and HTTPS, gets both; one that is no TCP listener is passed over. The test passes two, and a local socket before a TCP one.
 - A socket that is not TCP, such as a local one, is not taken: `std/net` has no listener of that kind.
 - The passed socket is set not to block. Two programs may wait on it while one takes over from the other, and `accept` would otherwise hold the one that comes second.
 - `serve_turns`, and so `net/http`, stops watching a passed socket when `stop` is called. It used to accept a connection while stopping and close it at once, which for a socket that the next program will serve is a refusal. A listener that the program opened itself is treated as before.
@@ -4459,7 +4490,7 @@ Done 2026-12-28.
 
 # NEXUS — WebSocket, and Publish and Subscribe
 
-Status: built 2026-12-28: `std/net/websocket`, `std/net/pubsub`, `http.switch_protocols`, `examples/chat`. This is M10 in `24-production-plan.md`. Its defaults follow RFC 6455 and the WebSocket Security Cheat Sheet of OWASP, and take the safer way where they leave a choice (section 6). Sections 1 to 8 say what it is; section 9 what was checked; section 10 the measurement; section 11 what differs from the design; section 12 what it does not do.
+Status: built 2026-12-28: `std/net/websocket`, `std/net/pubsub`, `http.switch_protocols`, `examples/chat`. This is M10 in `24-production-plan.md`. Its defaults follow RFC 6455 and the WebSocket Security Cheat Sheet of OWASP, and take the safer way where they leave a choice (section 6). Sections 1 to 8 say what it is; section 9 what was checked; section 10 the measurement; section 11 what differs from the design; section 12 what it does not do; section 13 the client, added after the four stages.
 
 ## 1. What could not be written before
 
@@ -4652,6 +4683,142 @@ To the last, NEXUS takes 1.02 times the time of Elixir for the room of 10,000 an
 
 ## 12. What this does not do
 
-No WebSocket client, so NEXUS cannot connect to another server this way. No compression (section 6). No WebSocket over HTTP/2. No Socket.IO, which is a package of its own (section 7 of the plan). No history: a client that connects again gets what is published from then on. No rooms across machines.
+No compression (section 6). The client (section 13) does not connect again by itself, follow a redirect, or offer a subprotocol. No WebSocket over HTTP/2. No Socket.IO, which is a package of its own (section 7 of the plan). No history: a client that connects again gets what is published from then on. No rooms across machines.
 
 A fault older than M10, seen in the review and not fixed: in a program with two servers, one `net.stop` may end only one of them.
+
+## 13. The client
+
+Added 2026-12-28, so that a NEXUS program can connect to another server this way. `std/README.md` has the guide, with a program that the suite runs.
+
+`websocket.connect(url, options)` opens a `ws://` socket for the task that calls it, and `websocket.receive`, `client_send`, and `client_close` use it. The calls wait, as those of `std/net` do. `wss://` is opened by `std/net/wss`, a module of its own, so that a program without it needs no OpenSSL; the certificate of the server and its name are checked. `websocket.open_over` does the handshake on a connection that is there, and refuses `wss://` on one without TLS.
+
+**The server is not trusted.** The handshake is refused for a status other than 101, HTTP other than 1.1, no `Upgrade: websocket` or `Connection: upgrade`, a missing, wrong, or second `Sec-WebSocket-Accept`, an extension or a protocol that nobody asked for, and a head over 16 KiB. A header of the program that is one of the handshake itself, or has a control byte in it, is refused before anything is sent. Frames are refused with the codes of section 3: a mask, a reserved bit, an opcode that means nothing, a control frame that is split or too long, parts out of order, and a bad close (1002); text that is not UTF-8, at the first wrong byte (1007); a message over the limit, 1 MiB, seen from the head of a frame (1009). A connection that ends without a close is an error, and so is a stop of the task, also while the server never stops sending.
+
+**Checked** on macOS arm64 and on Linux arm64 in Docker: the 20 tests of `websocket_client_test.nx` and the one of `wss_test.nx`, and on macOS with the address sanitizer, without a report. 31 checks were taken out of a copy of the client one at a time, and the tests failed for each. The Autobahn test suite as a server against the client (`tests/autobahn/run-client.sh`, sections 1 to 7, 9, and 10): 301 cases, 298 passed, 3 informational, none failed, and the same for how the connections close. Sections 12 and 13 are of compression and were left out.
+
+**Not measured, not checked.** Its speed; x86-64 by hand (CI runs the tests there once they are committed); the thread sanitizer. There is no limit on the number of parts of a message of the server, which the server side has.
+
+---
+
+# 31 — Tasks that cost little
+
+**Status:** a design, written 2026-12-28. Nothing of it is built. It rests on a prototype, measured the same day (section 2), and waits for the decisions of section 9. This is the second item of milestone M11 of `24-production-plan.md`; the first, threads that are kept, is built (`25-concurrency-threads.md`, section 3).
+
+## 1. What there is now
+
+A task is a thread of the system, with 8 MB of stack reserved. A thread that has done its task is kept for a second for the next. A connection that waits for its client holds no thread (`net.serve_turns`), so a quiet server is cheap. A task that waits *inside* a function, for a database, another service, a lock, or a channel, holds its thread for as long.
+
+What that costs:
+
+- memory for each task that waits: 29 KB on Linux, the kernel's part included (section 2);
+- time: starting a thread cost 18 microseconds and waking one 10, on Linux in Docker (M11, first item). A server that answers one request for each connection is behind Elixir for that reason in the main;
+- a limit of the system. On a Mac with macOS 27.3 (Apple M4 Max) a C program with 10,000 threads made the kernel panic and the machine restart. This was the prototype of section 2, not a NEXUS program, but a NEXUS program that starts that many tasks which wait would ask the same of the system. `http.Limits` allows 1,024 connections unless a program says more.
+
+Done when, as the plan has it: 100,000 tasks that each wait on a connection run in one program, and one that computes without waiting does not stop the others.
+
+## 2. What was measured
+
+A prototype in C and 40 lines of arm64 assembly: tasks with a stack of their own, switched without the system. It is thrown away; it has no scheduler, and its tasks wait for nothing but a switch.
+
+**Memory and time for each task that waits**, Linux arm64 in Docker (kernel 7.0.14), 2 KB of stack used:
+
+| | thread | task of the prototype |
+|---|---:|---:|
+| memory, the kernel's included | 29 KB (10,000 threads, 3 runs) | 5.2 KB (100,000 tasks) |
+| made and run to its wait | 8 to 10 µs | 0.7 to 2 µs |
+| there and back between two, without a scheduler | | 11 to 13 ns |
+
+On macOS arm64 a waiting task holds 16.2 KB, which is one page there, and a switch there and back 11 to 15 ns. Tried there with 10,000 tasks and no more.
+
+**A failure on such a stack.** The unwinding of `26-failure-isolation.md` returned to its boundary on a stack that the program made itself, twice in one task, on macOS and on Linux.
+
+**Stacks of 100,000 tasks.** A guard page under each stack, made as usual, splits the mapping: 200,023 mappings. A Linux system allows 65,530 of them unless it is told otherwise (the Docker used here allows 262,144, which is why it worked). `MADV_GUARD_INSTALL`, of Linux 6.13 and later, guards a page without a mapping of its own: 100,000 stacks of 8 MB each, with their guards, in 19 mappings, and a write into a guard was a fault.
+
+**Checks in the compiled code**, which is how a scheduler takes the processor from a task that computes. A copy of the compiler was changed to read a flag before every jump back in a loop, or to compare the stack on entry to every function, or both. Six programs of the benchmarks and a loop that adds up a list; macOS, 21 runs of each in random order, medians:
+
+| Program | flag in loops | check on entry | both |
+|---|---:|---:|---:|
+| sum of a list | +421% | +0.8% | +435% |
+| parse | +26% | -0.3% | +26% |
+| hashmap | +10% | +14% | +29% |
+| sort | +3.9% | +1.9% | +5.6% |
+| alloc, graph, churn | -7% to +0.4% | -3.5% to +0.1% | -6.5% to +0.8% |
+
+The sum loop was slowed five times over because a read that may change on the way keeps LLVM from adding several numbers at once. (The gain of `graph` is not explained; it is the size of a change in where code lands.)
+
+## 3. The design
+
+**Tasks with stacks of their own, not functions rebuilt into state machines.** A task is put down by saving its registers and taken up by restoring them, in the runtime, from any depth of calls. The compiler builds a function that waits as it builds any other, and C code called from a task may wait too. The plan expected that this milestone "changes how the compiler builds every function that waits"; with this choice it does not.
+
+**What a task holds:** its stack, its saved registers, its place in a queue, and what the runtime now keeps for each thread: the boundary of a failure and whether one is on its way, the queue of values that wait to be ended, what asks it to stop, its limit of time, and its shields. There are about ten such variables, in `runtime.c`.
+
+**The scheduler:** as many worker threads as there are processors, one queue of tasks that can run, one poller (`kqueue` or `epoll`) that puts a task back into the queue when its socket is ready or its time has come. Work stealing and a queue for each worker are not in the first version. `main` stays on the first thread of the program.
+
+**What each wait becomes:**
+
+| A task waits for | Today | Then |
+|---|---|---|
+| a socket (`std/net`, TLS) | the thread sleeps in `kevent` or `poll` | the task is put down; the poller wakes it |
+| time (`time.sleep`, a limit) | the same | the same, with a timer |
+| `sync.Mutex` | a lock of pthread | a lock that a task owns. A lock of pthread must be released by the thread that took it, and a task may go on on another |
+| `sync.when`, a channel, the end of a group, `join` | a condition of pthread | a list of the tasks that wait |
+| name lookup, files, SQLite, `extern` C that blocks | the thread blocks | the worker blocks; see section 4 |
+
+## 4. A task that computes
+
+No check is put into the code; section 2 shows what one costs. Instead, one thread watches the workers. If a worker has run the same task for 10 milliseconds while others are ready, another worker is started, and the system divides the processors between them, as it does between threads today. When the long task ends, the extra worker ends too. The same covers a C call that blocks.
+
+What this gives up: there is a most number of workers (256 is proposed, well below what the Mac did not survive). With that many tasks that compute or block in C, the rest wait. A computing task still cannot be stopped, as today.
+
+## 5. The stack
+
+8 MB of addresses for each task, as a thread has now, so that what runs in `main` runs in a task. The system gives memory only for the pages a task has used. The guard is `MADV_GUARD_INSTALL` where the system has it and a protected page where it has not; on Linux before 6.13 with the usual limit on mappings that allows about 30,000 tasks. A function whose frame is larger than a page can step over a guard of one page, which is so for threads today as well: the generated code and the C code are to be compiled with stack probes. A stack that was used deep keeps its pages until it is given back with `madvise`.
+
+On Linux with `vm.overcommit_memory` set to 2 the reservations count as used, and far fewer tasks fit.
+
+## 6. What can go wrong
+
+- **A variable of a thread, read across a switch.** A C compiler may keep the address of a `_Thread_local` variable, or of `errno`, from before a call that moved the task to another thread. Every such read in the runtime goes through a function that is not inlined.
+- **`extern` C that expects one thread.** A library that keeps something for each thread sees a task change threads between two waits. Such a library is used without a wait between, or from `main`.
+- **The sanitizers** must be told of each switch (`__sanitizer_start_switch_fiber`, `__tsan_switch_to_fiber`), or they report faults that are not there.
+- **A deadlock in C.** If every worker blocks in C and waits for what a queued task would do, and no more workers may be started, nothing moves.
+- **The x86-64 switch** is a second piece of assembly. It was not written for the prototype.
+
+## 7. Stages
+
+Each ends with the whole suite, the address and thread sanitizers, and on both Linux and macOS.
+
+1. The switch for arm64 and x86-64, stacks with guards, what a thread keeps moved into a task, and one worker. Threads stay the default; an environment variable runs the tests with tasks.
+2. The waits of section 3: sockets and timers on one poller, locks, conditions, groups, channels.
+3. Several workers and the thread that watches them.
+4. Tasks become the default, `serve_turns` uses them, and the measurement of section 8 is made.
+
+## 8. When to give it up
+
+Decided before stage 1, measured after stage 3 on Linux arm64 in Docker, against the threads of the same build:
+
+- 100,000 tasks, each waiting on a connection of its own, in one program, in at most 16 KB each with the kernel's memory;
+- the server of the HTTP benchmark answers at least 10% more requests a second with a connection for each, and no more than 5% fewer with kept connections;
+- the six programs are no more than 2% slower;
+- with one computing task for each processor, a task that was waiting answers within 50 ms;
+- the suite and the sanitizers report nothing.
+
+If one of these is not met after one round of work on what the measurement names, the tasks are taken out and threads stay. The pool of kept threads remains the result of M11.
+
+## 9. Decisions for the owner
+
+1. **Build it?** The other choice is to stop at kept threads: simpler, one kind of task, and 29 KB and a thread for each task that waits.
+2. **No checks in the code** (section 4), against the design that Go has: recommended, for the numbers of section 2.
+3. **Linux before 6.13:** about 30,000 tasks and no more (recommended), or ask the user to raise `vm.max_map_count`.
+4. **Stage 1 only, then look again** (recommended), or all four.
+
+## 10. Beside it: a borrow that the tasks of a group hold
+
+M4 left open that `task.start` takes owned values only (`25-concurrency-threads.md`, section 10). This does not need light tasks and is not part of the stages above.
+
+A sketch, for which the borrow checker was not read and which no review has seen: a call such as `task.lend(&group, &value, work)` that takes a loan on `value` which lasts as long as `group`. The end of a group waits for its tasks, so the value outlives them. The checker would need a rule it does not have: a value that holds a loan, and may therefore not be moved out of the scope of what it has lent. Reading only (`&`) could come first, since no value can be written through a `&` borrow and nothing new can race.
+
+## 11. Not measured
+
+A real handler on a task, and how much stack it uses: the 5.2 KB are for 2 KB of stack. A scheduler, its queue with several workers, and its poller. x86-64. More than 10,000 tasks on macOS. A Linux before 6.13. What the stack probes cost.

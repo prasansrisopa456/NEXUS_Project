@@ -199,6 +199,22 @@ pub fn switch_protocols(response: Response, turn: Bound<fn(&mut net.Conn, &mut S
     response
 }
 
+/// Whether the body of a response is all of the answer: false for one
+/// of `streamed`, `events`, or `switch_protocols`.
+pub fn is_whole(response: &Response) -> bool {
+    let stream = &response.stream
+    let switched = &response.switched
+    let streams = match stream {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+    let switches = match switched {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+    !streams && !switches
+}
+
 /// The text of one server-sent event: its name, which may be empty, and
 /// its data, each line of which is a line of the event.
 pub fn event(name: str, data: &String) -> String {

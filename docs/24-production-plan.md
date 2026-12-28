@@ -1,6 +1,6 @@
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 to M10 are built, M1 without a package fetched from a real host and M2 without gzip; of M11 the first item is built; M6, M7, and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 to M10 are built, M1 without a package fetched from a real host; of M11 the first item is built and the rest is designed; M6, M7, and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -10,18 +10,18 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 
 | Step | What | State | Left to do |
 |---|---|---|---|
-| M0 | What the language needs for the rest | built | a common error type |
+| M0 | What the language needs for the rest | built | nothing; errors of several kinds have a convention and no common type (`std/README.md`) |
 | M1 | Encodings, hashes, `jwt` | built | `nexus get` of a package from a real git host, which has never been done; `jwt` in a repository of its own |
-| M2 | Time, files, network, HTTP/1.1 | built in part | gzip |
+| M2 | Time, files, network, HTTP/1.1 | built | nothing |
 | M3 | SQL interface and SQLite | built | `sqlite` in a repository of its own |
-| M4 | Concurrency | built, three stages | a borrow held by any task of a group; tasks that are not threads are M11 |
+| M4 | Concurrency | built, three stages | a borrow held by any task of a group (sketched in `31-light-tasks.md`, section 10, not checked); tasks that are not threads are M11 |
 | M5 | TLS, PostgreSQL, MySQL | built | a review of the two protocols and of the use of OpenSSL by someone outside; `postgres` in a repository of its own |
 | M6 | HTTP/2 | not started | all of it |
 | M7 | HTTP/3 | not started | all of it, and only if a user needs it |
-| M8 | A failure that does not end the program | built, reviewed inside the project | a review from outside; what `26-failure-isolation.md`, section 17, lists as not covered |
-| M9 | A connection another task can write to | built, four stages, the measurement among them (`29-waiting-connections.md`) | a second passed socket; a review from outside |
-| M10 | WebSocket, publish and subscribe | built, four stages, the measurement among them (`30-websocket-pubsub.md`) | a WebSocket client; a review from outside |
-| M11 | Tasks that cost little | first item built: threads are kept | tasks that are not threads, which needs a design document and a kill criterion first |
+| M8 | A failure that does not end the program | built, reviewed inside the project | a review from outside; what `26-failure-isolation.md`, section 17, still lists as not covered, x86-64 among it |
+| M9 | A connection another task can write to | built, four stages, the measurement among them (`29-waiting-connections.md`) | a review from outside |
+| M10 | WebSocket, publish and subscribe | built, four stages, the measurement among them (`30-websocket-pubsub.md`) | a review from outside |
+| M11 | Tasks that cost little | first item built: threads are kept; the rest designed (`31-light-tasks.md`) | the owner's decisions (section 9 there), then its stages |
 | M12 | Running it, several machines | not started | all of it |
 
 **Next, in the order of section 6:**
@@ -47,15 +47,15 @@ M6 and M7 run beside these; a proxy in front covers both until then. The owner p
 |---|---|
 | A compiler for macOS Apple Silicon and Linux x86-64, with ownership, borrows, arenas, generics, traits with static dispatch, `Option`/`Result`, `for`, C FFI, operators on bits, and a destructor (`Drop`) | Tasks that are not threads. Since M4 there are threads owned by a group and asked to stop by it, a mutex that owns its value, an atomic number, a channel, and connections that wait without a thread (`std/task`, `std/sync`, `std/net`, `25-concurrency-threads.md`) |
 | Packages: `nexus.mod`, `nexus get`, `nexus.sum`, `nexus doc`, `nexus serve` | A package fetched from a real git host. `jwt` is in this repository, without a tag |
-| A standard library, `std/`, that a program imports without a `require`: encodings, JSON, a hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random bytes, `io`, `fs`, `os`, `time`, `log` | Bytes as a type, a common error type, a struct filled from JSON by its field names |
-| `std/net`, `std/net/http`, and `std/net/https`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client; TLS 1.2 and 1.3 for both | HTTP/2, HTTP/3, gzip |
+| A standard library, `std/`, that a program imports without a `require`: encodings, gzip, JSON, a hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random bytes, `io`, `fs`, `os`, `time`, `log` | Bytes as a type, a common error type, a struct filled from JSON by its field names |
+| `std/net`, `std/net/http`, and `std/net/https`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client; TLS 1.2 and 1.3 for both | HTTP/2, HTTP/3, zstd and brotli, gzip of a body as it is made |
 | `std/crypto/tls`, `rsa`, `ecdsa`, `ed25519`, `x509`, on OpenSSL | |
 | `packages/jwt`: HS256, HS384, HS512, ML-DSA-44, 65, 87, RS256, ES256, EdDSA, JWKS | A review of the ML-DSA code by anyone outside the project |
 | `std/database/sql`, a database interface, and drivers with pools: `packages/sqlite`, `packages/postgres`, `std/database/mysql`; `std/database/redis` and `std/aws` | Migrations |
 | `examples/service`: a REST service with JSON, JWT, and its data in SQLite, PostgreSQL, or MySQL, measured against Go on SQLite | A cache or a session in the service; what its threads change together so far is the rate limit and the pools |
 | A test runner (`nexus test`), and guides whose examples the suite runs | |
 | A failure that ends one task and not the program, an answer of 500 for a handler that failed, and `task.supervise` (`26-failure-isolation.md`) | |
-| A message from any task to a waiting connection, server-sent events, WebSocket, and publish and subscribe (`29-waiting-connections.md`, `30-websocket-pubsub.md`) | What else Erlang/Elixir have for a server that runs for long: tasks that cost little, a look into the running program, several machines (M11, M12) |
+| A message from any task to a waiting connection, server-sent events, WebSocket as server and client, and publish and subscribe (`29-waiting-connections.md`, `30-websocket-pubsub.md`) | What else Erlang/Elixir have for a server that runs for long: tasks that cost little, a look into the running program, several machines (M11, M12) |
 
 This table was written with the plan and brought up to date after M10.
 
@@ -88,7 +88,7 @@ It did start before: the owner ordered it, with both points still open. The firs
 
 ### M0 — What the language needs for the rest
 
-**Done, with one change:** no new type for bytes; a `String` is the bytes. See "The production plan, first part" in `20-v0.1-scope.md`. Whether a database interface needs dynamic dispatch was answered in M3: it does not. Open: a common error type.
+**Done, with one change:** no new type for bytes; a `String` is the bytes. See "The production plan, first part" in `20-v0.1-scope.md`. Whether a database interface needs dynamic dispatch was answered in M3: it does not. For errors of several kinds a convention was written 2026-12-28 (`std/README.md`, "Errors of several kinds"): an `enum` of the program that holds them, which `?` fills. There is no common type.
 
 To be checked or added before the first package, because every later one leans on them:
 
@@ -120,7 +120,7 @@ Done when: `nexus get` fetches `jwt` from a real git host, which has never been 
 
 ### M2 — Time, files, the network, and HTTP/1.1 as a package
 
-**Done**, but for gzip: every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers about 132,000 requests a second with a JWT checked on each, 1.50 times the same service in Go (`benchmarks/results/service.md`). Not built: gzip. A limit on the time of a handler came with M8, and a response sent in parts with M9. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
+**Done:** every row below is in `std/`, with `examples/service` as the service of section 2, which got its database with M3. It answers about 132,000 requests a second with a JWT checked on each, 1.50 times the same service in Go (`benchmarks/results/service.md`). gzip came 2026-12-28: `std/compress/gzip` on zlib, and the middleware `std/net/http/compress`, apart from the others so that a program without it needs no zlib. A limit on the time of a handler came with M8, and a response sent in parts with M9. A file, a listener, and a connection close by themselves, through `Drop`, which the language got for this. See "The production plan, third part" in `20-v0.1-scope.md`.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -241,7 +241,7 @@ Before M9, a connection of `serve_turns` got a turn when bytes came, when there 
 
 - a handle of a connection that any task can send to, with a limit on what waits to be sent;
 - the loop wakes for it, as it does for a socket;
-- an answer sent in parts (another of the things M2 left out; gzip, the last of them, is in section 7), and server-sent events on it;
+- an answer sent in parts (another of the things M2 left out; gzip, the last of them, came after M10), and server-sent events on it;
 - in passing: `sync.when` and `task.join` that can say they were stopped, and a listener made from a socket that the parent program passed on, for a restart that drops no connection (`25-concurrency-threads.md`, section 10).
 
 Size: medium. The design is `29-waiting-connections.md`, with the owner's decisions of 2026-12-28. It is built: a mailbox of a connection of `net.serve_turns` that any task can post to; answers of `std/net/http` sent as they are made, server-sent events among them; the measurement below, 16.4 ms to the last of 10,000 streams against 16.9 for Elixir in the same Docker (section 13 there); and `sync.when` and `task.join_or_stopped` that say they were stopped, with `net.inherited_listener` (section 14).
@@ -257,7 +257,7 @@ Done when: one task sends a message to 10,000 connections that wait, with no thr
 
 The wire protocol of Socket.IO is a package of its own in section 7, for a user whose clients speak it.
 
-Size: medium. The design and what was built are `30-websocket-pubsub.md`, 2026-12-28: `std/net/websocket`, `std/net/pubsub` (in `std`, not a package), and `examples/chat`; the defaults for safety are in its section 6, Autobahn in its section 9, and the measurement beside Elixir in its section 10.
+Size: medium. The design and what was built are `30-websocket-pubsub.md`, 2026-12-28: `std/net/websocket`, `std/net/pubsub` (in `std`, not a package), and `examples/chat`; the defaults for safety are in its section 6, Autobahn in its section 9, and the measurement beside Elixir in its section 10. A client was added after the stages, the same day (section 13 there).
 
 Done when: a chat server passes the Autobahn test suite, and holds 10,000 clients in rooms with a message to a room as the measurement of M9 has it.
 
@@ -271,6 +271,8 @@ Today a task is a thread of the system with 8 MB of stack reserved, and every tu
 - beside it, from `25-concurrency-threads.md`, section 10: a borrow held by any task of a group, and closures.
 
 Size: the pool is small. The rest is the largest item of this plan after M7, may fail, and needs its own design document and kill criterion.
+
+The design is `31-light-tasks.md`, 2026-12-28, with measurements of a prototype and a kill criterion. Nothing of it is built; it waits for the owner's decisions.
 
 Done when: 100,000 tasks that each wait on a connection run in one program, and one that computes without waiting does not stop the others.
 
@@ -325,7 +327,7 @@ In their own repositories, in the rough order that services ask for them:
 | `bcrypt`, `argon2` | — | wrap |
 | config: flags, TOML, YAML. The environment and a `.env` file are in `std/os` since M2 | `os` | write |
 | `validate` for request bodies | `json` | write |
-| `compress/gzip`, `zstd` | — | wrap zlib, zstd |
+| `compress/gzip` (since 2026-12-28 `std/compress/gzip`), `zstd` | — | wrap zlib, zstd |
 | `redis` (since 2026-12-27 `std/database/redis`) | `net`, M4 for the pool | write |
 | `migrate` for database schemas | `database/sql` | write |
 | `socketio` (the server side of Socket.IO) | `websocket` (M10) | write |

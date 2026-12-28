@@ -1,0 +1,35 @@
+// The client of `std/net/websocket` over TLS, for URLs of `wss://`. It is
+// apart from `std/net/websocket` so that only a program that speaks TLS
+// needs OpenSSL to build.
+//
+//     let mut client = wss.connect(&string_from("wss://example.com/feed"), &websocket.client_options())?
+//
+// What it gives is a `websocket.Client`, for `websocket.receive`,
+// `websocket.client_send`, and `websocket.client_close`.
+
+import "std/net"
+import "std/net/websocket"
+import "std/io"
+import "std/crypto/tls"
+
+/// Opens a WebSocket to a URL of `wss://`, or of `ws://`, as
+/// `websocket.connect` does. The certificate of the server is checked as
+/// `config` says, which `tls.client` made: it must be of a root that
+/// `config` trusts, and for the host of the URL. The time `wait` of the
+/// options is also that of the handshake of TLS.
+pub fn connect_with(config: &tls.Config, url: &String, options: &websocket.ClientOptions) -> Result<websocket.Client, io.Error> {
+    let to = match websocket.parse_url(url) {
+        Option.Some(to) => to,
+        Option.None => return Result.Err(io.Error { code: 0, message: string_from("the URL is not one of `wss://` or `ws://`") }),
+    }
+    let mut conn = net.connect(&to.host, to.port, options.wait)?
+    if to.secure {
+        tls.connect(&mut conn, &to.host, config, options.wait)?
+    }
+    websocket.open_over(conn, url, options)
+}
+
+/// `connect_with` for servers with a certificate that the system knows.
+pub fn connect(url: &String, options: &websocket.ClientOptions) -> Result<websocket.Client, io.Error> {
+    connect_with(&tls.client(), url, options)
+}

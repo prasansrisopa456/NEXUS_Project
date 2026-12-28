@@ -1,0 +1,182 @@
+// A WebSocket over TLS, from the client of `std/net/wss` to the server of
+// `std/net/https`. The certificates are those of
+// `std/crypto/tls_test.nx`, valid for a hundred years.
+
+import "std/net/wss"
+import "std/net/websocket"
+import "std/net/https"
+import "std/net/http"
+import "std/net"
+import "std/task"
+import "std/time"
+import "std/crypto/tls"
+
+fn anyone(request: &http.Request) -> Option<String> {
+    Option.Some(string_from("ann"))
+}
+
+fn same_back(seen: &mut i32, socket: &mut websocket.Socket, event: websocket.Event) {
+    match event {
+        websocket.Event.Open => {},
+        websocket.Event.Text(line) => websocket.send(socket, websocket.text(&line)),
+        websocket.Event.Binary(bytes) => websocket.send(socket, websocket.binary(&bytes)),
+    }
+}
+
+struct App {
+    sockets: Shared<websocket.Sockets>,
+}
+
+fn to_socket(app: &App, request: &mut http.Request) -> http.Response {
+    websocket.accept(&app.sockets, request, 0, same_back)
+}
+
+fn serve(listener: net.Listener) {
+    let config = match tls.server(&server_certificate(), &server_key()) {
+        Result.Ok(config) => config,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        },
+    }
+    let none: List<String> = list_new()
+    let mut options = websocket.options(none)
+    options.without_origin = true
+    options.message = 200000
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/ws", bind(App { sockets: websocket.sockets(options, bound(anyone)) }, to_socket))
+    https.run(listener, http.handler(router), http.limits(), config)
+}
+
+fn has(text: &String, part: str) -> bool {
+    let part = string_from(part)
+    let size = string_len(&part)
+    for at in 0..string_len(text) - size + 1 {
+        if string_eq(&text[at..at + size], &part) {
+            return true
+        }
+    }
+    false
+}
+
+fn trusting() -> tls.Config {
+    let mut config = tls.client()
+    match tls.add_root(&mut config, &root()) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    config
+}
+
+fn address(port: i32) -> String {
+    let mut url = string_from("wss://127.0.0.1:")
+    string_push_int(&mut url, port as i64)
+    string_push_str(&mut url, "/ws")
+    url
+}
+
+fn test_a_socket_over_tls() {
+    let listener = match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        },
+    }
+    let url = address(net.port(&listener))
+    let group = task.group()
+    assert(task.start_with(&group, listener, serve))
+    let options = websocket.client_options()
+
+    let mut client = match wss.connect_with(&trusting(), &url, &options) {
+        Result.Ok(client) => client,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        },
+    }
+    // More than one record of TLS each way.
+    let mut big = string_new()
+    for at in 0..15000 {
+        string_push_str(&mut big, "0123456789")
+    }
+    match websocket.client_send(&mut client, &websocket.text(&big)) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    match websocket.receive(&mut client, 5 * time.SECOND) {
+        Result.Ok(websocket.Received.Text(line)) => assert(string_eq(&line, &big)),
+        _ => assert(false),
+    }
+    match websocket.receive(&mut client, 50 * time.MILLISECOND) {
+        Result.Ok(websocket.Received.Nothing) => {},
+        _ => assert(false),
+    }
+    match websocket.client_close(&mut client, 1000, "") {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    match websocket.receive(&mut client, 5 * time.SECOND) {
+        Result.Ok(websocket.Received.Closed(code, _)) => assert(code == 1000),
+        _ => assert(false),
+    }
+
+    // The certificate is of a root that the system does not know.
+    match wss.connect(&url, &options) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(error.code != 0),
+    }
+    // It is for 127.0.0.1, and not for another name of the same address.
+    let mut other = string_from("wss://127.1:")
+    string_append(&mut other, &url[string_len(&string_from("wss://127.0.0.1:"))..])
+    match wss.connect_with(&trusting(), &other, &options) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(has(&error.message, "certificate")),
+    }
+    net.stop()
+    task.wait(&group)
+}
+
+fn root() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN CERTIFICATE-----\n")
+    string_push_str(&mut pem, "MIIBejCCASCgAwIBAgIUbsiV/pi2M674JK20s6j1o/LDu1wwCgYIKoZIzj0EAwIw\n")
+    string_push_str(&mut pem, "GjEYMBYGA1UEAwwPTkVYVVMgdGVzdCByb290MCAXDTI2MTIyNzAwMjUwNFoYDzIx\n")
+    string_push_str(&mut pem, "MjYxMjAzMDAyNTA0WjAaMRgwFgYDVQQDDA9ORVhVUyB0ZXN0IHJvb3QwWTATBgcq\n")
+    string_push_str(&mut pem, "hkjOPQIBBggqhkjOPQMBBwNCAASLW/jn53WpTscDgtJzRNCg8PGaXqYhNnDAnDpw\n")
+    string_push_str(&mut pem, "V3byM491f0GHq0SS8iDC24yRxBvHgOA9oEmpeoceTV3EzlOuo0IwQDAdBgNVHQ4E\n")
+    string_push_str(&mut pem, "FgQUEKNPeOm6FbiYZoCdfPfiBLFCywQwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8B\n")
+    string_push_str(&mut pem, "Af8EBAMCAQYwCgYIKoZIzj0EAwIDSAAwRQIhAIdwLShHpZMHfM55XFQ4yPdBNAnz\n")
+    string_push_str(&mut pem, "t0EmtMTJ9qxQoCJeAiBXMHO2OE/VgbyePTZ9FLDzNh1EklL1Egm52c6YulfRkQ==\n")
+    string_push_str(&mut pem, "-----END CERTIFICATE-----\n")
+    pem
+}
+
+fn server_certificate() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN CERTIFICATE-----\n")
+    string_push_str(&mut pem, "MIIBwjCCAWigAwIBAgIUOLVM7h4lPnrA4gsx51chxN28N5swCgYIKoZIzj0EAwIw\n")
+    string_push_str(&mut pem, "GjEYMBYGA1UEAwwPTkVYVVMgdGVzdCByb290MCAXDTI2MTIyNzAwMjUwNFoYDzIx\n")
+    string_push_str(&mut pem, "MjYxMjAzMDAyNTA0WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIB\n")
+    string_push_str(&mut pem, "BggqhkjOPQMBBwNCAATujvpnIsnzakKDdjHXvpcB8vhx7E+CaD8AGBPZYLu156K1\n")
+    string_push_str(&mut pem, "e07ZaIYvuN4YzFiSoGGrSpCMHQWZks8jm3OnLq3to4GPMIGMMBoGA1UdEQQTMBGC\n")
+    string_push_str(&mut pem, "CWxvY2FsaG9zdIcEfwAAATAJBgNVHRMEAjAAMBMGA1UdJQQMMAoGCCsGAQUFBwMB\n")
+    string_push_str(&mut pem, "MA4GA1UdDwEB/wQEAwIHgDAdBgNVHQ4EFgQUOwvGdAN27ALpJKPc4eeVcYhzqRYw\n")
+    string_push_str(&mut pem, "HwYDVR0jBBgwFoAUEKNPeOm6FbiYZoCdfPfiBLFCywQwCgYIKoZIzj0EAwIDSAAw\n")
+    string_push_str(&mut pem, "RQIgbSXbX7FxN2A4ubIs3GPBq1NB/cNVOLrYf0BPBS+5jV8CIQD1Z568yPRqqXQV\n")
+    string_push_str(&mut pem, "jWU19s7nO0K2XgbHrIWBkXMehp1ZPA==\n")
+    string_push_str(&mut pem, "-----END CERTIFICATE-----\n")
+    pem
+}
+
+fn server_key() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN PRIVATE KEY-----\n")
+    string_push_str(&mut pem, "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgkLxS9C1x5sLgeQGH\n")
+    string_push_str(&mut pem, "sh3MPhFXHQZCY7qixUeGwaNIYb+hRANCAATujvpnIsnzakKDdjHXvpcB8vhx7E+C\n")
+    string_push_str(&mut pem, "aD8AGBPZYLu156K1e07ZaIYvuN4YzFiSoGGrSpCMHQWZks8jm3OnLq3t\n")
+    string_push_str(&mut pem, "-----END PRIVATE KEY-----\n")
+    pem
+}

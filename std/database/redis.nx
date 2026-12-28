@@ -221,6 +221,11 @@ fn encode(args: &List<String>) -> String {
 }
 
 fn send(link: &mut Link, args: &List<String>) -> Result<i32, Error> {
+    // A call failed before it had read the answer to its command, and
+    // that answer would be taken for the one to this.
+    if link.owed {
+        link.broken = true
+    }
     if link.broken {
         return Result.Err(gone("the connection is broken"))
     }

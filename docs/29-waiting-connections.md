@@ -190,11 +190,11 @@ Done 2026-12-28.
 
 **Programs that call `when` change**, as section 9 decided: they now take the value out of an `Option`. A `work` that returned nothing no longer compiles with `when`, because an `Option` holds a value; `std/task` had one, and it returns a number now.
 
-**A listener that the parent passed on.** `net.inherited_listener()` gives the socket number 3 if `LISTEN_PID` names this process, `LISTEN_FDS` is at least 1, and it is a TCP socket that listens. It is looked at before `main`: a number that is open then cannot be taken by anything the program opens later, so safe code cannot make two owners of one socket. macOS has no answer to `SO_ACCEPTCONN`, and the state of TCP is asked there instead.
+**A listener that the parent passed on.** `net.inherited_listener()` gave the socket number 3 if `LISTEN_PID` names this process, `LISTEN_FDS` is at least 1, and it is a TCP socket that listens. It is looked at before `main`: a number that is open then cannot be taken by anything the program opens later, so safe code cannot make two owners of one socket. macOS has no answer to `SO_ACCEPTCONN`, and the state of TCP is asked there instead.
 
 **What differs from the design.**
 
-- Only the first socket is given. A program with two, such as HTTP and HTTPS, gets one of them this way.
+- Only the first socket was given when the stage was done. Since 2026-12-28 each call gives the next passed socket, so a program with two, such as HTTP and HTTPS, gets both; one that is no TCP listener is passed over. The test passes two, and a local socket before a TCP one.
 - A socket that is not TCP, such as a local one, is not taken: `std/net` has no listener of that kind.
 - The passed socket is set not to block. Two programs may wait on it while one takes over from the other, and `accept` would otherwise hold the one that comes second.
 - `serve_turns`, and so `net/http`, stops watching a passed socket when `stop` is called. It used to accept a connection while stopping and close it at once, which for a socket that the next program will serve is a refusal. A listener that the program opened itself is treated as before.

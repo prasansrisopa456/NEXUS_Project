@@ -21,8 +21,8 @@ Five things hold for the library:
 
 - **Bytes are a `String`.** A `String` holds any bytes, as a string does in Go; text is UTF-8 by convention. `string_byte` reads one byte and `string_push` adds one.
 - **What can fail returns an `Option` or a `Result`**, and `?` passes the failure on. Nothing here stops the program for bad input from outside. A function stops the program only for a mistake of the caller, and its comment says so.
-- **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `task`, and `sync`. Two of these have more: `sync` is where a lock that is held is what makes a `&mut` borrow right, and `task` hands its work, and in `each` the elements of a list, to other threads by address. `database/sql`, `net/http` and its middleware, `net/websocket`, and `net/pubsub` use it only for calls of the task runtime: to report or pass on a failure, and to limit the time of a handler. Everything else is NEXUS that the compiler checks.
-- **Only TLS and the public keys need a library that the system may not have**: OpenSSL 3.0 or later with its header and `pkg-config`. A program that imports neither `crypto/tls`, `crypto/pkey`, nor what is built on them (`net/https`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) is built without it.
+- **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `task`, and `sync`. Two of these have more: `sync` is where a lock that is held is what makes a `&mut` borrow right, and `task` hands its work, and in `each` the elements of a list, to other threads by address. `database/sql`, `net/http` and its middleware, `net/websocket`, and `net/pubsub` use it only for calls of the task runtime: to report or pass on a failure, and to limit the time of a handler. Everything else is NEXUS that the compiler checks.
+- **Only TLS, the public keys, and gzip need a library of the system.** The first two need OpenSSL 3.0 or later with its header and `pkg-config`: a program that imports neither `crypto/tls`, `crypto/pkey`, nor what is built on them (`net/https`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) is built without it. `compress/gzip` and `net/http/compress` need zlib and its header (`zlib1g-dev` on Debian).
 - **What holds something of the system gives it back by itself.** A file, a connection, and a listener are closed when their owner ends, on every way out of a function. This is the `Drop` trait of the language, which a program can use for its own types (see `docs/20-v0.1-scope.md`).
 
 Every example on this page that has its output under it is run by the test suite. `nexus doc std/<file>.nx` prints every public name of a module with its comment.
@@ -33,6 +33,7 @@ Every example on this page that has its output under it is run by the test suite
 | [`std/encoding/base64`](#stdencodingbase64) | bytes as base 64, standard and for URLs |
 | [`std/encoding/json`](#stdencodingjson) | JSON text and values |
 | [`std/collections/map`](#stdcollectionsmap) | a hash map |
+| [`std/compress/gzip`](#stdcompressgzip) | gzip, by the zlib of the system |
 | [`std/crypto/sha256`](#stdcryptosha256-sha512-sha1) | SHA-256 |
 | [`std/crypto/sha512`](#stdcryptosha256-sha512-sha1) | SHA-512 and SHA-384 |
 | [`std/crypto/sha1`](#stdcryptosha256-sha512-sha1) | SHA-1, for old protocols only |
@@ -57,9 +58,54 @@ Every example on this page that has its output under it is run by the test suite
 | [`std/net`](#stdnet) | TCP, UDP, and the addresses of a name |
 | [`std/net/http`](#stdnethttp) | an HTTP/1.1 server, a router, and a client |
 | [`std/net/https`](#stdnethttps) | that server and client over TLS |
-| [`std/net/websocket`](#stdnetwebsocket) | WebSocket on that server |
+| [`std/net/websocket`](#stdnetwebsocket-stdnetwss) | WebSocket on that server, and a client |
+| [`std/net/wss`](#stdnetwebsocket-stdnetwss) | the client of WebSocket over TLS |
 | [`std/net/pubsub`](#stdnetpubsub) | rooms by name, one message to many |
 | [`std/net/http/middleware`](#stdnethttpmiddleware) | request id, access log, CORS, security headers, tokens, rate limit |
+| [`std/net/http/compress`](#stdnethttpcompress) | answers sent with gzip |
+
+## Errors of several kinds
+
+Each module says what failed with a type of its own: `io.Error`, `json.Error`, `sql.Error`, and so on. A function that meets several of them returns an `enum` of its own, with one variant for each, and `?` wraps the error it passes on in the variant that holds that type. There is no one error type for all of them.
+
+```nexus
+import "std/io"
+import "std/fs"
+import "std/encoding/json"
+
+enum LoadError {
+    File(io.Error),
+    Text(json.Error),
+}
+
+fn load(path: &String) -> Result<json.Value, LoadError> {
+    let text = fs.read_file(path)?
+    Result.Ok(json.parse(&text)?)
+}
+
+fn report(path: str) {
+    match load(&string_from(path)) {
+        Result.Ok(value) => print(&json.write(&value)),
+        Result.Err(failure) => {
+            match failure {
+                LoadError.File(error) => print(&error.message),
+                LoadError.Text(error) => print(error.message),
+            }
+        }
+    }
+}
+
+fn main() {
+    report("no-such-file.json")
+    // Empty, so it is not JSON.
+    report("/dev/null")
+}
+```
+
+```text
+No such file or directory
+unexpected end of text
+```
 
 ## `std/encoding/hex`
 
@@ -206,6 +252,47 @@ tea
 rice
 2
 ```
+
+## `std/compress/gzip`
+
+gzip (RFC 1952) through the zlib of the system. `compress(bytes, level)` gives what `gunzip` reads; `level` goes from 1, the fastest, to 9, the shortest, and `gzip.LEVEL` is 6, as the `gzip` command has it. `decompress(bytes, most)` gives the bytes back, or a `Refusal`, which `reason` puts in words: `TooLong`, `Truncated`, `Corrupt`, or `Trailing`.
+
+```nexus
+import "std/compress/gzip"
+
+fn show(bytes: &String, most: i32) {
+    match gzip.decompress(bytes, most) {
+        Result.Ok(text) => print(string_len(&text)),
+        Result.Err(refusal) => print(gzip.reason(&refusal)),
+    }
+}
+
+fn main() {
+    let mut text = string_new()
+    for _ in 0..1000 {
+        string_push_str(&mut text, "NEXUS ")
+    }
+    let mut small = gzip.compress(&text, gzip.LEVEL)
+    print(string_len(&small) < 100)
+    show(&small, 6000)
+    show(&small, 5999)
+    show(&string_slice(&small, 0, 20), 6000)
+    show(&text, 6000)
+    string_append(&mut small, &string_from("and more"))
+    show(&small, 6000)
+}
+```
+
+```text
+true
+6000
+the decompressed data is longer than the limit
+the compressed data ends too early
+the data is not gzip, or is damaged
+something else follows the compressed data
+```
+
+The limit has no default, because a few bytes of gzip can stand for a thousand times as many: whoever takes them from outside says how many are too many, and at the limit it stops. Several compressed pieces one after the other, as `cat a.gz b.gz` makes them, are read as one, with one limit for all. Anything else after the end is refused, and nothing is given of data that is refused. The whole input and the whole result are in memory: there is no reading piece by piece.
 
 ## `std/crypto/sha256`, `sha512`, `sha1`
 
@@ -1267,7 +1354,7 @@ A service that has no module is asked with `aws.send` or `aws.json_call`.
 
 Reading and writing wait without end unless a time is set: `read_within(conn, length)` gives all reads from now on that long together, after which a read fails with an error for which `timed_out(error)` is true; `write_within(conn, length)` is the same for writes. Less than a microsecond is no time: `read_within(conn, 1)` makes a read take what is there and not wait. A server sets these, or a client that says nothing holds a thread for ever.
 
-`inherited_listener()` is the `Listener` on a socket that the parent program opened and passed on, as systemd does for a socket unit: the first of the descriptors that `LISTEN_FDS` counts, if `LISTEN_PID` names this process and it is a TCP socket that listens. It is `Option.None` if there is none, and once it has been given. The parent holds the socket while the program is restarted, so who connects meanwhile waits and is not refused; `serve_turns` and `net/http` on it take no new connection once `stop` was called, and leave it to the next program.
+`inherited_listener()` is a `Listener` on a socket that the parent program opened and passed on, as systemd does for a socket unit: one for each call, in the order that `LISTEN_FDS` counts them, if `LISTEN_PID` names this process; a descriptor that is not a TCP socket that listens is passed over, and at most 16 are looked at. It is `Option.None` if there is none, and once each has been given. The parent holds the sockets while the program is restarted, so who connects meanwhile waits and is not refused; `serve_turns` and `net/http` on it take no new connection once `stop` was called, and leave it to the next program.
 
 ```ini
 # app.socket
@@ -1632,7 +1719,7 @@ A connection waits without a thread as under `http.run`, and its handshake must 
     let answer = https.get(&http.client(), &string_from("https://example.com/"))?
     print(answer.status)
 
-## `std/net/websocket`
+## `std/net/websocket`, `std/net/wss`
 
 WebSocket (RFC 6455) on the server of `std/net/http`. A handler answers a request with a socket, and from then on the program's function is given each message of the client. What the program keeps for a socket is a value of its own type, which that function may change; it needs no lock, since the events of one socket come one at a time, on a thread.
 
@@ -1742,9 +1829,108 @@ The times of a client do not run while the program's function runs for it. A fra
 
 **What stays with the program**: whether a password, cookie, or token is right; what a user may do with each message; the shape of what it parses; keeping tokens out of the query, which ends up in logs.
 
-**What it does not do.** No client of WebSocket. No compression, and no other extension. No WebSocket over HTTP/2.
+**What the server does not do.** No compression, and no other extension. No WebSocket over HTTP/2.
 
-`tests/autobahn/run.sh` runs the Autobahn test suite against a server of this module.
+`tests/autobahn/run.sh` runs the Autobahn test suite against a server of this module, and `tests/autobahn/run-client.sh` against its client.
+
+### A client
+
+`connect(url, options)` opens a socket to a server, on a connection of its own, for the task that calls it. The calls wait, as those of `std/net` do.
+
+```nexus
+import "std/net/http"
+import "std/net/websocket"
+import "std/net"
+import "std/io"
+import "std/task"
+import "std/time"
+
+// A server to talk to, which sends back what it is sent.
+fn anyone(request: &http.Request) -> Option<String> {
+    Option.Some(string_new())
+}
+
+fn hear(seat: &mut i32, socket: &mut websocket.Socket, event: websocket.Event) {
+    match event {
+        websocket.Event.Text(line) => websocket.send(socket, websocket.text(&line)),
+        _ => {},
+    }
+}
+
+struct App {
+    sockets: Shared<websocket.Sockets>,
+}
+
+fn echo(app: &App, request: &mut http.Request) -> http.Response {
+    websocket.accept(&app.sockets, request, 0, hear)
+}
+
+fn serve(listener: net.Listener) {
+    let none: List<String> = list_new()
+    let mut options = websocket.options(none)
+    options.without_origin = true
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/echo", bind(App { sockets: websocket.sockets(options, bound(anyone)) }, echo))
+    http.run(listener, http.handler(router), http.limits())
+}
+
+fn talk(url: &String) -> Result<i32, io.Error> {
+    let mut client = websocket.connect(url, &websocket.client_options())?
+    websocket.client_send(&mut client, &websocket.text(&string_from("hello")))?
+    loop {
+        match websocket.receive(&mut client, 5 * time.SECOND)? {
+            websocket.Received.Text(line) => {
+                print(&line)
+                websocket.client_close(&mut client, 1000, "done")?
+            },
+            websocket.Received.Binary(_) => {},
+            websocket.Received.Closed(code, reason) => return Result.Ok(code),
+            websocket.Received.Nothing => print("nothing for 5 seconds"),
+        }
+    }
+}
+
+fn main() {
+    match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Ok(listener) => {
+            let mut url = string_from("ws://127.0.0.1:")
+            string_push_int(&mut url, net.port(&listener) as i64)
+            string_push_str(&mut url, "/echo")
+            let group = task.group()
+            task.start_with(&group, listener, serve)
+            match talk(&url) {
+                Result.Ok(code) => print(code),
+                Result.Err(error) => print(&error.message),
+            }
+            net.stop()
+            task.wait(&group)
+        },
+        Result.Err(error) => print(&error.message),
+    }
+}
+```
+
+```text
+hello
+1000
+```
+
+`receive(client, wait)` gives the next thing: `Text` (which is UTF-8), `Binary`, `Closed` with the code and the reason of the server (1005 if it gave no code), or `Nothing` when the wait is over; what has come of a message is kept for the next call. Below zero it waits without end, and with 0 it takes what is there. A program that has something of its own to say meanwhile gives it a short wait. It is also what answers the pings of the server, so a program that only sends calls it now and then.
+
+`client_send` waits until the connection has taken the message, and `client_close(client, code, reason)` says that the client ends the socket. Neither waits for an answer: `receive` until `Closed` gives what the server still had to say. A `Client` that is dropped closes its connection, without a frame of close.
+
+**`wss://`** is opened by `std/net/wss`, a module of its own so that a program without it needs no OpenSSL: `wss.connect(url, options)`, and `wss.connect_with(&config, url, options)` for a root that the system does not know. The certificate of the server and its name are checked. `websocket.connect` refuses such a URL, and `open_over(conn, url, options)`, which does the handshake on a connection that is there already, refuses it on one without TLS.
+
+| Field of `ClientOptions` | What `client_options` gives |
+|---|---|
+| `headers`: sent with the handshake, such as `Authorization` or `Origin`. One of the handshake itself, or one with a control byte in it, is an error | none |
+| `message`: the largest message of the server, seen from the head of a frame before its bytes are kept (1009) | 1 MiB |
+| `wait`: for connecting, and again for the handshake | 30 seconds |
+| `write_time`: how long the server may take to accept what is written | 30 seconds |
+
+The server is not trusted. An answer that is not 101, is not to this handshake (`Sec-WebSocket-Accept`), or agrees to an extension or a protocol that nobody asked for is an error of `connect`. A frame with a mask, a reserved bit, an opcode that means nothing, a control frame that is split or too long, parts of a message out of order, and a bad close end the socket with 1002, and text that is not UTF-8 with 1007: `receive` gives an error that says which. An error too is a connection that ended without a close. A task that was asked to stop gets the error for which `net.stopped` is true.
+
+**What the client does not do.** It does not connect again by itself, follow a redirect, or offer a subprotocol or compression.
 
 ## `std/net/pubsub`
 
@@ -1888,6 +2074,65 @@ Nothing stops a handler from outside, so `time_limit` limits what it waits for. 
 
 Each `rate_limit` has a table of 8192 addresses of its own, in a `sync.Mutex` that the threads of the server share; with more addresses than that at a time, some share a count, which can refuse a client early and never lets one through. The address is that of the connection: behind a proxy it is the proxy's for every client, and the limit belongs in the proxy.
 
+## `std/net/http/compress`
+
+`compress.gzip(next, compress.rules())` is a middleware that compresses answers for the clients whose `Accept-Encoding` takes gzip. It is apart from `std/net/http/middleware` so that a program without it needs no zlib. `rules()` is level 6 for bodies from 1024 bytes on.
+
+```nexus
+import "std/net/http"
+import "std/net/http/compress"
+
+fn list(request: &mut http.Request) -> http.Response {
+    let mut body = string_new()
+    for _ in 0..1000 {
+        string_push_str(&mut body, "one more line\n")
+    }
+    let mut response = http.respond(200, "text/plain", body)
+    http.add_header(&mut response, "ETag", "\"v1\"")
+    response
+}
+
+// The answer has a secret beside something that the client sent.
+fn form(request: &mut http.Request) -> http.Response {
+    compress.leave(request)
+    list(request)
+}
+
+fn show(handler: Bound<fn(&mut http.Request) -> http.Response>) {
+    let around = compress.gzip(handler, compress.rules())
+    let mut request = http.request("GET", "/", string_new())
+    http.set_request_header(&mut request, "Accept-Encoding", &string_from("gzip, br"))
+    let response = around(&mut request)
+    print(string_len(&response.body) < 14000)
+    for header in &response.headers {
+        let mut line = string_clone(&header.name)
+        string_push_str(&mut line, ": ")
+        string_append(&mut line, &header.value)
+        print(&line)
+    }
+}
+
+fn main() {
+    show(bound(list))
+    show(bound(form))
+}
+```
+
+```text
+true
+Content-Type: text/plain
+ETag: W/"v1"
+Vary: Accept-Encoding
+Content-Encoding: gzip
+false
+Content-Type: text/plain
+ETag: "v1"
+```
+
+Text, JSON, XML, JavaScript, YAML, and WebAssembly are compressed. An answer is left as it is if it is streamed (`streamed`, `events`), switches the protocol, has status 204, 206, or 304, has a `Content-Encoding`, a `Content-Range`, or a checksum of its bytes, or would not get shorter. A strong `ETag` becomes a weak one when the body is compressed, so a handler that compares `If-None-Match` must pass over `W/`. `HEAD` has the headers of `GET`, with the compressed length.
+
+**Do not compress an answer that has a secret and repeats something from the request.** A guess that is like the secret makes such an answer shorter, and the length can be seen from outside, over TLS too (the attack is called BREACH). Call `compress.leave(request)` in the handler, or put the middleware around the other routes only.
+
 ## What is not here
 
-The plan in `docs/24-production-plan.md` has what comes next: HTTP/2 and HTTP/3, tasks that cost little, and several machines (M6, M7, M11, and M12). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, no way to start another program, and no gzip in `std/net/http/middleware`, which waits for `compress/gzip`.
+The plan in `docs/24-production-plan.md` has what comes next: HTTP/2 and HTTP/3, tasks that cost little, and several machines (M6, M7, M11, and M12). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, no way to start another program, no gzip piece by piece, and no zstd or brotli.

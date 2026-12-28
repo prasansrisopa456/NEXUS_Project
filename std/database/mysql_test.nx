@@ -15,6 +15,8 @@ import "std/os"
 import "std/task"
 import "std/time"
 
+extern "link_test.c" fn nxlink_test_fail_reads(port: i32) -> i32
+
 fn is(text: &String, expected: str) -> bool {
     string_eq(text, &string_from(expected))
 }
@@ -237,7 +239,72 @@ fn test_bytes_before_tls() {
     assert(contains(&message, "before TLS"))
 }
 
+fn takes(pool: &mysql.Pool) -> i32 {
+    match mysql.take(pool) {
+        Result.Ok(_) => 1,
+        Result.Err(_) => 0,
+    }
+}
+
+// A pool of one: a place that was not given back would make the second
+// take wait and be refused, and not fail as the first did.
+fn test_a_connection_that_failed_to_open_gives_its_place_back() {
+    let mut config = mysql.config("127.0.0.1", "nexus", "secret", "nexus")
+    config.port = 1
+    config.wait = 2 * time.SECOND
+    mysql.without_tls(&mut config)
+    string_push(&mut config.host, 0)
+    let pool = mysql.pool(config, 1)
+    for _ in 0..3 {
+        match task.attempt(&pool, takes) {
+            Result.Ok(_) => assert(false),
+            Result.Err(failure) => assert(contains(&failure.message, "0 byte")),
+        }
+    }
+}
+
 // ---- with a server ----
+
+struct Asked {
+    pool: mysql.Pool,
+    port: i32,
+}
+
+fn asks_and_fails(asked: &Asked) -> i32 {
+    let mut db = ok(mysql.take(&asked.pool))
+    assert(unsafe { nxlink_test_fail_reads(asked.port) } == 0)
+    db.execute("DO 1", &sql.params())
+    0
+}
+
+// A call that fails between a command and its answer, here the one that
+// prepares a statement: its connection does not go back to the pool,
+// where the next user would read that answer as its own.
+fn test_a_connection_that_owes_an_answer_is_not_given_back() {
+    let mut answer = greeting(0x8200, 0x0108)
+    // The client is logged in.
+    add_hex(&mut answer, "0700000200000002000000")
+    let listener = match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+    let port = net.port(&listener)
+    let mut config = mysql.config("127.0.0.1", "nexus", "secret", "nexus")
+    config.port = port
+    config.wait = 5 * time.SECOND
+    mysql.without_tls(&mut config)
+    let group = task.group()
+    assert(task.start_with(&group, Fake { listener: listener, answer: answer }, hear_out))
+    let asked = Asked { pool: mysql.pool(config, 1), port: port }
+    match task.attempt(&asked, asks_and_fails) {
+        Result.Ok(_) => assert(false),
+        Result.Err(failure) => assert(is(&failure.message, "the read of the test failed")),
+    }
+    assert(mysql.drain_pool(&asked.pool) == 0)
+}
 
 fn port() -> i32 {
     match os.env("NEXUS_TEST_MYSQL_PORT") {

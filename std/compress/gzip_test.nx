@@ -1,0 +1,168 @@
+// gzip against bytes that another implementation made, and everything
+// that is refused.
+
+import "std/compress/gzip"
+import "std/crypto/rand"
+import "std/encoding/hex"
+
+fn from_hex(digits: str) -> String {
+    match hex.decode(&string_from(digits)) {
+        Option.Some(bytes) => bytes,
+        Option.None => {
+            assert(false)
+            string_new()
+        },
+    }
+}
+
+// `gzip -9 story.txt` of GNU gzip 1.13, which has a deflate of its own
+// and not that of zlib. The name of the file and its time are in it.
+fn vector() -> String {
+    from_hex("1f8b0808a0c2316b020373746f72792e747874008dd1b90d80301005d19c2ab6043e37e538308738656f80a81ed1c1e413cddbd7335a69d764c13c3e6ebe04b7f95d6f3bc216b3e5e54a1e53b1ffa16858d1b0a66143c396861d0d7b1a0e341cf1704e836d847184758479847d848184858489448c3e741144753e030000")
+}
+
+fn story() -> String {
+    let mut text = string_new()
+    for i in 0..20 {
+        string_push_str(&mut text, "line ")
+        string_push_int(&mut text, i as i64)
+        string_push_str(&mut text, " of a text that gzip makes shorter\n")
+    }
+    text
+}
+
+fn gives(bytes: &String, most: i32, expected: &String) -> bool {
+    match gzip.decompress(bytes, most) {
+        Result.Ok(text) => string_eq(&text, expected),
+        Result.Err(_) => false,
+    }
+}
+
+// The refusal as a letter, or `-` for bytes that were taken.
+fn refusal(bytes: &String, most: i32) -> i32 {
+    match gzip.decompress(bytes, most) {
+        Result.Ok(_) => '-',
+        Result.Err(why) => match why {
+            gzip.Refusal.TooLong => 'l',
+            gzip.Refusal.Truncated => 't',
+            gzip.Refusal.Corrupt => 'c',
+            gzip.Refusal.Trailing => 'g',
+        },
+    }
+}
+
+fn joined(first: &String, second: &String) -> String {
+    let mut both = string_clone(first)
+    string_append(&mut both, second)
+    both
+}
+
+fn test_what_another_implementation_made() {
+    assert(gives(&vector(), 100000, &story()))
+    // `printf '' | gzip -n` and `printf 'a' | gzip -n`.
+    assert(gives(&from_hex("1f8b080000000000000303000000000000000000"), 0, &string_new()))
+    assert(gives(&from_hex("1f8b08000000000000034b040043beb7e801000000"), 1, &string_from("a")))
+}
+
+fn test_there_and_back() {
+    let mut every = string_new()
+    for i in 0..256 {
+        string_push(&mut every, i)
+    }
+    // Longer than the window of 32 KiB, and it does not get shorter.
+    let noise = rand.bytes(300000)
+    let mut texts = list_new()
+    list_push(&mut texts, string_new())
+    list_push(&mut texts, string_from("a"))
+    list_push(&mut texts, every)
+    list_push(&mut texts, story())
+    list_push(&mut texts, noise)
+    for level in 1..10 {
+        for bytes in &texts {
+            let small = gzip.compress(bytes, level)
+            assert(gives(&small, string_len(bytes), bytes))
+            assert(string_len(&small) <= string_len(bytes) + 200)
+        }
+    }
+    assert(string_len(&gzip.compress(&story(), gzip.LEVEL)) < 200)
+    // No time and no name: the same bytes each time.
+    assert(string_eq(&gzip.compress(&story(), 9), &gzip.compress(&story(), 9)))
+}
+
+fn test_the_limit() {
+    let length = string_len(&story())
+    assert(gives(&vector(), length, &story()))
+    assert(refusal(&vector(), length - 1) == 'l')
+    assert(refusal(&vector(), 1) == 'l')
+    assert(refusal(&vector(), 0) == 'l')
+    assert(gives(&vector(), 0x7fffffff, &story()))
+
+    // 8 MiB of the same byte in some 8 KiB.
+    let mut zeros = string_new()
+    for _ in 0..8 * 1024 * 1024 {
+        string_push(&mut zeros, 0)
+    }
+    let bomb = gzip.compress(&zeros, 9)
+    assert(string_len(&bomb) < 10000)
+    assert(refusal(&bomb, 100000) == 'l')
+    assert(refusal(&bomb, 8 * 1024 * 1024 - 1) == 'l')
+    assert(gives(&bomb, 8 * 1024 * 1024, &zeros))
+}
+
+fn test_bytes_that_end_too_early() {
+    let whole = vector()
+    for length in 0..string_len(&whole) {
+        assert(refusal(&string_slice(&whole, 0, length), 100000) == 't')
+    }
+}
+
+fn test_damaged_bytes() {
+    let whole = vector()
+    // After the ten bytes of the head and the name `story.txt` and its
+    // 0: the data, its checksum, and its length.
+    for at in 20..string_len(&whole) {
+        let mut bad = string_slice(&whole, 0, at)
+        string_push(&mut bad, string_byte(&whole, at) ^ 1)
+        string_append(&mut bad, &string_slice(&whole, at + 1, string_len(&whole)))
+        assert(refusal(&bad, 100000) != '-')
+    }
+    // The last four bytes are the length, and the four before them the
+    // checksum.
+    for at in string_len(&whole) - 8..string_len(&whole) {
+        let mut bad = string_slice(&whole, 0, at)
+        string_push(&mut bad, string_byte(&whole, at) ^ 255)
+        string_append(&mut bad, &string_slice(&whole, at + 1, string_len(&whole)))
+        assert(refusal(&bad, 100000) == 'c')
+    }
+    assert(refusal(&string_from("not compressed at all"), 100000) == 'c')
+    // The same data as zlib writes it, without the head of gzip.
+    assert(refusal(&from_hex("789c4b040000620062"), 100000) == 'c')
+}
+
+fn test_what_follows_the_end() {
+    let whole = vector()
+    assert(refusal(&joined(&whole, &string_from("x")), 100000) == 'g')
+    assert(refusal(&joined(&whole, &string_from("more text")), 100000) == 'g')
+    assert(refusal(&joined(&whole, &from_hex("00")), 100000) == 'g')
+    assert(refusal(&joined(&whole, &from_hex("1f00")), 100000) == 'g')
+    // The start of another piece, which ends too early.
+    assert(refusal(&joined(&whole, &from_hex("1f")), 100000) == 't')
+    assert(refusal(&joined(&whole, &from_hex("1f8b08")), 100000) == 't')
+}
+
+fn test_several_pieces() {
+    let two = joined(&vector(), &gzip.compress(&string_from("the end"), 1))
+    let text = joined(&story(), &string_from("the end"))
+    assert(gives(&two, string_len(&text), &text))
+    // The limit is for all of them.
+    assert(refusal(&two, string_len(&text) - 1) == 'l')
+    assert(refusal(&two, string_len(&story())) == 'l')
+    // Pieces with nothing in them.
+    let nothing = gzip.compress(&string_new(), 1)
+    let mut many = string_new()
+    for _ in 0..1000 {
+        string_append(&mut many, &nothing)
+    }
+    assert(gives(&many, 0, &string_new()))
+    assert(refusal(&joined(&two, &string_from("x")), 100000) == 'g')
+}

@@ -224,25 +224,35 @@ static bool tcp_listening(int fd) {
 #endif
 }
 
-// The number of the passed socket until it is taken, else -1.
-static atomic_int passed = -1;
+// The passed sockets that are TCP and listen, in the order of their
+// numbers, and how many of them have been taken.
+#define PASSED_MOST 16
+static int passed[PASSED_MOST];
+static int passed_count;
+static atomic_int taken;
 
-// The first socket that a parent passes is number 3, and `LISTEN_PID`
-// says for whom. It is looked at before `main`: nothing that the
-// program opens can have that number while it is in use, so what is
-// found there is the parent's, and only the one `Listener` made of it
-// closes it.
+// The sockets that a parent passes are numbered from 3, and
+// `LISTEN_PID` says for whom. They are looked at before `main`: nothing
+// that the program opens can have such a number while it is in use, so
+// what is found there is the parent's, and only the one `Listener` made
+// of each closes it.
 __attribute__((constructor)) static void find_passed(void) {
     const char *pid = getenv("LISTEN_PID");
     const char *sockets = getenv("LISTEN_FDS");
     if (pid == NULL || sockets == NULL) return;
-    if (strtol(pid, NULL, 10) != (long)getpid() || strtol(sockets, NULL, 10) < 1) return;
-    if (tcp_listening(3)) atomic_store(&passed, 3);
+    if (strtol(pid, NULL, 10) != (long)getpid()) return;
+    long count = strtol(sockets, NULL, 10);
+    for (int i = 0; i < count && i < PASSED_MOST; i++) {
+        if (tcp_listening(3 + i)) passed[passed_count++] = 3 + i;
+    }
 }
 
 int32_t nxnet_inherited(void) {
-    int fd = atomic_exchange(&passed, -1);
-    if (fd < 0) return -1;
+    int at = atomic_load(&taken);
+    do {
+        if (at >= passed_count) return -1;
+    } while (!atomic_compare_exchange_weak(&taken, &at, at + 1));
+    int fd = passed[at];
     no_pipe_signal();
     fcntl(fd, F_SETFD, FD_CLOEXEC);
     // Another process may wait on the same socket, as while one takes
