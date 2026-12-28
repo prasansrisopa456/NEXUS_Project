@@ -2,7 +2,13 @@
 
 JSON Web Tokens (RFC 7519). `lib.nx` signs them with HMAC (HS256, HS384, HS512) or with ML-DSA, the post-quantum signature (ML-DSA-44, ML-DSA-65, ML-DSA-87), and is written in NEXUS on the standard library with no `unsafe`. `pk.nx` signs them with RS256, ES256, and EdDSA and reads key sets (JWKS); it uses `std/crypto/pkey`, which needs OpenSSL 3.0 or later.
 
-The package is in this repository until it has one of its own. A program that uses it has this in its `nexus.mod`, with the directory where this one is:
+The package is in this repository until it has one of its own. A program fetches it with:
+
+```text
+nexus get github.com/prasansrisopa456/NEXUS_Project/packages/jwt
+```
+
+That takes the latest tag of the repository and writes it to `nexus.mod` and `nexus.sum`. A program beside a copy of the repository can name the directory in `nexus.mod` instead:
 
 ```text
 require github.com/prasansrisopa456/NEXUS_Project/packages/jwt ./packages/jwt

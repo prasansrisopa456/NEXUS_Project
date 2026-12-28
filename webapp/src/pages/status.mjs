@@ -25,7 +25,7 @@ export default () => [{
 <p>${t('The target of the plan: a REST service with JSON, signed tokens, and a SQL database, behind a proxy that speaks TLS, HTTP/2, and HTTP/3.', 'เป้าหมายของแผน คือ REST service ที่มี JSON, token ที่ลงลายเซ็น และฐานข้อมูล SQL อยู่หลัง proxy ที่ทำ TLS, HTTP/2 และ HTTP/3')}</p>
 ${table([t('Step', 'ขั้น'), t('Contents', 'เนื้อหา'), t('State', 'สถานะ'), t('Left to do', 'ที่ยังต้องทำ')], [
   ['M0', t('What the language needs for the rest', 'สิ่งที่ภาษาต้องมีก่อน'), done, '—'],
-  ['M1', t('Encodings, hashes, JWT', 'การเข้ารหัสข้อมูล hash และ JWT'), done, t('Fetch a package from a real git host, which has never been done; a repository of its own for JWT', 'ดึงแพ็กเกจจาก git host จริง ซึ่งยังไม่เคยทำ และแยก JWT ไปอยู่ repository ของตัวเอง')],
+  ['M1', t('Encodings, hashes, JWT', 'การเข้ารหัสข้อมูล hash และ JWT'), done, t('A repository of its own for JWT', 'แยก JWT ไปอยู่ repository ของตัวเอง')],
   ['M2', t('Time, files, network, HTTP/1.1', 'เวลา ไฟล์ เครือข่าย HTTP/1.1'), done, '—'],
   ['M3', t('SQL interface and SQLite', 'ส่วนต่อประสาน SQL และ SQLite'), done, t('A repository of its own for the SQLite driver', 'แยกไดรเวอร์ SQLite ไปอยู่ repository ของตัวเอง')],
   ['M4', t('Concurrency', 'การทำงานพร้อมกัน'), done, t('A borrow held by any task of a group', 'ให้ task ใด ๆ ใน group ถือการยืมได้')],
@@ -51,7 +51,7 @@ ${table([t('Step', 'ขั้น'), t('Contents', 'เนื้อหา'), t('S
 <li>${t('There is no formatter or language server, a build does not check package sums, <code>nexus serve</code> runs on no public machine, and Windows is not supported.', 'ยังไม่มี formatter และ language server การ build ไม่ตรวจ sum ของแพ็กเกจ <code>nexus serve</code> ยังไม่ได้เปิดบนเครื่องสาธารณะ และยังไม่รองรับ Windows')}</li>
 <li>${t('The name NEXUS has not been checked for availability or trademarks.', 'ยังไม่ได้ตรวจว่าชื่อ NEXUS ใช้ได้หรือชนเครื่องหมายการค้า')}</li>
 <li>${t('The repository has no license file, so reuse of the code is not granted yet.', 'repository ยังไม่มีไฟล์ license จึงยังไม่ได้ให้สิทธิ์นำโค้ดไปใช้ต่อ')}</li>
-<li>${t('No version has been released, and nobody outside the project has reviewed the code.', 'ยังไม่ได้ออกรุ่นใด และยังไม่มีคนนอกโครงการตรวจทานโค้ด')}</li>
+<li>${t('There are no files to download yet (the tag <code>v0.3.0</code> is there for <code>nexus get</code>), and nobody outside the project has reviewed the code.', 'ยังไม่มีไฟล์ให้ดาวน์โหลด (tag <code>v0.3.0</code> มีไว้สำหรับ <code>nexus get</code>) และยังไม่มีคนนอกโครงการตรวจทานโค้ด')}</li>
 </ul>
 <h2 id="help">${t('Take part', 'ร่วมโครงการ')}</h2>
 <p><a href="${REPO}">${t('Source on GitHub', 'ซอร์สบน GitHub')}</a> · <a href="${REPO}/issues">${t('Report a problem', 'แจ้งปัญหา')}</a> · <a href="${href(lang, 'learn/')}#next">${t('Try the exercise', 'ลองแบบฝึกหัด')}</a></p>

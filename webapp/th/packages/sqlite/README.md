@@ -1,9 +1,13 @@
-<!-- source: 4012ab9c15728e32 -->
+<!-- source: 7823489f2997b704 -->
 # sqlite
 
 SQLite ในฐานะ driver ของ `std/database/sql` คือฐานข้อมูลในไฟล์เดียว หรือในหน่วยความจำ โดยไม่ต้องรัน server มันเรียก SQLite ของระบบผ่านไฟล์ C ไฟล์เดียวคือ `sqlite.c` และ block `unsafe` ทุก block ใน package เป็นการเรียกไฟล์นั้น
 
-package นี้อยู่ใน repository นี้จนกว่าจะมี repository ของตัวเอง package ที่ใช้มันต้องระบุชื่อใน `nexus.mod`
+package นี้อยู่ใน repository นี้จนกว่าจะมี repository ของตัวเอง โปรแกรมดึงมันด้วย:
+
+    nexus get github.com/prasansrisopa456/NEXUS_Project/packages/sqlite
+
+คำสั่งนี้ใช้ tag ล่าสุดของ repository และเขียนลงใน `nexus.mod` กับ `nexus.sum` โปรแกรมที่อยู่ข้างสำเนาของ repository ระบุไดเรกทอรีใน `nexus.mod` แทนได้:
 
     require github.com/prasansrisopa456/NEXUS_Project/packages/sqlite ../../packages/sqlite
 

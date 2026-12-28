@@ -1,6 +1,6 @@
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 to M10 are built, M1 without a package fetched from a real host; of M11 the first item is built and the rest is designed; M6, M7, and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 to M10 are built; of M11 the first item is built and the rest is designed; M6, M7, and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -11,7 +11,7 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 | Step | What | State | Left to do |
 |---|---|---|---|
 | M0 | What the language needs for the rest | built | nothing; errors of several kinds have a convention and no common type (`std/README.md`) |
-| M1 | Encodings, hashes, `jwt` | built | `nexus get` of a package from a real git host, which has never been done; `jwt` in a repository of its own |
+| M1 | Encodings, hashes, `jwt` | built | `jwt` in a repository of its own |
 | M2 | Time, files, network, HTTP/1.1 | built | nothing |
 | M3 | SQL interface and SQLite | built | `sqlite` in a repository of its own |
 | M4 | Concurrency | built, three stages | a borrow held by any task of a group (sketched in `31-light-tasks.md`, section 10, not checked); tasks that are not threads are M11 |
@@ -36,7 +36,7 @@ M6 and M7 run beside these; a proxy in front covers both until then. The owner p
 - No Go developer has tried the tutorial (`22-v0.3-evaluation.md`, the third kill criterion).
 - The owner has not confirmed the target user, the thesis, or the names (`00-positioning.md`), or questions 1 to 4 of section 11.
 - There is no license file, and the name NEXUS has not been checked for availability or trademarks.
-- Nothing is released: the download page of the website has no files.
+- Nothing is released: the download page of the website has no files. The one tag, `v0.3.0`, is there for `nexus get`.
 - There is no formatter or language server, sums are not checked at every build, and `nexus serve` runs on no public machine.
 - Windows is not supported.
 - `27-cognitive-standard.md` and `28-teacher-system.md` are proposals that wait for the owner's answers; nothing in them is built.
@@ -46,7 +46,7 @@ M6 and M7 run beside these; a proxy in front covers both until then. The owner p
 | There is | There is not |
 |---|---|
 | A compiler for macOS Apple Silicon and Linux x86-64, with ownership, borrows, arenas, generics, traits with static dispatch, `Option`/`Result`, `for`, C FFI, operators on bits, and a destructor (`Drop`) | Tasks that are not threads. Since M4 there are threads owned by a group and asked to stop by it, a mutex that owns its value, an atomic number, a channel, and connections that wait without a thread (`std/task`, `std/sync`, `std/net`, `25-concurrency-threads.md`) |
-| Packages: `nexus.mod`, `nexus get`, `nexus.sum`, `nexus doc`, `nexus serve` | A package fetched from a real git host. `jwt` is in this repository, without a tag |
+| Packages: `nexus.mod`, `nexus get`, `nexus.sum`, `nexus doc`, `nexus serve` | A package in a repository of its own: `jwt`, `sqlite`, and `postgres` are fetched from this one |
 | A standard library, `std/`, that a program imports without a `require`: encodings, gzip, JSON, a hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random bytes, `io`, `fs`, `os`, `time`, `log` | Bytes as a type, a common error type, a struct filled from JSON by its field names |
 | `std/net`, `std/net/http`, and `std/net/https`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client; TLS 1.2 and 1.3 for both | HTTP/2, HTTP/3, zstd and brotli, gzip of a body as it is made |
 | `std/crypto/tls`, `rsa`, `ecdsa`, `ed25519`, `x509`, on OpenSSL | |
@@ -102,7 +102,7 @@ Done when: a program reads bytes from a file through `Reader`, hashes them, and 
 
 ### M1 — Encodings and hashes, and the first package outside `std`
 
-**Done:** `hex`, `base64`, `json`, `sha1`, `sha256`, `sha512`, `hmac`, `rand` are in `std/`, and `jwt` is in `packages/jwt` until it has a repository of its own. Not done of the "done when" below: `nexus get` has still not fetched a package from a real git host. See "The production plan, second part" in `20-v0.1-scope.md`, and the guides `std/README.md` and `packages/jwt/README.md`. Added with M2: `std/crypto/sha3` and `std/crypto/mldsa` (ML-DSA, FIPS 204), and `jwt` signs with `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`. That is a signature written here and not a reviewed library wrapped, against decision 2 of section 4; it is checked against OpenSSL and not reviewed for timing, and the third part of `20-v0.1-scope.md` says so.
+**Done:** `hex`, `base64`, `json`, `sha1`, `sha256`, `sha512`, `hmac`, `rand` are in `std/`, and `jwt` is in `packages/jwt` until it has a repository of its own. The "done when" below was met 2026-12-28: with an empty cache, `nexus get` fetched `jwt` at the tag `v0.3.0` from GitHub, its tests passed as fetched, and a `nexus.sum` with another sum was refused. `sqlite` and `postgres` were fetched the same way. See "The production plan, second part" in `20-v0.1-scope.md`, and the guides `std/README.md` and `packages/jwt/README.md`. Added with M2: `std/crypto/sha3` and `std/crypto/mldsa` (ML-DSA, FIPS 204), and `jwt` signs with `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`. That is a signature written here and not a reviewed library wrapped, against decision 2 of section 4; it is checked against OpenSSL and not reviewed for timing, and the third part of `20-v0.1-scope.md` says so.
 
 | Package | Contents | Write or wrap |
 |---|---|---|
@@ -116,7 +116,7 @@ Done when: a program reads bytes from a file through `Reader`, hashes them, and 
 
 Size: small. About 2,000 lines with tests.
 
-Done when: `nexus get` fetches `jwt` from a real git host, which has never been done with any package, and a test verifies tokens made by another implementation.
+Done when: `nexus get` fetches `jwt` from a real git host, which had not been done with any package before 2026-12-28, and a test verifies tokens made by another implementation.
 
 ### M2 — Time, files, the network, and HTTP/1.1 as a package
 
@@ -353,7 +353,7 @@ In their own repositories, in the rough order that services ask for them:
 
 ## 9. What the tools need along the way
 
-- `nexus get` against a real host, and `nexus serve` on a real machine (`deploy/README.md`): by M1. Not done yet, after M5.
+- `nexus get` against a real host, and `nexus serve` on a real machine (`deploy/README.md`): by M1. The first was done 2026-12-28; `nexus serve` runs on no public machine.
 - Sums checked when building, not only when fetching; a choice of version when two packages need different ones: by M3, when programs have more than a few packages. Not done yet, after M5.
 - A formatter and a language server (Phase 5): before asking other people to write packages.
 - A fuzzer, and a way to run a package's tests under sanitizers with one command: by M2. Both came after M5: `scripts/fuzz.sh`, and `NEXUS_CLANG_FLAGS=-fsanitize=address nexus test`.

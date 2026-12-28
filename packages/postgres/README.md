@@ -2,7 +2,11 @@
 
 PostgreSQL as a driver of `std/database/sql`, written in NEXUS on `std/net` and `std/crypto`: TLS, a pool, and no `unsafe` in the package.
 
-It is in this repository until it has one of its own. A package that uses it names it in `nexus.mod`:
+It is in this repository until it has one of its own. A program fetches it with:
+
+    nexus get github.com/prasansrisopa456/NEXUS_Project/packages/postgres
+
+That takes the latest tag of the repository and writes it to `nexus.mod` and `nexus.sum`. A program beside a copy of the repository can name the directory in `nexus.mod` instead:
 
     require github.com/prasansrisopa456/NEXUS_Project/packages/postgres ../../packages/postgres
 

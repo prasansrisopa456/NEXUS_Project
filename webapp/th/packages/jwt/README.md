@@ -1,9 +1,13 @@
-<!-- source: bc15e5e00b0af14c -->
+<!-- source: 55c9a25b12719aa3 -->
 # jwt
 
 JSON Web Tokens (RFC 7519) โดย `lib.nx` sign token ด้วย HMAC (HS256, HS384, HS512) หรือด้วย ML-DSA ซึ่งเป็น signature แบบ post-quantum (ML-DSA-44, ML-DSA-65, ML-DSA-87) และเขียนด้วย NEXUS บนไลบรารีมาตรฐานโดยไม่มี `unsafe` ส่วน `pk.nx` sign ด้วย RS256, ES256 และ EdDSA และอ่านชุดของ key (JWKS) มันใช้ `std/crypto/pkey` ซึ่งต้องมี OpenSSL 3.0 ขึ้นไป
 
-package นี้อยู่ใน repository นี้จนกว่าจะมี repository ของตัวเอง โปรแกรมที่ใช้มันต้องมีสิ่งนี้ใน `nexus.mod` พร้อมไดเรกทอรีที่ package นี้อยู่
+package นี้อยู่ใน repository นี้จนกว่าจะมี repository ของตัวเอง โปรแกรมดึงมันด้วย:
+
+@@code@@
+
+คำสั่งนี้ใช้ tag ล่าสุดของ repository และเขียนลงใน `nexus.mod` กับ `nexus.sum` โปรแกรมที่อยู่ข้างสำเนาของ repository ระบุไดเรกทอรีใน `nexus.mod` แทนได้:
 
 @@code@@
 

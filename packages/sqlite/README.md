@@ -2,7 +2,11 @@
 
 SQLite as a driver of `std/database/sql`: a database in one file, or in memory, with no server to run. It calls the SQLite of the system through one C file, `sqlite.c`, and every `unsafe` block of the package is a call of that file.
 
-It is in this repository until it has one of its own. A package that uses it names it in `nexus.mod`:
+It is in this repository until it has one of its own. A program fetches it with:
+
+    nexus get github.com/prasansrisopa456/NEXUS_Project/packages/sqlite
+
+That takes the latest tag of the repository and writes it to `nexus.mod` and `nexus.sum`. A program beside a copy of the repository can name the directory in `nexus.mod` instead:
 
     require github.com/prasansrisopa456/NEXUS_Project/packages/sqlite ../../packages/sqlite
 

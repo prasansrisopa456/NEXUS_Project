@@ -167,7 +167,6 @@ require github.com/someone/local ../local`, 'text', 'nexus.mod')}
 <li>${t('One version of a package per program. A conflict is an error.', 'หนึ่งโปรแกรมใช้แพ็กเกจได้เวอร์ชันเดียว ถ้าขัดกันถือเป็น error')}</li>
 <li>${t('A version is a git tag. No branches, commits, or ranges.', 'เวอร์ชันคือ git tag เท่านั้น ไม่รองรับ branch, commit หรือช่วงเวอร์ชัน')}</li>
 <li>${t('A build does not check sums; <code>nexus get</code> does.', 'การ build ไม่ตรวจ sum ส่วน <code>nexus get</code> ตรวจ')}</li>
-<li>${t('No package has yet been fetched from a real host.', 'ยังไม่เคยมีการดึงแพ็กเกจจาก host จริง')}</li>
 </ul>
 <p><a href="${href(lang, 'docs/cli/')}">${t('All commands', 'คำสั่งทั้งหมด')}</a></p>
 `),

@@ -1,7 +1,7 @@
-<!-- source: 4f82dd0a08f740fa -->
+<!-- source: c2e6e1ae10993e95 -->
 # 24 — แผน: package ที่ service ใน production ต้องใช้
 
-**สถานะ:** เป็นแผน เขียนเมื่อ 2026-12-26 ตามคำขอของเจ้าของโปรเจกต์ M0 ถึง M5 และ M8 ถึง M10 สร้างแล้ว โดย M1 ยังขาดการ fetch package จาก host จริง; ของ M11 สร้างแล้วเฉพาะข้อแรก และส่วนที่เหลือออกแบบแล้ว; M6, M7 และ M12 ยังไม่เริ่ม M8 ถึง M12 เพิ่มเข้ามาเมื่อ 2026-12-27 จากการเปรียบเทียบกับ Erlang/Elixir เอกสารนี้ระบุว่าระหว่างภาษาตามที่เป็นอยู่กับ service ที่ใครสักคนจะรันใน production ได้ยังขาดอะไร และลำดับที่จะสร้างมัน ขนาดของงานเป็นการประมาณโดยคนที่เขียน compiler ไม่ใช่การวัด
+**สถานะ:** เป็นแผน เขียนเมื่อ 2026-12-26 ตามคำขอของเจ้าของโปรเจกต์ M0 ถึง M5 และ M8 ถึง M10 สร้างแล้ว โดย ของ M11 สร้างแล้วเฉพาะข้อแรก และส่วนที่เหลือออกแบบแล้ว; M6, M7 และ M12 ยังไม่เริ่ม M8 ถึง M12 เพิ่มเข้ามาเมื่อ 2026-12-27 จากการเปรียบเทียบกับ Erlang/Elixir เอกสารนี้ระบุว่าระหว่างภาษาตามที่เป็นอยู่กับ service ที่ใครสักคนจะรันใน production ได้ยังขาดอะไร และลำดับที่จะสร้างมัน ขนาดของงานเป็นการประมาณโดยคนที่เขียน compiler ไม่ใช่การวัด
 
 เอกสารนี้ไม่ได้แทนที่ `16-roadmap-and-team.md` แต่เติม Phase 4 ถึง 6 ของเอกสารนั้นด้วย package โดยระบุชื่อ
 
@@ -12,7 +12,7 @@
 | ขั้น | อะไร | สถานะ | ที่เหลือต้องทำ |
 |---|---|---|---|
 | M0 | สิ่งที่ภาษาต้องมีสำหรับส่วนที่เหลือ | สร้างแล้ว | ไม่มี; error หลายชนิดมีข้อตกลงร่วม และไม่มีชนิดกลาง (`std/README.md`) |
-| M1 | Encoding, hash, `jwt` | สร้างแล้ว | `nexus get` ดึง package จาก git host จริง ซึ่งยังไม่เคยทำ; `jwt` ใน repository ของตัวเอง |
+| M1 | Encoding, hash, `jwt` | สร้างแล้ว | `jwt` ใน repository ของตัวเอง |
 | M2 | เวลา, ไฟล์, เครือข่าย, HTTP/1.1 | สร้างแล้ว | ไม่มี |
 | M3 | interface ของ SQL และ SQLite | สร้างแล้ว | `sqlite` ใน repository ของตัวเอง |
 | M4 | การทำงานพร้อมกัน | สร้างแล้ว สามขั้น | การยืมที่ task ใดก็ได้ของ group ถือไว้ (ร่างไว้ใน `31-light-tasks.md` หัวข้อที่ 10 ยังไม่ได้ตรวจ); task ที่ไม่ใช่ thread คือ M11 |
@@ -37,7 +37,7 @@ M6 และ M7 ทำคู่ขนานไปกับสองข้อน�
 - ยังไม่มีนักพัฒนา Go คนไหนได้ลองบทสอน (`22-v0.3-evaluation.md` เกณฑ์หยุดโครงการข้อที่สาม)
 - เจ้าของยังไม่ได้ยืนยันผู้ใช้เป้าหมาย, แนวคิดหลัก หรือชื่อต่างๆ (`00-positioning.md`) และคำถามข้อ 1 ถึง 4 ของหัวข้อที่ 11
 - ยังไม่มีไฟล์ license และชื่อ NEXUS ยังไม่ได้ตรวจว่าใช้ได้หรือติดเครื่องหมายการค้าหรือไม่
-- ยังไม่มีอะไรถูก release: หน้า download ของเว็บไซต์ไม่มีไฟล์
+- ยังไม่มีอะไรถูก release: หน้า download ของเว็บไซต์ไม่มีไฟล์ tag เดียวที่มีคือ `v0.3.0` ซึ่งมีไว้สำหรับ `nexus get`
 - ไม่มี formatter หรือ language server, checksum ไม่ได้ถูกตรวจทุกครั้งที่ build และ `nexus serve` ไม่ได้รันอยู่บนเครื่องสาธารณะเครื่องไหน
 - ยังไม่รองรับ Windows
 - `27-cognitive-standard.md` และ `28-teacher-system.md` เป็นข้อเสนอที่รอคำตอบจากเจ้าของ; ไม่มีสิ่งใดในนั้นถูกสร้าง
@@ -47,7 +47,7 @@ M6 และ M7 ทำคู่ขนานไปกับสองข้อน�
 | สิ่งที่มี | สิ่งที่ไม่มี |
 |---|---|
 | compiler สำหรับ macOS Apple Silicon และ Linux x86-64 พร้อม ownership, การยืม, arena, generic, trait แบบ static dispatch, `Option`/`Result`, `for`, C FFI, operator ระดับ bit และ destructor (`Drop`) | task ที่ไม่ใช่ thread ตั้งแต่ M4 มี thread ที่ group เป็นเจ้าของและถูก group สั่งให้หยุดได้, mutex ที่เป็นเจ้าของค่าของมัน, ตัวเลข atomic, channel และ connection ที่รอได้โดยไม่ใช้ thread (`std/task`, `std/sync`, `std/net`, `25-concurrency-threads.md`) |
-| Package: `nexus.mod`, `nexus get`, `nexus.sum`, `nexus doc`, `nexus serve` | package ที่ fetch จาก git host จริง `jwt` อยู่ใน repository นี้ โดยไม่มี tag |
+| Package: `nexus.mod`, `nexus get`, `nexus.sum`, `nexus doc`, `nexus serve` | package ที่อยู่ใน repository ของตัวเอง: `jwt`, `sqlite` และ `postgres` ดึงจาก repository นี้ |
 | ไลบรารีมาตรฐาน `std/` ที่โปรแกรม import ได้โดยไม่ต้องมี `require`: encoding, gzip, JSON, hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random byte, `io`, `fs`, `os`, `time`, `log` | byte ในฐานะชนิดข้อมูล, ชนิด error กลาง, struct ที่เติมค่าจาก JSON ตามชื่อ field |
 | `std/net`, `std/net/http` และ `std/net/https`: TCP, UDP, การค้นชื่อ; HTTP/1.1 server พร้อม router และ middleware; client; TLS 1.2 และ 1.3 สำหรับทั้งสองฝั่ง | HTTP/2, HTTP/3, zstd และ brotli, gzip ของ body ระหว่างที่สร้าง |
 | `std/crypto/tls`, `rsa`, `ecdsa`, `ed25519`, `x509` บน OpenSSL | |
@@ -103,7 +103,7 @@ Milestone 1 ถึง 3 เริ่มได้เลยอย่างปล�
 
 ### M1 — Encoding และ hash และ package แรกนอก `std`
 
-**เสร็จแล้ว:** `hex`, `base64`, `json`, `sha1`, `sha256`, `sha512`, `hmac`, `rand` อยู่ใน `std/` และ `jwt` อยู่ใน `packages/jwt` จนกว่าจะมี repository ของตัวเอง สิ่งที่ยังไม่ได้ทำจาก "ถือว่าเสร็จเมื่อ" ด้านล่าง: `nexus get` ยังไม่เคย fetch package จาก git host จริง ดู "The production plan, second part" ใน `20-v0.1-scope.md` และคู่มือ `std/README.md` กับ `packages/jwt/README.md` ที่เพิ่มมากับ M2: `std/crypto/sha3` และ `std/crypto/mldsa` (ML-DSA, FIPS 204) และ `jwt` ลงลายเซ็นด้วย `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87` ได้ นั่นคือลายเซ็นที่เขียนขึ้นเองที่นี่ ไม่ใช่การห่อไลบรารีที่ผ่านการรีวิว ซึ่งขัดกับการตัดสินใจข้อ 2 ของหัวข้อที่ 4; ตรวจเทียบกับ OpenSSL แล้วแต่ยังไม่ได้รีวิวเรื่องเวลาทำงาน (timing) และส่วนที่สามของ `20-v0.1-scope.md` บอกไว้เช่นนั้น
+**เสร็จแล้ว:** `hex`, `base64`, `json`, `sha1`, `sha256`, `sha512`, `hmac`, `rand` อยู่ใน `std/` และ `jwt` อยู่ใน `packages/jwt` จนกว่าจะมี repository ของตัวเอง ข้อ "ถือว่าเสร็จเมื่อ" ด้านล่างทำได้แล้วเมื่อ 2026-12-28: ด้วย cache เปล่า `nexus get` ดึง `jwt` ที่ tag `v0.3.0` จาก GitHub, test ของมันผ่านในสภาพที่ดึงมา และ `nexus.sum` ที่มีค่าอื่นถูกปฏิเสธ ส่วน `sqlite` และ `postgres` ดึงได้ด้วยวิธีเดียวกัน ดู "The production plan, second part" ใน `20-v0.1-scope.md` และคู่มือ `std/README.md` กับ `packages/jwt/README.md` ที่เพิ่มมากับ M2: `std/crypto/sha3` และ `std/crypto/mldsa` (ML-DSA, FIPS 204) และ `jwt` ลงลายเซ็นด้วย `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87` ได้ นั่นคือลายเซ็นที่เขียนขึ้นเองที่นี่ ไม่ใช่การห่อไลบรารีที่ผ่านการรีวิว ซึ่งขัดกับการตัดสินใจข้อ 2 ของหัวข้อที่ 4; ตรวจเทียบกับ OpenSSL แล้วแต่ยังไม่ได้รีวิวเรื่องเวลาทำงาน (timing) และส่วนที่สามของ `20-v0.1-scope.md` บอกไว้เช่นนั้น
 
 | Package | เนื้อหา | เขียนหรือห่อ |
 |---|---|---|
@@ -117,7 +117,7 @@ Milestone 1 ถึง 3 เริ่มได้เลยอย่างปล�
 
 ขนาด: เล็ก ประมาณ 2,000 บรรทัดรวม test
 
-ถือว่าเสร็จเมื่อ: `nexus get` fetch `jwt` จาก git host จริง ซึ่งยังไม่เคยทำกับ package ใดเลย และมี test ที่ตรวจ token ที่สร้างโดย implementation อื่น
+ถือว่าเสร็จเมื่อ: `nexus get` fetch `jwt` จาก git host จริง ซึ่งก่อน 2026-12-28 ยังไม่เคยทำกับ package ใดเลย และมี test ที่ตรวจ token ที่สร้างโดย implementation อื่น
 
 ### M2 — เวลา ไฟล์ เครือข่าย และ HTTP/1.1 ในรูป package
 
@@ -342,7 +342,7 @@ M8 ถึง M12 แตกกิ่งออกหลัง M5 และเด�
 
 ## 9. สิ่งที่เครื่องมือต้องมีระหว่างทาง
 
-- `nexus get` กับ host จริง และ `nexus serve` บนเครื่องจริง (`deploy/README.md`): ภายใน M1 ยังไม่เสร็จ แม้หลัง M5 แล้ว
+- `nexus get` กับ host จริง และ `nexus serve` บนเครื่องจริง (`deploy/README.md`): ภายใน M1 อย่างแรกทำแล้วเมื่อ 2026-12-28 ส่วน `nexus serve` ยังไม่ได้รันบนเครื่องสาธารณะ
 - ตรวจ checksum ตอน build ไม่ใช่แค่ตอน fetch; การเลือก version เมื่อ package สองตัวต้องการคนละ version: ภายใน M3 ซึ่งเป็นตอนที่โปรแกรมมี package มากกว่าไม่กี่ตัว ยังไม่เสร็จ แม้หลัง M5 แล้ว
 - formatter และ language server (Phase 5): ต้องมีก่อนจะขอให้คนอื่นเขียน package
 - fuzzer และวิธีรัน test ของ package ภายใต้ sanitizer ด้วยคำสั่งเดียว: ภายใน M2 ทั้งสองอย่างมาหลัง M5: `scripts/fuzz.sh` และ `NEXUS_CLANG_FLAGS=-fsanitize=address nexus test`

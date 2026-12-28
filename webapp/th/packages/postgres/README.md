@@ -1,9 +1,13 @@
-<!-- source: df7d149647c7dae1 -->
+<!-- source: 3641c9298bab28d7 -->
 # postgres
 
 PostgreSQL ในฐานะ driver ของ `std/database/sql` เขียนด้วย NEXUS บน `std/net` และ `std/crypto` มี TLS มี pool และไม่มี `unsafe` ใน package
 
-package นี้อยู่ใน repository นี้จนกว่าจะมี repository ของตัวเอง package ที่ใช้มันต้องระบุชื่อใน `nexus.mod`
+package นี้อยู่ใน repository นี้จนกว่าจะมี repository ของตัวเอง โปรแกรมดึงมันด้วย:
+
+    nexus get github.com/prasansrisopa456/NEXUS_Project/packages/postgres
+
+คำสั่งนี้ใช้ tag ล่าสุดของ repository และเขียนลงใน `nexus.mod` กับ `nexus.sum` โปรแกรมที่อยู่ข้างสำเนาของ repository ระบุไดเรกทอรีใน `nexus.mod` แทนได้:
 
     require github.com/prasansrisopa456/NEXUS_Project/packages/postgres ../../packages/postgres
 
