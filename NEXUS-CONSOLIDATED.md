@@ -4805,6 +4805,16 @@ Each ends with the whole suite, the address and thread sanitizers, and on both L
 - **One test of the library was changed**: it had a task that was to be slow compute for 100 ms; it now sleeps for them.
 - **Tried**: a test of the suite runs a program that waits in every way with tasks and with threads and compares what they print, and counts the threads of 500 tasks that sleep, which are 2. A second program is run with tasks only, with 64 descriptors allowed: a lock that is taken again at once is handed on, 100 tasks on one socket all receive, and a task whose socket always has something lets another run. CI runs the suite a second time with `NEXUS_TASKS` set.
 
+**Measured**, Linux arm64 in Docker (kernel 7.0.14, 16 processors), the same program with and without `NEXUS_TASKS`, medians of 5 runs:
+
+| | threads | tasks of stage 1 |
+|---|---:|---:|
+| memory for each of 10,000 tasks that sleep, the kernel's included | 40 KB | 9 KB |
+| to start and end those 10,000, beyond the time they sleep | 138 ms | 1,199 ms |
+| there and back between two tasks over channels | 10.2 µs | 0.93 µs |
+
+The second row is worse, and grows with the square of the number of tasks: 65 ms for 2,500, 232 ms for 5,000, 1.2 s for 10,000, and 6.8 s for 20,000 (medians of 3 runs). The worker looks through every task that is put down in every round. Stage 2 is what ends that; until then the 100,000 tasks of section 8 are not within reach.
+
 ## 8. When to give it up
 
 Decided before stage 1, measured after stage 3 on Linux arm64 in Docker, against the threads of the same build:
@@ -4834,4 +4844,4 @@ A sketch, for which the borrow checker was not read and which no review has seen
 
 ## 11. Not measured
 
-A real handler on a task, and how much stack it uses: the 5.2 KB are for 2 KB of stack. How long a switch, a start, or a wait takes in stage 1, and what a task of it holds in memory. A queue with several workers, and a poller of the system. More than 10,000 tasks on macOS. A Linux before 6.13.
+A real handler on a task, and how much stack it uses: the 5.2 KB are for 2 KB of stack. A task of stage 1 that waits on a connection, and one with more stack in use. A queue with several workers, and a poller of the system. More than 10,000 tasks on macOS. A Linux before 6.13.
