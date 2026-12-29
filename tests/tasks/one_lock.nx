@@ -1,0 +1,51 @@
+// Many tasks and a thread that is none ask for one lock, most of them
+// for a moment and some across a wait. Each call has the lock alone, and
+// nobody is left standing in the line for it.
+// expect: 100500 calls, alone each time
+
+import "std/task"
+import "std/time"
+import "std/sync"
+
+const TASKS: i32 = 200
+const CALLS: i32 = 500
+// The calls of the first thread of the program.
+const OWN: i32 = 500
+
+struct Count { calls: i32, inside: i32, alone: bool }
+
+fn enter(count: &mut Count, waits: bool) {
+    count.inside += 1
+    if waits { time.sleep(20 * time.MICROSECOND) }
+    if count.inside != 1 { count.alone = false }
+    count.inside -= 1
+    count.calls += 1
+}
+
+fn caller(shared: Shared<sync.Mutex<Count>>) {
+    for call in 0..CALLS {
+        sync.with(&shared, call % 100 == 0, enter)
+        // Puts the task down between two calls.
+        if call % 50 == 0 { time.sleep(time.MICROSECOND) }
+    }
+}
+
+fn read(count: &mut Count, unused: i32) -> String {
+    let mut said = string_new()
+    string_push_int(&mut said, count.calls as i64)
+    string_push_str(&mut said, if count.alone { " calls, alone each time" } else { " calls, some beside another" })
+    said
+}
+
+fn main() {
+    let shared = shared_new(sync.mutex(Count { calls: 0, inside: 0, alone: true }))
+    let group = task.group()
+    for i in 0..TASKS {
+        assert(task.start_with(&group, clone(&shared), caller))
+    }
+    for call in 0..OWN {
+        sync.with(&shared, false, enter)
+    }
+    task.wait(&group)
+    print(&sync.with(&shared, 0, read))
+}

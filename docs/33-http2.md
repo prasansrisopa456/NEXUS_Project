@@ -42,7 +42,7 @@ What a handler can tell apart:
 
 nghttp2 is the library that curl and the HTTP/2 of Apache use. It keeps the states of the streams, HPACK, and flow control, which is where a first version of our own would have its faults. What it costs is a library to install: a program that imports `std/net/http2` needs nghttp2 with its header and `pkg-config` to build, and no other program does.
 
-It is used in memory: bytes go in (`nghttp2_session_mem_recv`) and bytes come out (`nghttp2_session_mem_send`). It never sees a socket, never waits, and starts no thread. So the waits are those of `std/net`, a connection waits as one of HTTP/1.1 does, and all of it works the same with `NEXUS_TASKS` set, where a C call that blocks would hold every task.
+It is used in memory: bytes go in (`nghttp2_session_mem_recv`) and bytes come out (`nghttp2_session_mem_send`). It never sees a socket, never waits, and starts no thread. So the waits are those of `std/net`, a connection waits as one of HTTP/1.1 does, and all of it works the same with `NEXUS_TASKS` set, where a C call that blocks holds the thread of other tasks.
 
 | Where | What |
 |---|---|
@@ -69,7 +69,7 @@ A connection that is opened before there is a request for it, as browsers and pr
 
 **Quick handlers cost no second thread.** The thread that has read requests lets go of the connection (`Turn.Beside` of `std/net`), calls their handlers one after the other, takes the connection back, and writes all the answers at once. If it is not back within a millisecond or two, the loop takes the connection: each request that no handler has yet gets a task of its own, and the connection reads and writes on. So a slow handler delays the other requests of its connection by a millisecond or two, and those of other connections not at all: a quick request that came 300 times right behind one of 10 ms was answered after 0.3 ms (median), 1 ms (99 of 100), and 4.3 ms at worst. While most handlers of a connection take longer than a millisecond, the thread is not tried first, and each request has a task at once.
 
-**The queue.** There are never more handlers at once than `handlers`, those on the threads of connections among them. What goes beyond that waits in one queue for the whole server, and whoever has answered takes the next request from it. With `NEXUS_TASKS`, where all tasks share one thread, one that has called handlers for a millisecond lets the others run before the next. A request whose client goes, or resets it, before its turn came leaves the queue with its body at that moment.
+**The queue.** There are never more handlers at once than `handlers`, those on the threads of connections among them. What goes beyond that waits in one queue for the whole server, and whoever has answered takes the next request from it. With `NEXUS_TASKS`, where tasks share a few threads, one that has called handlers for a millisecond lets the others run before the next. A request whose client goes, or resets it, before its turn came leaves the queue with its body at that moment.
 
 **An answer** goes into a list of the connection. If the connection has gone on without the thread, an empty message to its mailbox wakes it. No thread waits for a handler.
 
@@ -148,7 +148,7 @@ The first run had 9 failures; the other 7 were frames after the end of a stream,
 
 Over TLS (`std/net/https2_test.nx`, 5): each list of protocols that a client may offer, and none; three ciphers of TLS 1.2, one of them ruled out; bodies longer than a record in both versions; a WebSocket on the same port; the time of a handshake, quiet connections without a thread, and a stop.
 
-One more test is in `cargo test` (`connections_get_their_turn_when_handlers_share_a_thread`): clients that never stop asking a server with `NEXUS_TASKS`, where a task that did not let go of the thread once left 62 of 64 connections without an answer.
+One more test is in `cargo test` (`connections_get_their_turn_when_handlers_share_a_thread`): clients that never stop asking a server with `NEXUS_TASKS`, where a task that did not let go of its thread once left 62 of 64 connections without an answer.
 
 They pass with the leak check, with AddressSanitizer, and with ThreadSanitizer, each with threads and with `NEXUS_TASKS`, on Linux arm64; on macOS arm64 the sanitizers ran for stage 1, and the leak check for both. nghttp2 itself is not built with the sanitizers. On x86-64 they had not run when this was written; CI does.
 
@@ -173,10 +173,12 @@ Not the measurement of the milestone, which is stage 5 and is beside Go. `h2load
 
 | With `NEXUS_TASKS` | 1 connection | 16 | 64 | 256 | 1000 |
 |---|---:|---:|---:|---:|---:|
-| HTTP/1.1, one at a time | 71 | 248 | 247 | 175 | 167 |
-| HTTP/2, one at a time | 63 | 160 | 158 | 123 | 111 |
-| HTTP/1.1, 32 | 353 | 355 | 367 | 367 | 360 |
-| HTTP/2, 32 | 288 | 445 | 444 | 437 | 420 |
+| HTTP/1.1, one at a time | 80 | 540 | 986 | 1,016 | 1,027 |
+| HTTP/2, one at a time | 60 | 392 | 670 | 650 | 702 |
+| HTTP/1.1, 32 | 380 | 3,003 | 3,537 | 3,636 | 3,613 |
+| HTTP/2, 32 | 298 | 3,018 | 3,676 | 3,818 | 3,346 |
+
+The second table is of 2026-12-30, after stage 3 of `31-light-tasks.md` gave the tasks several threads: medians of 3 runs of 1.5 seconds. Threads were measured in turns with them and gave the numbers of the first table within 14%. Beside those, tasks do 58% more one at a time over HTTP/1.1 at 16 connections and 17% more over HTTP/2, and 2 to 20% fewer at 64 and 256 connections.
 
 So HTTP/2 is not faster than HTTP/1.1 for the same number of requests at once. With threads it does 69 to 97% as many one at a time, and 77 to 101% as many at 32. What it gains over a client that sends one request at a time on each connection is that 32 share a connection, and over pipelining, that a slow one holds none of those that came after it.
 
@@ -186,11 +188,11 @@ An earlier form of this did collapse, to a tenth: with 64 connections and 32 str
 
 **The first form** handed every request to another thread, and at 16 connections made 65,000 requests a second one at a time and 95,000 at 32. Its loop thread was busy all the time and the others hardly, since every answer went through it; at 32, 61% of the time was in the kernel. **Now** the threads share the work, and at 16 connections and 32 streams the kernel has 7% of the time, the C library with `malloc` and `free` 41%, the code of NEXUS 26%, and nghttp2 25%. For one request at a time the kernel has 47%: a read and a write for each request, as in HTTP/1.1.
 
-**Why `NEXUS_TASKS` is behind** with one request at a time: all tasks share one thread until stage 3 of `31-light-tasks.md`, so what counts is the work for a request, 6.4 microseconds against 3.9 for HTTP/1.1. The difference is the frames and HPACK, and the copies between nghttp2 and the program.
+**Why HTTP/2 is behind HTTP/1.1** with one request at a time is the work for a request: 6.4 microseconds against 3.9, measured with one thread. The difference is the frames and HPACK, and the copies between nghttp2 and the program.
 
 **Other handlers**, with threads, beside the first form, at 16, 256, and 1000 connections. One that waits 1 or 10 milliseconds is answered as fast as it was or faster. One that burns 100 microseconds of a processor is answered 1.4 to 2.5 times as fast. One that burns 2 milliseconds is answered up to a fifth slower, but for 1000 connections with 32 streams, where the first form was not steady.
 
-**Where the waits are long.** With `NEXUS_TASKS` and hundreds of connections some requests waited for one or two seconds while others were answered in microseconds, over HTTP/1.1 as over HTTP/2: one thread serves whoever is ready, and does not share it evenly. That is for stage 3 of `31-light-tasks.md`.
+**Where the waits are long.** With `NEXUS_TASKS` and hundreds of connections some requests waited for one or two seconds until stage 3 of `31-light-tasks.md`. Of 1000 connections the longest is now 8 ms with one request at a time (threads: 16) and 89 ms with 32 (threads: 82); over HTTP/1.1 with 32 it is 151 ms against 71 (medians of the longest of 3 runs).
 
 With threads the waits have two causes, found with `perf` by following each batch of requests from the client's write to its read:
 

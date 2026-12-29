@@ -149,7 +149,7 @@ Each ends with something that runs, and each is removed by deleting what it adde
 
 ## 10. Order against the plan, and open questions
 
-This work is not in `24-production-plan.md`. When this was written, M8 was part built. Today M8 to M10 are built, M11 has its first item, M6 its first two stages, and M7 and M12 are not started. Proposed: N0 to N2 next, which are small beside M11 and give the language a user that does numeric work.
+This work is not in `24-production-plan.md`. When this was written, M8 was part built. Today M8 to M10 are built, M11 has its first item and three of the four stages of its second, M6 its first two stages, and M7 and M12 are not started. Proposed: N0 to N2 next, which are small beside M11 and give the language a user that does numeric work.
 
 1. Is the order above accepted, or does NCI come before or after the whole plan?
 2. Is the first learner to stay small and written in NEXUS (proposed), or is a neural network trained outside needed from the start?

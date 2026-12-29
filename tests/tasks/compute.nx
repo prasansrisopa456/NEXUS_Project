@@ -1,0 +1,87 @@
+// With NEXUS_TASKS, a task that computes keeps its worker, and the thread
+// that watches gives the others another. `suite.rs` runs this with two
+// workers.
+//
+// expect: the others went on
+// expect: within the time
+// expect: a blocked call did not hold the others
+// expect: all have ended
+import "std/task"
+import "std/time"
+import "std/sync"
+
+extern "compute.c" fn block_for(milliseconds: i32)
+
+struct Flags {
+    started: sync.Atomic,
+    stop: sync.Atomic,
+}
+
+// Never waits: it ends when another task has set `stop`.
+fn compute(flags: Shared<Flags>) {
+    sync.add(&flags.started, 1)
+    while sync.load(&flags.stop) == 0 {}
+}
+
+fn block(flags: Shared<Flags>) {
+    sync.add(&flags.started, 1)
+    unsafe { block_for(400) }
+    sync.add(&flags.stop, 1)
+}
+
+// The longest that one of 50 waits of a millisecond took.
+fn longest(flags: Shared<Flags>) -> i64 {
+    let mut most: i64 = 0
+    for i in 0..50 {
+        let began = time.steady()
+        time.sleep(time.MILLISECOND)
+        let took = time.steady() - began
+        if took > most {
+            most = took
+        }
+    }
+    most
+}
+
+fn flags() -> Shared<Flags> {
+    shared_new(Flags { started: sync.atomic(0), stop: sync.atomic(0) })
+}
+
+// Starts `count` tasks that keep their workers, and measures the waits of
+// another beside them.
+fn beside(count: i32, holds: fn(Shared<Flags>), flags: &Shared<Flags>) -> i64 {
+    let holding = task.group()
+    for i in 0..count {
+        assert(task.start_with(&holding, clone(flags), holds))
+    }
+    while sync.load(&flags.started) < count as i64 {
+        time.sleep(time.MILLISECOND)
+    }
+    let others = task.group()
+    let took = match task.spawn(&others, clone(flags), longest) {
+        Option.Some(measured) => task.join(measured),
+        Option.None => 9223372036854775807,
+    }
+    sync.add(&flags.stop, 1)
+    task.wait(&holding)
+    took
+}
+
+fn main() {
+    let first = beside(4, compute, &flags())
+    print("the others went on")
+    // Far more than it takes (about 10 ms), for a machine that is busy.
+    if first < 500 * time.MILLISECOND {
+        print("within the time")
+    } else {
+        print(first / time.MILLISECOND)
+    }
+    let blocked = flags()
+    let second = beside(4, block, &blocked)
+    if second < 300 * time.MILLISECOND {
+        print("a blocked call did not hold the others")
+    } else {
+        print(second / time.MILLISECOND)
+    }
+    print("all have ended")
+}

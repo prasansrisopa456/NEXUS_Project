@@ -170,18 +170,21 @@ fn a_large_file_is_compiled_in_parts() {
     std::fs::remove_dir_all(&work).unwrap();
 }
 
-/// With NEXUS_TASKS set, tasks have stacks of their own and share one
-/// thread (`tasks.c`). A program that waits in every way the library has
+/// With NEXUS_TASKS set, tasks have stacks of their own and share as many
+/// threads as there are processors (`tasks.c`). A program that waits in every way the library has
 /// prints what it prints with threads, and many tasks that wait are not
 /// many threads.
 #[test]
-fn tasks_that_share_a_thread_wait_as_threads_do() {
+fn tasks_that_share_threads_wait_as_threads_do() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let file = root.join("tests/run/tasks_wait_in_every_way.nx");
-    let output = Command::new(env!("CARGO_BIN_EXE_nexus")).arg("run").arg(&file).env("NEXUS_LEAK_CHECK", "1").env("NEXUS_TASKS", "1").output().unwrap();
     let expected: String = directives(&std::fs::read_to_string(&file).unwrap(), "expect").iter().map(|line| format!("{line}\n")).collect();
-    assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{}", String::from_utf8_lossy(&output.stderr));
-    assert!(output.status.success());
+    // One worker, two, and one for each processor.
+    for workers in ["1", "2", ""] {
+        let output = Command::new(env!("CARGO_BIN_EXE_nexus")).arg("run").arg(&file).env("NEXUS_LEAK_CHECK", "1").env("NEXUS_TASKS", "1").env("NEXUS_TASK_WORKERS", workers).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success());
+    }
 
     // 500, so that a mistake that gives each task a thread again does
     // no harm to the machine.
@@ -192,23 +195,47 @@ fn tasks_that_share_a_thread_wait_as_threads_do() {
     std::fs::write(scratch.join("many.nx"), program).unwrap();
     let built = Command::new(env!("CARGO_BIN_EXE_nexus")).args(["build", "many.nx", "-o", "many"]).current_dir(&scratch).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    let mut child = Command::new(scratch.join("many")).env("NEXUS_TASKS", "1").spawn().unwrap();
+    let mut child = Command::new(scratch.join("many")).env("NEXUS_TASKS", "1").env("NEXUS_TASK_WORKERS", "4").spawn().unwrap();
     // All are asleep long before this, and awake again long after.
     std::thread::sleep(std::time::Duration::from_millis(1500));
     let threads = threads_of(child.id());
     assert!(child.wait().unwrap().success());
-    // The first thread and the worker.
+    // The first thread, the one that watches, and the workers.
     assert!((2..10).contains(&threads), "500 tasks that wait run on {threads} threads");
 
-    // What only tasks that share a thread must do for each other, with
+    // Tasks that compute, or block in C, do not stop the others, and none
+    // of many that ask for one lock is forgotten in the line.
+    for name in ["compute", "one_lock"] {
+        let file = root.join(format!("tests/tasks/{name}.nx"));
+        let built = Command::new(env!("CARGO_BIN_EXE_nexus")).arg("build").arg(&file).args(["-o", name]).current_dir(&scratch).output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let expected: String = directives(&std::fs::read_to_string(&file).unwrap(), "expect").iter().map(|line| format!("{line}\n")).collect();
+        for workers in ["2", ""] {
+            let output = Command::new(scratch.join(name)).env("NEXUS_LEAK_CHECK", "1").env("NEXUS_TASKS", "1").env("NEXUS_TASK_WORKERS", workers).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{}", String::from_utf8_lossy(&output.stderr));
+            assert!(output.status.success());
+        }
+    }
+
+    // What only tasks that share threads must do for each other, with
     // fewer descriptors allowed than there are tasks on one socket.
     let file = root.join("tests/tasks/take_turns.nx");
     let built = Command::new(env!("CARGO_BIN_EXE_nexus")).arg("build").arg(&file).args(["-o", "turns"]).current_dir(&scratch).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    let output = Command::new("sh").args(["-c", "ulimit -n 64 && exec ./turns"]).current_dir(&scratch).env("NEXUS_LEAK_CHECK", "1").env("NEXUS_TASKS", "1").output().unwrap();
     let expected: String = directives(&std::fs::read_to_string(&file).unwrap(), "expect").iter().map(|line| format!("{line}\n")).collect();
-    assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{}", String::from_utf8_lossy(&output.stderr));
-    assert!(output.status.success());
+    // The order in which tasks were started is that in which they come to
+    // a lock, or wake, only if they share one thread.
+    let ordered = |line: &&str| !line.contains("order");
+    for workers in ["1", "2", ""] {
+        let output = Command::new("sh").args(["-c", "ulimit -n 64 && exec ./turns"]).current_dir(&scratch).env("NEXUS_LEAK_CHECK", "1").env("NEXUS_TASKS", "1").env("NEXUS_TASK_WORKERS", workers).output().unwrap();
+        let (printed, errors) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        if workers == "1" {
+            assert_eq!(printed, expected, "{errors}");
+        } else {
+            assert_eq!(printed.lines().filter(ordered).collect::<Vec<_>>(), expected.lines().filter(ordered).collect::<Vec<_>>(), "{workers} workers: {errors}");
+        }
+        assert!(output.status.success());
+    }
 
     // How long letting go of a lock takes with a long line for it. On
     // Linux only: 8,000 threads, which a fault here could make of the

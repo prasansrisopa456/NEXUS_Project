@@ -5,7 +5,16 @@
 #ifndef NX_NET_LAYER_H
 #define NX_NET_LAYER_H
 
+#include <errno.h>
 #include <stdint.h>
+
+// `errno`, for C that waits. A task that waited may go on on another
+// thread, whose `errno` is another, and the headers of Linux let the
+// compiler keep the address of the first.
+int *nxrt_errno(void);
+void nxrt_errno_set(int value);
+#undef errno
+#define errno (*nxrt_errno())
 
 // The error code of a layer that says in words what went wrong, with
 // `nxnet_set_reason` on the thread that got the error.

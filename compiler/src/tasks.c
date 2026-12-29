@@ -2,16 +2,26 @@
 // its own and is put down and taken up here, not by the system. Off
 // unless the environment variable NEXUS_TASKS is set.
 //
-// One worker thread runs the tasks, one at a time, in the order in
-// which they became able to go on. A task goes on until it waits, and
-// every wait of the library ends in `nxrt_task_park`. A wait that does
-// not, such as one in an `extern` C function, holds the worker and all
-// the tasks with it.
+// There is a seat for each processor, with a queue of tasks that can
+// run and a poller for the sockets of tasks that wait, and a worker at
+// each: a thread that runs those tasks, one at a time. One that has
+// nothing to do takes from the other queues. A task goes on until it
+// waits, and every wait of the library ends in `nxrt_task_park`; it may
+// go on on another worker than before. A task that computes, or that
+// waits in a way of its own, as in an `extern` C function, keeps its
+// worker, so one more thread watches: it gives the seat of such a
+// worker to a new one.
 
+#ifdef __linux__
+// For `sched_getaffinity`.
+#define _GNU_SOURCE
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -21,6 +31,7 @@
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #else
 #include <sys/event.h>
 #endif
@@ -166,8 +177,45 @@ static void prepare(Registers *registers, char *top, void (*function)(void *), v
 #endif
 
 // ---- tasks ----
+//
+// What the workers share, and who may touch it:
+//
+// - `Task.state`: anyone, and only by exchanging it. Who moves a task
+//   from PARKED to READY has taken it up, and nobody else will: the
+//   task is theirs until they put it into a queue or run it.
+// - A queue: its lock. Its length can be read without.
+// - `Seat.turn`: the worker that has the seat, but for the one exchange
+//   with which a new worker takes the seat of one that is held.
+// - `idle`: a worker sets the bit of its seat before it sleeps. Who
+//   takes a bit away wakes that worker.
+// - The heap of times, and the place of a task in it: `time_lock`.
+// - The tasks that wait for a descriptor: one of `stripes`.
+// - Which seats are open, and which workers there are: `crew_lock`.
+// - The stacks kept for the next tasks: `stack_lock`.
+// - Everything else of a task is its own while it runs, and otherwise
+//   its worker's.
+//
+// Whoever wakes a task holds a lock under which the task cannot end:
+// that of the heap or of the descriptor, which a task takes on its way
+// out if it was there, or that of the group or the place it waits at.
+//
+// One lock is taken inside another only in this order: a lock of the
+// library, a stripe or the heap, `crew_lock`; and that of a queue inside
+// any.
 
-enum { READY, RUNNING, PARKED };
+enum {
+    // In the queue, or taken up and on its way there.
+    READY,
+    // A worker runs it, or puts it down just now.
+    RUNNING,
+    // The same, and it was woken meanwhile: it is not to stay down.
+    POKED,
+    // Put down.
+    PARKED,
+};
+
+// Later than any time that comes.
+#define NEVER INT64_MAX
 
 typedef struct Task {
     Registers registers;
@@ -177,22 +225,25 @@ typedef struct Task {
     void *context;
     // What the runtime keeps for each thread, for this task.
     void *flow;
-    // Its place among those that can run.
+    // The next in the queue, or among those just taken up.
     struct Task *next;
-    // While it is put down, what takes it up again: its place in the
-    // heap of times, counted from 1, or 0 without one; and its place
-    // among those that wait for the same descriptor.
-    size_t timer;
+    _Atomic int state;
+    // Why it gives the worker back, if not to be put down: it has
+    // ended, or lets the others go first.
+    _Atomic bool done, yields;
+    // Whether it ever waited for a time.
+    bool timed;
+    // The time that ends its wait, or NEVER. Written by the task.
+    _Atomic int64_t until;
+    // The time under which it is in the heap, or NEVER if it is not
+    // there, and its place there, counted from 1.
+    _Atomic int64_t key;
+    size_t place;
+    // Among those that wait for the same descriptor, for what, and
+    // whether that came.
     struct Task *same_next, **same_link;
-    int state;
-    // Woken while it was not yet put down, so it is not to be.
-    bool poked;
-    bool done;
-    // What ends the wait: the socket, or -1, and the time on the steady
-    // clock, or -1.
-    int fd;
     short events;
-    int64_t until;
+    bool ready;
 #ifdef NX_ASAN
     void *fake_stack;
 #endif
@@ -201,6 +252,12 @@ typedef struct Task {
 #endif
 } Task;
 
+// Tasks that were taken up together, by `next`.
+typedef struct {
+    Task *first, *last;
+    int count;
+} Chain;
+
 // As much stack as the first thread of a program usually has, as a
 // task that is a thread gets. The system gives the memory as it is
 // used.
@@ -208,32 +265,113 @@ typedef struct Task {
 // The stacks of tasks that ended, kept for the next ones. They keep
 // the pages that were used.
 #define SPARE_STACKS 64
+// Never more threads than this run tasks, however many are held: well
+// below the number that the system of a Mac did not survive.
+#define MOST_WORKERS 256
 
-// Guards everything below and the states and places of the tasks.
-static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static Task *first, *last;  // can run
-static Task *running;
-// The worker sleeps in the poller, and is woken by a byte in the pipe.
-static bool asleep;
-static int wake_read, wake_write;
-static char *spare[SPARE_STACKS];
-static int spare_count;
+typedef struct {
+    pthread_mutex_t lock;
+    // Those that waited for a lock go before the others: they were in the
+    // middle of something, and may hold what others wait for.
+    Chain first, tasks;
+    // Of both.
+    _Atomic int count;
+    // How often in a row `first` went first.
+    int ahead;
+} Queue;
 
-// The tasks that wait until a time, the soonest first: a binary heap.
+typedef struct {
+    // What was woken by the tasks and the sockets of this seat.
+    Queue queue;
+    // `kqueue` on macOS, `epoll` on Linux: watches the sockets of tasks
+    // that were put down here. One for all seats was measured first:
+    // the workers spent a quarter of their time waiting for the lock
+    // that the system has on it. -1 until the seat is open.
+    int poller;
+    // Counted up when its worker begins to run a task, and when that
+    // gives the worker back: odd while one runs.
+    _Alignas(64) _Atomic uint64_t turn;
+    // Its worker has asked the poller since the watching thread last
+    // looked.
+    _Atomic bool looked;
+} Seat;
+
+typedef struct {
+    Registers registers;
+    bool used;
+    // NULL once another worker has the seat.
+    Seat *seat;
+    // When the task that it runs, or ran last, was taken up, and when it
+    // last looked at the sockets of its seat and the queue of all.
+    int64_t since, looked;
+    // For a worker that is to take a seat from another: what `turn` is
+    // if that one is still held.
+    uint64_t taken_at;
+#ifdef NX_ASAN
+    // The stack of its thread, learnt at the first switch from it.
+    const void *stack;
+    size_t stack_bytes;
+#endif
+#ifdef NX_TSAN
+    void *fiber;
+#endif
+} Worker;
+
+static pthread_mutex_t crew_lock = PTHREAD_MUTEX_INITIALIZER;
+static Worker crew[MOST_WORKERS];
+static Seat seats[MOST_WORKERS];
+// One for each processor, and how many of them are open yet. They are
+// opened in order, as there is something to do.
+static int wanted;
+static _Atomic int open_seats;
+// What was woken by others than the workers.
+static Queue common = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+// A bit for each seat whose worker sleeps, or is about to.
+static _Atomic uint64_t idle[MOST_WORKERS / 64];
+// A worker was woken or started to look for tasks and has not begun
+// yet. One at a time: it wakes the next if there is more than it takes.
+static _Atomic bool waking;
+
+// The tasks that wait until a time, the soonest first: a binary heap,
+// and the first time in it. It may have a task under an earlier time
+// than the one it waits for now. The heap finds that out when the time
+// comes, and so a task that waits again and again, each time for a
+// later one, as the reads of a connection do, touches it seldom.
+static pthread_mutex_t time_lock = PTHREAD_MUTEX_INITIALIZER;
 static Task **times;
 static size_t time_count, time_room;
+static _Atomic int64_t soonest = NEVER;
+// The time until which one of the sleeping workers sleeps at most, or
+// NEVER if none has an end to its sleep: one of them is enough.
+static _Atomic int64_t covered = NEVER;
 
-// For each descriptor, the tasks that wait for it and what the poller
-// was last asked about it.
+// For each descriptor, the tasks that wait for it, and how often the
+// poller was asked about it: what it tells is good only for the last
+// time. Before that, the number may have been another socket's.
 typedef struct {
     Task *tasks;
-    short events;
+    uint32_t asked;
+    // The seat whose poller has it, counted from 1, or 0.
+    int seat;
 } Descriptor;
-static Descriptor *descriptors;
-static size_t descriptor_count;
+#define DESCRIPTOR_PAGE 1024
+#define DESCRIPTOR_PAGES 4096
+static _Atomic(Descriptor *) descriptor_pages[DESCRIPTOR_PAGES];
+#define STRIPES 64
+static struct {
+    _Alignas(64) pthread_mutex_t lock;
+} stripes[STRIPES];
 
-// `kqueue` on macOS, `epoll` on Linux.
-static int poller;
+#ifdef __linux__
+// Has something to read at all times: asking a poller about it wakes
+// the worker that waits there.
+static int bell = -1;
+#endif
+
+static pthread_mutex_t stack_lock = PTHREAD_MUTEX_INITIALIZER;
+static char *spare[SPARE_STACKS];
+static int spare_count;
 
 static bool enabled;
 
@@ -241,27 +379,62 @@ __attribute__((constructor)) static void read_choice(void) {
 #ifdef NX_TASKS
     enabled = getenv("NEXUS_TASKS") != NULL;
 #endif
+    for (int i = 0; i < STRIPES; i++) pthread_mutex_init(&stripes[i].lock, NULL);
+    for (int i = 0; i < MOST_WORKERS; i++) {
+        pthread_mutex_init(&seats[i].queue.lock, NULL);
+        seats[i].poller = -1;
+    }
 }
 
 int32_t nxrt_tasks(void) { return enabled; }
 
-static Registers worker_registers;
-static _Thread_local Task *mine;
-#ifdef NX_ASAN
-// The stack of the worker, learnt at the first switch from it.
-static const void *worker_stack;
-static size_t worker_stack_bytes;
-#endif
-#ifdef NX_TSAN
-static void *worker_fiber;
+// For those that read or write a variable of the thread, on a worker and
+// on the tasks that it runs: ThreadSanitizer, which is told that the two
+// are not in order (`leave`), would take them for two threads.
+#if defined(__clang__)
+#define OF_THREAD __attribute__((no_sanitize("thread")))
+#else
+#define OF_THREAD
 #endif
 
-// The task that asks, or NULL if a thread does. Never inlined: the
-// answer is another after a wait.
-__attribute__((noinline)) void *nxrt_task_self(void) {
+static _Thread_local Task *mine;
+static _Thread_local Worker *my_worker;
+
+// The task that asks, or NULL if a thread does. Never inlined: a
+// compiler may keep the address of a variable of the thread, and the
+// thread is another after a wait.
+OF_THREAD __attribute__((noinline)) void *nxrt_task_self(void) {
     __asm__ volatile("" ::: "memory");
     return mine;
 }
+
+OF_THREAD __attribute__((noinline)) static Worker *this_worker(void) {
+    __asm__ volatile("" ::: "memory");
+    return my_worker;
+}
+
+// The seat of the worker that asks, or on which the task that asks runs.
+// NULL for any other thread, and for a worker that has lost its seat.
+OF_THREAD static Seat *this_seat(void) {
+    Worker *worker = this_worker();
+    return worker != NULL ? worker->seat : NULL;
+}
+
+// Since when the task that asks has its worker.
+OF_THREAD static int64_t taken_up_at(void) { return this_worker()->since; }
+
+OF_THREAD static void set_mine(Task *task) { mine = task; }
+OF_THREAD static void set_my_worker(Worker *worker) { my_worker = worker; }
+
+// Where `errno` is now, for C that waits: the headers of Linux let the
+// compiler keep its address across a wait.
+__attribute__((noinline)) int *nxrt_errno(void) {
+    __asm__ volatile("" ::: "memory");
+    return &errno;
+}
+
+// `errno = value`, which two tasks do one after the other on one thread.
+OF_THREAD void nxrt_errno_set(int value) { *nxrt_errno() = value; }
 
 static int64_t steady_nanos(void) {
     struct timespec now;
@@ -297,18 +470,24 @@ static char *stack_new(void) {
     return base;
 }
 
-// Called without the lock.
+static char *stack_kept(void) {
+    pthread_mutex_lock(&stack_lock);
+    char *base = spare_count > 0 ? spare[--spare_count] : NULL;
+    pthread_mutex_unlock(&stack_lock);
+    return base;
+}
+
 static void stack_give_back(char *base) {
 #ifdef NX_ASAN
     // The last frames of the task never returned.
     __asan_unpoison_memory_region(base + guard_bytes(), STACK_BYTES);
 #endif
-    pthread_mutex_lock(&lock);
+    pthread_mutex_lock(&stack_lock);
     if (spare_count < SPARE_STACKS) {
         spare[spare_count++] = base;
         base = NULL;
     }
-    pthread_mutex_unlock(&lock);
+    pthread_mutex_unlock(&stack_lock);
     if (base != NULL) {
 #ifdef NX_ASAN
         __lsan_unregister_root_region(base + guard_bytes(), STACK_BYTES);
@@ -317,211 +496,470 @@ static void stack_give_back(char *base) {
     }
 }
 
+// ---- those that can run ----
+
+static void add(Chain *chain, Task *task) {
+    task->next = NULL;
+    if (chain->last == NULL) chain->first = task;
+    else chain->last->next = task;
+    chain->last = task;
+    chain->count++;
+}
+
+// Takes the first `count` out of a chain that has as many.
+static Chain take_first(Chain *chain, int count) {
+    Chain taken = *chain;
+    if (count < chain->count) {
+        Task *last = chain->first;
+        for (int i = 1; i < count; i++) last = last->next;
+        chain->first = last->next;
+        chain->count -= count;
+        last->next = NULL;
+        taken.last = last;
+        taken.count = count;
+    } else {
+        *chain = (Chain){0};
+    }
+    return taken;
+}
+
+// To the end of a chain.
+static void join(Chain *chain, Chain *more) {
+    if (more->count == 0) return;
+    if (chain->last == NULL) chain->first = more->first;
+    else chain->last->next = more->first;
+    chain->last = more->last;
+    chain->count += more->count;
+    *more = (Chain){0};
+}
+
+// To the end of the queue, or, with `first`, of those that go first.
+static void put(Queue *queue, Chain *chain, bool first) {
+    if (chain->count == 0) return;
+    pthread_mutex_lock(&queue->lock);
+    join(first ? &queue->first : &queue->tasks, chain);
+    atomic_store(&queue->count, queue->first.count + queue->tasks.count);
+    pthread_mutex_unlock(&queue->lock);
+}
+
+static void append(Queue *queue, Chain *chain) { put(queue, chain, false); }
+
+// So often in a row those that go first do. Tasks that pass a lock to
+// each other without an end would else keep the others from running.
+#define AHEAD_MOST 16
+
+// At most `most` from the front of the queue.
+static Chain take(Queue *queue, int most) {
+    if (atomic_load(&queue->count) == 0) return (Chain){0};
+    pthread_mutex_lock(&queue->lock);
+    Chain taken = {0};
+    if (queue->first.count > 0 && (queue->tasks.count == 0 || queue->ahead < AHEAD_MOST)) {
+        queue->ahead++;
+        taken = take_first(&queue->first, most);
+    } else {
+        queue->ahead = 0;
+    }
+    if (taken.count < most && queue->tasks.count > 0) {
+        Chain more = take_first(&queue->tasks, most - taken.count);
+        join(&taken, &more);
+    }
+    atomic_store(&queue->count, queue->first.count + queue->tasks.count);
+    pthread_mutex_unlock(&queue->lock);
+    return taken;
+}
+
+static bool any_queued(void) {
+    if (atomic_load(&common.count) > 0) return true;
+    for (int i = atomic_load(&open_seats) - 1; i >= 0; i--) {
+        if (atomic_load(&seats[i].queue.count) > 0) return true;
+    }
+    return false;
+}
+
+static bool any_idle(void) {
+    for (int i = 0; i < MOST_WORKERS / 64; i++) {
+        if (atomic_load(&idle[i]) != 0) return true;
+    }
+    return false;
+}
+
+// Takes away the bit of a seat. Whether it was there.
+static bool not_idle(int seat) {
+    uint64_t bit = (uint64_t)1 << seat % 64;
+    return atomic_fetch_and(&idle[seat / 64], ~bit) & bit;
+}
+
+// Wakes the worker that waits at the poller of a seat.
+static void ring(Seat *seat) {
+#ifdef __linux__
+    struct epoll_event event = {0};
+    event.events = EPOLLIN | EPOLLONESHOT;
+    event.data.u64 = (uint32_t)bell;
+    epoll_ctl(seat->poller, EPOLL_CTL_MOD, bell, &event);
+#else
+    struct kevent change;
+    EV_SET(&change, 0, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+    kevent(seat->poller, &change, 1, NULL, 0, NULL);
+#endif
+}
+
+static bool seat_open(void);
+
+// There is something to do that nobody is about to see: wakes one
+// worker that sleeps, or opens one more seat if all are busy. A worker
+// looks at the queues after it has said that it sleeps, so either it
+// sees what was put there or it is seen here.
+static void rouse(void) {
+    // Again if there was nobody to wake and that has changed: others
+    // that came meanwhile have left it to this one.
+    do {
+        if (atomic_load(&waking)) return;
+        if (!any_idle() && atomic_load(&open_seats) >= wanted) return;
+        if (atomic_exchange(&waking, true)) return;
+        for (int i = 0; i < MOST_WORKERS / 64; i++) {
+            uint64_t bits;
+            while ((bits = atomic_load(&idle[i])) != 0) {
+                int seat = i * 64 + __builtin_ctzll(bits);
+                if (!not_idle(seat)) continue;
+                ring(&seats[seat]);
+                return;
+            }
+        }
+        if (seat_open()) return;
+        atomic_store(&waking, false);
+    } while (any_idle() && any_queued());
+}
+
+// The queue of the worker that asks, or, for any other thread, the one
+// of all.
+static Queue *near_queue(void) {
+    Seat *seat = this_seat();
+    return seat != NULL ? &seat->queue : &common;
+}
+
+static void push(Chain *chain) {
+    if (chain->count == 0) return;
+    append(near_queue(), chain);
+    rouse();
+}
+
+static void push_one(Task *task) {
+    Chain one = {0};
+    add(&one, task);
+    push(&one);
+}
+
+// Whether the task was put down and is the caller's now, who puts it
+// into the queue. Otherwise it runs or will run, and looks again at
+// what it waits for before it stays down. The state is exchanged also
+// when it stays what it is: whoever runs the task then sees all that
+// was done before it was woken.
+static bool take_up(Task *task) {
+    int was = atomic_load(&task->state), now;
+    do {
+        now = was == PARKED ? READY : was == RUNNING ? POKED : was;
+    } while (!atomic_compare_exchange_weak(&task->state, &was, now));
+    return was == PARKED;
+}
+
 static void *larger(void *block, size_t bytes) {
     block = realloc(block, bytes);
     if (block == NULL) nxrt_die("out of memory", 0);
     return block;
 }
 
-// Called with the lock held.
-static void can_run(Task *task) {
-    task->state = READY;
-    task->next = NULL;
-    if (last == NULL) first = task;
-    else last->next = task;
-    last = task;
-}
-
 // ---- the times ----
+//
+// All of this with `time_lock` held.
+
+static int64_t key_of(size_t at) { return atomic_load_explicit(&times[at]->key, memory_order_relaxed); }
 
 static void time_put(size_t at, Task *task) {
     times[at] = task;
-    task->timer = at + 1;
+    task->place = at + 1;
 }
 
 // Moves the task at `at` up or down until the heap is in order again.
 static void time_settle(size_t at) {
     Task *task = times[at];
-    while (at > 0 && task->until < times[(at - 1) / 2]->until) {
+    int64_t key = key_of(at);
+    while (at > 0 && key < key_of((at - 1) / 2)) {
         time_put(at, times[(at - 1) / 2]);
         at = (at - 1) / 2;
     }
     for (;;) {
         size_t below = 2 * at + 1;
         if (below >= time_count) break;
-        if (below + 1 < time_count && times[below + 1]->until < times[below]->until) below++;
-        if (times[below]->until >= task->until) break;
+        if (below + 1 < time_count && key_of(below + 1) < key_of(below)) below++;
+        if (key_of(below) >= key) break;
         time_put(at, times[below]);
         at = below;
     }
     time_put(at, task);
 }
 
-static void time_add(Task *task) {
-    if (time_count == time_room) {
-        time_room = time_room * 2 + 64;
-        times = larger(times, time_room * sizeof *times);
-    }
-    time_put(time_count++, task);
-    time_settle(time_count - 1);
-}
-
 static void time_remove(Task *task) {
-    size_t at = task->timer;
+    size_t at = task->place;
     if (at == 0) return;
     at--;
-    task->timer = 0;
+    task->place = 0;
+    atomic_store(&task->key, NEVER);
     if (at == --time_count) return;
     time_put(at, times[time_count]);
     time_settle(at);
 }
 
+static void time_told(void) { atomic_store(&soonest, time_count > 0 ? key_of(0) : NEVER); }
+
+// Has the task that asks taken up at `until`. It says until when it
+// waits before it looks under which time the heap has it, and `due`
+// does it the other way around, so one of the two sees the other.
+static void wake_at(Task *task, int64_t until) {
+    atomic_store(&task->until, until);
+    if (until == NEVER || atomic_load(&task->key) <= until) return;
+    task->timed = true;
+    pthread_mutex_lock(&time_lock);
+    if (atomic_load(&task->key) > until) {
+        atomic_store(&task->key, until);
+        if (task->place == 0) {
+            if (time_count == time_room) {
+                time_room = time_room * 2 + 64;
+                times = larger(times, time_room * sizeof *times);
+            }
+            time_put(time_count++, task);
+        }
+        time_settle(task->place - 1);
+        time_told();
+    }
+    pthread_mutex_unlock(&time_lock);
+}
+
+// How many of those whose time has come are taken up in one go: the
+// lock is not to be held for long.
+#define DUE_AT_ONCE 64
+
+static void due(Chain *woken) {
+    int64_t now = steady_nanos();
+    if (atomic_load(&soonest) > now) return;
+    pthread_mutex_lock(&time_lock);
+    for (int i = 0; i < DUE_AT_ONCE && time_count > 0 && key_of(0) <= now; i++) {
+        Task *task = times[0];
+        atomic_store(&task->key, NEVER);
+        int64_t until = atomic_load(&task->until);
+        if (until != NEVER && until > now) {
+            // It waits for a later time by now.
+            atomic_store(&task->key, until);
+            time_settle(0);
+            continue;
+        }
+        time_remove(task);
+        if (until != NEVER && take_up(task)) add(woken, task);
+    }
+    time_told();
+    pthread_mutex_unlock(&time_lock);
+}
+
 // ---- the descriptors ----
 
-// Asks the poller to tell once when `fd` is ready for `events`, as
-// `poll` names them. Asked anew each time: a descriptor that was closed
-// and opened again is not in the poller any more, and nothing here is
-// told of that. False if the poller cannot watch it.
-static bool arm(int fd, short events) {
+// NULL for a number that no descriptor has here.
+static Descriptor *descriptor(int fd) {
+    if (fd < 0 || fd / DESCRIPTOR_PAGE >= DESCRIPTOR_PAGES) return NULL;
+    Descriptor *page = atomic_load(&descriptor_pages[fd / DESCRIPTOR_PAGE]);
+    if (page == NULL) {
+        Descriptor *fresh = calloc(DESCRIPTOR_PAGE, sizeof *fresh);
+        if (fresh == NULL) nxrt_die("out of memory", 0);
+        if (atomic_compare_exchange_strong(&descriptor_pages[fd / DESCRIPTOR_PAGE], &page, fresh)) page = fresh;
+        else free(fresh);
+    }
+    return &page[fd % DESCRIPTOR_PAGE];
+}
+
+static pthread_mutex_t *stripe(int fd) { return &stripes[(unsigned)fd % STRIPES].lock; }
+
+// Asks the poller to tell once when `fd` is ready for what its tasks
+// wait for. Asked anew each time: a descriptor that was closed and
+// opened again is not in the poller any more, and nothing here is told
+// of that. False if the poller cannot watch it. Called with the stripe
+// held.
+static bool arm(int fd, Descriptor *at, Seat *seat) {
+    int poller = seat->poller, number = (int)(seat - seats) + 1;
+    short events = 0;
+    for (Task *task = at->tasks; task != NULL; task = task->same_next) events |= task->events;
+    at->asked++;
 #ifdef __linux__
     struct epoll_event event = {0};
     event.events = EPOLLONESHOT | ((events & POLLIN) ? EPOLLIN : 0) | ((events & POLLOUT) ? EPOLLOUT : 0);
-    event.data.fd = fd;
-    if (epoll_ctl(poller, EPOLL_CTL_MOD, fd, &event) == 0) return true;
-    return errno == ENOENT && epoll_ctl(poller, EPOLL_CTL_ADD, fd, &event) == 0;
+    event.data.u64 = (uint64_t)at->asked << 32 | (uint32_t)fd;
+    if (at->seat == number) {
+        if (epoll_ctl(poller, EPOLL_CTL_MOD, fd, &event) == 0) return true;
+        return errno == ENOENT && epoll_ctl(poller, EPOLL_CTL_ADD, fd, &event) == 0;
+    }
+    // One poller has it at a time.
+    if (at->seat != 0) epoll_ctl(seats[at->seat - 1].poller, EPOLL_CTL_DEL, fd, &event);
+    at->seat = number;
+    if (epoll_ctl(poller, EPOLL_CTL_ADD, fd, &event) == 0) return true;
+    return errno == EEXIST && epoll_ctl(poller, EPOLL_CTL_MOD, fd, &event) == 0;
 #else
     struct kevent changes[2];
     int count = 0;
-    if (events & POLLIN) EV_SET(&changes[count++], fd, EVFILT_READ, EV_ADD | EV_ONESHOT, 0, 0, NULL);
-    if (events & POLLOUT) EV_SET(&changes[count++], fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, 0, 0, NULL);
+    void *asked = (void *)(uintptr_t)at->asked;
+    // What another poller still has of it tells of an older question.
+    at->seat = number;
+    if (events & POLLIN) EV_SET(&changes[count++], fd, EVFILT_READ, EV_ADD | EV_ONESHOT, 0, 0, asked);
+    if (events & POLLOUT) EV_SET(&changes[count++], fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, 0, 0, asked);
     return kevent(poller, changes, count, NULL, 0, NULL) == 0;
 #endif
 }
 
-// Called with the lock held.
-static void descriptor_remove(Task *task) {
-    if (task->same_link == NULL) return;
+static void unlink_same(Task *task) {
     *task->same_link = task->same_next;
     if (task->same_next != NULL) task->same_next->same_link = task->same_link;
     task->same_link = NULL;
 }
 
-// Called with the lock held.
-static void take_up(Task *task) {
-    time_remove(task);
-    descriptor_remove(task);
-    can_run(task);
-}
-
-// Puts a task down with what takes it up again. Called with the lock
-// held, on the worker.
-static void put_down(Task *task) {
-    task->state = PARKED;
-    if (task->until >= 0) time_add(task);
-    if (task->fd < 0) return;
-    if ((size_t)task->fd >= descriptor_count) {
-        size_t count = (size_t)task->fd * 2 + 64;
-        // The lists point back into the table that moves.
-        descriptors = larger(descriptors, count * sizeof *descriptors);
-        memset(descriptors + descriptor_count, 0, (count - descriptor_count) * sizeof *descriptors);
-        descriptor_count = count;
-        for (size_t fd = 0; fd < count; fd++) {
-            if (descriptors[fd].tasks != NULL) descriptors[fd].tasks->same_link = &descriptors[fd].tasks;
-        }
-    }
-    Descriptor *at = &descriptors[task->fd];
+// The task that asks is to be taken up when `fd` is ready. False if
+// the poller cannot tell.
+static bool await(Task *task, int fd, short events) {
+    Descriptor *at = descriptor(fd);
+    if (at == NULL) return false;
+    pthread_mutex_lock(stripe(fd));
+    task->events = events;
+    task->ready = false;
     task->same_next = at->tasks;
     if (at->tasks != NULL) at->tasks->same_link = &task->same_next;
     task->same_link = &at->tasks;
     at->tasks = task;
-    at->events |= task->events;
-    // What the poller cannot watch is for the task to look at itself.
-    if (!arm(task->fd, at->events)) take_up(task);
+    bool watched = arm(fd, at, this_seat());
+    if (!watched) unlink_same(task);
+    pthread_mutex_unlock(stripe(fd));
+    return watched;
+}
+
+// The wait is over, whatever ended it. Whether the descriptor did.
+static bool await_end(Task *task, int fd) {
+    pthread_mutex_lock(stripe(fd));
+    if (task->same_link != NULL) unlink_same(task);
+    bool ready = task->ready;
+    pthread_mutex_unlock(stripe(fd));
+    return ready;
 }
 
 // `fd` is ready for `events`: those that wait for that are taken up,
-// and the poller is asked again for the others. Called with the lock
-// held.
-static void ready(int fd, short events) {
-    if ((size_t)fd >= descriptor_count) return;
-    Descriptor *at = &descriptors[fd];
-    short rest = 0;
-    for (Task *task = at->tasks, *next; task != NULL; task = next) {
-        next = task->same_next;
-        if (task->events & events) take_up(task);
-        else rest |= task->events;
+// and the poller is asked again for the others.
+static void ready(Seat *seat, int fd, short events, uint32_t asked, Chain *woken) {
+    Descriptor *at = descriptor(fd);
+    pthread_mutex_lock(stripe(fd));
+    if (at->asked == asked) {
+        for (Task *task = at->tasks, *next; task != NULL; task = next) {
+            next = task->same_next;
+            if (!(task->events & events)) continue;
+            unlink_same(task);
+            task->ready = true;
+            if (take_up(task)) add(woken, task);
+        }
+        if (at->tasks != NULL && !arm(fd, at, seat)) {
+            // They look for themselves, and are told that it cannot be
+            // watched when they ask again.
+            while (at->tasks != NULL) {
+                Task *task = at->tasks;
+                unlink_same(task);
+                if (take_up(task)) add(woken, task);
+            }
+        }
     }
-    at->events = rest;
-    if (rest != 0 && !arm(fd, rest)) {
-        while (at->tasks != NULL) take_up(at->tasks);
-        at->events = 0;
+    pthread_mutex_unlock(stripe(fd));
+}
+
+// How many descriptors one look takes at most.
+#define AT_ONCE 32
+
+// Takes up those whose descriptors are ready at a seat, after waiting at
+// most `left` nanoseconds for one (below zero: no end).
+static void look(Seat *seat, int64_t left, Chain *woken) {
+    // The system does not take every number that fits: it looks again.
+    if (left > 1000000000000) left = 1000000000000;
+#ifdef __linux__
+    struct epoll_event events[AT_ONCE];
+    // Rounded up, so that a short wait is not a busy loop.
+    int count = epoll_wait(seat->poller, events, AT_ONCE, left < 0 ? -1 : (int)((left + 999999) / 1000000));
+#else
+    struct kevent events[AT_ONCE];
+    struct timespec time = {(time_t)(left / 1000000000), (long)(left % 1000000000)};
+    int count = kevent(seat->poller, NULL, 0, events, AT_ONCE, left < 0 ? NULL : &time);
+#endif
+    // To go on would be to ask the same again for ever.
+    if (count < 0 && errno != EINTR) nxrt_die("the system cannot wait for the sockets of the tasks", 0);
+    for (int i = 0; i < count; i++) {
+#ifdef __linux__
+        int fd = (int)(uint32_t)events[i].data.u64;
+        uint32_t asked = (uint32_t)(events[i].data.u64 >> 32);
+        if (fd == bell) continue;
+        // A fault or a close is for whoever waits, for either.
+        short what = (events[i].events & (EPOLLERR | EPOLLHUP)) ? POLLIN | POLLOUT
+            : ((events[i].events & EPOLLIN) ? POLLIN : 0) | ((events[i].events & EPOLLOUT) ? POLLOUT : 0);
+#else
+        int fd = (int)events[i].ident;
+        uint32_t asked = (uint32_t)(uintptr_t)events[i].udata;
+        if (events[i].filter == EVFILT_USER) continue;
+        short what = events[i].flags & EV_ERROR ? POLLIN | POLLOUT : events[i].filter == EVFILT_WRITE ? POLLOUT : POLLIN;
+#endif
+        ready(seat, fd, what, asked, woken);
     }
 }
 
-// Called with the lock held.
-static void rouse(void) {
-    if (!asleep) return;
-    asleep = false;
-    // The pipe does not block, and one that is full wakes already.
-    (void)!write(wake_write, "", 1);
-}
+// ---- the workers ----
 
 // Gives the processor back to the worker, from the task that runs. It
-// returns when the task is taken up again; a task that is done is not.
+// returns when the task is taken up again, maybe by another worker; a
+// task that is done does not.
+//
+// ThreadSanitizer is told what happens before what by hand: the way of
+// one task from worker to worker is in order, and the tasks that one
+// worker runs one after the other are not.
 static void leave(Task *task) {
+    Worker *worker = this_worker();
 #ifdef NX_ASAN
-    __sanitizer_start_switch_fiber(task->done ? NULL : &task->fake_stack, worker_stack, worker_stack_bytes);
+    __sanitizer_start_switch_fiber(task->done ? NULL : &task->fake_stack, worker->stack, worker->stack_bytes);
 #endif
 #ifdef NX_TSAN
-    __tsan_switch_to_fiber(worker_fiber, 0);
+    __tsan_release(task);
+    // For the end of the worker, after which its place is another's: the
+    // last that is read of it is before this.
+    void *fiber = worker->fiber;
+    __tsan_release(worker);
+    __tsan_switch_to_fiber(fiber, __tsan_switch_to_fiber_no_sync);
 #endif
-    nxrt_switch(&task->registers, &worker_registers);
+    nxrt_switch(&task->registers, &worker->registers);
 #ifdef NX_ASAN
-    __sanitizer_finish_switch_fiber(task->fake_stack, &worker_stack, &worker_stack_bytes);
+    worker = this_worker();
+    __sanitizer_finish_switch_fiber(task->fake_stack, &worker->stack, &worker->stack_bytes);
+#endif
+#ifdef NX_TSAN
+    __tsan_acquire(task);
 #endif
 }
 
 static void task_main(void *argument) {
     Task *task = argument;
 #ifdef NX_ASAN
-    __sanitizer_finish_switch_fiber(NULL, &worker_stack, &worker_stack_bytes);
+    Worker *worker = this_worker();
+    __sanitizer_finish_switch_fiber(NULL, &worker->stack, &worker->stack_bytes);
+#endif
+#ifdef NX_TSAN
+    __tsan_acquire(task);
 #endif
     task->entry(task->context);
     task->done = true;
     leave(task);
 }
 
-// On the worker: the task goes on until it waits or ends.
-static void run(Task *task) {
-    pthread_mutex_lock(&lock);
-    task->state = RUNNING;
-    task->poked = false;
-    running = task;
-    pthread_mutex_unlock(&lock);
-    mine = task;
-    nxrt_flow_use(task->flow);
-#ifdef NX_ASAN
-    void *fake_stack = NULL;
-    __sanitizer_start_switch_fiber(&fake_stack, task->stack + guard_bytes(), STACK_BYTES);
-#endif
-#ifdef NX_TSAN
-    __tsan_switch_to_fiber(task->fiber, 0);
-#endif
-    nxrt_switch(&worker_registers, &task->registers);
-#ifdef NX_ASAN
-    __sanitizer_finish_switch_fiber(fake_stack, NULL, NULL);
-#endif
-    nxrt_flow_use(NULL);
-    mine = NULL;
-    pthread_mutex_lock(&lock);
-    running = NULL;
-    if (!task->done) {
-        if (task->poked) can_run(task);
-        else put_down(task);
-        pthread_mutex_unlock(&lock);
-        return;
+static void task_free(Task *task) {
+    if (task->timed) {
+        pthread_mutex_lock(&time_lock);
+        time_remove(task);
+        time_told();
+        pthread_mutex_unlock(&time_lock);
     }
-    pthread_mutex_unlock(&lock);
 #ifdef NX_TSAN
     __tsan_destroy_fiber(task->fiber);
 #endif
@@ -530,140 +968,374 @@ static void run(Task *task) {
     free(task);
 }
 
-// How many sockets one look of the worker takes up at most; the others
-// are there at the next.
-#define AT_ONCE 256
+static void watcher_wake(void);
+static _Atomic bool resting;
 
-// Waits until a task that is put down can go on, or only looks if one
-// can already.
-static void look_for_parked(void) {
-    pthread_mutex_lock(&lock);
-    // Nanoseconds until the soonest time, or -1 without one.
-    int64_t left = -1;
-    if (first != NULL) {
-        left = 0;
-    } else if (time_count > 0) {
-        left = times[0]->until - steady_nanos();
-        if (left < 0) left = 0;
-        // The system does not take every number that fits: it looks again.
-        if (left > 1000000000000) left = 1000000000000;
+// On a worker: the task goes on until it waits or ends. False if the
+// worker has lost its seat meanwhile, and is to end.
+static bool run(Worker *worker, Task *task) {
+    Seat *seat = worker->seat;
+    // What was woken until here, the task sees from here on.
+    atomic_exchange(&task->state, RUNNING);
+    uint64_t turn = atomic_fetch_add(&seat->turn, 1) + 1;
+    if (atomic_load(&resting)) watcher_wake();
+    set_mine(task);
+    worker->since = steady_nanos();
+    nxrt_flow_use(task->flow);
+#ifdef NX_ASAN
+    void *fake_stack = NULL;
+    __sanitizer_start_switch_fiber(&fake_stack, task->stack + guard_bytes(), STACK_BYTES);
+#endif
+#ifdef NX_TSAN
+    __tsan_release(task);
+    __tsan_switch_to_fiber(task->fiber, __tsan_switch_to_fiber_no_sync);
+#endif
+    nxrt_switch(&worker->registers, &task->registers);
+#ifdef NX_ASAN
+    __sanitizer_finish_switch_fiber(fake_stack, NULL, NULL);
+#endif
+    nxrt_flow_use(NULL);
+    set_mine(NULL);
+    bool stays = atomic_compare_exchange_strong(&seat->turn, &turn, turn + 1);
+    if (!stays) worker->seat = NULL;
+    if (task->done) {
+#ifdef NX_TSAN
+        __tsan_acquire(task);
+#endif
+        task_free(task);
+        return stays;
     }
-    asleep = left != 0;
-    pthread_mutex_unlock(&lock);
-
-#ifdef __linux__
-    struct epoll_event events[AT_ONCE];
-    // Rounded up, so that a short wait is not a busy loop.
-    int count = epoll_wait(poller, events, AT_ONCE, left < 0 ? -1 : (int)((left + 999999) / 1000000));
-#else
-    struct kevent events[AT_ONCE];
-    struct timespec time = {(time_t)(left / 1000000000), (long)(left % 1000000000)};
-    int count = kevent(poller, NULL, 0, events, AT_ONCE, left < 0 ? NULL : &time);
-#endif
-    // To go on would be to ask the same again for ever.
-    if (count < 0 && errno != EINTR) nxrt_die("the system cannot wait for the sockets of the tasks", 0);
-
-    pthread_mutex_lock(&lock);
-    asleep = false;
-    for (int i = 0; i < count; i++) {
-#ifdef __linux__
-        int fd = events[i].data.fd;
-        // A fault or a close is for whoever waits, for either.
-        short what = (events[i].events & (EPOLLERR | EPOLLHUP)) ? POLLIN | POLLOUT
-            : ((events[i].events & EPOLLIN) ? POLLIN : 0) | ((events[i].events & EPOLLOUT) ? POLLOUT : 0);
-#else
-        int fd = (int)events[i].ident;
-        short what = events[i].flags & EV_ERROR ? POLLIN | POLLOUT : events[i].filter == EVFILT_WRITE ? POLLOUT : POLLIN;
-#endif
-        if (fd == wake_read) {
-            char bytes[64];
-            while (read(wake_read, bytes, sizeof bytes) > 0) {
-            }
+    Chain woken = {0};
+    if (task->yields) {
+        task->yields = false;
+        // What is ready goes before it, also what the system has not
+        // been asked about yet.
+        if (stays) look(seat, 0, &woken);
+        atomic_exchange(&task->state, READY);
+        if (stays && woken.count == 0 && atomic_load(&seat->queue.count) == 0) {
+            add(&woken, task);
         } else {
-            ready(fd, what);
+            // Behind what waits anywhere: the queue of a seat whose
+            // tasks take long is not a line to be in again and again.
+            Chain back = {0};
+            add(&back, task);
+            append(&common, &back);
+            if (any_idle()) rouse();
         }
+    } else {
+        // From the exchange on the task may run elsewhere, and end.
+        int was = RUNNING;
+        if (atomic_compare_exchange_strong(&task->state, &was, PARKED)) return stays;
+        atomic_store(&task->state, READY);
+        add(&woken, task);
     }
-    int64_t now = steady_nanos();
-    while (time_count > 0 && times[0]->until <= now) take_up(times[0]);
-    pthread_mutex_unlock(&lock);
+    // A worker that stays looks there next, and wakes no other for it.
+    if (stays) append(&seat->queue, &woken);
+    else push(&woken);
+    return stays;
 }
 
-static void *work(void *unused) {
-    (void)unused;
-#ifdef NX_TSAN
-    worker_fiber = __tsan_get_current_fiber();
-#endif
-    for (;;) {
-        // Those that can run now; what becomes able meanwhile is for
-        // the next round, so that sockets and times are looked at also
-        // when some task is always able to run.
-        pthread_mutex_lock(&lock);
-        Task *batch = first;
-        first = last = NULL;
-        pthread_mutex_unlock(&lock);
-        while (batch != NULL) {
-            Task *task = batch;
-            batch = task->next;
-            run(task);
-        }
-        look_for_parked();
+// The first of those taken; the others go into the queue of the seat.
+static Task *first_of(Seat *seat, Chain *chain) {
+    Task *task = chain->first;
+    if (task == NULL) return NULL;
+    Chain one = take_first(chain, 1);
+    append(&seat->queue, chain);
+    if (atomic_load(&seat->queue.count) > 0) rouse();
+    return one.first;
+}
+
+// How many are taken from the queue of all, or from another worker's, at
+// once: a fair part and not more than this.
+#define TAKEN_MOST 32
+
+static Chain take_part_of_common(void) {
+    int part = atomic_load(&common.count) / wanted + 1;
+    return take(&common, part < TAKEN_MOST ? part : TAKEN_MOST);
+}
+
+static Task *from_common(Seat *seat) {
+    Chain taken = take_part_of_common();
+    return first_of(seat, &taken);
+}
+
+static Task *from_others(Seat *seat) {
+    int count = atomic_load(&open_seats), own = (int)(seat - seats);
+    for (int i = 1; i < count; i++) {
+        Queue *queue = &seats[(own + i) % count].queue;
+        int half = (atomic_load(&queue->count) + 1) / 2;
+        if (half == 0) continue;
+        Chain taken = take(queue, half < TAKEN_MOST ? half : TAKEN_MOST);
+        if (taken.first != NULL) return first_of(seat, &taken);
     }
     return NULL;
 }
 
-static pthread_mutex_t starting = PTHREAD_MUTEX_INITIALIZER;
-static bool working;
+// There is nothing to run: waits at the poller of the seat, and gives a
+// task that can run. NULL if there may be one in a queue.
+static Task *wait_for_one(Seat *seat) {
+    int number = (int)(seat - seats);
+    atomic_fetch_or(&idle[number / 64], (uint64_t)1 << number % 64);
+    int64_t until = NEVER, left = 0;
+    bool covers = false;
+    if (!any_queued()) {
+        // One of those that sleep looks at the clock, for all.
+        until = atomic_load(&soonest);
+        int64_t others = atomic_load(&covered);
+        while (until < others && !covers) covers = atomic_compare_exchange_weak(&covered, &others, until);
+        left = -1;
+        if (covers) {
+            left = until - steady_nanos();
+            if (left < 0) left = 0;
+        }
+    }
+    Chain woken = {0};
+    look(seat, left, &woken);
+    atomic_store(&seat->looked, true);
+    // Who has taken the bit away has woken this worker, which now looks
+    // at the queues, or lets another do it.
+    bool rung = !not_idle(number);
+    if (rung) atomic_store(&waking, false);
+    if (covers) atomic_compare_exchange_strong(&covered, &until, NEVER);
+    if (atomic_load(&soonest) != NEVER) due(&woken);
+    Task *task = first_of(seat, &woken);
+    if (task != NULL && rung && any_queued()) rouse();
+    return task;
+}
 
-static void start_worker(void) {
-    int ends[2];
-    if (pipe(ends) != 0) return;
-    for (int i = 0; i < 2; i++) {
-        fcntl(ends[i], F_SETFD, FD_CLOEXEC);
-        fcntl(ends[i], F_SETFL, fcntl(ends[i], F_GETFL) | O_NONBLOCK);
+// A worker that never runs out of tasks looks at its sockets, the times,
+// and the queue of all after so many rounds, or once this much time has
+// passed: a round may be a handler of some milliseconds.
+#define ROUNDS_LOOK 64
+#define SHARE 1000000
+
+static Task *next_task(Worker *worker, unsigned round) {
+    Seat *seat = worker->seat;
+    if (round % ROUNDS_LOOK == 0 || worker->since - worker->looked > SHARE) {
+        worker->looked = worker->since;
+        Chain woken = {0};
+        if (atomic_load(&soonest) != NEVER) due(&woken);
+        look(seat, 0, &woken);
+        atomic_store(&seat->looked, true);
+        append(&seat->queue, &woken);
+        // Behind those that are there: they came first.
+        Chain taken = take_part_of_common();
+        append(&seat->queue, &taken);
     }
-    wake_read = ends[0];
-    wake_write = ends[1];
-    // The pipe stays in the poller: it is told of as long as it has
-    // something to read.
-#ifdef __linux__
-    poller = epoll_create1(EPOLL_CLOEXEC);
-    struct epoll_event event = {0};
-    event.events = EPOLLIN;
-    event.data.fd = wake_read;
-    bool watching = poller >= 0 && epoll_ctl(poller, EPOLL_CTL_ADD, wake_read, &event) == 0;
-#else
-    poller = kqueue();
-    if (poller >= 0) fcntl(poller, F_SETFD, FD_CLOEXEC);
-    struct kevent change;
-    EV_SET(&change, wake_read, EVFILT_READ, EV_ADD, 0, 0, NULL);
-    bool watching = poller >= 0 && kevent(poller, &change, 1, NULL, 0, NULL) == 0;
+    Chain own = take(&seat->queue, 1);
+    if (own.first != NULL) {
+        if (atomic_load(&seat->queue.count) > 0) rouse();
+        return own.first;
+    }
+    Task *task = from_common(seat);
+    if (task == NULL) task = from_others(seat);
+    if (task == NULL) return wait_for_one(seat);
+    if (any_queued()) rouse();
+    return task;
+}
+
+static void *work(void *argument) {
+    Worker *worker = argument;
+    Seat *seat = worker->seat;
+    bool stays = true;
+    if (worker->taken_at != 0) {
+        // The one that was held may be done by now, and then it stays.
+        stays = atomic_compare_exchange_strong(&seat->turn, &worker->taken_at, worker->taken_at + 1);
+    } else {
+        // Who opened the seat takes this worker for one that was woken.
+        atomic_store(&waking, false);
+    }
+    set_my_worker(worker);
+#ifdef NX_TSAN
+    worker->fiber = __tsan_get_current_fiber();
 #endif
-    pthread_t thread;
-    if (!watching || pthread_create(&thread, NULL, work, NULL) != 0) {
-        if (poller >= 0) close(poller);
-        close(ends[0]);
-        close(ends[1]);
-        return;
+    for (unsigned round = 1; stays; round++) {
+        Task *task = next_task(worker, round);
+        if (task != NULL) stays = run(worker, task);
     }
-    pthread_detach(thread);
-    working = true;
+#ifdef NX_TSAN
+    __tsan_acquire(worker);
+#endif
+    pthread_mutex_lock(&crew_lock);
+    worker->used = false;
+    pthread_mutex_unlock(&crew_lock);
+    return NULL;
+}
+
+// Starts a worker for a seat, which another has if `taken_at` is not 0.
+// Called with `crew_lock` held.
+static bool worker_start(Seat *seat, uint64_t taken_at) {
+    int at = 0;
+    while (at < MOST_WORKERS && crew[at].used) at++;
+    if (at == MOST_WORKERS) return false;
+    crew[at] = (Worker){.used = true, .seat = seat, .taken_at = taken_at};
+    pthread_t thread;
+    crew[at].used = pthread_create(&thread, NULL, work, &crew[at]) == 0;
+    if (crew[at].used) pthread_detach(thread);
+    return crew[at].used;
+}
+
+// Opens one more seat, with its poller and its worker. False if the
+// system gave no descriptor or no thread, or all are open.
+static bool seat_open(void) {
+    pthread_mutex_lock(&crew_lock);
+    int at = atomic_load(&open_seats);
+    bool opened = false;
+    if (at < wanted) {
+        int poller;
+#ifdef __linux__
+        poller = epoll_create1(EPOLL_CLOEXEC);
+        struct epoll_event event = {0};
+        event.events = EPOLLONESHOT;
+        event.data.u64 = (uint32_t)bell;
+        opened = poller >= 0 && epoll_ctl(poller, EPOLL_CTL_ADD, bell, &event) == 0;
+#else
+        poller = kqueue();
+        if (poller >= 0) fcntl(poller, F_SETFD, FD_CLOEXEC);
+        struct kevent change;
+        EV_SET(&change, 0, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
+        opened = poller >= 0 && kevent(poller, &change, 1, NULL, 0, NULL) == 0;
+#endif
+        seats[at].poller = poller;
+        // Counted before its worker runs: it looks at the seats that
+        // are open.
+        if (opened) atomic_store(&open_seats, at + 1);
+        if (opened && !worker_start(&seats[at], 0)) {
+            opened = false;
+            atomic_store(&open_seats, at);
+        }
+        if (!opened && poller >= 0) {
+            close(poller);
+            seats[at].poller = -1;
+        }
+    }
+    pthread_mutex_unlock(&crew_lock);
+    return opened;
+}
+
+// ---- the thread that watches the workers ----
+
+// How often it looks, and how many looks in a row see a worker with the
+// same task before the worker counts as held: after 10 to 15
+// milliseconds.
+#define LOOK_EVERY 5000000
+#define LOOKS_HELD 2
+// It rests after this many looks at which nothing ran.
+#define LOOKS_IDLE 20
+
+static pthread_mutex_t rest_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t rest_over = PTHREAD_COND_INITIALIZER;
+
+static void watcher_wake(void) {
+    pthread_mutex_lock(&rest_lock);
+    atomic_store(&resting, false);
+    pthread_cond_signal(&rest_over);
+    pthread_mutex_unlock(&rest_lock);
+}
+
+// Until a worker runs a task. A worker says that it does before it looks
+// whether this thread rests.
+static void rest(void) {
+    pthread_mutex_lock(&rest_lock);
+    atomic_store(&resting, true);
+    bool busy = any_queued();
+    for (int i = atomic_load(&open_seats) - 1; i >= 0; i--) busy |= atomic_load(&seats[i].turn) % 2 != 0;
+    if (busy) atomic_store(&resting, false);
+    while (atomic_load(&resting)) pthread_cond_wait(&rest_over, &rest_lock);
+    pthread_mutex_unlock(&rest_lock);
+}
+
+static void *watch(void *unused) {
+    (void)unused;
+    static struct {
+        uint64_t turn;
+        int looks;
+    } seen[MOST_WORKERS];
+    int quiet = 0;
+    for (;;) {
+        struct timespec pause = {0, LOOK_EVERY};
+        nanosleep(&pause, NULL);
+        bool busy = false;
+        Chain woken = {0};
+        for (int i = atomic_load(&open_seats) - 1; i >= 0; i--) {
+            uint64_t turn = atomic_load(&seats[i].turn);
+            if (turn % 2 != 0) busy = true;
+            // One that has tasks enough may not ask for long.
+            if (!atomic_exchange(&seats[i].looked, false) && turn % 2 != 0) look(&seats[i], 0, &woken);
+            if (turn % 2 == 0 || turn != seen[i].turn) {
+                seen[i].turn = turn;
+                seen[i].looks = 0;
+                continue;
+            }
+            // Its worker is with one task since the last look. What
+            // waits for the worker is for the others, and if it goes on
+            // the seat gets a new worker.
+            Chain left = take(&seats[i].queue, INT32_MAX);
+            append(&common, &left);
+            if (++seen[i].looks >= LOOKS_HELD) {
+                pthread_mutex_lock(&crew_lock);
+                worker_start(&seats[i], turn);
+                pthread_mutex_unlock(&crew_lock);
+            }
+        }
+        bool uncovered = atomic_load(&soonest) < atomic_load(&covered);
+        // Who looked at the clock for those that sleep runs a task, or
+        // nobody sleeps.
+        if (uncovered) due(&woken);
+        append(&common, &woken);
+        if (uncovered || any_queued()) rouse();
+        if (busy || uncovered) quiet = 0;
+        else if (++quiet >= LOOKS_IDLE) rest();
+    }
+    return NULL;
+}
+
+static int processors(void) {
+    // For tests, and for a program that shares its machine.
+    const char *asked = getenv("NEXUS_TASK_WORKERS");
+    long count = asked != NULL ? strtol(asked, NULL, 10) : 0;
+#ifdef __linux__
+    cpu_set_t set;
+    if (count < 1 && sched_getaffinity(0, sizeof set, &set) == 0) count = CPU_COUNT(&set);
+#endif
+    if (count < 1) count = sysconf(_SC_NPROCESSORS_ONLN);
+    return count < 1 ? 1 : count > MOST_WORKERS ? MOST_WORKERS : (int)count;
+}
+
+static pthread_mutex_t starting = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic bool working;
+
+// The thread that watches, and the first seat. What could not be had,
+// for want of a descriptor or a thread, is tried again with the next
+// task.
+static bool start_work(void) {
+    static bool watched;
+    wanted = processors();
+#ifdef __linux__
+    if (bell < 0) bell = eventfd(1, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (bell < 0) return false;
+#endif
+    if (!watched) {
+        pthread_t thread;
+        if (pthread_create(&thread, NULL, watch, NULL) != 0) return false;
+        pthread_detach(thread);
+        watched = true;
+    }
+    return seat_open();
 }
 
 // Runs `entry(context)` as a task. False without memory for one, and
 // then `entry` is not called.
 int32_t nxrt_task_start(void (*entry)(void *), void *context) {
-    // A worker that could not be started, for want of a descriptor or
-    // a thread, is tried again with the next task.
-    pthread_mutex_lock(&starting);
-    if (!working) start_worker();
-    bool ready_to_run = working;
-    pthread_mutex_unlock(&starting);
-    if (!ready_to_run) return 0;
+    if (!atomic_load(&working)) {
+        pthread_mutex_lock(&starting);
+        if (!atomic_load(&working)) atomic_store(&working, start_work());
+        pthread_mutex_unlock(&starting);
+        if (!atomic_load(&working)) return 0;
+    }
     Task *task = calloc(1, sizeof *task);
     if (task == NULL) return 0;
-    pthread_mutex_lock(&lock);
-    task->stack = spare_count > 0 ? spare[--spare_count] : NULL;
-    pthread_mutex_unlock(&lock);
+    task->stack = stack_kept();
     if (task->stack == NULL) task->stack = stack_new();
     task->flow = nxrt_flow_new(task);
     if (task->stack == NULL || task->flow == NULL) {
@@ -674,59 +1346,69 @@ int32_t nxrt_task_start(void (*entry)(void *), void *context) {
     }
     task->entry = entry;
     task->context = context;
-    task->fd = -1;
-    task->until = -1;
+    atomic_init(&task->state, READY);
+    atomic_init(&task->until, NEVER);
+    atomic_init(&task->key, NEVER);
     prepare(&task->registers, task->stack + guard_bytes() + STACK_BYTES, task_main, task);
 #ifdef NX_TSAN
     task->fiber = __tsan_create_fiber(0);
 #endif
-    pthread_mutex_lock(&lock);
-    can_run(task);
-    rouse();
-    pthread_mutex_unlock(&lock);
+    push_one(task);
     return 1;
 }
 
 // Puts the task that asks down until `fd` (or -1 for none) is ready
 // for `events`, `wait` nanoseconds have passed (below zero: no end), or
-// somebody wakes it. It may return for none of these: the caller looks
-// at what it waits for, and asks again.
-void nxrt_task_park(int32_t fd, int32_t events, int64_t wait) {
+// somebody wakes it. 1 if the descriptor was ready; 0 if it may be for
+// any reason or none, and the caller looks at what it waits for and
+// asks again; -1, without a wait, if the system cannot watch the
+// descriptor.
+int32_t nxrt_task_park(int32_t fd, int32_t events, int64_t wait) {
     Task *task = nxrt_task_self();
-    task->fd = fd;
-    task->events = (short)events;
-    int64_t now = steady_nanos();
-    task->until = wait < 0 ? -1 : wait > INT64_MAX - now ? INT64_MAX : now + wait;
+    if (wait >= 0) {
+        int64_t now = steady_nanos();
+        wake_at(task, wait >= NEVER - now ? NEVER - 1 : now + wait);
+    }
+    if (fd >= 0 && !await(task, fd, (short)events)) {
+        atomic_store(&task->until, NEVER);
+        return -1;
+    }
     leave(task);
+    atomic_store(&task->until, NEVER);
+    return fd >= 0 && await_end(task, fd);
 }
 
 // Lets the tasks that can run go first.
 void nxrt_task_yield(void) {
     Task *task = nxrt_task_self();
-    pthread_mutex_lock(&lock);
-    task->poked = true;
-    pthread_mutex_unlock(&lock);
-    task->fd = -1;
-    task->until = -1;
+    task->yields = true;
     leave(task);
 }
 
-// Called with the lock held.
-static void wake(Task *task) {
-    if (task->state == PARKED) {
-        take_up(task);
-        rouse();
-    } else {
-        task->poked = true;
-    }
+// The same for a task that has something to do and may go on having it
+// for ever: only once it has had its worker for a while.
+void nxrt_task_share(void) {
+    if (steady_nanos() - taken_up_at() > SHARE) nxrt_task_yield();
 }
 
 // Has one task look again at what it waits for: a request to stop does
 // this for each task of its group.
 void nxrt_task_wake(void *task) {
-    pthread_mutex_lock(&lock);
-    wake(task);
-    pthread_mutex_unlock(&lock);
+    if (take_up(task)) push_one(task);
+}
+
+// The same in two steps, for who holds a lock that the task needs next:
+// the first is to be done with the lock held, since the task may end once
+// it can have it, and the second, which may take a call of the system,
+// after it was let go of. The task then goes before those that wait for
+// a worker. False if there is no second step to do.
+bool nxrt_task_wake_begin(void *task) { return take_up(task); }
+
+void nxrt_task_wake_end(void *task) {
+    Chain one = {0};
+    add(&one, task);
+    put(near_queue(), &one, true);
+    rouse();
 }
 
 // ---- a place to wait for a change ----
@@ -734,8 +1416,6 @@ void nxrt_task_wake(void *task) {
 // Like a condition of pthread, for tasks and threads both.
 typedef struct Waiter {
     Task *task;
-    // What the task waits for there, for `nxrt_place_wake_turn`.
-    uint64_t turn;
     // `link` points at what points here, and is NULL once taken out.
     struct Waiter *next, **link;
 } Waiter;
@@ -771,25 +1451,16 @@ static void take_out(Place *place, Waiter *waiter) {
 // Called with `guard` held: lets go of it, waits to be woken or for
 // `wait` nanoseconds (below zero: no end), and holds it again. As with
 // a condition, it may return for neither.
-void nxrt_place_wait(void *handle, pthread_mutex_t *guard, int64_t wait, uint64_t turn) {
+void nxrt_place_wait(void *handle, pthread_mutex_t *guard, int64_t wait) {
     Place *place = handle;
     Task *task = nxrt_task_self();
     if (task != NULL) {
-        Waiter waiter = {task, turn, NULL, place->end};
+        Waiter waiter = {task, NULL, place->end};
         *place->end = &waiter;
         place->end = &waiter.next;
         pthread_mutex_unlock(guard);
-        for (;;) {
-            nxrt_task_park(-1, 0, wait);
-            pthread_mutex_lock(guard);
-            // A turn is not given up. Woken without one, as by a request
-            // to stop, the task keeps its place in the line: asking again
-            // from the end would leave the line out of order, and
-            // `nxrt_place_wake_turn` to search all of it each time. (No
-            // turn waited for is 0: who asks first has it at once.)
-            if (turn == 0 || waiter.link == NULL) break;
-            pthread_mutex_unlock(guard);
-        }
+        nxrt_task_park(-1, 0, wait);
+        pthread_mutex_lock(guard);
         if (waiter.link != NULL) take_out(place, &waiter);
     } else if (wait < 0) {
         pthread_cond_wait(&place->threads, guard);
@@ -803,32 +1474,14 @@ void nxrt_place_wait(void *handle, pthread_mutex_t *guard, int64_t wait, uint64_
     }
 }
 
-static void wake_waiter(Place *place, Waiter *waiter) {
-    Task *task = waiter->task;
-    take_out(place, waiter);
-    pthread_mutex_lock(&lock);
-    wake(task);
-    pthread_mutex_unlock(&lock);
-}
-
 // Wakes all that wait at the place. Called with the guard held.
 void nxrt_place_wake(void *handle) {
     Place *place = handle;
     pthread_cond_broadcast(&place->threads);
-    while (place->tasks != NULL) wake_waiter(place, place->tasks);
-}
-
-// Wakes the task that waits for `turn`, of which there is at most one,
-// and every thread: the threads look for themselves whose turn it is.
-// Called with the guard held.
-void nxrt_place_wake_turn(void *handle, uint64_t turn) {
-    Place *place = handle;
-    pthread_cond_broadcast(&place->threads);
-    // Turns are asked for in order, so it is at or near the front.
-    for (Waiter *waiter = place->tasks; waiter != NULL; waiter = waiter->next) {
-        if (waiter->turn == turn) {
-            wake_waiter(place, waiter);
-            return;
-        }
+    while (place->tasks != NULL) {
+        Waiter *waiter = place->tasks;
+        Task *task = waiter->task;
+        take_out(place, waiter);
+        nxrt_task_wake(task);
     }
 }

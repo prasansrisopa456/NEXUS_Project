@@ -156,8 +156,8 @@ static int64_t now_nanos(void) {
 
 int32_t nxrt_wait_fd(int32_t fd, int32_t events, int64_t wait);
 void *nxrt_task_self(void);
-void nxrt_task_park(int32_t fd, int32_t events, int64_t wait);
-void nxrt_task_yield(void);
+int32_t nxrt_task_park(int32_t fd, int32_t events, int64_t wait);
+void nxrt_task_share(void);
 
 // Waits until `fd` can be read (`events` POLLIN) or written (POLLOUT),
 // for at most `wait` nanoseconds; below zero waits without end.
@@ -203,6 +203,9 @@ static int32_t bound(const char *host, int32_t port, int type) {
         // for UDP, where Linux would then give one port to two sockets,
         // also when asked for any free one.
         if (type == SOCK_STREAM) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+        // Another may take the connection that `accept` was told of, and
+        // it is not to be held until the next one comes.
+        if (type == SOCK_STREAM) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
         if (bind(fd, at->ai_addr, at->ai_addrlen) == 0 && (type == SOCK_DGRAM || listen(fd, 512) == 0)) {
             freeaddrinfo(found);
             return fd;
@@ -334,7 +337,7 @@ int32_t nxnet_connect(const char *host, int32_t port, int64_t wait) {
             socklen_t size = sizeof failed;
             getsockopt(fd, SOL_SOCKET, SO_ERROR, &failed, &size);
             code = ready < 0 ? -1 : failed != 0 ? -1 : 0;
-            errno = ready < 0 ? -ready : failed;
+            nxrt_errno_set(ready < 0 ? -ready : failed);
         }
         if (code == 0) {
             prepare(fd);
@@ -349,17 +352,17 @@ int32_t nxnet_connect(const char *host, int32_t port, int64_t wait) {
 }
 
 // An answer of "nothing" that was given without a wait. A task lets
-// the others run first: one that asks again and again would else hold
-// the worker, with what it asks for never written.
+// the others run now and then: one that asks again and again would else
+// hold its worker, with what it asks for never written.
 static int32_t nothing_yet(int32_t answer) {
-    if (nxrt_task_self() != NULL) nxrt_task_yield();
+    if (nxrt_task_self() != NULL) nxrt_task_share();
     return answer;
 }
 
 // Lets the other tasks run, when they share their thread with the one
-// that asks. Threads need no such help.
+// that asks and it has had it for a while. Threads need no such help.
 void nxnet_let_others(void) {
-    if (nxrt_task_self() != NULL) nxrt_task_yield();
+    if (nxrt_task_self() != NULL) nxrt_task_share();
 }
 
 // Reads up to `room` bytes: how many, or 0 if the other side closed
@@ -673,9 +676,9 @@ static int32_t poller_take(int32_t poller, int64_t wait) {
 int32_t nxnet_poller_next(int32_t poller, int64_t wait) {
     if (nxrt_task_self() == NULL) return poller_take(poller, wait);
     // The set can itself be waited for, so a task leaves the thread to
-    // others until one of its sockets is ready. They have their turn
-    // first also when one is ready already, as in `nxrt_wait_fd`.
-    nxrt_task_yield();
+    // others until one of its sockets is ready. They have their turn now
+    // and then also when one always is.
+    nxrt_task_share();
     int64_t end = now_nanos() + wait;
     for (;;) {
         int32_t found = poller_take(poller, 0);

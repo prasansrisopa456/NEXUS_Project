@@ -1,6 +1,6 @@
 # 31 — Tasks that cost little
 
-**Status:** stages 1 and 2 of section 7 are built (2026-12-28 and 29) and are not the default: a task is a thread unless the environment variable `NEXUS_TASKS` is set. Stages 3 and 4 are not built. The design was written on the first of these days and rests on a prototype (section 2); what the two stages are as built is in sections 7.1 and 7.2. This is the second item of milestone M11 of `24-production-plan.md`; the first, threads that are kept, is built (`25-concurrency-threads.md`, section 3).
+**Status:** stages 1 to 3 of section 7 are built (2026-12-28 to 30) and are not the default: a task is a thread unless the environment variable `NEXUS_TASKS` is set. The kill criterion (section 8) was measured after stage 3 and is met. Whether the tasks stay, and whether they become the default (stage 4), is for the owner to decide. The design was written on the first of these days and rests on a prototype (section 2); what the stages are as built is in sections 7.1 to 7.3. This is the second item of milestone M11 of `24-production-plan.md`; the first, threads that are kept, is built (`25-concurrency-threads.md`, section 3).
 
 ## 1. What there is with threads
 
@@ -50,7 +50,7 @@ The sum loop was slowed five times over because a read that may change on the wa
 
 **What a task holds:** its stack, its saved registers, its place in a queue, and what the runtime now keeps for each thread: the boundary of a failure and whether one is on its way, the queue of values that wait to be ended, what asks it to stop, its limit of time, and its shields. There are about ten such variables, in `runtime.c`.
 
-**The scheduler:** as many worker threads as there are processors, one queue of tasks that can run, one poller (`kqueue` or `epoll`) that puts a task back into the queue when its socket is ready or its time has come. Work stealing and a queue for each worker are not in the first version. `main` stays on the first thread of the program.
+**The scheduler:** as many worker threads as there are processors, one queue of tasks that can run, one poller (`kqueue` or `epoll`) that puts a task back into the queue when its socket is ready or its time has come. Work stealing and a queue for each worker were not to be in the first version; stage 3 has both, and a poller for each worker (section 7.3). `main` stays on the first thread of the program.
 
 **What each wait becomes:**
 
@@ -88,14 +88,14 @@ Each ends with the whole suite, the address and thread sanitizers, and on both L
 
 1. **Built.** The switch for arm64 and x86-64, stacks with guards, what a thread keeps moved into a task, one worker, and every wait of the library putting its task down: sockets, time, locks, conditions, groups, channels. Threads stay the default; an environment variable runs the tests with tasks. The first form of this section had the waits in stage 2. With one worker, a task that waits for what a queued task is to do would then never go on, and the tests could not have been run with tasks.
 2. **Built.** What the waits cost with many tasks: the poller of the system (`kqueue` or `epoll`) in place of `poll`, times that are not searched one by one, and waking only the tasks that a request to stop or a change is for.
-3. Several workers and the thread that watches them.
-4. Tasks become the default, `serve_turns` uses them, and the measurement of section 8 is made.
+3. **Built.** Several workers and the thread that watches them. The measurement of section 8 was made after it.
+4. Tasks become the default, and `serve_turns` uses them for its loop too.
 
 ### 7.1 Stage 1 as built
 
 `compiler/src/tasks.c` has the switch, the stacks, the worker, and a place where tasks and threads wait for a change. `runtime.c` keeps what was a variable of each thread in one structure for each thread and each task. The compiler compiles both files with every program and builds the program as before; nothing is recompiled to change from one to the other.
 
-- **Waits.** A task that waits on a socket or for time is put down in `nxrt_wait_fd`, where every such wait of the library already ended. A `sync.Mutex` of a program with tasks is a field that says who holds it, not a lock of pthread, so that a task can wait while it holds one; `when`, channels, `join`, and the end of a group wait through it. It is taken in the order it was asked for: a task goes on until it waits, so one that let go of a lock and asked again would else have it for ever. `serve_turns` waits for its set of sockets as for one socket.
+- **Waits.** A task that waits on a socket or for time is put down in `nxrt_wait_fd`, where every such wait of the library already ended. A `sync.Mutex` of a program with tasks is a field that says who holds it, not a lock of pthread, so that a task can wait while it holds one; `when`, channels, `join`, and the end of a group wait through it. It is taken in the order it was asked for: a task goes on until it waits, so one that let go of a lock and asked again would else have it for ever. (Stage 3 changed this.) `serve_turns` waits for its set of sockets as for one socket.
 - **Turns.** A wait lets the tasks that can run go first, also when what it waits for is there already, so that a listener that can never be emptied does not keep the worker.
 - **A request to stop** wakes every task, and each looks again at what it waits for. (Stage 2 changed this.)
 - **What holds the worker, and every task with it** until stage 3: a task that computes without waiting; one that reads a connection that never runs dry, or writes to one that never fills, since neither waits; a name lookup; reading a file or a pipe; `extern` C that blocks, among it the wait of SQLite for a locked database. A program whose task computes until another task has done something does not end.
@@ -118,7 +118,7 @@ The worker no longer keeps one list of the tasks that are put down and looks thr
 
 - **Sockets** are watched by the poller of the system, `epoll` on Linux and `kqueue` on macOS, which tells which of them are ready. It is asked about a socket anew for each wait, since a socket that was closed and whose number was given out again is not the one it knew.
 - **Times** are in a binary heap: the soonest is at the top, and a task is put in and taken out in as many steps as the heap is deep.
-- **A change** to a lock, a channel, or a group is told to the tasks that wait at that place, not to all. A lock that is let go of wakes the one task whose turn it is.
+- **A change** to a lock, a channel, or a group is told to the tasks that wait at that place, not to all. A lock that is let go of wakes the one task whose turn it is. (Stage 3 changed this.)
 - **A request to stop** wakes the tasks of the group that is asked to, and of the groups inside it.
 - **One change to the library** that is not about tasks: a UDP socket no longer asks to share its address. On Linux that let two sockets have one port, also two that each asked for any free one, and one of the two then received nothing. The measurement below found it, with threads as with tasks.
 
@@ -136,6 +136,41 @@ Starting and ending now grows with the number of tasks and not with its square: 
 
 What stage 2 leaves: a change to a channel wakes every task that waits for that channel, so many that receive from one channel are all woken by each value.
 
+### 7.3 Stage 3 as built
+
+- **Workers.** One for each processor that the program may use, or as many as `NEXUS_TASK_WORKERS` says. They are started as there is work for them. Each has a *seat*: a queue of the tasks that can run and a poller for the sockets of the tasks that were put down there. One poller for all was measured first; the workers spent a quarter of their time waiting for the lock that the system has on it. One more queue takes the tasks that no worker has woken, such as those that `main` starts.
+- **Sharing.** A worker with nothing to do takes from that queue, then half of what another worker has, and then sleeps at its poller. Who puts a task into a queue wakes one worker that sleeps, and that one wakes the next if there is more than it takes. A worker with work at all times looks at its sockets, the times, and the common queue after 64 tasks or a millisecond.
+- **A task that computes, or blocks in C.** One thread looks at the workers every 5 ms. The tasks behind one that has not changed its task since the last look go to the others, and after 10 to 15 ms its seat goes to a new worker, up to 256 threads. The old worker ends with its task. The thread that looks sleeps while nothing runs.
+- **A task may go on on another thread** after every wait. Each variable of the thread in the runtime and in the C of `std` is read through a function that is not inlined, `errno` among them.
+- **A lock** (`sync.Mutex`) goes to whoever asks when it is free, also before those that wait in line. One that waited and was woken for nothing for more than a millisecond is handed it. So the order in which it was asked for no longer holds, except with one worker and no wait inside the lock. Each time it is let go of, the next in line is woken, and goes before the other tasks that wait for a worker.
+
+**What the measurement named.** At first some of 1,000 connections waited for one or two seconds, and 32 requests at once on each gave 1.2 million answers a second against 3.3 with threads. The cause was the lock, in four steps, each of which made a line that had once formed go on for ever: it was handed to those in line, who first had to wake; only one of them was on its way at a time; the lock beside it, which guards the line, was held while a worker was woken, which is a call of the system; and it had to be had before the lock could be let go of. While the line lasted, requests took more than a millisecond, for which `serve_turns` took their connections away from their tasks and served them itself, one after the other. In numbers, of 1,000 connections with one request each: 80,000 tasks stood in line in half a second, and now 4,000.
+
+**Measured**, Linux arm64 in Docker (kernel 7.0.14, 16 processors, shared with the clients and an ordinary desktop), stage 2 and threads beside it, `examples/http` and `examples/http2`, `h2load` for 1.5 seconds, medians of 3 runs, thousands of requests a second:
+
+| | threads | stage 2 | stage 3 |
+|---|---:|---:|---:|
+| HTTP/1.1, 16 connections | 384 | 191 | 487 |
+| HTTP/1.1, 1,000 connections | 970 | 154 | 1,016 |
+| HTTP/2, 16 connections | 331 | 133 | 389 |
+| HTTP/2, 64 connections | 831 | 139 | 673 |
+| HTTP/2, 1,000 connections | 683 | 100 | 696 |
+| HTTP/2, 16 connections, 32 requests at once on each | 2,762 | 441 | 2,953 |
+| HTTP/2, 64 connections, 32 at once | 3,993 | 444 | 3,579 |
+| HTTP/2, 1,000 connections, 32 at once | 3,007 | 410 | 3,402 |
+
+The longest wait of a request among 1,000 connections was 15 ms with one request at a time (stage 2: 1.5 s, threads: 25 ms) and 88 ms with 32 (stage 2: 2 s, threads: 121 ms). **With 64 and 256 connections tasks are 2 to 20% behind threads**, over HTTP/1.1 as over HTTP/2 (the table in section 8 of `33-http2.md`); the cause was not looked for.
+
+Between two tasks over channels, there and back takes 1.02 µs (stage 2: 0.70, threads: 8.9). To start and end 10,000 tasks takes 107 ms beyond their sleep (stage 2: 79).
+
+**Checked:** the whole suite with threads and with tasks on macOS arm64, Debian 13, and Ubuntu 26.04 (Linux arm64); the tests of `sync`, `task`, `net`, HTTP, HTTP/2, and HTTPS, and three programs that wait in every way, compute, and fight for one lock, with tasks under AddressSanitizer and ThreadSanitizer on Linux arm64, with as many workers as processors, with 2, and the programs with 1. On x86-64 the same tests and programs ran without the sanitizers, under emulation. One test of HTTP/2 fails there with threads, in this version and in the one before it, which passes on a real x86-64 in CI.
+
+ThreadSanitizer reports one thing, in about one of five runs of the tests of HTTP/2 over TLS, with threads (6 of 36 runs) as with tasks (7 of 36): two threads make a TLS context at the same time, and one reads in OpenSSL what the other has written there. OpenSSL is not built with the sanitizer, so its locks are not seen. With what OpenSSL itself does left out (`ignore_noninstrumented_modules=1`), 36 runs reported nothing.
+
+ThreadSanitizer is told that a worker and its tasks are not in order with each other, so that it sees where two tasks need a lock. The variables of the thread, which they share for that reason alone, are left out of its checks (`OF_THREAD`).
+
+**What stage 3 leaves:** a change to a channel still wakes every task that waits for it; a name lookup, a file, and SQLite hold a worker for as long as they take, and get the others another after 10 ms; the loop of `serve_turns` is a thread of its own if `main` calls it. A program that starts more tasks that compute than there are processors gets as many threads, up to 256.
+
 ## 8. When to give it up
 
 Decided before stage 1, measured after stage 3 on Linux arm64 in Docker, against the threads of the same build:
@@ -147,6 +182,19 @@ Decided before stage 1, measured after stage 3 on Linux arm64 in Docker, against
 - the suite and the sanitizers report nothing.
 
 If one of these is not met after one round of work on what the measurement names, the tasks are taken out and threads stay. The pool of kept threads remains the result of M11.
+
+**Measured 2026-12-30**, after stage 3 and one round of work on the lock (section 7.3), Linux arm64 in Docker, kernel 7.0.14, 16 processors:
+
+| | Asked for | Measured | Met |
+|---|---|---|---|
+| 100,000 tasks, each on a TCP connection of its own | at most 16 KB each | 13.1 KB each, of which 8 KB the kernel's; 7 threads; each received what was sent to it | yes |
+| HTTP benchmark, a connection for each request | at least 10% more | 78,000 against 59,000 a second, 32% more (7 runs) | yes |
+| HTTP benchmark, kept connections | at most 5% fewer | 167,000 against 161,000, 4% more (7 runs) | yes |
+| the six programs | at most 2% slower | at most 1.0% slower than before M11 (15 runs); `alloc` 6% faster | yes |
+| a waiting task beside 16 that compute | within 50 ms | 5.9 ms at worst, in 20 runs of 300 waits | yes |
+| the suite and the sanitizers | nothing | the suite: nothing. AddressSanitizer: nothing. ThreadSanitizer: nothing but one report from inside OpenSSL, which comes as often with threads (section 7.3) | yes |
+
+The memory is that of the container of the server; the clients were in another. The 16 KB are for tasks that do no more than read: a handler that uses more of its stack holds more.
 
 ## 9. What the owner decided
 
@@ -165,4 +213,4 @@ A sketch, for which the borrow checker was not read and which no review has seen
 
 ## 11. Not measured
 
-A real handler on a task, and how much stack it uses: the 5.2 KB are for 2 KB of stack. The memory of a task that waits on a connection, and of one with more stack in use. A queue with several workers. More than 10,000 tasks on macOS. A Linux before 6.13.
+A real handler on a task, and how much stack it uses: the 5.2 KB are for 2 KB of stack. The memory of a task with more stack in use than a read needs. More than 10,000 tasks on macOS, and there none of the speeds of section 7.3. A Linux before 6.13. The speed on a real x86-64, and on a machine with more than 16 processors. A service with a database or another service behind it.

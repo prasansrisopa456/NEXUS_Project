@@ -75,8 +75,10 @@ typedef struct NxBoundary {
 
 // `tasks.c`: tasks with stacks of their own.
 void *nxrt_task_self(void);
-void nxrt_task_park(int32_t fd, int32_t events, int64_t wait);
+int32_t nxrt_task_park(int32_t fd, int32_t events, int64_t wait);
 void nxrt_task_yield(void);
+int *nxrt_errno(void);
+void nxrt_errno_set(int value);
 void nxrt_task_wake(void *task);
 
 // A shared value that waits to be ended, and how.
@@ -115,10 +117,20 @@ static _Thread_local NxFlow flow_of_thread;
 // The task that the thread runs now, or NULL for the thread itself.
 static _Thread_local NxFlow *flow_of_task;
 
+// For what reads or writes a variable of the thread on a worker and on the
+// tasks that it runs. ThreadSanitizer is told that these are not in order
+// with each other (`leave` of `tasks.c`), so that it sees where two tasks
+// need a lock; but here they are one thread.
+#if defined(__clang__)
+#define NX_OF_THREAD __attribute__((no_sanitize("thread")))
+#else
+#define NX_OF_THREAD
+#endif
+
 // Never inlined, and asked again after every wait: a task may go on on
 // another thread, and the compiler must not keep the address that a
 // variable of the thread had before.
-__attribute__((noinline)) static NxFlow *here(void) {
+NX_OF_THREAD __attribute__((noinline)) static NxFlow *here(void) {
     __asm__ volatile("" ::: "memory");
     return flow_of_task != NULL ? flow_of_task : &flow_of_thread;
 }
@@ -132,7 +144,7 @@ void *nxrt_flow_new(void *task) {
 void nxrt_flow_free(void *flow) { free(flow); }
 
 // The thread runs this task from here on; with NULL, itself again.
-void nxrt_flow_use(void *flow) { flow_of_task = flow; }
+NX_OF_THREAD void nxrt_flow_use(void *flow) { flow_of_task = flow; }
 
 // What tells one flow from every other that is alive.
 const void *nxrt_flow_self(void) { return here(); }
@@ -608,7 +620,7 @@ bool nxrt_string_to_int(const NxString *s, int64_t *out) {
         p++;
     }
     if (ok && p == text + s->len) {
-        errno = 0;
+        nxrt_errno_set(0);
         *out = strtoll(text, NULL, 10);
         ok = errno == 0;
     } else {
@@ -1636,23 +1648,26 @@ static int pipe_kept(int end) {
 // has run it: what wakes the task is taken from its group and closed.
 // The group is alive at both calls; the task owns it.
 void nxrt_stop_enter(void *handle) {
-    NxStop *old = here()->stop;
-#ifdef NX_KQUEUE
-    if (thread_queue >= 0) {
-        if (old != NULL) wake_forgotten(old, thread_queue);
-        close(thread_queue);
-    }
-    thread_queue = -1;
-#endif
-    if (old != NULL && wake_read >= 0) {
-        wake_forgotten(old, pipe_kept(wake_write));
-        close(wake_read);
-        close(wake_write);
-    }
-    wake_read = wake_write = -1;
     NxFlow *flow = here();
+    NxStop *old = flow->stop;
+    if (flow->task == NULL) {
+#ifdef NX_KQUEUE
+        if (thread_queue >= 0) {
+            if (old != NULL) wake_forgotten(old, thread_queue);
+            close(thread_queue);
+        }
+        thread_queue = -1;
+#endif
+        if (old != NULL && wake_read >= 0) {
+            wake_forgotten(old, pipe_kept(wake_write));
+            close(wake_read);
+            close(wake_write);
+        }
+        wake_read = wake_write = -1;
+        flow->stop = handle;
+        return;
+    }
     flow->stop = handle;
-    if (flow->task == NULL) return;
     if (old != NULL) {
         pthread_mutex_lock(&old->mutex);
         *flow->group_link = flow->group_next;
@@ -1804,27 +1819,45 @@ static int32_t wait_with_poll(int32_t fd, int32_t events, int64_t wait) {
     }
 }
 
+// Whether `fd` is ready now: 1, 0, or an error number negated.
+static int32_t ready_now(int32_t fd, int32_t events) {
+    struct pollfd set = {fd, (short)events, 0};
+    int ready = poll(&set, 1, 0);
+    // A task that has waited may be on another thread than before.
+    if (ready < 0) return *nxrt_errno() == EINTR ? 0 : -*nxrt_errno();
+    return ready > 0;
+}
+
 // The wait of a task: it is put down until there is something to see,
 // and the worker goes on with others. Nothing of the thread is used,
 // which the other tasks share.
 static int32_t wait_in_task(int32_t fd, int32_t events, int64_t wait) {
-    int64_t end = wait < 0 ? 0 : time_after(steady_nanos(), wait);
-    // The others have their turn also when there is something to see
-    // at once. A socket that is always ready, as a listener is when no
-    // descriptor is left to take its connections with, would else never
-    // let its task give the worker up.
-    nxrt_task_yield();
+    int64_t now = steady_nanos();
+    int64_t end = wait < 0 ? 0 : time_after(now, wait);
+    // The others have their turn also when this one does not wait: a
+    // task that asks again and again would else keep its worker.
+    if (wait == 0 || here_asked(now)) nxrt_task_yield();
     for (;;) {
-        int64_t now = steady_nanos();
         if (here_asked(now)) return 2;
-        if (fd >= 0) {
-            struct pollfd set = {fd, (short)events, 0};
-            int ready = poll(&set, 1, 0);
-            if (ready > 0) return 0;
-            if (ready < 0 && errno != EINTR) return -errno;
+        if (wait >= 0 && end <= now) {
+            int32_t ready = fd >= 0 ? ready_now(fd, events) : 0;
+            return ready > 0 ? 0 : ready < 0 ? ready : 1;
         }
-        if (wait >= 0 && end <= now) return 1;
-        nxrt_task_park(fd, events, wait_left(wait, end, now));
+        // It is put down also when there is something to see at once: a
+        // socket that is always ready, as a listener is when no
+        // descriptor is left to take its connections with, would else
+        // never let its task give the worker up.
+        int32_t came = nxrt_task_park(fd, events, wait_left(wait, end, now));
+        if (came > 0) return 0;
+        if (came < 0) {
+            // What the system cannot watch, such as a file, is ready at
+            // all times, or it is looked at every millisecond.
+            nxrt_task_yield();
+            int32_t ready = ready_now(fd, events);
+            if (ready != 0) return ready > 0 ? 0 : ready;
+            nxrt_task_park(-1, 0, 1000000);
+        }
+        now = steady_nanos();
     }
 }
 

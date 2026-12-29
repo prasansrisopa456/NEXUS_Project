@@ -302,7 +302,7 @@ static int32_t tls_read(struct nx_layer *layer, char *into, int32_t room, int64_
     int64_t end = end_of(wait);
     for (;;) {
         ERR_clear_error();
-        errno = 0;
+        nxrt_errno_set(0);
         int count = SSL_read(tls->ssl, into, room);
         if (count > 0) {
             tls->wants_write = 0;
@@ -322,7 +322,7 @@ static int32_t tls_write(struct nx_layer *layer, const char *from, int32_t count
     int32_t done = 0;
     while (done < count) {
         ERR_clear_error();
-        errno = 0;
+        nxrt_errno_set(0);
         int wrote = SSL_write(tls->ssl, from + done, count - done);
         if (wrote > 0) {
             done += wrote;
@@ -343,7 +343,7 @@ static int32_t tls_write_some(struct nx_layer *layer, const char *from, int32_t 
     if (count == 0) return 0;
     for (;;) {
         ERR_clear_error();
-        errno = 0;
+        nxrt_errno_set(0);
         int wrote = SSL_write(tls->ssl, from, count);
         if (wrote > 0) {
             tls->wants_write = 0;
@@ -446,7 +446,7 @@ int32_t nxtls_connect(void *ctx, int32_t fd, const char *name, int64_t wait) {
     int64_t end = end_of(wait);
     for (;;) {
         ERR_clear_error();
-        errno = 0;
+        nxrt_errno_set(0);
         int done = SSL_do_handshake(tls->ssl);
         if (done == 1) break;
         int reason = SSL_get_error(tls->ssl, done);
