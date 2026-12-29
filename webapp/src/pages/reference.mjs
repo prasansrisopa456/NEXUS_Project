@@ -25,7 +25,7 @@ const GROUPS = [
     ['29-waiting-connections', 'การส่งข้อมูลหาการเชื่อมต่อที่รออยู่ ตามที่สร้างจริง'],
     ['30-websocket-pubsub', 'WebSocket และ publish/subscribe: ค่าเริ่มต้นด้านความปลอดภัย สิ่งที่ตรวจแล้ว และผลวัด'],
     ['31-light-tasks', 'task ที่ไม่ใช่ thread: เอกสารออกแบบ ผลวัดจากตัวต้นแบบ เงื่อนไขหยุด และขั้นที่ 1 กับ 2 ที่สร้างแล้ว'],
-    ['33-http2', 'HTTP/2: server ที่ยังไม่มี TLS บนไลบรารี nghttp2 ขีดจำกัดและที่มา ผลของ h2spec และขั้นที่เหลือ'],
+    ['33-http2', 'HTTP/2: server บนไลบรารี nghttp2 ทั้งแบบมีและไม่มี TLS ขีดจำกัดและที่มา ผลของ h2spec และขั้นที่เหลือ'],
   ]],
   ['Compiler and runtime', 'Compiler และ runtime', [
     ['06-compiler-and-ir', 'frontend, IR, การ optimize และ backend'],
@@ -69,7 +69,7 @@ const STD_TH = {
   io: 'Reader และ Writer', fs: 'ไฟล์และโฟลเดอร์', os: 'argument, environment, ไฟล์ .env และการจบโปรแกรม', time: 'นาฬิกา ระยะเวลา และวันที่', log: 'บันทึก log แบบข้อความหรือ JSON',
   sync: 'mutex, atomic และ channel', task: 'งานบน thread อื่น โดยมี group เป็นเจ้าของ', 'database/sql': 'คำสั่ง พารามิเตอร์ แถวผลลัพธ์ และ transaction สำหรับฐานข้อมูล SQL', 'database/mysql': 'MySQL พร้อม TLS และ pool',
   'database/redis': 'Redis และ Valkey', aws: 'S3, SQS, SNS, SES, DynamoDB, Secrets Manager, Parameter Store, Lambda', net: 'TCP, UDP และการค้นหาชื่อโดเมน', 'net/http': 'HTTP/1.1 server, router และ client',
-  'net/https': 'server และ client ของ HTTP ผ่าน TLS', 'net/http2': 'HTTP/2 server ที่ยังไม่มี TLS ใช้ handler ชุดเดียวกับ HTTP/1.1', 'net/websocket': 'WebSocket ทั้งฝั่ง server และ client ตาม RFC 6455', 'compress/gzip': 'บีบอัดและคลายข้อมูลแบบ gzip', 'net/http/compress': 'บีบอัดคำตอบ HTTP ด้วย gzip', 'net/pubsub': 'ห้องสำหรับส่งข้อความถึงหลายคน พร้อมการตรวจสิทธิ์', 'net/http/middleware': 'request id, log, CORS, security header, token และ rate limit',
+  'net/https': 'server และ client ของ HTTP ผ่าน TLS', 'net/http2': 'server ที่ตอบ HTTP/2 และ HTTP/1.1 บนพอร์ตเดียว ใช้ handler ชุดเดียวกัน', 'net/https2': 'server ของ net/http2 ผ่าน TLS สำหรับ browser', 'net/websocket': 'WebSocket ทั้งฝั่ง server และ client ตาม RFC 6455', 'compress/gzip': 'บีบอัดและคลายข้อมูลแบบ gzip', 'net/http/compress': 'บีบอัดคำตอบ HTTP ด้วย gzip', 'net/pubsub': 'ห้องสำหรับส่งข้อความถึงหลายคน พร้อมการตรวจสิทธิ์', 'net/http/middleware': 'request id, log, CORS, security header, token และ rate limit',
 };
 
 const PACKAGES = [

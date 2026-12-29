@@ -1,0 +1,438 @@
+// HTTP/2 and HTTP/1.1 over TLS on one port, and how the handshake settles
+// which. What HTTP/2 itself does is in `http2_test.nx`, and what others
+// make of it over TLS is for `scripts/test-h2spec.sh`. The certificates
+// are those of `std/crypto/tls_test.nx`.
+
+import "std/net/https2"
+import "std/net/https"
+import "std/net/http2"
+import "std/net/http"
+import "std/net/websocket"
+import "std/net"
+import "std/io"
+import "std/task"
+import "std/time"
+import "std/crypto/tls"
+
+extern "https2_test.c" "pkg:openssl" fn nxh2s_with_cipher(port: i32, cipher: Ptr, into: Ptr, room: i32) -> i32
+
+fn local() -> String {
+    string_from("127.0.0.1")
+}
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+fn has(text: &String, part: str) -> bool {
+    let size = str_len(part)
+    for start in 0..string_len(text) - size + 1 {
+        if is(&string_slice(text, start, start + size), part) {
+            return true
+        }
+    }
+    false
+}
+
+// ---- a server ----
+
+fn secure(request: &mut http.Request) -> http.Response {
+    http.text(200, if http.secure(request) { "secure" } else { "plain" })
+}
+
+fn echo(request: &mut http.Request) -> http.Response {
+    http.respond(200, "application/octet-stream", clone(&request.body))
+}
+
+fn big(request: &mut http.Request) -> http.Response {
+    let mut body = string_new()
+    for i in 0..30000 {
+        string_push_str(&mut body, "0123456789")
+    }
+    http.respond(200, "text/plain", body)
+}
+
+fn anyone(unused: &i32, request: &http.Request) -> Option<String> {
+    Option.Some(string_from("ann"))
+}
+
+fn same_back(seen: &mut i32, socket: &mut websocket.Socket, event: websocket.Event) {
+    match event {
+        websocket.Event.Binary(bytes) => websocket.send(socket, websocket.binary(&bytes)),
+        _ => {},
+    }
+}
+
+struct Sockets {
+    all: Shared<websocket.Sockets>,
+}
+
+fn to_socket(sockets: &Sockets, request: &mut http.Request) -> http.Response {
+    websocket.accept(&sockets.all, request, 0, same_back)
+}
+
+struct Serving {
+    listener: net.Listener,
+    limits: http2.Limits,
+}
+
+fn serve(serving: Serving) {
+    let config = match tls.server(&server_certificate(), &server_key()) {
+        Result.Ok(config) => config,
+        Result.Err(_) => {
+            assert(false)
+            return
+        },
+    }
+    let mut origins: List<String> = list_new()
+    list_push(&mut origins, string_from("https://localhost"))
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/secure", bound(secure))
+    http.route(&mut router, "POST", "/echo", bound(echo))
+    http.route(&mut router, "GET", "/big", bound(big))
+    http.route(&mut router, "GET", "/ws", bind(Sockets { all: websocket.sockets(websocket.options(origins), bind(0, anyone)) }, to_socket))
+    https2.run(serving.listener, http.handler(router), serving.limits, config)
+}
+
+struct Running {
+    port: i32,
+    group: task.Group,
+}
+
+fn start(limits: http2.Limits) -> Running {
+    let listener = match net.listen(&local(), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        },
+    }
+    let port = net.port(&listener)
+    let group = task.group()
+    assert(task.start_with(&group, Serving { listener: listener, limits: limits }, serve))
+    Running { port: port, group: group }
+}
+
+fn limits() -> http2.Limits {
+    let mut limits = http2.limits()
+    limits.handlers = 16
+    limits.each.connections = 32
+    limits
+}
+
+fn finish(server: &Running) {
+    net.stop()
+    task.wait(&server.group)
+    assert(net.open_connections() == 0)
+}
+
+// ---- a client ----
+
+fn trusting() -> tls.Config {
+    let mut config = tls.client()
+    match tls.add_root(&mut config, &root()) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    config
+}
+
+// A client that offers `names`, or nothing if that is empty.
+fn offering(names: str) -> tls.Config {
+    let mut config = trusting()
+    if str_len(names) > 0 {
+        tls.protocols(&mut config, &string_from(names))
+    }
+    config
+}
+
+fn dialed(port: i32, config: &tls.Config) -> net.Conn {
+    match tls.dial(&local(), port, config, 5 * time.SECOND) {
+        Result.Ok(conn) => {
+            let mut conn = conn
+            net.read_within(&mut conn, 5 * time.SECOND)
+            conn
+        },
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn send(conn: &mut net.Conn, bytes: &String) {
+    match conn.write(bytes) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+}
+
+// Reads until `part` has come, or `count` bytes. All that has.
+fn read_to(conn: &mut net.Conn, part: str, count: i32) -> String {
+    let mut all = string_new()
+    while string_len(&all) < count && (str_len(part) == 0 || !has(&all, part)) {
+        match conn.read(&mut all, 65536) {
+            Result.Ok(more) => assert(more > 0),
+            Result.Err(_) => assert(false),
+        }
+    }
+    all
+}
+
+fn push_frame(out: &mut String, kind: i32, flags: i32, stream: i32, payload: &String) {
+    string_push(out, 0)
+    string_push(out, string_len(payload) / 256)
+    string_push(out, string_len(payload) % 256)
+    string_push(out, kind)
+    string_push(out, flags)
+    string_push(out, 0)
+    string_push(out, 0)
+    string_push(out, 0)
+    string_push(out, stream)
+    string_append(out, payload)
+}
+
+// The bytes that `hex` writes, two digits for each.
+fn push_hex(out: &mut String, hex: str) {
+    let digits = "0123456789abcdef"
+    let mut byte = 0
+    for at in 0..str_len(hex) {
+        for value in 0..16 {
+            if str_byte(digits, value) == str_byte(hex, at) {
+                byte = byte * 16 + value
+            }
+        }
+        if at % 2 == 1 {
+            string_push(out, byte)
+            byte = 0
+        }
+    }
+}
+
+// What a client of HTTP/2 says first, with a window of 1 MiB for each
+// answer and for all of them.
+fn preface() -> String {
+    let mut out = string_from("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    let mut settings = string_new()
+    push_hex(&mut settings, "000400100000")
+    push_frame(&mut out, 4, 0, 0, &settings)
+    let mut window = string_new()
+    push_hex(&mut window, "00100000")
+    push_frame(&mut out, 8, 0, 0, &window)
+    out
+}
+
+fn push_get(out: &mut String, stream: i32, path: str) {
+    let mut head = string_new()
+    // `:method GET` and `:scheme https` of the static table, and a path
+    // and an authority in full.
+    push_hex(&mut head, "828704")
+    string_push(&mut head, str_len(path))
+    string_push_str(&mut head, path)
+    push_hex(&mut head, "0109")
+    string_push_str(&mut head, "localhost")
+    push_frame(out, 1, 5, stream, &head)
+}
+
+// ---- tests ----
+
+fn is_answered_in_two(server: &Running, names: str) {
+    let mut conn = dialed(server.port, &offering(names))
+    assert(is(&tls.protocol(&conn), "h2"))
+    // The server speaks first where it knows the version.
+    let hello = read_to(&mut conn, "", 9)
+    assert(string_byte(&hello, 3) == 4)
+    let mut out = preface()
+    push_get(&mut out, 1, "/secure")
+    send(&mut conn, &out)
+    read_to(&mut conn, "secure\n", 100000)
+}
+
+fn is_answered_in_one(server: &Running, names: str) {
+    let mut conn = dialed(server.port, &offering(names))
+    assert(is(&tls.protocol(&conn), names))
+    for i in 0..2 {
+        send(&mut conn, &string_from("GET /secure HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+        assert(has(&read_to(&mut conn, "secure\n", 100000), "HTTP/1.1 200"))
+    }
+}
+
+fn test_the_handshake_settles_the_version() {
+    let server = start(limits())
+    is_answered_in_two(&server, "h2")
+    is_answered_in_two(&server, "h2,http/1.1")
+    is_answered_in_two(&server, "http/1.1,h2")
+    is_answered_in_one(&server, "")
+    is_answered_in_one(&server, "http/1.1")
+    is_answered_in_one(&server, "http/1.0")
+    // One that speaks neither is refused in the handshake.
+    match tls.dial(&local(), server.port, &offering("spdy/9"), 5 * time.SECOND) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    // HTTP/2 is only for those that have asked for it.
+    let mut unasked = dialed(server.port, &offering("http/1.1"))
+    send(&mut unasked, &preface())
+    assert(has(&read_to(&mut unasked, "\r\n\r\n", 100000), "HTTP/1.1 400"))
+    finish(&server)
+}
+
+fn settled_with(server: &Running, cipher: str) -> String {
+    let mut name = string_new()
+    unsafe {
+        let count = nxh2s_with_cipher(server.port, string_cstr(&string_from(cipher)), string_spare(&mut name, 32), 32)
+        assert(count >= 0)
+        string_added(&mut name, count)
+    }
+    name
+}
+
+// RFC 9113, 9.2.2: a client may end a connection of HTTP/2 that has one of
+// the ciphers of TLS 1.2 that are ruled out.
+fn test_no_http_2_with_a_cipher_that_is_ruled_out() {
+    let server = start(limits())
+    assert(is(&settled_with(&server, "ECDHE-ECDSA-AES128-GCM-SHA256"), "h2"))
+    assert(is(&settled_with(&server, "ECDHE-ECDSA-CHACHA20-POLY1305"), "h2"))
+    assert(is(&settled_with(&server, "ECDHE-ECDSA-AES128-SHA256"), "http/1.1"))
+    finish(&server)
+}
+
+// More than a record, in both directions and in both versions.
+fn test_long_bodies() {
+    let server = start(limits())
+    let mut two = dialed(server.port, &offering("h2"))
+    let mut out = preface()
+    for i in 0..3 {
+        push_get(&mut out, 2 * i + 1, "/big")
+    }
+    send(&mut two, &out)
+    read_to(&mut two, "", 900000)
+    let client = http.client()
+    let mut body = string_new()
+    for i in 0..20000 {
+        string_push_str(&mut body, "0123456789")
+    }
+    let mut url = string_from("https://127.0.0.1:")
+    string_push_int(&mut url, server.port as i64)
+    string_push_str(&mut url, "/echo")
+    match https.fetch_with(&trusting(), &client, "POST", &url, &list_new(), &body) {
+        Result.Ok(response) => assert(response.status == 200 && string_eq(&response.body, &body)),
+        Result.Err(_) => assert(false),
+    }
+    finish(&server)
+}
+
+// A browser opens a connection of HTTP/1.1 for it.
+fn test_a_websocket_on_the_same_port() {
+    let server = start(limits())
+    let mut conn = dialed(server.port, &offering("http/1.1"))
+    send(&mut conn, &string_from("GET /ws HTTP/1.1\r\nHost: localhost\r\nOrigin: https://localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"))
+    let answer = read_to(&mut conn, "\r\n\r\n", 100000)
+    assert(has(&answer, "HTTP/1.1 101"))
+    // `hi`, binary, with a mask of zeros.
+    let mut frame = string_new()
+    push_hex(&mut frame, "8282000000006869")
+    send(&mut conn, &frame)
+    let back = read_to(&mut conn, "", 4)
+    assert(string_byte(&back, 0) == 130 && is(&string_slice(&back, 2, 4), "hi"))
+    finish(&server)
+}
+
+// Whether the other side closes, without or with a last word.
+fn is_closed(conn: &mut net.Conn) -> bool {
+    let mut bytes = string_new()
+    loop {
+        match conn.read(&mut bytes, 4096) {
+            Result.Ok(count) => if count == 0 {
+                return true
+            },
+            Result.Err(error) => return !net.timed_out(&error),
+        }
+    }
+    false
+}
+
+fn test_the_times_and_a_stop() {
+    let mut limits = limits()
+    limits.each.head_time = 300 * time.MILLISECOND
+    let server = start(limits)
+    // No handshake, and one that is all there is.
+    let mut silent = match net.connect(&local(), server.port, 5 * time.SECOND) {
+        Result.Ok(conn) => conn,
+        Result.Err(_) => {
+            assert(false)
+            return
+        },
+    }
+    net.read_within(&mut silent, 5 * time.SECOND)
+    let begun = time.steady()
+    let mut two = dialed(server.port, &offering("h2"))
+    let mut one = dialed(server.port, &offering("http/1.1"))
+    assert(is_closed(&mut silent) && is_closed(&mut two))
+    let took = time.steady() - begun
+    assert(took >= 200 * time.MILLISECOND && took < 3 * time.SECOND)
+    // HTTP/1.1 may be quiet before its first request.
+    send(&mut one, &string_from("GET /secure HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+    read_to(&mut one, "secure\n", 100000)
+    // Quiet connections hold no thread, and a stop ends them all.
+    let mut conns: List<net.Conn> = list_new()
+    for i in 0..20 {
+        let mut conn = dialed(server.port, &offering("h2"))
+        let mut out = preface()
+        push_get(&mut out, 1, "/secure")
+        send(&mut conn, &out)
+        read_to(&mut conn, "secure\n", 100000)
+        list_push(&mut conns, conn)
+    }
+    time.sleep(100 * time.MILLISECOND)
+    assert(net.busy_connections() == 0)
+    // `GOAWAY` is the last that they hear.
+    net.stop()
+    for at in 0..20 {
+        assert(is_closed(&mut conns[at]))
+    }
+    finish(&server)
+}
+
+fn root() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN CERTIFICATE-----\n")
+    string_push_str(&mut pem, "MIIBejCCASCgAwIBAgIUbsiV/pi2M674JK20s6j1o/LDu1wwCgYIKoZIzj0EAwIw\n")
+    string_push_str(&mut pem, "GjEYMBYGA1UEAwwPTkVYVVMgdGVzdCByb290MCAXDTI2MTIyNzAwMjUwNFoYDzIx\n")
+    string_push_str(&mut pem, "MjYxMjAzMDAyNTA0WjAaMRgwFgYDVQQDDA9ORVhVUyB0ZXN0IHJvb3QwWTATBgcq\n")
+    string_push_str(&mut pem, "hkjOPQIBBggqhkjOPQMBBwNCAASLW/jn53WpTscDgtJzRNCg8PGaXqYhNnDAnDpw\n")
+    string_push_str(&mut pem, "V3byM491f0GHq0SS8iDC24yRxBvHgOA9oEmpeoceTV3EzlOuo0IwQDAdBgNVHQ4E\n")
+    string_push_str(&mut pem, "FgQUEKNPeOm6FbiYZoCdfPfiBLFCywQwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8B\n")
+    string_push_str(&mut pem, "Af8EBAMCAQYwCgYIKoZIzj0EAwIDSAAwRQIhAIdwLShHpZMHfM55XFQ4yPdBNAnz\n")
+    string_push_str(&mut pem, "t0EmtMTJ9qxQoCJeAiBXMHO2OE/VgbyePTZ9FLDzNh1EklL1Egm52c6YulfRkQ==\n")
+    string_push_str(&mut pem, "-----END CERTIFICATE-----\n")
+    pem
+}
+
+fn server_certificate() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN CERTIFICATE-----\n")
+    string_push_str(&mut pem, "MIIBwjCCAWigAwIBAgIUOLVM7h4lPnrA4gsx51chxN28N5swCgYIKoZIzj0EAwIw\n")
+    string_push_str(&mut pem, "GjEYMBYGA1UEAwwPTkVYVVMgdGVzdCByb290MCAXDTI2MTIyNzAwMjUwNFoYDzIx\n")
+    string_push_str(&mut pem, "MjYxMjAzMDAyNTA0WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIB\n")
+    string_push_str(&mut pem, "BggqhkjOPQMBBwNCAATujvpnIsnzakKDdjHXvpcB8vhx7E+CaD8AGBPZYLu156K1\n")
+    string_push_str(&mut pem, "e07ZaIYvuN4YzFiSoGGrSpCMHQWZks8jm3OnLq3to4GPMIGMMBoGA1UdEQQTMBGC\n")
+    string_push_str(&mut pem, "CWxvY2FsaG9zdIcEfwAAATAJBgNVHRMEAjAAMBMGA1UdJQQMMAoGCCsGAQUFBwMB\n")
+    string_push_str(&mut pem, "MA4GA1UdDwEB/wQEAwIHgDAdBgNVHQ4EFgQUOwvGdAN27ALpJKPc4eeVcYhzqRYw\n")
+    string_push_str(&mut pem, "HwYDVR0jBBgwFoAUEKNPeOm6FbiYZoCdfPfiBLFCywQwCgYIKoZIzj0EAwIDSAAw\n")
+    string_push_str(&mut pem, "RQIgbSXbX7FxN2A4ubIs3GPBq1NB/cNVOLrYf0BPBS+5jV8CIQD1Z568yPRqqXQV\n")
+    string_push_str(&mut pem, "jWU19s7nO0K2XgbHrIWBkXMehp1ZPA==\n")
+    string_push_str(&mut pem, "-----END CERTIFICATE-----\n")
+    pem
+}
+
+fn server_key() -> String {
+    let mut pem = string_new()
+    string_push_str(&mut pem, "-----BEGIN PRIVATE KEY-----\n")
+    string_push_str(&mut pem, "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgkLxS9C1x5sLgeQGH\n")
+    string_push_str(&mut pem, "sh3MPhFXHQZCY7qixUeGwaNIYb+hRANCAATujvpnIsnzakKDdjHXvpcB8vhx7E+C\n")
+    string_push_str(&mut pem, "aD8AGBPZYLu156K1e07ZaIYvuN4YzFiSoGGrSpCMHQWZks8jm3OnLq3t\n")
+    string_push_str(&mut pem, "-----END PRIVATE KEY-----\n")
+    pem
+}

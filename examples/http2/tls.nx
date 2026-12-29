@@ -1,0 +1,42 @@
+// A server of HTTP/2 and HTTP/1.1 over TLS, on one port: a browser gets
+// HTTP/2. For a certificate that is only good on this machine:
+//
+//     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+//         -keyout key.pem -out cert.pem -days 30 -subj /CN=localhost \
+//         -addext subjectAltName=DNS:localhost
+//     CERT=cert.pem KEY=key.pem nexus run examples/http2/tls.nx
+//     curl --cacert cert.pem https://localhost:8080/hello?name=NEXUS
+//
+// `PORT` in the environment names another port.
+
+import routes
+import "std/crypto/tls"
+import "std/fs"
+import "std/io"
+import "std/net/http"
+import "std/net/http2"
+import "std/net/https2"
+import "std/os"
+
+fn config() -> Result<tls.Config, io.Error> {
+    let certificate = fs.read_file(&os.env_or("CERT", "cert.pem"))?
+    let key = fs.read_file(&os.env_or("KEY", "key.pem"))?
+    tls.server(&certificate, &key)
+}
+
+fn main() -> i32 {
+    let config = match config() {
+        Result.Ok(config) => config,
+        Result.Err(error) => {
+            print(&error.message)
+            return 1
+        },
+    }
+    match routes.listen("https") {
+        Option.Some(listener) => {
+            https2.run(listener, http.handler(routes.router()), http2.limits(), config)
+            0
+        },
+        Option.None => 1,
+    }
+}

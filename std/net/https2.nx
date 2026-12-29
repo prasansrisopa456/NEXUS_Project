@@ -1,0 +1,37 @@
+// HTTP/2 and HTTP/1.1 over TLS: the server of `std/net/http2` with
+// `std/crypto/tls` on its connections, which is what browsers speak. It is
+// apart from `std/net/http2` and `std/net/https` so that only a program
+// that uses both needs OpenSSL and nghttp2 to build.
+//
+//     let config = tls.server(&certificate, &key)?
+//     https2.run(listener, http.handler(router), http2.limits(), config)
+
+import "std/net"
+import "std/net/http"
+import "std/net/http2"
+import "std/crypto/tls"
+
+fn start(config: &tls.Config, conn: &mut net.Conn) -> bool {
+    match tls.accept(conn, config) {
+        Result.Ok(_) => true,
+        Result.Err(_) => false,
+    }
+}
+
+fn asked(conn: &net.Conn) -> bool {
+    string_eq(&tls.protocol(conn), &string_from("h2"))
+}
+
+/// `http2.run` over TLS, with the certificate and key of `config`, which
+/// `tls.server` made. A client that offers `h2` in its handshake (ALPN) is
+/// answered in HTTP/2, one that offers HTTP/1.1 or says nothing as
+/// `https.run` answers it; the protocols that `config` had are replaced.
+/// The handshake must be done within `each.head_time`.
+///
+/// WebSocket needs HTTP/1.1. A browser opens a connection of its own for
+/// `wss://` and offers only that, so the same server has both.
+pub fn run(listener: net.Listener, handler: Bound<fn(&mut http.Request) -> http.Response>, limits: http2.Limits, config: tls.Config) {
+    let mut config = config
+    tls.protocols(&mut config, &string_from("h2,http/1.1,http/1.0"))
+    http2.run_over(listener, handler, limits, bind(config, start), Option.Some(bound(asked)))
+}

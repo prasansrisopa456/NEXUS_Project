@@ -1,4 +1,4 @@
-<!-- source: a6507acb3c9b2c3d -->
+<!-- source: 7af241889e771231 -->
 # ไลบรารีมาตรฐาน
 
 `std` มาพร้อมกับ compiler โปรแกรม import module ด้วย path ของมัน และไม่ต้องมีทั้ง `require` และ `nexus.mod`:
@@ -14,7 +14,7 @@ compiler หาไลบรารีใน directory ที่ `NEXUS_STD` ร�
 - **ข้อมูลแบบ byte คือ `String`** `String` เก็บ byte อะไรก็ได้ เหมือน string ใน Go; ข้อความเป็น UTF-8 ตามข้อตกลง `string_byte` อ่านหนึ่ง byte และ `string_push` เพิ่มหนึ่ง byte
 - **สิ่งที่ fail ได้จะคืน `Option` หรือ `Result`** และ `?` ส่งความผิดพลาดต่อขึ้นไป ไม่มีอะไรในนี้ทำให้โปรแกรมหยุดเพราะ input ที่ไม่ดีจากภายนอก function จะหยุดโปรแกรมเฉพาะเมื่อผู้เรียกทำผิดเท่านั้น และ comment ของ function นั้นบอกไว้
 - **`unsafe` มีเฉพาะจุดที่ module ต่อกับ C**: `fs`, `os`, `time`, `net`, `net/http2`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `task` และ `sync` ในจำนวนนี้มีสองตัวที่มีมากกว่านั้น: `sync` เป็นจุดที่ lock ซึ่งถืออยู่คือสิ่งที่ทำให้การยืมแบบ `&mut` ถูกต้อง และ `task` ส่งงานของมัน รวมถึง element ของ list ใน `each` ไปให้ thread อื่นด้วย address ส่วน `database/sql`, `net/http` และ middleware ของมัน, `net/websocket` และ `net/pubsub` ใช้ `unsafe` เพื่อเรียก task runtime เท่านั้น: เพื่อรายงานหรือส่งต่อความผิดพลาด และเพื่อจำกัดเวลาของ handler ที่เหลือทั้งหมดเป็น NEXUS ที่ compiler ตรวจ
-- **มีแค่ TLS, public key, gzip และ HTTP/2 ที่ต้องใช้ library ของระบบ** สองอย่างแรกต้องใช้ OpenSSL 3.0 ขึ้นไป พร้อม header และ `pkg-config`: โปรแกรมที่ไม่ได้ import ทั้ง `crypto/tls`, `crypto/pkey` และสิ่งที่สร้างบนสองตัวนี้ (`net/https`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) จะถูก build โดยไม่ใช้ OpenSSL ส่วน `compress/gzip` และ `net/http/compress` ต้องใช้ zlib พร้อม header ของมัน (`zlib1g-dev` บน Debian) และ `net/http2` ต้องใช้ nghttp2 พร้อม header และ `pkg-config` (`libnghttp2-dev`)
+- **มีแค่ TLS, public key, gzip และ HTTP/2 ที่ต้องใช้ library ของระบบ** สองอย่างแรกต้องใช้ OpenSSL 3.0 ขึ้นไป พร้อม header และ `pkg-config`: โปรแกรมที่ไม่ได้ import ทั้ง `crypto/tls`, `crypto/pkey` และสิ่งที่สร้างบนสองตัวนี้ (`net/https`, `net/https2`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) จะถูก build โดยไม่ใช้ OpenSSL ส่วน `compress/gzip` และ `net/http/compress` ต้องใช้ zlib พร้อม header ของมัน (`zlib1g-dev` บน Debian) และ `net/http2` กับ `net/https2` ต้องใช้ nghttp2 พร้อม header และ `pkg-config` (`libnghttp2-dev`)
 - **สิ่งที่ถือของของระบบอยู่จะคืนให้เอง** file, connection และ listener ถูกปิดเมื่อเจ้าของจบ ในทุกทางที่ออกจาก function นี่คือ trait `Drop` ของภาษา ซึ่งโปรแกรมใช้กับชนิดข้อมูลของตัวเองได้ (ดู `docs/20-v0.1-scope.md`)
 
 ตัวอย่างทุกตัวในหน้านี้ที่มีผลลัพธ์อยู่ข้างใต้ ถูกรันโดยชุด test `nexus doc std/<file>.nx` พิมพ์ชื่อ public ทุกชื่อของ module พร้อม comment
@@ -50,7 +50,8 @@ compiler หาไลบรารีใน directory ที่ `NEXUS_STD` ร�
 | [`std/net`](#stdnet) | TCP, UDP และ address ของชื่อ |
 | [`std/net/http`](#stdnethttp) | server HTTP/1.1, router และ client |
 | [`std/net/https`](#stdnethttps) | server และ client ตัวนั้นบน TLS |
-| [`std/net/http2`](#stdnethttp2) | handler ชุดเดียวกันบน HTTP/2 โดยไม่มี TLS |
+| [`std/net/http2`](#stdnethttp2) | handler ชุดเดียวกันบน HTTP/2 และ HTTP/1.1 พอร์ตเดียวกัน |
+| [`std/net/https2`](#stdnethttps2) | server ตัวนั้นบน TLS สำหรับ browser |
 | [`std/net/websocket`](#stdnetwebsocket-stdnetwss) | WebSocket บน server ตัวนั้น และ client |
 | [`std/net/wss`](#stdnetwebsocket-stdnetwss) | client ของ WebSocket บน TLS |
 | [`std/net/pubsub`](#stdnetpubsub) | ห้องตามชื่อ ส่งหนึ่งข้อความถึงหลายคน |
@@ -561,7 +562,7 @@ server อ่าน body ได้ทั้งแบบระบุความ�
 
 ฝั่ง client: `get(client, url)`, `post_json(client, url, value)` และ `fetch(client, method, url, headers, body)` ส่งหนึ่ง request ผ่าน connection ของตัวเอง และให้ response ไม่ว่า status จะเป็นอะไรตั้งแต่ 200 ขึ้นไป ไม่มีการตาม redirect คำตอบที่มี status ต่ำกว่า 100 ไม่ใช่ HTTP และถือเป็น error `client()` รอ 30 วินาทีในแต่ละขั้น และรับคำตอบขนาดได้ถึง 16 MiB client ตัวนี้รับเฉพาะ `http://`; ส่วนของ `std/net/https` รับทั้งสองแบบ
 
-**สิ่งที่มันไม่ทำ** TLS อยู่ใน `std/net/https` และ HTTP/2 แบบไม่มี TLS อยู่ใน `std/net/http2` ทั้งคู่อยู่ด้านล่าง ถ้าต้องการ HTTP/2 ไปยัง browser ให้วาง proxy ไว้ข้างหน้า; `deploy/Caddyfile` มีตัวอย่าง
+**สิ่งที่มันไม่ทำ** TLS อยู่ใน `std/net/https` ส่วน HTTP/2 อยู่ใน `std/net/http2` และเมื่อใช้ TLS อยู่ใน `std/net/https2` ทั้งหมดอยู่ด้านล่าง `deploy/Caddyfile` มีตัวอย่างการวาง proxy ไว้ข้างหน้า ซึ่งขอและต่ออายุ certificate ให้ได้ด้วย
 
 **handler ที่ fail** (`assert` ที่ไม่ผ่าน, index เกินช่วง และกรณีอื่น ๆ ของ `task.attempt`) จะถูกตอบด้วย 500 และสาเหตุถูกเขียนไปที่ stderr เป็น `handler failed: ...` ไม่ได้ส่งให้ client สิ่งที่ handler ถืออยู่ถูกปล่อยคืน ส่วน connection และ server ทำงานต่อ mutex ที่มันถืออยู่จะถูกทำเครื่องหมาย เหมือนใน `std/sync`
 
@@ -589,13 +590,13 @@ connection รอโดยไม่ใช้ thread เหมือนภาย�
 
 ## `std/net/http2`
 
-server ของ `std/net/http` สำหรับ client ที่พูด HTTP/2: handler, router และ middleware ชุดเดียวกัน ส่งให้ `run` อีกตัว ตัว protocol เป็นงานของไลบรารี C ชื่อ nghttp2 โปรแกรมที่ import module นี้จึงต้องมีมัน พร้อม header และ `pkg-config` (`libnghttp2-dev` บน Debian); โปรแกรมอื่นไม่ต้องมี
+server ของ `std/net/http` สำหรับ client ที่พูด HTTP/2 และบนพอร์ตเดียวกันสำหรับตัวที่พูด HTTP/1.1: handler, router และ middleware ชุดเดียวกัน ส่งให้ `run` อีกตัว ตัว protocol เป็นงานของไลบรารี C ชื่อ nghttp2 โปรแกรมที่ import module นี้จึงต้องมีมัน พร้อม header และ `pkg-config` (`libnghttp2-dev` บน Debian); โปรแกรมอื่นไม่ต้องมี
 
     let mut router = http.router()
     http.route(&mut router, "GET", "/hello", bound(hello))
     http2.run(listener, http.handler(router), http2.limits())
 
-ยังไม่มี TLS จึงยังไม่มี browser ตัวไหนพูดกับมันได้ server นี้มีไว้สำหรับ client ที่รู้อยู่แล้วว่า server พูด HTTP/2 และอยู่ในเครือข่ายที่ไว้ใจได้ หรืออยู่บนเครื่องเดียวกัน: proxy, service อื่น, `curl --http2-prior-knowledge` client ที่พูด HTTP/1.1 จะไม่ได้รับคำตอบ `examples/http2/server.nx` เป็น server ที่ครบทั้งตัว
+ตัวนี้ไม่มี TLS ซึ่งไม่มี browser ตัวไหนพูด HTTP/2 แบบนั้น มันมีไว้สำหรับ client ที่รู้อยู่แล้วว่า server พูด HTTP/2 และอยู่ในเครือข่ายที่ไว้ใจได้ หรืออยู่บนเครื่องเดียวกัน: proxy, service อื่น, `curl --http2-prior-knowledge` byte แรก ๆ ของ connection บอกว่ามันพูด version ไหน; ตัวที่พูด HTTP/1.1 ได้คำตอบเหมือนที่ `http.run` ตอบ รวมถึง WebSocket `examples/http2/server.nx` เป็น server ที่ครบทั้งตัว
 
 request ของ connection เดียวกันได้รับคำตอบเคียงกันไป และคำตอบออกไปเมื่อพร้อม ไม่ว่าอะไรจะมาก่อน thread ที่อ่าน request มาเป็นตัวเรียก handler; ถ้าตัวหนึ่งใช้เวลาเกินหนึ่งหรือสอง millisecond connection จะทำงานต่อโดยไม่มี thread นั้น และ request ที่อยู่ข้างหลังได้ task ตัวละหนึ่ง handler ที่ fail จะถูกตอบด้วย 500 และ request อื่นของ connection ทำงานต่อ connection ที่เงียบไปนาน `park_after` ไม่ถือ thread `http.streamed` และ `http.events` ใช้ได้ หลายตัวบน connection เดียวก็ได้ ส่วน `http.switch_protocols` ซึ่งรวมถึง WebSocket จะถูกตอบด้วย 500: HTTP/2 ไม่มีสิ่งนี้ สิ่งที่ client ส่งมาเป็น `:authority` คือ header `host`
 
@@ -614,7 +615,16 @@ request ของ connection เดียวกันได้รับคำต
 
 `net.stop` บอก client ทุกตัวว่า request ไหนเป็นตัวสุดท้าย ปล่อยให้ handler ที่กำลังทำงานทำจนจบ และส่งคำตอบของมันออกไป; request ที่ยังมาไม่ครบจะถูกปฏิเสธ เพื่อให้ client รู้ว่าส่งใหม่ได้
 
-**สิ่งที่มันไม่ทำ** TLS, client, header หลัง body ของคำตอบ (ซึ่ง gRPC ต้องใช้), body ที่ handler อ่านไปพร้อมกับที่มันเข้ามา, ลำดับความสำคัญ (priority) และ push `docs/33-http2.md` บอกว่าขีดจำกัดแต่ละตัวมาจากไหน ตรวจอะไรไปแล้ว และเหลือขั้นไหนบ้าง
+**สิ่งที่มันไม่ทำ** client, header หลัง body ของคำตอบ (ซึ่ง gRPC ต้องใช้), body ที่ handler อ่านไปพร้อมกับที่มันเข้ามา, ลำดับความสำคัญ (priority) และ push `docs/33-http2.md` บอกว่าขีดจำกัดแต่ละตัวมาจากไหน ตรวจอะไรไปแล้ว และเหลือขั้นไหนบ้าง
+
+## `std/net/https2`
+
+server ตัวเดียวกันบน TLS ซึ่งเป็นทางที่ browser พูด HTTP/2 มันรับค่าที่ `tls.server` สร้าง เหมือนที่ `https.run` ทำ และเป็น module ของตัวเอง เพื่อให้เฉพาะโปรแกรมที่ใช้ทั้งสองอย่างต้องมี OpenSSL และ nghttp2:
+
+    let config = tls.server(&chain, &key)?
+    https2.run(listener, http.handler(router), http2.limits(), config)
+
+handshake เป็นตัวตัดสิน version (ALPN): client ที่เสนอ `h2` ได้คำตอบเป็น HTTP/2 ส่วนตัวที่เสนอ HTTP/1.1 หรือไม่เสนออะไรได้ HTTP/1.1 บนพอร์ตเดียวกัน ถ้า cipher เป็นของ TLS 1.2 ที่ RFC 9113 ห้ามใช้กับ HTTP/2 client จะได้ HTTP/1.1 handshake ต้องเสร็จภายใน `each.head_time` WebSocket ใช้ได้ เพราะ browser เปิด connection แบบ HTTP/1.1 ให้มัน `examples/http2/tls.nx` เป็น server ที่ครบทั้งตัว พร้อมคำสั่งสร้าง certificate สำหรับเครื่องนี้
 
 ## `std/net/websocket`, `std/net/wss`
 
@@ -735,4 +745,4 @@ middleware รับ handler แล้วให้ handler ที่ทำบา
 
 ## สิ่งที่ไม่มีในนี้
 
-แผนใน `docs/24-production-plan.md` บอกว่าอะไรจะมาต่อไป: HTTP/2 บน TLS และ client ของมัน, HTTP/3, task ที่มีต้นทุนต่ำ และการทำงานหลายเครื่อง (M6, M7, M11 และ M12) ในบรรดาสิ่งที่ผู้อ่านอาจมองหาในวันนี้: ไม่มีการพิมพ์แบบจัดรูปแบบนอกเหนือจาก `print` และ function กลุ่ม `string_push_...`, ไม่มี time zone แบบเรียกตามชื่อ, ไม่มีการ sort, ไม่มีวิธีจบ task ที่ไม่ดูว่าตัวเองถูกขอให้หยุดหรือไม่ ไม่มีวิธีเริ่มโปรแกรมอื่น ไม่มี gzip แบบทีละส่วน และไม่มี zstd หรือ brotli
+แผนใน `docs/24-production-plan.md` บอกว่าอะไรจะมาต่อไป: สิ่งที่ gRPC ต้องใช้จาก HTTP/2 และ client ของมัน, HTTP/3, task ที่มีต้นทุนต่ำ และการทำงานหลายเครื่อง (M6, M7, M11 และ M12) ในบรรดาสิ่งที่ผู้อ่านอาจมองหาในวันนี้: ไม่มีการพิมพ์แบบจัดรูปแบบนอกเหนือจาก `print` และ function กลุ่ม `string_push_...`, ไม่มี time zone แบบเรียกตามชื่อ, ไม่มีการ sort, ไม่มีวิธีจบ task ที่ไม่ดูว่าตัวเองถูกขอให้หยุดหรือไม่ ไม่มีวิธีเริ่มโปรแกรมอื่น ไม่มี gzip แบบทีละส่วน และไม่มี zstd หรือ brotli

@@ -1,6 +1,6 @@
 # NEXUS — HTTP/2
 
-Status: stage 1 of 5 built 2026-12-29: `std/net/http2`, a server without TLS that takes the handlers of `std/net/http`. This is M6 in `24-production-plan.md`. The frames are read and written by the C library nghttp2, which the owner chose over writing the protocol. Sections 1 to 6 say what it is and why; section 7 what was checked, with the result of h2spec; section 8 its speed beside HTTP/1.1, and where the time goes; section 9 the stages that are left; section 10 what it does not do.
+Status: stages 1 and 2 of 5 built, 2026-12-29 and 2026-12-30: `std/net/http2`, a server that takes the handlers of `std/net/http` and answers HTTP/2 and HTTP/1.1 on one port, and `std/net/https2`, the same over TLS, which browsers speak. This is M6 in `24-production-plan.md`. The frames are read and written by the C library nghttp2, which the owner chose over writing the protocol. Sections 1 to 6 say what it is and why; section 7 what was checked, with the result of h2spec; section 8 its speed beside HTTP/1.1, and where the time goes; section 9 the stages that are left; section 10 what it does not do.
 
 ## 1. What is missing without it
 
@@ -23,13 +23,19 @@ http.route(&mut router, "GET", "/hello", bound(hello))
 http2.run(listener, http.handler(router), http2.limits())
 ```
 
-The router, the middleware, gzip, `http.streamed`, and `http.events` work as they do over HTTP/1.1. `examples/http2/server.nx` is a whole server.
+Over TLS, with the settings that `tls.server` of `std/crypto/tls` made from a certificate and its key:
+
+```
+https2.run(listener, http.handler(router), http2.limits(), config)
+```
+
+Both answer HTTP/1.1 on the same port, as `http.run` and `https.run` do. The router, the middleware, gzip, `http.streamed`, and `http.events` work the same in both versions. `examples/http2/server.nx` is a whole server, and `examples/http2/tls.nx` one over TLS.
 
 What a handler can tell apart:
 
 - the header `host` is what the client sent as `:authority`, and header names are in small letters, as HTTP/2 has them. `http.header` never looked at capitals;
 - `cookie` that came in several parts is one header, joined with `; ` (RFC 9113, 8.2.3);
-- `http.switch_protocols`, and so WebSocket, is answered with 500 and a line on stderr: HTTP/2 has no status 101;
+- `http.switch_protocols`, and so WebSocket, is answered with 500 and a line on stderr over HTTP/2, which has no status 101. Over HTTP/1.1 it works on the same port, and a browser opens a connection of HTTP/1.1 for a WebSocket by itself;
 - header fields of an answer that HTTP/2 does not have (`Connection`, `Keep-Alive`, `Transfer-Encoding`, `Upgrade`, `Proxy-Connection`) are left out, and the names of the others are written in small letters.
 
 ## 3. Why a library, and how it is held
@@ -41,7 +47,8 @@ It is used in memory: bytes go in (`nghttp2_session_mem_recv`) and bytes come ou
 | Where | What |
 |---|---|
 | `std/net/http2.c`, about 800 lines | what nghttp2 leaves to its user: the header fields and the body of each request, what is still to be sent of each answer, and the limits of section 5 |
-| `std/net/http2.nx`, about 1,200 lines | the connection and its turns, the handlers and their queue, requests and answers |
+| `std/net/http2.nx`, about 1,400 lines | the version of a connection, its turns, the handlers and their queue, requests and answers |
+| `std/net/https2.nx`, about 40 lines | TLS on the connections. It is a module of its own so that only a program that uses both needs OpenSSL and nghttp2 |
 
 nghttp2 lets pass a frame for a stream that has closed, because it does not keep who closed it. `http2.c` reads the head of each frame as well and remembers the last 128 streams, so that a client that goes on after its own end is told `STREAM_CLOSED`, one that uses a stream it has passed over `PROTOCOL_ERROR`, and one that has not yet seen the server's end of a stream nothing. The same place counts `CONTINUATION` frames, which nghttp2 before 1.61 does not.
 
@@ -50,6 +57,13 @@ The functions of nghttp2 with `ssize_t` are used, which newer versions mark as o
 ## 4. How it works
 
 **A connection** is one of `net.serve_turns`. A turn does everything that can be done now, in rounds: it takes the answers that handlers have given and what was posted to answers that are sent as they are made, writes, reads what has come, and gives requests to handlers. On the loop it never waits, reads 16 KiB and writes four times 64 KiB at most, and then asks for a thread, so that no client holds the others. On a thread it waits only when every request is answered: for the next one, for `park_after` (5 ms), as HTTP/1.1 does.
+
+**Which version** a connection speaks is settled once, before its first request.
+
+- *Over TLS* by the handshake (ALPN): the server has `h2`, `http/1.1`, and `http/1.0`, in this order, and takes the first that the client offers too. A client that offers nothing gets HTTP/1.1, and one that offers only others is refused in the handshake. With a cipher of TLS 1.2 that RFC 9113 rules out (9.2.2: no key made for the connection, or no AEAD) `h2` is passed over, and the client gets HTTP/1.1 instead of a connection that it may end. TLS 1.3 has no such ciphers.
+- *Without TLS* by the first bytes. A client of HTTP/2 starts with 24 fixed bytes (RFC 9113, 3.4), and anything else is HTTP/1.1. The bytes may come one at a time; as long as they could be either, the server waits, for `head_time`. The connection then keeps the state of one of the two, and the code of HTTP/1.1 is that of `http.run` (`http.talk`, `http.talk_on`).
+
+A connection that is opened before there is a request for it, as browsers and proxies do, may stay quiet for `idle_time`, as under `http.run`. Over TLS with `h2` a client says its first bytes with the handshake, and has `head_time` for them.
 
 **A request** is given to its handler once it is whole, its body among it, as in HTTP/1.1. A handler that fails is answered with 500, on its stream alone.
 
@@ -84,7 +98,9 @@ Every value is a field of `http2.Limits`, except where the table says "fixed". `
 | Answers to those that are not read | fixed, in nghttp2 | 1000 | the connection is closed. Nothing is read either while a client does not take what it is sent | nghttp2's default; Go has 10,000 |
 | Small faults and frames without use, such as those of an unknown kind | fixed, in nghttp2, newer versions | 10,000, and 330 more each second | the connection is closed | nghttp2's default (seen in 1.71; 1.59 has none) |
 | Settings in one frame | fixed, in nghttp2 | 32 | the connection is closed | nghttp2's default |
-| A client that says nothing, or stops inside its header fields | `each.head_time` | 10 s | `GOAWAY`, closed | as in HTTP/1.1. Go waits 10 s for the first bytes |
+| A client that stops inside its header fields, or after the first bytes of HTTP/2 | `each.head_time` | 10 s | `GOAWAY`, closed | as in HTTP/1.1. Go waits 10 s for the first bytes |
+| A handshake of TLS that does not end, or first bytes that could still be either version | `each.head_time` | 10 s | closed | as in `https.run` |
+| A client that says nothing at all | `each.idle_time` | 60 s | closed | as in HTTP/1.1 |
 | A body that does not come | `each.body_time` | 30 s | 408 | as in HTTP/1.1 |
 | A client that does not read, or gives no window | `each.write_time` | 30 s for each answer that waits, and as long again while the connection took 1 MiB or more in that time (fixed): about 35 KB in a second | the answers are given up, each with `CANCEL`, and the connection is closed; if the system took the last bytes into its own buffer, the connection is a quiet one from then on and ends by `idle_time` | 30 s as in HTTP/1.1; the 1 MiB is a choice made here, the window of a stream |
 | A connection with no request on it | `each.idle_time` | 60 s; `PING` does not lengthen it | `GOAWAY`, closed | as in HTTP/1.1 |
@@ -101,11 +117,14 @@ The windows of flow control are 1 MiB for the connection and as much as a body m
 - `Turn.WaitOrStop(time)` and `net.stopping()`: a connection that has something to finish when the server stops.
 - `http.received`, `answer_to`, `take_stream`, `beats`: what a server of another version of HTTP needs to call a handler and to send what it gives. Targets are read by the same code as in HTTP/1.1, so a path means the same in both.
 
+- `http.talk`, `talk_on`: a connection of HTTP/1.1 in a server that speaks another version too.
+- `nxnet_arrived`, inside the module: how many bytes wait unread, by which the loop leaves a connection to a thread (section 8).
+
 The server of HTTP/1.1 does what it did, and its speed did not change: 306,000 requests a second at 16 connections, 308,000 before.
 
 ## 7. What was checked
 
-**h2spec** 2.6.0 (`scripts/test-h2spec.sh`, which CI runs on Linux, with threads and with `NEXUS_TASKS`) has 146 cases:
+**h2spec** 2.6.0 (`scripts/test-h2spec.sh`, which CI runs on Linux, without TLS and with it, with threads and with `NEXUS_TASKS`) has 146 cases. Over TLS, and in stage 1 also without it:
 
 | nghttp2 | Where | Passed | Failed |
 |---|---|---:|---|
@@ -117,15 +136,23 @@ The server of HTTP/1.1 does what it did, and its speed did not change: 306,000 r
 1. *5.3.1, case 2: a `PRIORITY` frame that makes a stream depend on itself* is to be answered with `PROTOCOL_ERROR`. The rule is in RFC 7540; RFC 9113 took it out with the scheme of priorities, and says of the fields of this frame only what they are (6.3). The frame is ignored.
 2. *6.9.1, case 3: `WINDOW_UPDATE` frames that take the window of a stream above 2^31-1* are to be answered with `RST_STREAM`. nghttp2 1.68 and 1.71 end the connection, with `GOAWAY`. RFC 9113 has a server end "either the stream or the connection" there (6.9.1), and lets it treat any error of a stream as one of the connection (5.4.1).
 
-The tool goes by the older RFC in the first, and in the second asks for one of two ways that are allowed. Neither is worked around. The first run had 9 failures; the other 7 were frames after the end of a stream, a `PRIORITY` frame on stream 0, and a stream below one that was open, which `http2.c` now sees for itself (section 3).
+The tool goes by the older RFC in the first, and in the second asks for one of two ways that are allowed. Neither is worked around.
 
-**nghttp2 1.68**, the one of Ubuntu 26.04, also ends the connection for a request with a `connection` field, where 1.59, 1.64, and 1.71 reset its stream only. The other requests of that connection end with it. RFC 9113 allows both, since a malformed request is an error of a stream (8.1.1) that may be treated as one of the connection (5.4.1). It matters behind a proxy that sends the requests of many clients on one connection and forwards such a field.
+Without TLS one more fails since stage 2: *3.5, case 2, an invalid connection preface*. The port speaks HTTP/1.1 too, so a client that starts with neither is answered with a 400 of HTTP/1.1 and closed. RFC 9113 asks for the end of the connection and lets `GOAWAY` be left out, since such a client is not speaking HTTP/2 (3.4). The tool reads the 400 as a frame and does not see that the connection ends; a test of the module does.
 
-**The tests of the module** (`std/net/http2_test.nx`, 29, which `cargo test` runs) speak the protocol frame by frame: every row of section 5 but the three that are fixed in nghttp2 and the count of connections; requests, answers, `HEAD`, trailers, `100-continue`; handlers beside one another, slow ones among quick ones; two large answers that share a connection; the window; two streams of events on one connection; a stop with a handler that runs, half a request, and a quiet client. Each read has an end of 10 seconds and each test one of 60.
+The first run had 9 failures; the other 7 were frames after the end of a stream, a `PRIORITY` frame on stream 0, and a stream below one that was open, which `http2.c` now sees for itself (section 3).
 
-They pass with the leak check, with AddressSanitizer, and with ThreadSanitizer, each with threads and with `NEXUS_TASKS`, on macOS arm64 and Linux arm64. nghttp2 itself is not built with the sanitizers. On x86-64 they had not run when this was written; CI does.
+**nghttp2 1.67 and 1.68**, the second of which is the one of Ubuntu 26.04, also end the connection for a request with a `connection` field, or any other field that is not allowed, where the versions before and after them reset its stream only. The other requests of that connection end with it. RFC 9113 allows both, since a malformed request is an error of a stream (8.1.1) that may be treated as one of the connection (5.4.1). It matters behind a proxy that sends the requests of many clients on one connection and forwards such a field. It cannot be changed from here: these two versions end the session (`nghttp2_session_terminate_session` in `inflate_header_block`) without asking the program first, and the only way around it is to switch off the checks of nghttp2 and write them again. Version 1.69 went back to an error of the stream, so the way out is a newer nghttp2.
 
-**Other clients.** `curl --http2-prior-knowledge`, alone and with 20 requests of a second each on one connection, which were answered in 2 seconds; `h2load`, 1,800,000 requests with no failure.
+**The tests of the module** (`std/net/http2_test.nx`, 32, which `cargo test` runs) speak the protocol frame by frame: every row of section 5 but the three that are fixed in nghttp2 and the count of connections; requests, answers, `HEAD`, trailers, `100-continue`; handlers beside one another, slow ones among quick ones; two large answers that share a connection; the window; two streams of events on one connection; a stop with a handler that runs, half a request, and a quiet client; both versions on one port, with the first bytes one at a time, connections opened ahead, and a stop before the version is known. Each read has an end of 10 seconds and each test one of 60.
+
+Over TLS (`std/net/https2_test.nx`, 5): each list of protocols that a client may offer, and none; three ciphers of TLS 1.2, one of them ruled out; bodies longer than a record in both versions; a WebSocket on the same port; the time of a handshake, quiet connections without a thread, and a stop.
+
+One more test is in `cargo test` (`connections_get_their_turn_when_handlers_share_a_thread`): clients that never stop asking a server with `NEXUS_TASKS`, where a task that did not let go of the thread once left 62 of 64 connections without an answer.
+
+They pass with the leak check, with AddressSanitizer, and with ThreadSanitizer, each with threads and with `NEXUS_TASKS`, on Linux arm64; on macOS arm64 the sanitizers ran for stage 1, and the leak check for both. nghttp2 itself is not built with the sanitizers. On x86-64 they had not run when this was written; CI does.
+
+**Other clients.** Chrome: a page and 30 requests of its script over `h2` on one connection, and a WebSocket on the same port. `curl` over TLS in both versions, and with TLS 1.2 and a cipher that is ruled out, where it gets HTTP/1.1. `curl --http2-prior-knowledge`, alone and with 20 requests of a second each on one connection, which were answered in 2 seconds; `h2load`, 1,800,000 requests with no failure.
 
 What the tests found in this code, among others: a turn that ended while there was more to send and room for it, so that the rest never went; a time that had passed and whose answer waited for the next bytes of the client; and with nghttp2 1.59 a connection that ended without `GOAWAY`.
 
@@ -165,6 +192,22 @@ An earlier form of this did collapse, to a tenth: with 64 connections and 32 str
 
 **Where the waits are long.** With `NEXUS_TASKS` and hundreds of connections some requests waited for one or two seconds while others were answered in microseconds, over HTTP/1.1 as over HTTP/2: one thread serves whoever is ready, and does not share it evenly. That is for stage 3 of `31-light-tasks.md`.
 
+With threads the waits have two causes, found with `perf` by following each batch of requests from the client's write to its read:
+
+- *Up to 64 connections*, the server is not the cause. The longest of 2,000,000 requests waited 5 to 12 ms on a quiet machine and 19 to 43 ms while 8 busy loops ran beside it: the threads that had to read were ready and waited for a processor.
+- *With 1000 connections and 32 streams*, the slowest 1% were all read by the loop, which reads for one connection after the other, about 0.1 ms each. Since 2026-12-30 the loop leaves a connection to a thread, unread, when 256 bytes or more have come. In 7 runs of each form, taking turns, the 99th percentile went from 100 to 25 ms and the longest wait from 116 to 58 ms; requests a second did not change, there or at 16, 64, and 256 connections.
+
+**Over TLS** (2026-12-30, the same machine, `h2load` with TLS 1.3, threads, medians of 5 runs of about 1.5 seconds):
+
+| Thousands of requests a second | 1 connection | 16 | 64 | 256 | 1000 |
+|---|---:|---:|---:|---:|---:|
+| HTTP/2, one at a time | 53 | 280 | 542 | 504 | 452 |
+| HTTP/2, 32 | 249 | 1,131 | 1,117 | 1,211 | 786 |
+
+`h2load` encrypts and decrypts on the same processors, so a part of the difference to the table above is its own. HTTP/1.1 on this port is as fast as under `https.run`: 299,000 beside 304,000 requests a second at 16 connections, 645,000 beside 586,000 at 64, 538,000 beside 540,000 at 1000. The loop counts the bytes that wait before they are decrypted: when it did not, the slowest 1% of 1000 connections with 32 streams waited for 90 ms, and now for 23.
+
+**What two versions on one port cost** without TLS: nothing that can be measured in requests a second (681 and 667 thousand at 64 connections, 1,109 and 1,100 thousand at 1000 with 32 streams). When 1000 connections are opened at once, the slowest 1%, which are the first requests of each, wait for 36 ms instead of 28; the longest wait is the same.
+
 **Memory.** After 900,000 requests the server held 7 MB. 1,000 connections that had asked once and were quiet held 19 KB each, and no thread.
 
 **What did not help.** Fewer locks, fewer looks at the clock, and a `date` that is made once a second gave nothing that can be told from the noise with one request at a time, and about 7% with 32; they stayed.
@@ -174,7 +217,7 @@ An earlier form of this did collapse, to a tenth: with 64 connections and 32 str
 | Stage | What | State |
 |---:|---|---|
 | 1 | A server without TLS, the limits, h2spec | built |
-| 2 | Over TLS with ALPN, one server that speaks HTTP/1.1 or HTTP/2 as the client asks; without TLS, the two told apart by the first bytes | not started |
+| 2 | Over TLS with ALPN, one server that speaks HTTP/1.1 or HTTP/2 as the client asks; without TLS, the two told apart by the first bytes | built |
 | 3 | What gRPC needs of a server: header fields after the body of an answer, and a body that a handler reads as it comes | not started |
 | 4 | The client | not started |
 | 5 | The measurement, beside Go, and the tuning that it names | not started |
@@ -183,8 +226,8 @@ Stage 3 was not in the plan by name. The plan has "gRPC becomes possible" as par
 
 ## 10. What it does not do
 
-- **No TLS**, until stage 2, and so no browsers. The server is for a network that is trusted, or this machine.
-- **Only clients that know.** One that speaks HTTP/1.1 gets `GOAWAY`, which it cannot read. `Upgrade: h2c`, which RFC 9113 took out, is not answered.
+- **HTTP/2 without TLS is only for clients that know.** `Upgrade: h2c`, which RFC 9113 took out, is not followed: such a request is answered in HTTP/1.1. No browser speaks HTTP/2 without TLS.
+- **One certificate for a server.** `tls.Config` holds one, whatever name the client asks for (SNI), and a new one needs a new start of the server. That is so for `https.run` too.
 - **A client that shuts its sending side gets no answer.** The end of what it sends ends the connection. HTTP/1.1 answers such a client. A request whose client has gone may also not be run at all, above all when the server is busy: a client that has to know that its message arrived waits for the answer.
 - **Without a thread, a connection is lost without a word.** When the system has no thread for a turn, `serve_turns` closes the connection. Over HTTP/2 that drops all its requests, and no `GOAWAY` says which of them were answered.
 - **A handler is not told that its client has gone.** It runs to its end, or to the limit of time of the middleware, and its answer is thrown away. The same is so for HTTP/1.1.

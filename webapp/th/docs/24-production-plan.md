@@ -1,7 +1,7 @@
-<!-- source: 369f7d710b72f14d -->
+<!-- source: 83865650a7d8610b -->
 # 24 — แผน: package ที่ service ใน production ต้องใช้
 
-**สถานะ:** เป็นแผน เขียนเมื่อ 2026-12-26 ตามคำขอของเจ้าของโปรเจกต์ M0 ถึง M5 และ M8 ถึง M10 สร้างแล้ว โดย ของ M11 สร้างแล้วข้อแรก กับขั้นที่ 1 และ 2 จาก 4 ของ task ที่ไม่ใช่ thread ซึ่งยังไม่เปิดเป็นค่าเริ่มต้น; ของ M6 สร้างแล้วขั้นที่ 1 จาก 5 คือ server ที่ไม่มี TLS; M7 และ M12 ยังไม่เริ่ม M8 ถึง M12 เพิ่มเข้ามาเมื่อ 2026-12-27 จากการเปรียบเทียบกับ Erlang/Elixir เอกสารนี้ระบุว่าระหว่างภาษาตามที่เป็นอยู่กับ service ที่ใครสักคนจะรันใน production ได้ยังขาดอะไร และลำดับที่จะสร้างมัน ขนาดของงานเป็นการประมาณโดยคนที่เขียน compiler ไม่ใช่การวัด
+**สถานะ:** เป็นแผน เขียนเมื่อ 2026-12-26 ตามคำขอของเจ้าของโปรเจกต์ M0 ถึง M5 และ M8 ถึง M10 สร้างแล้ว โดย ของ M11 สร้างแล้วข้อแรก กับขั้นที่ 1 และ 2 จาก 4 ของ task ที่ไม่ใช่ thread ซึ่งยังไม่เปิดเป็นค่าเริ่มต้น; ของ M6 สร้างแล้วขั้นที่ 1 และ 2 จาก 5 คือ server ทั้งแบบมีและไม่มี TLS; M7 และ M12 ยังไม่เริ่ม M8 ถึง M12 เพิ่มเข้ามาเมื่อ 2026-12-27 จากการเปรียบเทียบกับ Erlang/Elixir เอกสารนี้ระบุว่าระหว่างภาษาตามที่เป็นอยู่กับ service ที่ใครสักคนจะรันใน production ได้ยังขาดอะไร และลำดับที่จะสร้างมัน ขนาดของงานเป็นการประมาณโดยคนที่เขียน compiler ไม่ใช่การวัด
 
 เอกสารนี้ไม่ได้แทนที่ `16-roadmap-and-team.md` แต่เติม Phase 4 ถึง 6 ของเอกสารนั้นด้วย package โดยระบุชื่อ
 
@@ -17,7 +17,7 @@
 | M3 | interface ของ SQL และ SQLite | สร้างแล้ว | `sqlite` ใน repository ของตัวเอง |
 | M4 | การทำงานพร้อมกัน | สร้างแล้ว สามขั้น | การยืมที่ task ใดก็ได้ของ group ถือไว้ (ร่างไว้ใน `31-light-tasks.md` หัวข้อที่ 10 ยังไม่ได้ตรวจ); task ที่ไม่ใช่ thread คือ M11 |
 | M5 | TLS, PostgreSQL, MySQL | สร้างแล้ว | การรีวิว protocol ทั้งสองและการใช้ OpenSSL โดยคนภายนอก; `postgres` ใน repository ของตัวเอง |
-| M6 | HTTP/2 | สร้างแล้วขั้นที่ 1 จาก 5: server ที่ไม่มี TLS บน nghttp2 (`33-http2.md`) | TLS พร้อม ALPN, สิ่งที่ gRPC ต้องใช้จาก server, client, การวัดผล; การตรวจทานจากคนนอก |
+| M6 | HTTP/2 | สร้างแล้วขั้นที่ 1 และ 2 จาก 5: server บน nghttp2 ที่พูด HTTP/1.1 ด้วย ทั้งแบบมีและไม่มี TLS (`33-http2.md`) | สิ่งที่ gRPC ต้องใช้จาก server, client, การวัดผล; การตรวจทานจากคนนอก |
 | M7 | HTTP/3 | ยังไม่เริ่ม | ทั้งหมด และทำก็ต่อเมื่อมีผู้ใช้ต้องการ |
 | M8 | ความผิดพลาดที่ไม่ทำให้โปรแกรมจบ | สร้างแล้ว รีวิวภายในโปรเจกต์แล้ว | การรีวิวจากภายนอก; สิ่งที่ `26-failure-isolation.md` หัวข้อที่ 17 ยังระบุว่าไม่ครอบคลุม ซึ่งรวมถึง x86-64 |
 | M9 | connection ที่ task อื่นเขียนใส่ได้ | สร้างแล้ว สี่ขั้น รวมการวัดด้วย (`29-waiting-connections.md`) | การรีวิวจากภายนอก |
@@ -49,7 +49,7 @@ M6 และ M7 ทำคู่ขนานไปกับสองข้อน�
 | compiler สำหรับ macOS Apple Silicon และ Linux x86-64 พร้อม ownership, การยืม, arena, generic, trait แบบ static dispatch, `Option`/`Result`, `for`, C FFI, operator ระดับ bit และ destructor (`Drop`) | task ที่ไม่ใช่ thread ตั้งแต่ M4 มี thread ที่ group เป็นเจ้าของและถูก group สั่งให้หยุดได้, mutex ที่เป็นเจ้าของค่าของมัน, ตัวเลข atomic, channel และ connection ที่รอได้โดยไม่ใช้ thread (`std/task`, `std/sync`, `std/net`, `25-concurrency-threads.md`) |
 | Package: `nexus.mod`, `nexus get`, `nexus.sum`, `nexus doc`, `nexus serve` | package ที่อยู่ใน repository ของตัวเอง: `jwt`, `sqlite` และ `postgres` ดึงจาก repository นี้ |
 | ไลบรารีมาตรฐาน `std/` ที่โปรแกรม import ได้โดยไม่ต้องมี `require`: encoding, gzip, JSON, hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random byte, `io`, `fs`, `os`, `time`, `log` | byte ในฐานะชนิดข้อมูล, ชนิด error กลาง, struct ที่เติมค่าจาก JSON ตามชื่อ field |
-| `std/net`, `std/net/http` และ `std/net/https`: TCP, UDP, การค้นชื่อ; HTTP/1.1 server พร้อม router และ middleware; client; TLS 1.2 และ 1.3 สำหรับทั้งสองฝั่ง `std/net/http2`: handler ชุดเดียวกันบน HTTP/2 ที่ไม่มี TLS | HTTP/2 บน TLS และ client ของมัน, HTTP/3, zstd และ brotli, gzip ของ body ระหว่างที่สร้าง |
+| `std/net`, `std/net/http` และ `std/net/https`: TCP, UDP, การค้นชื่อ; HTTP/1.1 server พร้อม router และ middleware; client; TLS 1.2 และ 1.3 สำหรับทั้งสองฝั่ง `std/net/http2` และ `std/net/https2`: handler ชุดเดียวกันบน HTTP/2 และ HTTP/1.1 พอร์ตเดียวกัน แบบไม่มีและมี TLS | client ของ HTTP/2, HTTP/3, zstd และ brotli, gzip ของ body ระหว่างที่สร้าง |
 | `std/crypto/tls`, `rsa`, `ecdsa`, `ed25519`, `x509` บน OpenSSL | |
 | `packages/jwt`: รองรับ HS256, HS384, HS512, ML-DSA-44, 65, 87, RS256, ES256, EdDSA, JWKS | การรีวิวโค้ด ML-DSA โดยใครก็ตามนอกโปรเจกต์ |
 | `std/database/sql` ซึ่งเป็น interface ของฐานข้อมูล และ driver ที่มี pool: `packages/sqlite`, `packages/postgres`, `std/database/mysql`; `std/database/redis` และ `std/aws` | Migration |
@@ -198,7 +198,7 @@ SQLite มาก่อนเพราะไม่ต้องใช้เคร�
 
 เขียนหรือห่อ: ทางไหนก็ได้ การเขียนเองประมาณ 5,000 บรรทัด และมีเครื่องมือตรวจความสอดคล้องแบบสาธารณะ (`h2spec`) ให้ test เทียบ การห่อ `nghttp2` เร็วกว่าแต่เพิ่มไลบรารี C เข้าไปใน server ทุกตัว (เจ้าของเลือกแบบห่อ; เฉพาะโปรแกรมที่ import `std/net/http2` เท่านั้นที่ต้องใช้ไลบรารีนี้)
 
-ที่สร้างแล้ว: ขั้นที่ 1 คือ server ที่ไม่มี TLS (`33-http2.md`) จาก 146 กรณีของ `h2spec` ผ่าน 144 หรือ 145 กรณี แล้วแต่ version ของ nghttp2; เอกสารนั้นบอกว่าทำไมกรณีที่เหลือจึงไม่ผ่าน ที่เหลือ: TLS พร้อม ALPN, สิ่งที่ gRPC ต้องใช้จาก server, client และการวัดผล
+ที่สร้างแล้ว: ขั้นที่ 1 และ 2 คือ server แบบไม่มี TLS และแบบมี TLS (`33-http2.md`) ซึ่งตอบ HTTP/1.1 บนพอร์ตเดียวกันด้วย จาก 146 กรณีของ `h2spec` บน TLS ผ่าน 144 หรือ 145 กรณี แล้วแต่ version ของ nghttp2 และน้อยลงหนึ่งกรณีเมื่อไม่มี TLS; เอกสารนั้นบอกว่าทำไมกรณีที่เหลือจึงไม่ผ่าน ที่เหลือ: สิ่งที่ gRPC ต้องใช้จาก server, client และการวัดผล
 
 ถือว่าเสร็จเมื่อ: `h2spec` ผ่าน และ gRPC เป็นไปได้ (หัวข้อที่ 7)
 

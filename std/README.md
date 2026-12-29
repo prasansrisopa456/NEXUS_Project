@@ -22,7 +22,7 @@ Five things hold for the library:
 - **Bytes are a `String`.** A `String` holds any bytes, as a string does in Go; text is UTF-8 by convention. `string_byte` reads one byte and `string_push` adds one.
 - **What can fail returns an `Option` or a `Result`**, and `?` passes the failure on. Nothing here stops the program for bad input from outside. A function stops the program only for a mistake of the caller, and its comment says so.
 - **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `net/http2`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `task`, and `sync`. Two of these have more: `sync` is where a lock that is held is what makes a `&mut` borrow right, and `task` hands its work, and in `each` the elements of a list, to other threads by address. `database/sql`, `net/http` and its middleware, `net/websocket`, and `net/pubsub` use it only for calls of the task runtime: to report or pass on a failure, and to limit the time of a handler. Everything else is NEXUS that the compiler checks.
-- **Only TLS, the public keys, gzip, and HTTP/2 need a library of the system.** The first two need OpenSSL 3.0 or later with its header and `pkg-config`: a program that imports neither `crypto/tls`, `crypto/pkey`, nor what is built on them (`net/https`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) is built without it. `compress/gzip` and `net/http/compress` need zlib and its header (`zlib1g-dev` on Debian), and `net/http2` needs nghttp2 with its header and `pkg-config` (`libnghttp2-dev`).
+- **Only TLS, the public keys, gzip, and HTTP/2 need a library of the system.** The first two need OpenSSL 3.0 or later with its header and `pkg-config`: a program that imports neither `crypto/tls`, `crypto/pkey`, nor what is built on them (`net/https`, `net/https2`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) is built without it. `compress/gzip` and `net/http/compress` need zlib and its header (`zlib1g-dev` on Debian), and `net/http2` and `net/https2` need nghttp2 with its header and `pkg-config` (`libnghttp2-dev`).
 - **What holds something of the system gives it back by itself.** A file, a connection, and a listener are closed when their owner ends, on every way out of a function. This is the `Drop` trait of the language, which a program can use for its own types (see `docs/20-v0.1-scope.md`).
 
 Every example on this page that has its output under it is run by the test suite. `nexus doc std/<file>.nx` prints every public name of a module with its comment.
@@ -58,7 +58,8 @@ Every example on this page that has its output under it is run by the test suite
 | [`std/net`](#stdnet) | TCP, UDP, and the addresses of a name |
 | [`std/net/http`](#stdnethttp) | an HTTP/1.1 server, a router, and a client |
 | [`std/net/https`](#stdnethttps) | that server and client over TLS |
-| [`std/net/http2`](#stdnethttp2) | the same handlers over HTTP/2, without TLS |
+| [`std/net/http2`](#stdnethttp2) | the same handlers over HTTP/2 and HTTP/1.1 on one port |
+| [`std/net/https2`](#stdnethttps2) | that server over TLS, for browsers |
 | [`std/net/websocket`](#stdnetwebsocket-stdnetwss) | WebSocket on that server, and a client |
 | [`std/net/wss`](#stdnetwebsocket-stdnetwss) | the client of WebSocket over TLS |
 | [`std/net/pubsub`](#stdnetpubsub) | rooms by name, one message to many |
@@ -1625,7 +1626,7 @@ The server reads bodies with a length or in chunks, answers `Expect: 100-continu
 
 The client: `get(client, url)`, `post_json(client, url, value)`, and `fetch(client, method, url, headers, body)` send one request over a connection of its own and give the response, whatever its status from 200 on. A redirect is not followed. An answer with a status below 100 is not HTTP and is an error. `client()` waits 30 seconds for each step and takes answers of up to 16 MiB. This client takes only `http://`; that of `std/net/https` takes both.
 
-**What it does not do.** TLS is in `std/net/https`, and HTTP/2 without TLS in `std/net/http2`, both below. For HTTP/2 to browsers put a proxy in front; `deploy/Caddyfile` shows one.
+**What it does not do.** TLS is in `std/net/https`, and HTTP/2 in `std/net/http2` and, over TLS, `std/net/https2`, all below. `deploy/Caddyfile` shows a proxy in front, which can also get and renew the certificates.
 
 **A handler that fails** (a failed `assert`, an index out of range, and the rest of `task.attempt`) is answered with 500, and the reason is written to stderr as `handler failed: ...`, not to the client. What the handler held is released, and the connection and the server go on. A mutex that it held is marked, as in `std/sync`.
 
@@ -1724,13 +1725,13 @@ A connection waits without a thread as under `http.run`, and its handshake must 
 
 ## `std/net/http2`
 
-The server of `std/net/http` for clients that speak HTTP/2: the same handlers, router, and middleware, given to another `run`. The protocol is the work of the C library nghttp2, so a program that imports this module needs it, with its header and `pkg-config` (`libnghttp2-dev` on Debian); no other program does.
+The server of `std/net/http` for clients that speak HTTP/2, and on the same port for those that speak HTTP/1.1: the same handlers, router, and middleware, given to another `run`. The protocol is the work of the C library nghttp2, so a program that imports this module needs it, with its header and `pkg-config` (`libnghttp2-dev` on Debian); no other program does.
 
     let mut router = http.router()
     http.route(&mut router, "GET", "/hello", bound(hello))
     http2.run(listener, http.handler(router), http2.limits())
 
-There is no TLS yet, and so no browser speaks to it. It is for clients that know that the server speaks HTTP/2 and are in a network that is trusted, or on the same machine: a proxy, another service, `curl --http2-prior-knowledge`. A client that speaks HTTP/1.1 is not answered. `examples/http2/server.nx` is a whole server.
+This is without TLS, where no browser speaks HTTP/2. It is for clients that know that the server does and are in a network that is trusted, or on the same machine: a proxy, another service, `curl --http2-prior-knowledge`. The first bytes of a connection tell which version it speaks; one of HTTP/1.1 is answered as `http.run` answers it, WebSocket among it. `examples/http2/server.nx` is a whole server.
 
 The requests of one connection are answered beside one another, and an answer goes out when it is ready, whatever came first. The thread that has read them calls their handlers; if one takes longer than a millisecond or two, the connection goes on without that thread and the requests behind it get a task each. A handler that fails is answered with 500, and the other requests of the connection go on. A connection that is quiet for `park_after` holds no thread. `http.streamed` and `http.events` work, several on one connection too. `http.switch_protocols`, and so WebSocket, is answered with 500: HTTP/2 has no such thing. What a client sent as `:authority` is the header `host`.
 
@@ -1749,7 +1750,16 @@ An answer is kept until its client has taken it, for `write_time` at most, or lo
 
 `net.stop` tells every client which request was the last one, lets the handlers that run finish, and sends their answers; a request that had not come whole is refused, so that the client knows it can send it again.
 
-**What it does not do.** TLS, a client, header fields after the body of an answer (which gRPC needs), a body that the handler reads as it comes, priorities, and push. `docs/33-http2.md` has where each limit comes from, what was checked, and the stages that are left.
+**What it does not do.** A client, header fields after the body of an answer (which gRPC needs), a body that the handler reads as it comes, priorities, and push. `docs/33-http2.md` has where each limit comes from, what was checked, and the stages that are left.
+
+## `std/net/https2`
+
+The same server over TLS, which is how browsers speak HTTP/2. It takes the settings that `tls.server` made, as `https.run` does, and is a module of its own so that only a program that uses both needs OpenSSL and nghttp2:
+
+    let config = tls.server(&chain, &key)?
+    https2.run(listener, http.handler(router), http2.limits(), config)
+
+The handshake settles the version (ALPN): a client that offers `h2` is answered in HTTP/2, and one that offers HTTP/1.1 or nothing in HTTP/1.1, on the same port. With a cipher of TLS 1.2 that RFC 9113 rules out for HTTP/2 the client gets HTTP/1.1. A handshake must be done within `each.head_time`. A WebSocket works, since a browser opens a connection of HTTP/1.1 for it. `examples/http2/tls.nx` is a whole server, with the command that makes a certificate for this machine.
 
 ## `std/net/websocket`, `std/net/wss`
 
@@ -2167,4 +2177,4 @@ Text, JSON, XML, JavaScript, YAML, and WebAssembly are compressed. An answer is 
 
 ## What is not here
 
-The plan in `docs/24-production-plan.md` has what comes next: HTTP/2 over TLS and its client, HTTP/3, tasks that cost little, and several machines (M6, M7, M11, and M12). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, no way to start another program, no gzip piece by piece, and no zstd or brotli.
+The plan in `docs/24-production-plan.md` has what comes next: what gRPC needs of HTTP/2 and a client of it, HTTP/3, tasks that cost little, and several machines (M6, M7, M11, and M12). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, no way to start another program, no gzip piece by piece, and no zstd or brotli.

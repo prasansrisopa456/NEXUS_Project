@@ -10,10 +10,11 @@
 //     http.route(&mut router, "GET", "/hello", bound(hello))
 //     http2.run(listener, http.handler(router), http2.limits())
 //
-// The connections are not encrypted (`h2c`), and a client must know that
-// the server speaks HTTP/2 ("prior knowledge"), as a proxy or another
-// service inside a network does. A browser does not: it speaks HTTP/2 only
-// over TLS.
+// The same port answers HTTP/1.1 too. The connections are not encrypted
+// (`h2c`), and a client must know that the server speaks HTTP/2 ("prior
+// knowledge"), as a proxy or another service inside a network does. A
+// browser does not: it speaks HTTP/2 only over TLS, which is
+// `std/net/https2`.
 //
 // The requests of one connection are answered beside one another: quick
 // ones by the thread that has read them, and as soon as one takes long,
@@ -22,7 +23,7 @@
 // connection waits here as one of HTTP/1.1 does. A program that uses this
 // module needs nghttp2 to build, found by `pkg-config`.
 //
-// Not here: TLS, a client, header fields after the body of an answer, a
+// Not here: a client, header fields after the body of an answer, a
 // push of the server, WebSocket over a stream, and the priorities that a
 // client gives its requests.
 
@@ -434,6 +435,26 @@ struct Server {
     limits: Limits,
     // The tasks of the handlers.
     group: task.Group,
+    // What is done with a new connection before anything is read from it.
+    start: Bound<fn(&mut net.Conn) -> bool>,
+    // Whether the client has asked for HTTP/2, where a layer of the
+    // connection knows. Without it the first bytes tell.
+    asked: Option<Bound<fn(&net.Conn) -> bool>>,
+}
+
+// What the server keeps for a connection: what has come before its
+// version is known, and the time by which that must be, 0 while the
+// client is quiet; and then what the one or the other version keeps.
+struct Held {
+    started: bool,
+    begun: String,
+    by: i64,
+    one: Option<http.Talk>,
+    two: Option<Session>,
+}
+
+fn held() -> Held {
+    Held { started: false, begun: string_new(), by: 0, one: Option.None, two: Option.None }
 }
 
 // A request that a handler has or is to have.
@@ -454,8 +475,9 @@ struct Live {
 
 // What the server keeps for a connection.
 struct Session {
-    // NULL before the first turn.
     handle: Ptr,
+    // What was read before the version was known, and is taken first.
+    begun: String,
     // One that the handlers post to; what they have answered is at the
     // desk.
     desk: Option<Shared<Desk>>,
@@ -482,14 +504,16 @@ struct Session {
     // Nothing more is said, and the connection closes when its client
     // does, or at this time: 0 before that.
     leave_by: i64,
+    // The address of the client, and whether the connection is encrypted.
     remote: String,
+    secure: bool,
     // The `date` of the answers, and the second it is for.
     date: String,
     dated: i64,
 }
 
-fn session() -> Session {
-    Session { handle: ptr_null(), desk: Option.None, works: Option.None, fresh: list_new(), lent: false, slow: 0, flights: list_new(), working: 0, lives: list_new(), out: string_new(), sent: 0, out_by: 0, stopped: false, leave_by: 0, remote: string_new(), date: string_new(), dated: -1 }
+fn session(begun: String) -> Session {
+    Session { handle: ptr_null(), begun: begun, desk: Option.None, works: Option.None, fresh: list_new(), lent: false, slow: 0, flights: list_new(), working: 0, lives: list_new(), out: string_new(), sent: 0, out_by: 0, stopped: false, leave_by: 0, remote: string_new(), secure: false, date: string_new(), dated: -1 }
 }
 
 // Takes a request back that no handler has yet. The bytes of its body,
@@ -533,9 +557,14 @@ impl Drop for Session {
 }
 
 /// Accepts connections until `net.stop` is called, and answers every
-/// request with `handler`, as `http.run` does for HTTP/1.1: the same
-/// handler serves both. The connections are those of clients that speak
-/// HTTP/2 at once, without TLS.
+/// request with `handler`, as `http.run` does for HTTP/1.1. A client
+/// that begins with the first bytes of HTTP/2 is answered in HTTP/2, and
+/// any other as `http.run` answers it, with the limits of `each`: one
+/// port and one handler serve both. This is without TLS, where only
+/// clients that know the server speak HTTP/2; `std/net/https2` is for
+/// browsers.
+///
+/// Over HTTP/2:
 ///
 /// The thread that has read requests calls their handlers, one after the
 /// other. If they take longer than a millisecond or two, the connection
@@ -552,6 +581,18 @@ impl Drop for Session {
 /// finish and their answers are sent, and what has not come whole is
 /// refused.
 pub fn run(listener: net.Listener, handler: Bound<fn(&mut http.Request) -> http.Response>, limits: Limits) {
+    run_over(listener, handler, limits, bound(plain), Option.None)
+}
+
+fn plain(conn: &mut net.Conn) -> bool {
+    true
+}
+
+/// `run`, with `start` called for each new connection as for
+/// `http.run_over`: it puts a layer such as TLS on the connection. If
+/// that layer settles the version, `asked` says whether it is HTTP/2, and
+/// is called once the handshake is done.
+pub fn run_over(listener: net.Listener, handler: Bound<fn(&mut http.Request) -> http.Response>, limits: Limits, start: Bound<fn(&mut net.Conn) -> bool>, asked: Option<Bound<fn(&net.Conn) -> bool>>) {
     let mut limits = limits
     if limits.streams < 1 {
         limits.streams = 1
@@ -561,8 +602,126 @@ pub fn run(listener: net.Listener, handler: Bound<fn(&mut http.Request) -> http.
     }
     let most = limits.each.connections
     let works = shared_new(Works { handler: handler, most: limits.handlers, queue: sync.mutex(Queue { waiting: arena_new(), first: Option.None, last: Option.None, running: 0 }) })
-    // The times of a connection are kept here, so `serve_turns` has none.
-    net.serve_turns(listener, bind(Server { works: works, limits: limits, group: task.group() }, on_turn), session, most, 0)
+    // The time is for connections of HTTP/1.1: those of HTTP/2 keep theirs.
+    let idle = limits.each.idle_time
+    net.serve_turns(listener, bind(Server { works: works, limits: limits, group: task.group(), start: start, asked: asked }, on_turn), held, most, idle)
+}
+
+// What a turn of a connection does, whatever it speaks.
+fn on_turn(server: &Server, conn: &mut net.Conn, held: &mut Held, on: net.On) -> net.Turn {
+    if !held.started {
+        held.started = true
+        let start = &server.start
+        if !start(conn) {
+            return net.Turn.Close
+        }
+    }
+    if is_new(held) {
+        let on_loop = match on {
+            net.On.Loop => true,
+            net.On.Thread => false,
+        }
+        match meet(server, conn, held, on_loop) {
+            Option.Some(turn) => return turn,
+            Option.None => {},
+        }
+    }
+    let two = &mut held.two
+    match two {
+        Option.Some(session) => return session_turn(server, conn, session, on),
+        Option.None => {},
+    }
+    let one = &mut held.one
+    match one {
+        Option.Some(talk) => http.talk_on(conn, talk, &server.works.handler, &server.limits.each, on),
+        Option.None => net.Turn.Close,
+    }
+}
+
+fn is_new(held: &Held) -> bool {
+    let one = &held.one
+    let two = &held.two
+    match one {
+        Option.Some(_) => return false,
+        Option.None => {},
+    }
+    match two {
+        Option.Some(_) => false,
+        Option.None => true,
+    }
+}
+
+// What a client of HTTP/2 says first (RFC 9113, 3.4).
+const PREFACE: str = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+
+// Reads the first bytes, and settles what the connection speaks. Until
+// that is known, the turn ends with what this returns.
+fn meet(server: &Server, conn: &mut net.Conn, held: &mut Held, on_loop: bool) -> Option<net.Turn> {
+    if on_loop && unsafe { nxnet_arrived(net.number(conn)) } >= LOOP_READS {
+        return Option.Some(net.Turn.Thread)
+    }
+    let quiet = server.limits.each.park_after
+    net.read_within(conn, if on_loop || quiet <= 0 { 1 } else { quiet })
+    loop {
+        let came = match conn.read(&mut held.begun, READ_MOST) {
+            Result.Ok(count) => count,
+            Result.Err(error) => if net.timed_out(&error) { -1 } else { 0 },
+        }
+        if came == 0 {
+            return Option.Some(net.Turn.Close)
+        }
+        match speaks_two(server, conn, &held.begun) {
+            Option.Some(two) => {
+                let begun = exchange(&mut held.begun, string_new())
+                if !two {
+                    held.one = Option.Some(http.talk(begun))
+                    return Option.None
+                }
+                let mut session = session(begun)
+                if !begin(server, conn, &mut session) {
+                    return Option.Some(net.Turn.Close)
+                }
+                held.two = Option.Some(session)
+                return Option.None
+            },
+            Option.None => {},
+        }
+        // A client may open a connection before it has a request, and
+        // stay as quiet on it as between two. What it has begun is held
+        // to the time of a head, and so is a handshake.
+        if string_len(&held.begun) == 0 && !net.settling(conn) {
+            held.by = 0
+            return Option.Some(net.Turn.Wait)
+        }
+        if held.by == 0 {
+            held.by = due(server.limits.each.head_time)
+        }
+        if time.steady() >= held.by {
+            return Option.Some(net.Turn.Close)
+        }
+        if came < 0 {
+            return Option.Some(net.Turn.WaitUntil(held.by))
+        }
+    }
+}
+
+// Whether the client speaks HTTP/2, or nothing while that is not known.
+fn speaks_two(server: &Server, conn: &net.Conn, begun: &String) -> Option<bool> {
+    let asked = &server.asked
+    match asked {
+        Option.Some(asked) => return if net.settling(conn) { Option.None } else { Option.Some(asked(conn)) },
+        Option.None => {},
+    }
+    let preface = string_from(PREFACE)
+    let mut same = 0
+    while same < string_len(begun) && same < string_len(&preface) && string_byte(begun, same) == string_byte(&preface, same) {
+        same += 1
+    }
+    if same == string_len(&preface) {
+        return Option.Some(true)
+    }
+    // As far as it has come it could be either.
+    if same == string_len(begun) { Option.None } else { Option.Some(false) }
 }
 
 fn due(length: i64) -> i64 {
@@ -585,6 +744,7 @@ fn begin(server: &Server, conn: &mut net.Conn, session: &mut Session) -> bool {
     session.works = Option.Some(clone(&server.works))
     session.desk = Option.Some(shared_new(Desk { papers: sync.mutex(Papers { answers: list_new(), jobs: list_new(), lent: false }), bell: net.sender(&box) }))
     session.remote = net.peer(conn).host
+    session.secure = net.encrypted(conn)
     net.attach(conn, box)
 }
 
@@ -596,12 +756,9 @@ enum Did {
     Failed,
 }
 
-// What a turn of a connection does: everything that can be done now, in
-// rounds, since one thing makes room for another.
-fn on_turn(server: &Server, conn: &mut net.Conn, session: &mut Session, on: net.On) -> net.Turn {
-    if ptr_is_null(session.handle) && !begin(server, conn, session) {
-        return net.Turn.Close
-    }
+// What a turn of a connection of HTTP/2 does: everything that can be done
+// now, in rounds, since one thing makes room for another.
+fn session_turn(server: &Server, conn: &mut net.Conn, session: &mut Session, on: net.On) -> net.Turn {
     let on_loop = match on {
         net.On.Loop => true,
         net.On.Thread => false,
@@ -773,11 +930,14 @@ enum Read {
 }
 
 fn take_in(conn: &mut net.Conn, session: &mut Session, wait: i64) -> Read {
-    let mut bytes = string_new()
-    net.read_within(conn, wait)
-    let count = match conn.read(&mut bytes, READ_MOST) {
-        Result.Ok(count) => count,
-        Result.Err(error) => return if net.timed_out(&error) { Read.Nothing } else { Read.Failed },
+    let mut bytes = exchange(&mut session.begun, string_new())
+    let mut count = string_len(&bytes)
+    if count == 0 {
+        net.read_within(conn, wait)
+        count = match conn.read(&mut bytes, READ_MOST) {
+            Result.Ok(count) => count,
+            Result.Err(error) => return if net.timed_out(&error) { Read.Nothing } else { Read.Failed },
+        }
     }
     if count == 0 || !unsafe { nxh2_take(session.handle, time.steady(), string_ptr(&bytes), count) } {
         return Read.Failed
@@ -949,7 +1109,7 @@ fn start_requests(server: &Server, session: &mut Session) -> bool {
         let head = take_head(session, id)
         let body = take_body(session, id)
         let bytes = string_len(&body)
-        match request_of(&head, body, &session.remote) {
+        match request_of(&head, body, &session.remote, session.secure) {
             Result.Err(status) => {
                 unsafe { nxh2_let_go(session.handle, bytes) }
                 answer(session, id, http.status_only(status), false)
@@ -1008,7 +1168,7 @@ fn end_of(head: &String, from: i32) -> i32 {
 // The request that `head` is: a name, a zero byte, a value, and a zero
 // byte for each header field, those of HTTP/2 itself first, which start
 // with `:`. The error is the status to answer with.
-fn request_of(head: &String, body: String, remote: &String) -> Result<http.Request, i32> {
+fn request_of(head: &String, body: String, remote: &String, secure: bool) -> Result<http.Request, i32> {
     let mut method = string_new()
     let mut target = string_new()
     let mut headers: List<http.Header> = list_new()
@@ -1043,7 +1203,7 @@ fn request_of(head: &String, body: String, remote: &String) -> Result<http.Reque
             list_push(&mut headers, http.Header { name: name, value: value })
         }
     }
-    http.received(method, &target, headers, body, string_clone(remote), false)
+    http.received(method, &target, headers, body, string_clone(remote), secure)
 }
 
 // ---- answers ----

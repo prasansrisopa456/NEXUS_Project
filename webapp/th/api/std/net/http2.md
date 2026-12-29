@@ -1,4 +1,4 @@
-<!-- source: ca192b90ee7c9c7f -->
+<!-- source: 8ff4c15eb47b7ae3 -->
 ### ชนิดข้อมูล
 
 #### Limits
@@ -22,9 +22,14 @@ connection, 1024 handler, body 8 MiB ต่อหนึ่ง connection, reset 
 @@code@@
 
 รับ connection จนกว่าจะมีการเรียก `net.stop` และตอบทุก
-request ด้วย `handler` เหมือนที่ `http.run` ทำกับ HTTP/1.1: handler
-ตัวเดียวกันใช้ได้กับทั้งสองแบบ connection ที่รับคือของ client ที่พูด
-HTTP/2 ตั้งแต่แรกโดยไม่มี TLS
+request ด้วย `handler` เหมือนที่ `http.run` ทำกับ HTTP/1.1 client
+ที่เริ่มด้วย byte แรก ๆ ของ HTTP/2 ได้คำตอบเป็น HTTP/2 ส่วนตัวอื่น
+ได้คำตอบเหมือนที่ `http.run` ตอบ ด้วยขีดจำกัดของ `each`: พอร์ตเดียวและ
+handler ตัวเดียวใช้ได้กับทั้งสองแบบ ตัวนี้ไม่มี TLS ซึ่งมีแต่
+client ที่รู้จัก server เท่านั้นที่พูด HTTP/2; สำหรับ browser ใช้
+`std/net/https2`
+
+เมื่อเป็น HTTP/2:
 
 thread ที่อ่าน request มาเป็นตัวเรียก handler ทีละตัวต่อกันไป ถ้าใช้เวลา
 เกินหนึ่งหรือสอง millisecond connection จะทำงานต่อโดยไม่มี thread นั้น
@@ -40,3 +45,12 @@ thread ที่อ่าน request มาเป็นตัวเรียก 
 หลัง `net.stop` client ทุกตัวได้รับ `GOAWAY`, handler ที่กำลังทำงาน
 ทำจนจบและคำตอบของมันถูกส่งออกไป ส่วนสิ่งที่ยังมาไม่ครบจะถูก
 ปฏิเสธ
+
+#### run_over
+
+@@code@@
+
+`run` ที่เรียก `start` ให้กับ connection ใหม่แต่ละเส้น เหมือนของ
+`http.run_over`: ใช้วาง layer อย่าง TLS บน connection ถ้า
+layer นั้นเป็นตัวตัดสิน version `asked` บอกว่าเป็น HTTP/2 หรือไม่ และ
+ถูกเรียกเมื่อ handshake เสร็จแล้ว

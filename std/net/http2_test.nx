@@ -910,14 +910,102 @@ fn test_a_request_has_a_time() {
     // Header fields that do not end.
     send(&mut peer, HEADERS, END_STREAM, 5, &head("GET", "/hello"))
     assert(sent_away(&mut peer) == 0)
-    // A client that says nothing at all.
-    let mut quiet = dial(server.port)
-    assert(sent_away(&mut quiet) == 0)
-    // One that says something else.
-    let mut other = dial(server.port)
-    send_bytes(&mut other, &string_from("GET / HTTP/1.1\r\nHost: a.test\r\n\r\n"))
-    assert(sent_away(&mut other) == 1)
+    // The first bytes of HTTP/2 that do not end: nobody knows yet what
+    // the client speaks, so it is told nothing.
+    let mut slow = dial(server.port)
+    send_bytes(&mut slow, &string_from("PRI * HTTP/2.0\r\n"))
+    let begun = time.steady()
+    assert(next(&mut slow).kind == CLOSED)
+    assert(time.steady() - begun >= 250 * time.MILLISECOND)
+    // The first bytes of HTTP/2 and no more.
+    let mut silent = dial(server.port)
+    send_bytes(&mut silent, &string_from("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"))
+    assert(sent_away(&mut silent) == 0)
     finish(server)
+}
+
+// ---- HTTP/1.1 on the same port ----
+
+// Reads until `part` has come. All that has.
+fn read_to(peer: &mut Peer, part: str) -> String {
+    while !has(&peer.buffer, part) {
+        assert(fill(peer, string_len(&peer.buffer) + 1))
+    }
+    exchange(&mut peer.buffer, string_new())
+}
+
+fn test_one_port_has_both_versions() {
+    let server = start(limits())
+    let mut old = dial(server.port)
+    // One request after the other on one connection, also when the first
+    // letters are those of HTTP/2, and with a body.
+    send_bytes(&mut old, &string_from("PR"))
+    time.sleep(20 * time.MILLISECOND)
+    send_bytes(&mut old, &string_from("OPFIND /hello HTTP/1.1\r\nHost: a.test\r\n\r\n"))
+    assert(has(&read_to(&mut old, "\r\n\r\n"), "HTTP/1.1 405"))
+    let mut more = dial(server.port)
+    send_bytes(&mut more, &string_from("POST /echo HTTP/1.1\r\nHost: a.test\r\nContent-Length: 9\r\n\r\nhalf"))
+    time.sleep(20 * time.MILLISECOND)
+    send_bytes(&mut more, &string_from("whole"))
+    let echoed = read_to(&mut more, "halfwhole")
+    assert(has(&echoed, "HTTP/1.1 200"))
+    send_bytes(&mut more, &string_from("GET /count HTTP/1.1\r\nHost: a.test\r\n\r\nGET /count HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n"))
+    while fill(&mut more, string_len(&more.buffer) + 1) {}
+    assert(sync.load(&server.hall.calls) == 2)
+    // HTTP/2 beside it, a byte at a time.
+    let mut new = dial(server.port)
+    let preface = string_from("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    for i in 0..string_len(&preface) {
+        send_bytes(&mut new, &string_slice(&preface, i, i + 1))
+        time.sleep(time.MILLISECOND)
+    }
+    send(&mut new, SETTINGS, 0, 0, &string_new())
+    get(&mut new, 1, "/hello")
+    assert(answer(&mut new, 1).status == 200)
+    // What is neither.
+    let mut wrong = dial(server.port)
+    send_bytes(&mut wrong, &string_from("PRI * HTTP/2.0\r\n\r\nXX\r\n\r\n"))
+    assert(has(&read_to(&mut wrong, "\r\n\r\n"), "HTTP/1.1 400"))
+    while fill(&mut wrong, string_len(&wrong.buffer) + 1) {}
+    still_serves(&server)
+    finish(server)
+}
+
+// A connection that is opened before there is a request for it is quiet,
+// not late: it has `idle_time`, as under `http.run`.
+fn test_a_connection_may_be_opened_ahead() {
+    let mut limits = limits()
+    limits.each.head_time = 100 * time.MILLISECOND
+    limits.each.idle_time = 900 * time.MILLISECOND
+    let server = start(limits)
+    let mut one = dial(server.port)
+    let mut two = dial(server.port)
+    let mut never = dial(server.port)
+    let begun = time.steady()
+    time.sleep(400 * time.MILLISECOND)
+    send_bytes(&mut one, &string_from("GET /count HTTP/1.1\r\nHost: a.test\r\n\r\n"))
+    read_to(&mut one, "counted")
+    send_bytes(&mut two, &string_from("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"))
+    send(&mut two, SETTINGS, 0, 0, &string_new())
+    get(&mut two, 1, "/hello")
+    assert(answer(&mut two, 1).status == 200)
+    assert(next(&mut never).kind == CLOSED)
+    assert(time.steady() - begun >= 800 * time.MILLISECOND)
+    finish(server)
+}
+
+// A stop does not wait for clients that have not said what they speak.
+fn test_a_stop_ends_what_has_not_begun() {
+    let server = start(limits())
+    let mut quiet = dial(server.port)
+    let mut half = dial(server.port)
+    send_bytes(&mut half, &string_from("PRI * HT"))
+    still_serves(&server)
+    time.sleep(50 * time.MILLISECOND)
+    let begun = time.steady()
+    finish(server)
+    assert(time.steady() - begun < 5 * time.SECOND)
+    assert(next(&mut quiet).kind == CLOSED && next(&mut half).kind == CLOSED)
 }
 
 fn test_a_quiet_connection_is_told_to_go() {

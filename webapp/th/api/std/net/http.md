@@ -1,4 +1,4 @@
-<!-- source: 2942184361a82e34 -->
+<!-- source: e8ae9548da3067ba -->
 ### ชนิดข้อมูล
 
 #### Chunks
@@ -39,6 +39,14 @@ body แบบ chunk ในขณะที่ถูกแยกออกจา�
 @@code@@
 
 handler แยกตาม method และ path
+
+#### Talk
+
+@@code@@
+
+connection ของ HTTP/1.1 ใน server ที่พูดอีก version หนึ่งด้วย
+และพบแล้วว่า client ตัวนี้ไม่พูด อย่างที่ `std/net/http2` ทำ:
+คือสิ่งที่ `run` เก็บไว้ให้ connection ระหว่าง turn
 
 #### Url
 
@@ -388,6 +396,19 @@ byte มาอีก, 1 ถ้า body ครบแล้ว โดย `chunks.a
 
 หยิบ mailbox ออกจากคำตอบของ `streamed` หรือ `events`: สำหรับ
 server ของ HTTP version อื่น ซึ่งส่งสิ่งที่ถูก post ด้วยตัวเอง
+
+#### talk
+
+@@code@@
+
+`begun` คือสิ่งที่อ่านจาก connection มาแล้ว
+
+#### talk_on
+
+@@code@@
+
+turn หนึ่งของ `net.serve_turns` สำหรับ connection นั้น เหมือนที่ `run`
+ให้
 
 #### text
 

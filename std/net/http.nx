@@ -1123,18 +1123,43 @@ struct Patience {
     alone: bool,
 }
 
-// What a turn of a server's connection does.
-fn on_turn(server: &Server, conn: &mut net.Conn, progress: &mut Progress, on: net.On) -> net.Turn {
+fn patience_of(limits: &Limits, on: net.On) -> Patience {
     // No time at all is a time too: to `read_within`, 0 would be no
     // end, and the thread would stay with a quiet connection.
-    let quiet: i64 = if server.limits.park_after > 0 { server.limits.park_after } else { 1 }
+    let quiet: i64 = if limits.park_after > 0 { limits.park_after } else { 1 }
     // A thread waits that long for the next request, and for room to
     // answer in; for the rest of a request that has started it does not
     // wait at all. The loop waits for nothing.
-    let patience = match on {
+    match on {
         net.On.Loop => Patience { next: 1, rest: 1, room: 0, on_loop: true, alone: false },
         net.On.Thread => Patience { next: quiet, rest: 1, room: quiet, on_loop: false, alone: false },
     }
+}
+
+/// A connection of HTTP/1.1 in a server that speaks another version too
+/// and has found that this client does not, as `std/net/http2` does:
+/// what `run` keeps for a connection between its turns.
+pub struct Talk {
+    progress: Progress,
+}
+
+/// `begun` is what has been read from the connection already.
+pub fn talk(begun: String) -> Talk {
+    let mut progress = progress()
+    progress.buffer = begun
+    progress.started = true
+    Talk { progress: progress }
+}
+
+/// A turn of `net.serve_turns` for that connection, as `run` gives it.
+pub fn talk_on(conn: &mut net.Conn, talk: &mut Talk, handler: &Bound<fn(&mut Request) -> Response>, limits: &Limits, on: net.On) -> net.Turn {
+    talk.progress.read = false
+    turn(conn, &mut talk.progress, handler, limits, patience_of(limits, on))
+}
+
+// What a turn of a server's connection does.
+fn on_turn(server: &Server, conn: &mut net.Conn, progress: &mut Progress, on: net.On) -> net.Turn {
+    let patience = patience_of(&server.limits, on)
     progress.read = false
     if !progress.started {
         progress.started = true

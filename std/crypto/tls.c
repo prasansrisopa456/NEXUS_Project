@@ -169,17 +169,34 @@ int32_t nxtls_certificate(void *ctx, const char *chain, int32_t chain_length, co
     return 0;
 }
 
-// The protocol of a server's list that the client offers first in the
-// order of the server.
+// Whether HTTP/2 may be spoken with the cipher that the handshake has
+// settled on. RFC 9113 (9.2.2 and appendix A) rules out, for TLS 1.2, those
+// without a key made for the connection or without AEAD, and a client may
+// end a connection that uses one. TLS 1.3 has no others.
+static bool fit_for_h2(SSL *ssl) {
+    const SSL_CIPHER *cipher = SSL_get_pending_cipher(ssl);
+    if (SSL_version(ssl) != TLS1_2_VERSION || cipher == NULL) return true;
+    int exchange = SSL_CIPHER_get_kx_nid(cipher);
+    return SSL_CIPHER_is_aead(cipher) && (exchange == NID_kx_ecdhe || exchange == NID_kx_dhe);
+}
+
+// The first protocol of a server's list that the client offers too. `h2`
+// is passed over with a cipher that it may not have: the client gets
+// HTTP/1.1, if both have it. OpenSSL asks after it has settled the cipher.
 static int choose(SSL *ssl, const unsigned char **out, unsigned char *out_length, const unsigned char *offered, unsigned int offered_length, void *given) {
-    (void)ssl;
     struct extra *extra = given;
-    unsigned char *chosen = NULL;
-    if (SSL_select_next_proto(&chosen, out_length, extra->protocols, extra->length, offered, offered_length) != OPENSSL_NPN_NEGOTIATED) {
-        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    for (unsigned int i = 0; i < extra->length; i += extra->protocols[i] + 1u) {
+        const unsigned char *ours = extra->protocols + i;
+        if (ours[0] == 2 && memcmp(ours + 1, "h2", 2) == 0 && !fit_for_h2(ssl)) continue;
+        for (unsigned int j = 0; j < offered_length; j += offered[j] + 1u) {
+            // OpenSSL has checked that the names of the client fill its list.
+            if (offered[j] != ours[0] || memcmp(offered + j + 1, ours + 1, ours[0]) != 0) continue;
+            *out = offered + j + 1;
+            *out_length = ours[0];
+            return SSL_TLSEXT_ERR_OK;
+        }
     }
-    *out = chosen;
-    return SSL_TLSEXT_ERR_OK;
+    return SSL_TLSEXT_ERR_ALERT_FATAL;
 }
 
 // The names of the protocols of ALPN, separated by commas.

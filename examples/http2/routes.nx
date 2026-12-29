@@ -1,0 +1,74 @@
+// What the servers of this folder answer: the handlers know nothing of
+// the version of HTTP that a client speaks.
+
+import "std/net/http"
+import "std/net"
+import "std/os"
+import "std/time"
+
+const PLAIN_TEXT: str = "text/plain; charset=utf-8"
+
+fn hello(request: &mut http.Request) -> http.Response {
+    let mut body = string_from("Hello, ")
+    match http.query_value(request, "name") {
+        Option.Some(name) => string_append(&mut body, &name),
+        Option.None => string_push_str(&mut body, "world"),
+    }
+    string_push_str(&mut body, "!\n")
+    http.respond(200, PLAIN_TEXT, body)
+}
+
+// A second of work: the requests of one connection do not wait for each
+// other.
+fn slow(request: &mut http.Request) -> http.Response {
+    time.sleep(time.SECOND)
+    http.text(200, "done")
+}
+
+fn echo(request: &mut http.Request) -> http.Response {
+    http.respond(200, "application/octet-stream", clone(&request.body))
+}
+
+fn stop(request: &mut http.Request) -> http.Response {
+    net.stop()
+    http.text(200, "stopping")
+}
+
+pub fn router() -> http.Router {
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/", bound(hello))
+    http.route(&mut router, "GET", "/hello", bound(hello))
+    http.route(&mut router, "GET", "/slow", bound(slow))
+    http.route(&mut router, "POST", "/", bound(echo))
+    // For tests: `POST /stop` ends the server.
+    match os.env("NEXUS_HTTP_CAN_STOP") {
+        Option.Some(_) => http.route(&mut router, "POST", "/stop", bound(stop)),
+        Option.None => {},
+    }
+    router
+}
+
+/// A listener on this machine only, on the port in the environment
+/// variable `PORT` (8080 if it is not set; 0 lets the system pick one).
+/// It prints the address that starts with `scheme`.
+pub fn listen(scheme: str) -> Option<net.Listener> {
+    let port = match string_to_int(&os.env_or("PORT", "8080")) {
+        Option.Some(port) => port as i32,
+        Option.None => 8080,
+    }
+    match net.listen(&string_from("127.0.0.1"), port) {
+        Result.Ok(listener) => {
+            let mut line = string_from("listening on ")
+            string_push_str(&mut line, scheme)
+            string_push_str(&mut line, "://localhost:")
+            string_push_int(&mut line, net.port(&listener) as i64)
+            string_push(&mut line, '\n')
+            os.write_out(&line)
+            Option.Some(listener)
+        },
+        Result.Err(error) => {
+            print(&error.message)
+            Option.None
+        },
+    }
+}

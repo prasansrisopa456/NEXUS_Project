@@ -107,10 +107,11 @@ int32_t nxnet_quiet(int32_t fd) {
 }
 
 // How many bytes have come and were not read yet, without reading them:
-// 0 also if the system does not say, or if a layer would have to.
+// 0 also if the system does not say. Under a layer they are as it gets
+// them, for TLS before they are decrypted.
 int32_t nxnet_arrived(int32_t fd) {
     int count = 0;
-    if (nxnet_layer(fd) != NULL || ioctl(fd, FIONREAD, &count) < 0) return 0;
+    if (ioctl(fd, FIONREAD, &count) < 0) return 0;
     return count;
 }
 
