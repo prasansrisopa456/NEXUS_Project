@@ -1,0 +1,16 @@
+// The value that ends a branch is read there, not where the `if` begins.
+fn main() {
+    let mut list: List<i32> = list_new()
+    for i in 0..3 { list_push(&mut list, i) }
+    let at = list_len(&list)
+    let value = if at > 2 {
+        print("before")
+        list[at]
+    } else {
+        0
+    }
+    print(value)
+}
+// expect: before
+// panic: list index out of range (line 8)
+// exit: 101

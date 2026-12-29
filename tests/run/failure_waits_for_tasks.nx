@@ -5,7 +5,7 @@
 //
 // expect: assertion failed (line 32)
 // expect: 3
-// expect: list index out of range (line 54)
+// expect: list index out of range (line 53)
 // expect: 100
 // expect: done
 

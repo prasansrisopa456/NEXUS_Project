@@ -5,12 +5,12 @@
 // expect: returned
 // expect: inner released
 // expect: outer released
-// expect: list index out of range (line 37)
+// expect: list index out of range (line 36)
 // expect: integer overflow (line 50)
 // expect: assertion failed (line 55)
 // expect: inner released
 // expect: outer released
-// expect: list index out of range (line 37)
+// expect: list index out of range (line 36)
 // expect: after the inner boundary
 // expect: returned
 // expect: assertion failed (line 61)

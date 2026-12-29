@@ -1,0 +1,16 @@
+// The value that ends a function is read where it is written, not at the
+// brace after it.
+struct Item { n: i64 }
+
+fn past(list: &List<Item>) -> i64 {
+    print("before")
+    list[list_len(list)].n
+}
+
+fn main() {
+    let list: List<Item> = list_new()
+    print(past(&list))
+}
+// expect: before
+// panic: list index out of range (line 7)
+// exit: 101

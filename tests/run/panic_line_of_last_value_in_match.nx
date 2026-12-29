@@ -1,0 +1,19 @@
+// The value of an arm is read there, not where the `match` begins.
+fn pick(list: &List<i32>) -> i32 {
+    let value = match list_len(list) {
+        0 => 0,
+        1 => list[0],
+        _ => list[7],
+    }
+    value
+}
+
+fn main() {
+    let mut list: List<i32> = list_new()
+    for i in 0..3 { list_push(&mut list, i) }
+    print("before")
+    print(pick(&list))
+}
+// expect: before
+// panic: list index out of range (line 6)
+// exit: 101

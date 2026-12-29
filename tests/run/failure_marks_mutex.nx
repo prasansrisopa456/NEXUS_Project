@@ -16,7 +16,7 @@
 // expect: a call that held this mutex failed, so its value may be half changed: a function that holds a mutex asked for the same mutex again
 // expect: a call that held this mutex failed, so its value may be half changed: assertion failed (line 33)
 // expect: assertion failed (line 33)
-// expect: list index out of range (line 60)
+// expect: list index out of range (line 59)
 // expect: a call that held this mutex failed, so its value may be half changed: assertion failed (line 33)
 
 import "std/sync"

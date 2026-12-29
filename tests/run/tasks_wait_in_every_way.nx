@@ -7,7 +7,7 @@
 // expect: 2470
 // expect: 1
 // expect: 2
-// expect: list index out of range (line 76)
+// expect: list index out of range (line 75)
 // expect: the receive was given up
 // expect: asked to stop
 // expect: the limit ended the sleep

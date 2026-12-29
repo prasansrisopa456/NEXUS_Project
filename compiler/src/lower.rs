@@ -148,6 +148,14 @@ fn mentions(expr: &Expr, name: &str) -> bool {
     }
 }
 
+/// True if reading the operand checks an index.
+fn operand_can_trap(operand: &Operand) -> bool {
+    match operand {
+        Operand::Copy(place) | Operand::Move(place) => place.path.iter().any(|proj| matches!(proj, Proj::Index(_) | Proj::Range(..))),
+        _ => false,
+    }
+}
+
 fn end_of(span: Span) -> Span {
     Span::new(span.end.saturating_sub(1), span.end)
 }
@@ -367,9 +375,17 @@ impl<'a> Builder<'a> {
 
     /// Closes the innermost scope. A value that refers to something the
     /// scope owns is first moved to a temporary of the enclosing scope.
-    fn close_scope(&mut self, value: Option<Operand>, ty: &Ty, span: Span) -> Option<Operand> {
+    /// `value_span` is where the value is written, and `span` where the
+    /// scope ends.
+    fn close_scope(&mut self, value: Option<Operand>, ty: &Ty, value_span: Span, span: Span) -> Option<Operand> {
         // A value that the context discards stays with the scope, which drops it.
         let value = if ty.has_value() { value } else { None };
+        // An element of a list is read here and not by what uses the value,
+        // so that a wrong index is reported on the line it is written on.
+        let value = match value {
+            Some(operand @ Operand::Copy(_)) if operand_can_trap(&operand) => Some(self.materialize(value_span, operand, ty)),
+            other => other,
+        };
         let refers_inside = match &value {
             Some(Operand::Move(_)) => true,
             Some(Operand::Copy(place)) => {
@@ -382,7 +398,7 @@ impl<'a> Builder<'a> {
         let value = match value {
             Some(operand) if refers_inside => {
                 let outer = self.local_in(self.scopes.len() - 2, "", ty.clone());
-                self.assign(span, Place::local(outer), Rvalue::Use(operand));
+                self.assign(value_span, Place::local(outer), Rvalue::Use(operand));
                 Some(self.read(Place::local(outer), ty))
             }
             other => other,
@@ -835,12 +851,13 @@ impl<'a> Builder<'a> {
         // The value that ends the block comes after every statement.
         let last = block.stmts.len();
         self.locks.extend(held.into_iter().filter(|(_, until)| *until >= last).map(|(lock, _)| lock));
-        let (value, ty) = match &block.tail {
-            Some(tail) => (self.expr(tail), tail.ty.clone()),
-            None => (None, Ty::Unit),
+        let end = end_of(block.span);
+        let (value, ty, value_span) = match &block.tail {
+            Some(tail) => (self.expr(tail), tail.ty.clone(), tail.span),
+            None => (None, Ty::Unit, end),
         };
         self.locks.truncate(locks);
-        self.close_scope(value, &ty, end_of(block.span))
+        self.close_scope(value, &ty, value_span, end)
     }
 
     /// Lowers an expression. Returns `None` when the expression has no
@@ -1102,7 +1119,7 @@ impl<'a> Builder<'a> {
                 let mark = self.locks.len();
                 let value = self.expr(cond).map(|value| self.materialize(cond.span, value, &Ty::Bool));
                 self.locks.truncate(mark);
-                self.close_scope(None, &Ty::Unit, cond.span);
+                self.close_scope(None, &Ty::Unit, cond.span, cond.span);
                 if let Some(value) = value {
                     self.terminate(cond.span, Terminator::Branch { cond: value, then: body_block, els: end });
                 }
@@ -1285,7 +1302,7 @@ impl<'a> Builder<'a> {
             }
             let body = self.expr(&arm.body);
             self.locks.truncate(locks);
-            let body = self.close_scope(body, &arm.body.ty, arm.body.span);
+            let body = self.close_scope(body, &arm.body.ty, arm.body.span, arm.body.span);
             self.finish_branch(span, &result, body, end);
         }
         self.current = end;
@@ -1444,7 +1461,7 @@ impl<'a> Builder<'a> {
             }
             let body = self.expr(&arm.body);
             self.locks.truncate(locks);
-            let body = self.close_scope(body, &arm.body.ty, arm.body.span);
+            let body = self.close_scope(body, &arm.body.ty, arm.body.span, arm.body.span);
             self.finish_branch(span, &result, body, end);
         }
 
