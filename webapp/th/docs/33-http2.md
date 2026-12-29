@@ -1,4 +1,4 @@
-<!-- source: ba20427d29262510 -->
+<!-- source: e9e8490820619849 -->
 # NEXUS — HTTP/2
 
 สถานะ: ขั้นที่ 1 จาก 5 สร้างแล้วเมื่อ 2026-12-29: `std/net/http2` ซึ่งเป็น server ที่ไม่มี TLS และรับ handler ของ `std/net/http` นี่คือ M6 ใน `24-production-plan.md` ตัวที่อ่านและเขียน frame คือไลบรารี C ชื่อ nghttp2 ซึ่งเจ้าของเลือกแทนการเขียน protocol เอง หัวข้อที่ 1 ถึง 6 บอกว่ามันคืออะไรและทำไม; หัวข้อที่ 7 คือสิ่งที่ตรวจแล้ว พร้อมผลของ h2spec; หัวข้อที่ 8 คือความเร็วเทียบกับ HTTP/1.1 และเวลาหมดไปกับอะไร; หัวข้อที่ 9 คือขั้นที่เหลือ; หัวข้อที่ 10 คือสิ่งที่มันไม่ทำ
@@ -99,14 +99,17 @@ server ของ HTTP/1.1 ทำสิ่งเดิม และความ�
 
 | nghttp2 | ที่ไหน | ผ่าน | ไม่ผ่าน |
 |---|---|---:|---|
+| 1.68.0 | Ubuntu 26.04, arm64 | 144 | สองข้อด้านล่าง |
 | 1.71.0 | macOS arm64 | 144 | สองข้อด้านล่าง |
 | 1.64.0 | Debian 13, arm64 | 145 | ข้อแรก |
 | 1.59.0 | Ubuntu 24.04, arm64 | 145 | ข้อแรก |
 
 1. *5.3.1 กรณีที่ 2: frame `PRIORITY` ที่ทำให้ stream ขึ้นกับตัวเอง* ต้องถูกตอบด้วย `PROTOCOL_ERROR` กฎนี้อยู่ใน RFC 7540; RFC 9113 เอามันออกไปพร้อมกับระบบลำดับความสำคัญ และพูดถึง field ของ frame นี้แค่ว่ามันคืออะไร (6.3) server เพิกเฉยต่อ frame นี้
-2. *6.9.1 กรณีที่ 3: frame `WINDOW_UPDATE` ที่ทำให้ window ของ stream เกิน 2^31-1* ต้องถูกตอบด้วย `RST_STREAM` nghttp2 1.71 จบ connection ด้วย `GOAWAY` RFC 9113 ให้ server จบ "either the stream or the connection" ในกรณีนี้ (6.9.1) และยอมให้ถือ error ใด ๆ ของ stream เป็น error ของ connection (5.4.1)
+2. *6.9.1 กรณีที่ 3: frame `WINDOW_UPDATE` ที่ทำให้ window ของ stream เกิน 2^31-1* ต้องถูกตอบด้วย `RST_STREAM` nghttp2 1.68 และ 1.71 จบ connection ด้วย `GOAWAY` RFC 9113 ให้ server จบ "either the stream or the connection" ในกรณีนี้ (6.9.1) และยอมให้ถือ error ใด ๆ ของ stream เป็น error ของ connection (5.4.1)
 
 ในข้อแรกเครื่องมือยึดตาม RFC ฉบับเก่า และในข้อที่สองมันเรียกร้องทางเดียวจากสองทางที่ยอมให้ทำได้ ไม่มีข้อไหนที่เขียนโค้ดเลี่ยงให้ การรันครั้งแรกไม่ผ่าน 9 กรณี; อีก 7 กรณีคือ frame หลังจบ stream, frame `PRIORITY` บน stream 0 และ stream ที่หมายเลขต่ำกว่าตัวที่เปิดอยู่ ซึ่งตอนนี้ `http2.c` ตรวจเห็นเองแล้ว (หัวข้อที่ 3)
+
+**nghttp2 1.68** ซึ่งเป็นของ Ubuntu 26.04 จบทั้ง connection ด้วยเมื่อ request มี field `connection` ขณะที่ 1.59, 1.64 และ 1.71 reset เฉพาะ stream ของมัน request อื่นของ connection นั้นจบตามไปด้วย RFC 9113 อนุญาตทั้งสองแบบ เพราะ request ที่ผิดรูปเป็นข้อผิดพลาดของ stream (8.1.1) ที่ถือเป็นของ connection ได้ (5.4.1) เรื่องนี้มีผลเมื่ออยู่หลัง proxy ที่ส่ง request ของ client หลายรายบน connection เดียวและส่งต่อ field แบบนี้มา
 
 **test ของ module** (`std/net/http2_test.nx` จำนวน 29 ตัว ซึ่ง `cargo test` รัน) พูด protocol ทีละ frame: ทุกแถวของหัวข้อที่ 5 ยกเว้นสามแถวที่คงที่ใน nghttp2 และจำนวน connection; request, คำตอบ, `HEAD`, trailer, `100-continue`; handler ที่ทำงานเคียงกัน รวมถึงตัวช้าท่ามกลางตัวเร็ว; คำตอบขนาดใหญ่สองตัวที่ใช้ connection ร่วมกัน; window; event สองสายบน connection เดียว; การหยุดขณะมี handler ที่กำลังทำงาน, request ครึ่งเดียว และ client ที่เงียบ การอ่านแต่ละครั้งจบภายใน 10 วินาที และ test แต่ละตัวภายใน 60
 

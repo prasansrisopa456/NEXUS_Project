@@ -748,12 +748,16 @@ fn ask_for_much(server: &Running) -> Peer {
 }
 
 // How many of these answers come whole, if `piece` bytes are read each 10
-// milliseconds, and after `slow_for` as many as there are.
+// milliseconds, and after `slow_for` as many as there are. The rate goes
+// by the clock, not by a count of sleeps: on a busy machine a sleep can
+// take several times what was asked for, and the client would read less
+// than it is to.
 fn read_much(peer: &mut Peer, piece: i32, slow_for: i64) -> i32 {
-    let slow_until = time.steady() + slow_for
+    let begun = time.steady()
+    let slow_until = begun + slow_for
     let mut whole = 0
     let mut ended = 0
-    let mut read = 0
+    let mut read: i64 = 0
     while ended < BIGS {
         let frame = next(peer)
         if frame.kind == CLOSED {
@@ -770,9 +774,8 @@ fn read_much(peer: &mut Peer, piece: i32, slow_for: i64) -> i32 {
             ended += 1
             whole += 1
         }
-        read += string_len(&frame.payload)
-        if read >= piece && time.steady() < slow_until {
-            read = 0
+        read += string_len(&frame.payload) as i64
+        while time.steady() < slow_until && read > ((time.steady() - begun) / (10 * time.MILLISECOND) + 1) * piece as i64 {
             time.sleep(10 * time.MILLISECOND)
         }
     }
@@ -1174,6 +1177,34 @@ fn test_floods_end_the_connection() {
     finish(server)
 }
 
+// A request with this field is malformed: PROTOCOL_ERROR. The stream is
+// reset and the connection goes on, or, as RFC 9113 also allows and
+// nghttp2 1.68 does for `connection`, the connection is ended.
+fn refused(server: &Running, name: str, value: &String) {
+    let mut peer = open(server)
+    let mut block = head("GET", "/hello")
+    field(&mut block, name, value)
+    send(&mut peer, HEADERS, END_STREAM + END_HEADERS, 1, &block)
+    loop {
+        let frame = next(&mut peer)
+        assert(frame.kind != CLOSED)
+        if frame.kind == GOAWAY {
+            assert(number_at(&frame.payload, 4) == 1)
+            assert(next(&mut peer).kind == CLOSED)
+            still_serves(server)
+            return
+        }
+        if frame.kind == RST_STREAM && frame.stream == 1 {
+            assert(number_at(&frame.payload, 0) == 1)
+            break
+        }
+        // Not an answer.
+        assert(frame.kind != HEADERS && frame.kind != DATA)
+    }
+    get(&mut peer, 3, "/hello")
+    assert(answer(&mut peer, 3).status == 200)
+}
+
 fn test_a_client_that_breaks_the_protocol() {
     let server = start(limits())
     // More on a stream that it has ended: STREAM_CLOSED.
@@ -1188,21 +1219,11 @@ fn test_a_client_that_breaks_the_protocol() {
     assert(answer(&mut peer, 5).status == 200)
     get(&mut peer, 3, "/hello")
     assert(sent_away(&mut peer) == 1)
-    // A header field that HTTP/2 does not have, and one with a zero byte:
-    // the stream is reset, and the connection goes on.
-    let mut peer = open(&server)
-    let mut block = head("GET", "/hello")
-    field(&mut block, "connection", &string_from("close"))
-    send(&mut peer, HEADERS, END_STREAM + END_HEADERS, 1, &block)
-    assert(answer(&mut peer, 1).reset == 1)
+    // A header field that HTTP/2 does not have, and one with a zero byte.
+    refused(&server, "connection", &string_from("close"))
     let mut zero = string_from("a")
     string_push(&mut zero, 0)
-    let mut block = head("GET", "/hello")
-    field(&mut block, "x-zero", &zero)
-    send(&mut peer, HEADERS, END_STREAM + END_HEADERS, 3, &block)
-    assert(answer(&mut peer, 3).reset == 1)
-    get(&mut peer, 5, "/hello")
-    assert(answer(&mut peer, 5).status == 200)
+    refused(&server, "x-zero", &zero)
     finish(server)
 }
 

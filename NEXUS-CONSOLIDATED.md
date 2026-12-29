@@ -4985,14 +4985,17 @@ The server of HTTP/1.1 does what it did, and its speed did not change: 306,000 r
 
 | nghttp2 | Where | Passed | Failed |
 |---|---|---:|---|
+| 1.68.0 | Ubuntu 26.04, arm64 | 144 | the two below |
 | 1.71.0 | macOS arm64 | 144 | the two below |
 | 1.64.0 | Debian 13, arm64 | 145 | the first |
 | 1.59.0 | Ubuntu 24.04, arm64 | 145 | the first |
 
 1. *5.3.1, case 2: a `PRIORITY` frame that makes a stream depend on itself* is to be answered with `PROTOCOL_ERROR`. The rule is in RFC 7540; RFC 9113 took it out with the scheme of priorities, and says of the fields of this frame only what they are (6.3). The frame is ignored.
-2. *6.9.1, case 3: `WINDOW_UPDATE` frames that take the window of a stream above 2^31-1* are to be answered with `RST_STREAM`. nghttp2 1.71 ends the connection, with `GOAWAY`. RFC 9113 has a server end "either the stream or the connection" there (6.9.1), and lets it treat any error of a stream as one of the connection (5.4.1).
+2. *6.9.1, case 3: `WINDOW_UPDATE` frames that take the window of a stream above 2^31-1* are to be answered with `RST_STREAM`. nghttp2 1.68 and 1.71 end the connection, with `GOAWAY`. RFC 9113 has a server end "either the stream or the connection" there (6.9.1), and lets it treat any error of a stream as one of the connection (5.4.1).
 
 The tool goes by the older RFC in the first, and in the second asks for one of two ways that are allowed. Neither is worked around. The first run had 9 failures; the other 7 were frames after the end of a stream, a `PRIORITY` frame on stream 0, and a stream below one that was open, which `http2.c` now sees for itself (section 3).
+
+**nghttp2 1.68**, the one of Ubuntu 26.04, also ends the connection for a request with a `connection` field, where 1.59, 1.64, and 1.71 reset its stream only. The other requests of that connection end with it. RFC 9113 allows both, since a malformed request is an error of a stream (8.1.1) that may be treated as one of the connection (5.4.1). It matters behind a proxy that sends the requests of many clients on one connection and forwards such a field.
 
 **The tests of the module** (`std/net/http2_test.nx`, 29, which `cargo test` runs) speak the protocol frame by frame: every row of section 5 but the three that are fixed in nghttp2 and the count of connections; requests, answers, `HEAD`, trailers, `100-continue`; handlers beside one another, slow ones among quick ones; two large answers that share a connection; the window; two streams of events on one connection; a stop with a handler that runs, half a request, and a quiet client. Each read has an end of 10 seconds and each test one of 60.
 
