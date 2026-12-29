@@ -1,11 +1,11 @@
-<!-- source: 6f8b4248265a1d4e -->
+<!-- source: dc3e5a5f7d3ae3a4 -->
 # 12 — Toolchain และ Ecosystem
 
 **สถานะ:** สร้างแล้วบางส่วน หัวข้อที่ 1 และ 2 บอกสิ่งที่มีอยู่จริง ของหัวข้อที่ 3 มีเพียงตัวสร้างเอกสาร (`nexus doc`) และตัวรัน test (`nexus test`) หัวข้อที่ 4 ยังไม่เริ่ม ส่วนหัวข้อที่ 5 มีเพียงการที่ `clang` ไม่ต้อง compile module ที่ไม่ได้เปลี่ยนซ้ำ ยังไม่มีการ compile แบบขนาน, cross-compilation หรือ build script บันทึกตามที่สร้างจริงของเรื่อง package คือ `20-v0.1-scope.md` หัวข้อ "Packages"
 
 ## 1. CLI
 
-สิ่งที่มีอยู่: `nexus build`, `run`, `test`, `check`, `emit-ir` และ `emit-llvm` สำหรับไฟล์ `.nx` หนึ่งไฟล์หรือสำหรับ package ของไดเรกทอรีปัจจุบัน และ `nexus new`, `get`, `list`, `doc` กับ `serve` สำหรับ package (หัวข้อที่ 2) ทุกครั้งที่ build จะ optimize เสมอ จึงไม่มี `--release` ส่วนคำสั่งที่เสนอไว้ตอนแรก ซึ่ง `fmt`, `lint`, `bench` และ `profile` ไม่มีอยู่จริง และ `package add` กลายเป็น `nexus get`:
+สิ่งที่มีอยู่: `nexus build`, `run`, `test`, `check`, `emit-ir` และ `emit-llvm` สำหรับไฟล์ `.nx` หนึ่งไฟล์หรือสำหรับ package ของไดเรกทอรีปัจจุบัน และ `nexus new`, `get`, `list`, `doc` กับ `serve` สำหรับ package (หัวข้อที่ 2) การ build จะ optimize เสมอ เว้นแต่ใส่ `--quick` ให้ `build`, `run` หรือ `test` จึงไม่มี `--release`; `--quick` ใช้เวลา build เพียงเศษส่วนเดียว แต่โปรแกรมที่ได้ทำงานช้ากว่า ส่วนคำสั่งที่เสนอไว้ตอนแรก ซึ่ง `fmt`, `lint`, `bench` และ `profile` ไม่มีอยู่จริง และ `package add` กลายเป็น `nexus get`:
 
 @@code@@
 

@@ -29,9 +29,13 @@ fn directives(src: &str, key: &str) -> Vec<String> {
 }
 
 fn nexus(command: &str, file: &Path) -> (String, String, i32) {
+    nexus_with(command, file, &[])
+}
+
+fn nexus_with(command: &str, file: &Path, options: &[&str]) -> (String, String, i32) {
     // The leak check makes a program fail if it exits with heap memory still allocated.
     let output =
-        Command::new(env!("CARGO_BIN_EXE_nexus")).arg(command).arg(file).env("NEXUS_LEAK_CHECK", "1").output().unwrap();
+        Command::new(env!("CARGO_BIN_EXE_nexus")).arg(command).arg(file).args(options).env("NEXUS_LEAK_CHECK", "1").output().unwrap();
     (
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -58,6 +62,14 @@ fn run_all(files: &[PathBuf], check: fn(&Path) -> Option<String>) -> Vec<String>
 }
 
 fn check_run(file: &Path) -> Option<String> {
+    check_run_with(file, &[])
+}
+
+fn check_quick_run(file: &Path) -> Option<String> {
+    check_run_with(file, &["--quick"])
+}
+
+fn check_run_with(file: &Path, options: &[&str]) -> Option<String> {
     let src = std::fs::read_to_string(file).unwrap();
     let name = file.file_name().unwrap().to_string_lossy();
     let expected: String = directives(&src, "expect").iter().map(|line| format!("{line}\n")).collect();
@@ -68,7 +80,7 @@ fn check_run(file: &Path) -> Option<String> {
         None => 101,
     };
 
-    let (stdout, stderr, code) = nexus("run", file);
+    let (stdout, stderr, code) = nexus_with("run", file, options);
     if stdout != expected {
         Some(format!("{name}: expected output\n{expected}--- got\n{stdout}{stderr}"))
     } else if code != exit {
@@ -98,6 +110,64 @@ fn check_error(file: &Path) -> Option<String> {
 fn programs_run_with_expected_output() {
     let files = cases("tests/run");
     report("run", files.len(), 50, run_all(&files, check_run));
+}
+
+/// A program built with `--quick`, which leaves the optimization out, does
+/// what it does without: it prints the same, fails with the same message,
+/// and releases its memory.
+#[test]
+fn quick_builds_do_the_same() {
+    let mut files = cases("tests/run");
+    files.extend(cases("examples"));
+    report("quick", files.len(), 50, run_all(&files, check_quick_run));
+}
+
+/// A file with a very large program is compiled in several parts. What one
+/// part has, another uses: functions, values of a struct with a `Drop`,
+/// functions as values, and instances of a generic function. The program
+/// is the same however many parts are compiled at once.
+#[test]
+fn a_large_file_is_compiled_in_parts() {
+    let work = std::env::temp_dir().join(format!("nexus-large-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    const COUNT: usize = 700;
+    let mut program = String::from(
+        "struct Held { name: String, n: i64 }\n\nimpl Drop for Held {\n    fn drop(self: &mut Held) {\n        assert(string_len(&self.name) > 0)\n    }\n}\n\nfn twice<T>(value: &T, work: fn(&T) -> i64) -> i64 {\n    work(value) + work(value)\n}\n\n",
+    );
+    for i in 0..COUNT {
+        // Each calls the one that is half the file away, in another part.
+        let next = (i + COUNT / 2) % COUNT;
+        program.push_str(&format!(
+            "fn number{i}(held: &Held) -> i64 {{\n    held.n + {i}\n}}\n\nfn step{i}(held: Held, left: i32) -> List<Held> {{\n    let mut all: List<Held> = list_new()\n    let sum = twice(&held, number{next})\n    if left > 0 {{\n        let mut more = step{next}(Held {{ name: string_from(\"part {i}\"), n: sum }}, left - 1)\n        while list_len(&more) > 0 {{\n            list_push(&mut all, list_pop(&mut more))\n        }}\n    }}\n    list_push(&mut all, held)\n    all\n}}\n\n"
+        ));
+    }
+    program.push_str(&format!(
+        "fn fail(list: &List<Held>) -> i64 {{\n    let past = list[list_len(list)].n\n    past\n}}\n\nfn main() {{\n    let all = step0(Held {{ name: string_from(\"first\"), n: 1 }}, 3)\n    let mut sum: i64 = 0\n    for held in &all {{ sum += held.n }}\n    print(list_len(&all))\n    print(sum)\n    print(&all[0].name)\n    fail(&all)\n}}\n"
+    ));
+    // The values are 1, 2 * (1 + 350), 2 * (702 + 0), and 2 * (1404 + 350).
+    let expected = format!("4\n{}\npart 0\n", 1 + 702 + 1404 + 3508);
+    let line = program.lines().position(|line| line.contains("list[list_len(list)]")).unwrap() + 1;
+
+    for (jobs, options) in [("1", &[][..]), ("8", &[]), ("8", &["--quick"])] {
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("large.nx"), &program).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_nexus"))
+            .args(["run", "large.nx"])
+            .args(options)
+            .current_dir(&work)
+            .env("TMPDIR", &work)
+            .env("NEXUS_JOBS", jobs)
+            .env_remove("NEXUS_NO_CACHE")
+            .output()
+            .unwrap();
+        let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert_eq!(stdout, expected, "{stderr}");
+        assert!(output.status.code() == Some(101) && stderr.contains(&format!("list index out of range (line {line})")), "{stderr}");
+        let parts = std::fs::read_dir(work.join("nexus-cache")).unwrap().filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|end| end == "ll")).count();
+        assert!(parts > 1, "the file was compiled in one part");
+    }
+    std::fs::remove_dir_all(&work).unwrap();
 }
 
 /// With NEXUS_TASKS set, tasks have stacks of their own and share one

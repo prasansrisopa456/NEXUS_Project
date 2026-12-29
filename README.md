@@ -217,15 +217,18 @@ A read in NEXUS costs little more than the request without it, so the program th
 
 There is no large program in NEXUS yet, so `benchmarks/compile.py` writes one, the same in the three languages: units of a struct and five functions that use a list, a string, an `Option`, and a `match`. Median of three builds:
 
-| Units | Lines of NEXUS | NEXUS, check only | NEXUS, whole build | Rust, no optimization | Rust, optimized | Go |
-|---:|---:|---:|---:|---:|---:|---:|
-| 100 | 5,216 | 0.03 s | 0.47 s | 0.17 s | 0.57 s | 0.13 s |
-| 1,000 | 52,124 | 0.23 s | 3.73 s | 1.08 s | 5.07 s | 0.52 s |
-| 5,000 | 260,604 | 1.17 s | 18.90 s | 5.21 s | 25.75 s | 2.37 s |
+| Units | Lines of NEXUS | NEXUS, check only | NEXUS, whole build | NEXUS, `--quick` | Rust, no optimization | Rust, optimized | Go |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100 | 5,216 | 0.02 s | 0.41 s | 0.17 s | 0.17 s | 0.57 s | 0.13 s |
+| 1,000 | 52,124 | 0.11 s | 0.63 s | 0.31 s | 1.09 s | 4.99 s | 0.51 s |
+| 5,000 | 260,604 | 0.53 s | 2.64 s | 1.17 s | 5.22 s | 25.38 s | 2.34 s |
 
-- The compiler itself reads, checks, and writes LLVM IR for 260,000 lines in 1.2 s, about 220,000 lines a second, and the time grows in step with the size. The rest of a whole build, 94% of it, is `clang -O2` on that IR, in one piece and on one core. A whole build is somewhat faster than an optimized build of Rust and 8 times slower than Go.
-- The first time this was run, checking 800 units took 7 s and the time grew with the square of the size: the compiler read the text from its start to find the line of every statement. It keeps a table of the lines now, and the same check takes 0.17 s.
-- There is no build without optimization. Every source file is compiled on its own and what `clang` made of it is kept, so a later build compiles only the files that changed, and a program that did not change is only copied. The program measured here is one file, and it was built without what is kept.
+Measured on an Apple M4 Max with macOS, 2026-12-29; the program is one file, and it was built without what is kept from earlier builds.
+
+- The compiler reads and checks 260,000 lines in 0.5 s, about 490,000 lines a second, and the time grows in step with the size. Most of the rest of a whole build is `clang -O2`. Until 2026-12-29 clang was given one file after another, and the whole build of the largest program took 18.90 s; now it is given several at once, one for each processor (`NEXUS_JOBS=<n>` sets another number), and a file as large as the last two here is compiled in parts. With four at once the 1,000 units take 1.34 s, and with one 3.86 s, as before.
+- A program of many files gains without being large: on the same machine a full build of `examples/service` went from 3.86 s to 0.65 s, and one of `examples/http` from 1.82 s to 0.54 s. Every source file is compiled on its own and what `clang` made of it is kept, so a later build compiles only the files that changed (0.32 s after a change in `examples/service`), and a program that did not change is only copied.
+- `--quick`, for `build`, `run`, and `test`, leaves the optimization out. It is for trying a change: the programs above that were built with it took 1.2 (`alloc`) to 8.5 (`churn`) times as long to run. The runtime and the C files are optimized in every build.
+- The parts of a very large file are optimized apart, so clang does not put a function of one part inline in another. No program in this repository is large enough for it.
 
 ### The files
 

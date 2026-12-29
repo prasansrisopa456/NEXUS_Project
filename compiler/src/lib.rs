@@ -9,6 +9,7 @@ pub mod borrow;
 pub mod doc;
 pub mod fetch;
 pub mod package;
+pub mod parallel;
 pub mod serve;
 pub mod check;
 pub mod cshim;
@@ -24,13 +25,11 @@ pub mod verify;
 use std::path::Path;
 
 pub struct Output {
-    /// NEXUS IR in text form.
-    pub nir: String,
-    /// LLVM IR in text form.
-    pub llvm: String,
-    /// The same program as one LLVM module per source file, main file
-    /// first. A build compiles each one on its own.
-    pub units: Vec<String>,
+    module: nir::Module,
+    types: check::Types,
+    files: Vec<String>,
+    module_names: Vec<String>,
+    is_test: bool,
     /// Names of the test functions, when compiled as a test file.
     pub tests: Vec<String>,
     /// Paths of the C files that `extern "file.c" fn` declarations name;
@@ -49,6 +48,31 @@ pub struct Output {
     pub shim: Option<String>,
     /// Whether the program declares any function written in C.
     pub foreign: bool,
+}
+
+/// What was compiled, in one of three forms. Each is written when it is
+/// asked for: a command needs one of them, or none.
+impl Output {
+    /// NEXUS IR in text form.
+    pub fn nir(&self) -> String {
+        self.module.to_string()
+    }
+
+    /// LLVM IR in text form.
+    pub fn llvm(&self) -> String {
+        llvm::generate(&self.module, &self.types, self.entry(), &self.files)
+    }
+
+    /// The same program as one LLVM module per source file, main file
+    /// first, and several for a very large one. A build compiles each one
+    /// on its own.
+    pub fn units(&self) -> Vec<String> {
+        llvm::generate_units(&self.module, &self.types, self.entry(), &self.files, &self.module_names)
+    }
+
+    fn entry(&self) -> llvm::Entry<'_> {
+        if self.is_test { llvm::Entry::Tests(&self.tests) } else { llvm::Entry::Program }
+    }
 }
 
 /// C source of the runtime library, compiled together with every program.
@@ -315,10 +339,6 @@ pub fn compile(file: &str, src: &str, tests: bool) -> Result<Output, String> {
     } else {
         Vec::new()
     };
-    let entry = if tests { llvm::Entry::Tests(&test_names) } else { llvm::Entry::Program };
-    let llvm = llvm::generate(&module, &types, entry, &files);
-    let entry = if tests { llvm::Entry::Tests(&test_names) } else { llvm::Entry::Program };
-    let units = llvm::generate_units(&module, &types, entry, &files, &module_names);
     // A C file, a header and a library file are found next to the
     // source file that names them.
     let (mut c_sources, mut link_args, mut packages, mut include_dirs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -365,7 +385,7 @@ pub fn compile(file: &str, src: &str, tests: bool) -> Result<Output, String> {
     }
     let shim = cshim::generate(&types, &files, src);
     let foreign = !types.externs.is_empty();
-    Ok(Output { nir: module.to_string(), llvm, units, tests: test_names, c_sources, link_args, packages, include_dirs, shim, foreign })
+    Ok(Output { module, types, files, module_names, is_test: tests, tests: test_names, c_sources, link_args, packages, include_dirs, shim, foreign })
 }
 
 #[cfg(test)]

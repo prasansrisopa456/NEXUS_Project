@@ -10,7 +10,8 @@ The program is written with 100, 1,000 and 5,000 units, and each is
 built three times; the result is the median.
 
 For NEXUS the steps are timed apart: checking only, writing LLVM IR,
-and a whole build, which is the IR and then `clang -O2`. Rust is built
+a whole build, which is the IR and then `clang -O2`, and a build with
+`--quick`, which leaves the optimization out. Rust is built
 without and with optimization, Go as `go build` does it, with the
 source changed before each build so that nothing of it is kept from
 the build before. The programs must print the same number.
@@ -249,6 +250,7 @@ def main():
         ("NEXUS, check only", "nexus", [nexus, "check", "big.nx"]),
         ("NEXUS, to LLVM IR", "nexus", [nexus, "emit-llvm", "big.nx"]),
         ("NEXUS, whole build", "nexus", [nexus, "build", "big.nx", "-o", "big_nexus"]),
+        ("NEXUS, quick build", "nexus", [nexus, "build", "big.nx", "--quick", "-o", "big_nexus0"]),
         ("Rust, no optimization", "rust", ["rustc", "-o", "big_rust0", "big.rs"]),
         ("Rust, optimized", "rust", ["rustc", "-C", "opt-level=3", "-o", "big_rust", "big.rs"]),
         ("Go", "go", ["go", "build", "-o", "big_go", "big.go"]),
@@ -268,7 +270,7 @@ def main():
             row = [timed(args, work, env) for _, _, args in steps]
             printed = {
                 exe: subprocess.run([os.path.join(work, exe)], check=True, capture_output=True, text=True).stdout
-                for exe in ("big_nexus", "big_rust0", "big_rust", "big_go")
+                for exe in ("big_nexus", "big_nexus0", "big_rust0", "big_rust", "big_go")
             }
             if len(set(printed.values())) != 1:
                 sys.exit(f"{units} units: the programs do not print the same: {printed}")

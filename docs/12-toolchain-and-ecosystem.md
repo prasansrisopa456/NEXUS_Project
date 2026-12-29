@@ -4,7 +4,7 @@
 
 ## 1. CLI
 
-What exists: `nexus build`, `run`, `test`, `check`, `emit-ir`, and `emit-llvm`, for one `.nx` file or for the package of the current directory, and `nexus new`, `get`, `list`, `doc`, and `serve` for packages (section 2). Every build is optimized, so there is no `--release`. The commands proposed at first, of which `fmt`, `lint`, `bench`, and `profile` do not exist and `package add` became `nexus get`:
+What exists: `nexus build`, `run`, `test`, `check`, `emit-ir`, and `emit-llvm`, for one `.nx` file or for the package of the current directory, and `nexus new`, `get`, `list`, `doc`, and `serve` for packages (section 2). A build is optimized unless `--quick` is given to `build`, `run`, or `test`, so there is no `--release`; `--quick` builds in a fraction of the time, and the program it makes runs slower. The commands proposed at first, of which `fmt`, `lint`, `bench`, and `profile` do not exist and `package add` became `nexus get`:
 
 ```bash
 nexus new app

@@ -43,7 +43,7 @@ ${pipeline(t)}
 ${note(t('Look inside: <code>nexus emit-ir file.nx</code> prints the NEXUS IR and <code>nexus emit-llvm file.nx</code> the LLVM IR.', 'ลองดูข้างในได้: <code>nexus emit-ir file.nx</code> แสดง NEXUS IR และ <code>nexus emit-llvm file.nx</code> แสดง LLVM IR'))}
 
 <h2 id="speed">${t('Time to compile', 'เวลาในการ compile')}</h2>
-<p>${t('The compiler reads, checks, and writes LLVM IR for 260,000 generated lines in about 1.2 s. Most of a whole build, 94%, is <code>clang -O2</code>. A whole build is somewhat faster than an optimized Rust build and about 8 times slower than Go.', 'compiler อ่าน ตรวจ และเขียน LLVM IR จากโค้ดที่สร้างขึ้น 260,000 บรรทัดในราว 1.2 วินาที เวลา build ส่วนใหญ่ 94% อยู่ที่ <code>clang -O2</code> โดยรวมเร็วกว่า Rust แบบ optimize เล็กน้อย และช้ากว่า Go ประมาณ 8 เท่า')}</p>
+<p>${t('A generated program of 260,000 lines is checked in 0.5 s and built whole in 2.6 s: about 10 times faster than an optimized Rust build, and close to Go (2.3 s). <code>clang</code> compiles several files at once, and a very large file in parts. With <code>--quick</code>, which leaves the optimization out, it takes 1.2 s, and the program runs slower. Small programs still build faster in Go. Measured on an Apple M4 Max, 2026-12-29.', 'โปรแกรมที่สร้างขึ้น 260,000 บรรทัด ตรวจเสร็จใน 0.5 วินาที และ build ทั้งหมดใน 2.6 วินาที เร็วกว่า Rust แบบ optimize ราว 10 เท่า และใกล้เคียง Go (2.3 วินาที) เพราะ <code>clang</code> compile หลายไฟล์พร้อมกัน และแบ่งไฟล์ที่ใหญ่มากเป็นส่วน ถ้าใส่ <code>--quick</code> ซึ่งตัดการ optimize ออก จะใช้ 1.2 วินาที แต่โปรแกรมทำงานช้าลง โปรแกรมขนาดเล็ก Go ยัง build เร็วกว่า วัดบน Apple M4 Max เมื่อ 29 ธ.ค. 2026')}</p>
 `),
 
   page('how-it-works/memory/',

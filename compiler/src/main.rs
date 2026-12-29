@@ -1,5 +1,6 @@
 //! Command-line driver for the NEXUS bootstrap compiler.
 
+use nexus::parallel::at_once;
 use std::path::{Path, PathBuf};
 use std::io::Read;
 use std::process::{exit, Command, ExitStatus, Stdio};
@@ -30,6 +31,13 @@ to ask the repository after it.
 Without a file, the program is the package of this directory: the
 nearest `nexus.mod` here or above, which names the main file.
 
+Options of build, run and test, after the file:
+  --quick     leave the optimization out: built in a fraction of the time,
+              for trying a change; the program runs several times slower
+
+`NEXUS_JOBS=<n>` is how many files are compiled at once: one for each processor
+if it is not set.
+
 Options for programs that call C, after the file:
   -L <dir>    look for the libraries of `extern \"name\" fn` in <dir> too
   -I <dir>    look for the headers of `extern \"name.h\" fn` in <dir> too
@@ -47,6 +55,8 @@ struct Options {
     include_dirs: Vec<String>,
     /// How long one test may run.
     timeout: Option<Duration>,
+    /// Build without optimization.
+    quick: bool,
 }
 
 /// Reads the options that follow the file name.
@@ -54,6 +64,10 @@ fn options(args: &[String]) -> Options {
     let mut options = Options::default();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
+        if arg == "--quick" {
+            options.quick = true;
+            continue;
+        }
         if arg == "--timeout" {
             let seconds = rest.next().and_then(|value| value.parse::<u64>().ok()).filter(|seconds| *seconds > 0);
             let Some(seconds) = seconds else {
@@ -210,8 +224,8 @@ fn main() {
         // The C compiler checks the calls of the C functions that a
         // header declares.
         "check" => check_declarations(&output, &options),
-        "emit-ir" => print!("{}", output.nir),
-        "emit-llvm" => print!("{}", output.llvm),
+        "emit-ir" => print!("{}", output.nir()),
+        "emit-llvm" => print!("{}", output.llvm()),
         "build" => {
             let default = || match &program_name {
                 Some(name) => PathBuf::from(name),
@@ -474,7 +488,7 @@ fn extra_flags() -> Vec<String> {
 /// and the one of each sanitizer asked for, without which
 /// `-fsanitize=address` watches the runtime and the C files and not the
 /// program.
-fn mark_functions(unit: String, flags: &[String]) -> String {
+fn mark_functions(unit: &str, flags: &[String]) -> String {
     let asked: Vec<&str> = flags.iter().filter_map(|flag| flag.strip_prefix("-fsanitize=")).flat_map(|list| list.split(',')).collect();
     let sanitizers: String = [("address", " sanitize_address"), ("thread", " sanitize_thread"), ("memory", " sanitize_memory")]
         .iter()
@@ -522,11 +536,22 @@ fn clang_for(args: &[&std::ffi::OsStr], failure: &str) {
     }
 }
 
+/// A name for a file that is not whole yet: no other thread and no other
+/// build has it. It gets its own name when it is, so that a build running
+/// at the same time never sees half a file.
+fn partial(path: &Path) -> PathBuf {
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let extension = path.extension().unwrap_or_default().to_string_lossy().into_owned();
+    path.with_extension(format!("{}-{count}.{extension}", std::process::id()))
+}
+
 /// Writes `text` to a file of the build directory, unless it is there.
 fn source_file(text: &str, extension: &str) -> PathBuf {
     let path = cached(&[text], extension);
     if !path.exists() {
-        if let Err(error) = std::fs::write(&path, text) {
+        let partial = partial(&path);
+        if let Err(error) = std::fs::write(&partial, text).and_then(|()| std::fs::rename(&partial, &path)) {
             eprintln!("error: cannot write `{}`: {error}", path.display());
             exit(1);
         }
@@ -534,50 +559,88 @@ fn source_file(text: &str, extension: &str) -> PathBuf {
     path
 }
 
-/// The object file of one source text: the one built earlier from the
-/// same text, or a new one from clang.
-fn object(text: &str, extension: &str) -> PathBuf {
-    let path = cached(&[text], "o");
-    if !path.exists() {
-        // Built under another name first, so that a build running at the
-        // same time never sees half a file.
-        let partial = path.with_extension(format!("{}.o", std::process::id()));
-        let source = source_file(text, extension);
-        clang(&["-c".as_ref(), source.as_os_str(), "-o".as_ref(), partial.as_os_str()]);
-        let _ = std::fs::rename(&partial, &path);
-    }
-    path
+/// One file for clang to compile, and what the result is called.
+struct Job<'a> {
+    source: PathBuf,
+    object: PathBuf,
+    /// `-O2` or `-O0`.
+    level: &'a str,
+    flags: &'a [String],
+    /// What to say if clang rejects it.
+    failure: &'a str,
 }
 
-/// The text of a C file after the preprocessor, so that a change in a
-/// file it includes is seen too.
-fn preprocessed(path: &str, flags: &[String], failure: &str) -> String {
-    match Command::new("clang").arg("-E").args(flags).arg(path).output() {
-        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).into_owned(),
-        Ok(output) => {
-            eprint!("{}", String::from_utf8_lossy(&output.stderr));
-            eprintln!("error: {failure}");
-            exit(1);
-        }
-        Err(error) => {
-            eprintln!("error: cannot run `clang`: {error}");
-            exit(1);
-        }
+impl<'a> Job<'a> {
+    /// A file that the compiler wrote: the object is the one built earlier
+    /// from the same text.
+    fn written(text: &str, extension: &str, level: &'a str) -> Job<'a> {
+        let object = cached(&[text, level], "o");
+        Job { source: source_file(text, extension), object, level, flags: &[], failure: "clang rejected the generated code; this is a compiler bug" }
     }
 }
 
-/// The object file of a C file of the program. It is compiled where it
-/// is, so that it finds the files it includes.
-fn c_object(path: &str, text: &str, flags: &[String], failure: &str) -> PathBuf {
-    let object = cached(&[text, "c file", &flags.join(" ")], "o");
-    if !object.exists() {
-        let partial = object.with_extension(format!("{}.o", std::process::id()));
-        let mut args: Vec<&std::ffi::OsStr> = flags.iter().map(|flag| flag.as_ref()).collect();
-        args.extend(["-c".as_ref(), path.as_ref(), "-o".as_ref(), partial.as_os_str()]);
-        clang_for(&args, failure);
-        let _ = std::fs::rename(&partial, &object);
+/// Has clang compile each of the files that was not compiled before,
+/// several at once. What it says is printed in the order of the files, up
+/// to the first that it rejects, which ends the build.
+fn compile_all(jobs: &[Job]) {
+    let left: Vec<&Job> = jobs.iter().filter(|job| !job.object.exists()).collect();
+    // Clang writes to a pipe here, and would leave out its colors.
+    let colors: &[&str] = if std::io::IsTerminal::is_terminal(&std::io::stderr()) { &["-fcolor-diagnostics"] } else { &[] };
+    let results = at_once(&left, |job| {
+        let partial = partial(&job.object);
+        let output = Command::new("clang")
+            .args([job.level, "-Wno-override-module"])
+            .args(C_PROBE)
+            .args(extra_flags())
+            .args(colors)
+            .args(job.flags)
+            .arg("-c")
+            .arg(&job.source)
+            .arg("-o")
+            .arg(&partial)
+            .output();
+        if output.as_ref().is_ok_and(|output| output.status.success()) {
+            let _ = std::fs::rename(&partial, &job.object);
+        }
+        output
+    });
+    for (job, result) in left.iter().zip(results) {
+        match result {
+            Ok(output) => {
+                eprint!("{}", String::from_utf8_lossy(&output.stderr));
+                if !output.status.success() {
+                    eprintln!("error: {}", job.failure);
+                    exit(1);
+                }
+            }
+            Err(error) => {
+                eprintln!("error: cannot run `clang`: {error}");
+                exit(1);
+            }
+        }
     }
-    object
+}
+
+/// The texts of the C files after the preprocessor, so that a change in a
+/// file that one of them includes is seen too.
+fn preprocessed(paths: &[String], flags: &[String]) -> Vec<String> {
+    let results = at_once(paths, |path| Command::new("clang").arg("-E").args(flags).arg(path).output());
+    let mut texts = Vec::new();
+    for (path, result) in paths.iter().zip(results) {
+        match result {
+            Ok(output) if output.status.success() => texts.push(String::from_utf8_lossy(&output.stdout).into_owned()),
+            Ok(output) => {
+                eprint!("{}", String::from_utf8_lossy(&output.stderr));
+                eprintln!("error: clang rejected the C file `{path}`");
+                exit(1);
+            }
+            Err(error) => {
+                eprintln!("error: cannot run `clang`: {error}");
+                exit(1);
+            }
+        }
+    }
+    texts
 }
 
 /// What `pkg-config` says for the packages of the program: the options
@@ -605,10 +668,6 @@ fn package_flags(packages: &[String]) -> (Vec<String>, Vec<String>) {
     (ask("--cflags"), ask("--libs"))
 }
 
-/// Produces an executable. Every source file of the program is its own
-/// LLVM module. Only the modules whose text has changed since an earlier
-/// build are compiled; the rest, and the runtime, are taken as they were
-/// built then. A program that has not changed at all is only copied.
 /// What clang says when the code written to call C functions through
 /// their headers is not accepted.
 const WRONG_DECLARATION: &str = "a C function is not what its `extern` declaration says; compare the declaration with the header it names";
@@ -734,6 +793,11 @@ fn check_declarations(output: &nexus::Output, options: &Options) {
     }
 }
 
+/// Produces an executable. Every source file of the program is its own
+/// LLVM module, and a very large one is several. Only the modules whose
+/// text has changed since an earlier build are compiled, several at once;
+/// the rest, and the runtime, are taken as they were built then. A program
+/// that has not changed at all is only copied.
 fn link(output: &nexus::Output, path: &Path, options: &Options) {
     let dir = make_cache_dir();
     // The C code of the program and the libraries it names are part of
@@ -742,46 +806,50 @@ fn link(output: &nexus::Output, path: &Path, options: &Options) {
     let mut c_flags: Vec<String> = output.include_dirs.iter().chain(&options.include_dirs).map(|dir| format!("-I{dir}")).collect();
     c_flags.extend(package_c);
     // The code written to call C functions goes into every module.
-    let merged: Vec<String> = match &output.shim {
-        Some(shim) => {
-            let ir = shim_ir(shim, &c_flags);
-            output.units.iter().map(|unit| with_shim(unit, &ir)).collect()
-        }
-        None => output.units.clone(),
-    };
+    let shim = output.shim.as_ref().map(|shim| shim_ir(shim, &c_flags));
     let flags = extra_flags();
-    let merged: Vec<String> = merged.into_iter().map(|unit| mark_functions(unit, &flags)).collect();
-    let units: Vec<&str> = merged.iter().map(String::as_str).collect();
+    let units: Vec<String> = at_once(&output.units(), |unit| match &shim {
+        Some(shim) => mark_functions(&with_shim(unit, shim), &flags),
+        None => mark_functions(unit, &flags),
+    });
     let mut link_flags: Vec<String> = options.library_dirs.iter().map(|dir| format!("-L{dir}")).collect();
     link_flags.extend(output.link_args.iter().cloned());
     link_flags.extend(package_link);
-
-    // (path, text after the preprocessor, options, what to say if clang rejects it)
-    let mut c_files: Vec<(String, String, Vec<String>, String)> = Vec::new();
-    for c_path in &output.c_sources {
-        let failure = format!("clang rejected the C file `{c_path}`");
-        c_files.push((c_path.clone(), preprocessed(c_path, &c_flags, &failure), c_flags.clone(), failure));
+    // On Linux the mathematics of C is a library of its own. Optimized
+    // code often does not call it, because clang has worked the value out,
+    // so without this a program could build and fail with `--quick`. It is
+    // linked only when something in it is used.
+    if output.foreign && cfg!(target_os = "linux") {
+        link_flags.push("-Wl,--push-state,--as-needed,-lm,--pop-state".to_string());
     }
+
+    let c_texts = preprocessed(&output.c_sources, &c_flags);
+    // The runtime and the C files are optimized in every build: they are
+    // compiled once, and kept.
+    let level = if options.quick { "-O0" } else { "-O2" };
     let link_text = link_flags.join(" ");
-    let mut parts = units.clone();
+    let mut parts: Vec<&str> = units.iter().map(String::as_str).collect();
     parts.push(nexus::RUNTIME_C);
     parts.push(nexus::TASKS_C);
-    parts.extend(c_files.iter().map(|(_, text, _, _)| text.as_str()));
+    parts.extend(c_texts.iter().map(String::as_str));
     parts.push(&link_text);
+    parts.push(level);
     let whole = cached(&parts, "exe");
     if std::fs::copy(&whole, path).is_err() {
-        let runtime = object(nexus::RUNTIME_C, "c");
-        let mut inputs: Vec<PathBuf> = match units.as_slice() {
-            // One file: clang compiles and links it in one step.
-            [only] => vec![source_file(only, "ll")],
-            many => many.iter().map(|unit| object(unit, "ll")).collect(),
-        };
-        inputs.push(runtime);
-        inputs.push(object(nexus::TASKS_C, "c"));
-        for (c_path, text, flags, failure) in &c_files {
-            inputs.push(c_object(c_path, text, flags, failure));
+        let mut jobs: Vec<Job> = at_once(&units, |unit| Job::written(unit, "ll", level));
+        jobs.push(Job::written(nexus::RUNTIME_C, "c", "-O2"));
+        jobs.push(Job::written(nexus::TASKS_C, "c", "-O2"));
+        // A C file of the program is compiled where it is, so that it
+        // finds the files it includes.
+        let flags_text = c_flags.join(" ");
+        let failures: Vec<String> = output.c_sources.iter().map(|path| format!("clang rejected the C file `{path}`")).collect();
+        for ((source, text), failure) in output.c_sources.iter().zip(&c_texts).zip(&failures) {
+            let object = cached(&[text, "c file", &flags_text], "o");
+            jobs.push(Job { source: PathBuf::from(source), object, level: "-O2", flags: &c_flags, failure });
         }
-        let partial = whole.with_extension(format!("{}.exe", std::process::id()));
+        compile_all(&jobs);
+        let inputs: Vec<&PathBuf> = jobs.iter().map(|job| &job.object).collect();
+        let partial = partial(&whole);
         let mut args: Vec<&std::ffi::OsStr> = inputs.iter().map(|input| input.as_os_str()).collect();
         args.extend(link_flags.iter().map(|flag| flag.as_ref() as &std::ffi::OsStr));
         args.extend(["-o".as_ref(), partial.as_os_str()]);

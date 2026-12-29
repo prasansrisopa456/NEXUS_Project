@@ -8,10 +8,12 @@ use crate::ast::{BinOp, Mode, Ty, UnOp};
 use crate::cshim;
 use crate::check::{Types, ARENA_FNS, DISTINCT, LIST_FNS, PTR_FNS, SHARED_FNS, VALUE_FNS};
 use crate::nir::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use crate::parallel::at_once;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 /// What the generated `main` does.
+#[derive(Clone, Copy)]
 pub enum Entry<'a> {
     /// Calls the program's `main` function.
     Program,
@@ -22,13 +24,22 @@ pub enum Entry<'a> {
 /// `files` are the names of the program's source files, main file first.
 pub fn generate(module: &Module, types: &Types, entry: Entry, files: &[String]) -> String {
     let all: Vec<&Function> = module.functions.iter().collect();
-    emit(types, Some(entry), files, &all, &[], false)
+    emit(types, &Glue::new(types), Some(entry), files, &all, &[], false)
+}
+
+/// The weight above which the functions of one file are several modules.
+const LARGE: usize = 8_000;
+
+/// About how much work a function is for clang: its statements and blocks.
+fn weight(f: &Function) -> usize {
+    f.blocks.iter().map(|block| 1 + block.stmts.len()).sum()
 }
 
 /// The same program as one LLVM module per source file, so that a file
 /// that has not changed does not have to be compiled again. A function
 /// goes into the module of the file that declares it; `modules` are the
-/// dotted names of the files, main file first.
+/// dotted names of the files, main file first. A file of more than
+/// `LARGE` is several modules, so that they can be compiled at once.
 pub fn generate_units(module: &Module, types: &Types, entry: Entry, files: &[String], modules: &[String]) -> Vec<String> {
     // An instance of a generic function is named after the function, as
     // in `text.join<i32>`, and belongs to the same file.
@@ -37,49 +48,160 @@ pub fn generate_units(module: &Module, types: &Types, entry: Entry, files: &[Str
         let owner = modules.iter().enumerate().skip(1).filter(|(_, name)| base.strip_prefix(name.as_str()).is_some_and(|rest| rest.starts_with('.')));
         owner.max_by_key(|(_, name)| name.len()).map_or(0, |(index, _)| index)
     };
-    let mut entry = Some(entry);
-    (0..files.len().max(1))
-        .map(|unit| {
-            let own: Vec<&Function> = module.functions.iter().filter(|f| unit_of(f) == unit).collect();
-            // The functions of other files that this one calls.
-            let mut called: Vec<&str> = Vec::new();
-            for block in own.iter().flat_map(|f| &f.blocks) {
-                let mut operands: Vec<&Operand> = block.term.operand().into_iter().collect();
-                for stmt in &block.stmts {
-                    match &stmt.kind {
-                        StmtKind::Call(name, args) | StmtKind::Assign(_, Rvalue::Call(name, args)) => {
-                            called.push(name);
-                            // A function whose address is taken is used here too.
-                            if let ("fn_ptr", Some(Operand::Str(target))) = (name.as_str(), args.first()) {
-                                called.push(target);
-                            }
-                            operands.extend(args);
+    let mut of_files: Vec<Vec<&Function>> = vec![Vec::new(); files.len().max(1)];
+    for f in &module.functions {
+        of_files[unit_of(f)].push(f);
+    }
+    // The functions of one module, and what `main` does if it is there.
+    let units: Vec<(Vec<&Function>, Option<Entry>)> = of_files
+        .into_iter()
+        .flat_map(parts)
+        .enumerate()
+        .map(|(index, own)| (own, if index == 0 { Some(entry) } else { None }))
+        .collect();
+    let glue = Glue::new(types);
+    at_once(&units, |(own, entry)| {
+        // The functions of other modules that this one calls.
+        let mut called: HashSet<&str> = HashSet::new();
+        for block in own.iter().flat_map(|f| &f.blocks) {
+            let mut operands: Vec<&Operand> = block.term.operand().into_iter().collect();
+            for stmt in &block.stmts {
+                match &stmt.kind {
+                    StmtKind::Call(name, args) | StmtKind::Assign(_, Rvalue::Call(name, args)) => {
+                        called.insert(name);
+                        // A function whose address is taken is used here too.
+                        if let ("fn_ptr", Some(Operand::Str(target))) = (name.as_str(), args.first()) {
+                            called.insert(target);
                         }
-                        StmtKind::Assign(_, rvalue) => operands.extend(rvalue.operands()),
-                        StmtKind::Print(operand) => operands.push(operand),
-                        StmtKind::Drop(_) | StmtKind::MarkMoved(_) => {}
+                        operands.extend(args);
+                    }
+                    StmtKind::Assign(_, rvalue) => operands.extend(rvalue.operands()),
+                    StmtKind::Print(operand) => operands.push(operand),
+                    StmtKind::Drop(_) | StmtKind::MarkMoved(_) => {}
+                }
+            }
+            // So is a function that is used as a value.
+            called.extend(operands.into_iter().filter_map(|operand| match operand {
+                Operand::Fn(name) => Some(name.as_str()),
+                _ => None,
+            }));
+        }
+        // The code that ends a value is in every file, and calls
+        // the `drop` of a struct wherever that was written.
+        called.extend(module.functions.iter().map(|f| f.name.as_str()).filter(|name| name.starts_with("Drop.drop<")));
+        match entry {
+            Some(Entry::Program) => {
+                called.insert("main");
+            }
+            Some(Entry::Tests(names)) => called.extend(names.iter().map(|name| name.as_str())),
+            None => {}
+        }
+        let here: HashSet<&str> = own.iter().map(|f| f.name.as_str()).collect();
+        let foreign: Vec<&Function> =
+            module.functions.iter().filter(|f| called.contains(f.name.as_str()) && !here.contains(f.name.as_str())).collect();
+        emit(types, &glue, *entry, files, own, &foreign, true)
+    })
+}
+
+/// The functions of one file, in as many parts of about the same weight as
+/// it takes for none to be much more than `LARGE`: their order is kept, so
+/// that functions that stand together, and call each other, stay together.
+fn parts(own: Vec<&Function>) -> Vec<Vec<&Function>> {
+    let whole: usize = own.iter().map(|f| weight(f)).sum();
+    let count = whole.div_ceil(LARGE).max(1);
+    let mut parts = vec![Vec::new()];
+    let mut before = 0;
+    for f in own {
+        if before * count >= whole * parts.len() {
+            parts.push(Vec::new());
+        }
+        before += weight(f);
+        parts.last_mut().unwrap().push(f);
+    }
+    parts
+}
+
+/// What the compiler writes for the types of a program: how LLVM lays
+/// each out, how a value is dropped, compared, and hashed, and what the
+/// runtime is told about it. It is made once, and each module gets the
+/// pieces that it uses: a program has hundreds of types, and clang would
+/// read all of them again for every file.
+struct Glue {
+    pieces: Vec<Piece>,
+    /// Which piece defines a name.
+    by_name: HashMap<String, usize>,
+}
+
+struct Piece {
+    text: String,
+    /// The pieces that this one names.
+    uses: Vec<usize>,
+}
+
+impl Glue {
+    fn new(types: &Types) -> Glue {
+        let mut text = String::new();
+        for (name, info) in &types.structs {
+            let fields: Vec<String> = info.fields.iter().map(|(_, ty)| ll(ty)).collect();
+            writeln!(text, "%S.{} = type {{ {} }}", sym(name), fields.join(", ")).unwrap();
+        }
+        for (name, info) in &types.enums {
+            writeln!(text, "%E.{} = type {{ i32, [{} x i64] }}", sym(name), types.payload_words(info)).unwrap();
+        }
+        let mut gen = Gen::new(types, "@nxd", false);
+        let descriptors = gen.descriptors();
+        text.push_str(&gen.globals);
+        text.push_str(&descriptors);
+        text.push_str(&drop_glue(types));
+        text.push_str(&value_glue(types));
+
+        let (mut pieces, mut by_name): (Vec<Piece>, HashMap<String, usize>) = (Vec::new(), HashMap::new());
+        let mut lines = text.split_inclusive('\n').filter(|line| *line != "\n");
+        while let Some(line) = lines.next() {
+            let mut text = line.to_string();
+            // A function goes on to the brace that closes it.
+            if line.starts_with("define ") {
+                for line in lines.by_ref() {
+                    text.push_str(line);
+                    if line == "}\n" {
+                        break;
                     }
                 }
-                // So is a function that is used as a value.
-                called.extend(operands.into_iter().filter_map(|operand| match operand {
-                    Operand::Fn(name) => Some(name.as_str()),
-                    _ => None,
-                }));
             }
-            // The code that ends a value is in every file, and calls
-            // the `drop` of a struct wherever that was written.
-            called.extend(module.functions.iter().map(|f| f.name.as_str()).filter(|name| name.starts_with("Drop.drop<")));
-            let entry = if unit == 0 { entry.take() } else { None };
-            match &entry {
-                Some(Entry::Program) => called.push("main"),
-                Some(Entry::Tests(names)) => called.extend(names.iter().map(|name| name.as_str())),
-                None => {}
+            // The first name in a piece is the one it defines.
+            if let Some(name) = names(line).next() {
+                by_name.insert(name.to_string(), pieces.len());
             }
-            let foreign: Vec<&Function> =
-                module.functions.iter().filter(|f| unit_of(f) != unit && called.contains(&f.name.as_str())).collect();
-            emit(types, entry, files, &own, &foreign, true)
-        })
-        .collect()
+            pieces.push(Piece { text, uses: Vec::new() });
+        }
+        for piece in &mut pieces {
+            piece.uses = names(&piece.text).filter_map(|name| by_name.get(name).copied()).collect();
+        }
+        Glue { pieces, by_name }
+    }
+
+    /// The pieces that `module` uses, and those that they use, in the
+    /// order in which they were made.
+    fn used(&self, module: &str) -> String {
+        let mut wanted = vec![false; self.pieces.len()];
+        let mut todo: Vec<usize> = names(module).filter_map(|name| self.by_name.get(name).copied()).collect();
+        while let Some(at) = todo.pop() {
+            if !std::mem::replace(&mut wanted[at], true) {
+                todo.extend(&self.pieces[at].uses);
+            }
+        }
+        self.pieces.iter().zip(wanted).filter(|(_, wanted)| *wanted).map(|(piece, _)| piece.text.as_str()).collect()
+    }
+}
+
+/// The names of globals and types in LLVM IR, with their `@` or `%`. The
+/// ones of values inside a function are among them.
+fn names(text: &str) -> impl Iterator<Item = &str> {
+    text.match_indices(['@', '%']).map(|(at, _)| {
+        let rest = &text[at + 1..];
+        let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '$' | '-'))).unwrap_or(rest.len());
+        &text[at..at + 1 + end]
+    })
 }
 
 /// True if a function with this result gets a place for a part.
@@ -197,21 +319,8 @@ fn callback_signature(f: &Function) -> (String, String, String) {
 /// One LLVM module with the functions `own`. `foreign` are functions of
 /// other modules that these call; `external` makes the functions visible
 /// to other modules. Only the module with an `entry` has `main`.
-fn emit(types: &Types, entry: Option<Entry>, files: &[String], own: &[&Function], foreign: &[&Function], external: bool) -> String {
-    let mut gen =
-        Gen {
-            types,
-            globals: String::new(),
-            strings: HashMap::new(),
-            body: String::new(),
-            allocas: String::new(),
-            counter: 0,
-            line: 0,
-            external,
-            held: (0, 0),
-            pads: BTreeSet::new(),
-            trampolines: BTreeMap::new(),
-        };
+fn emit(types: &Types, glue: &Glue, entry: Option<Entry>, files: &[String], own: &[&Function], foreign: &[&Function], external: bool) -> String {
+    let mut gen = Gen::new(types, "@nxs", external);
 
     let mut functions = String::new();
     for function in foreign {
@@ -245,19 +354,14 @@ fn emit(types: &Types, entry: Option<Entry>, files: &[String], own: &[&Function]
     }
 
     let mut out = String::from("; Generated by the NEXUS bootstrap compiler.\n\n%String = type { ptr, i64, i64 }\n%List = type { ptr, i64, i64 }\n%Arena = type { ptr, i32, i32, i32, i32 }\n");
-    for (name, info) in &types.structs {
-        let fields: Vec<String> = info.fields.iter().map(|(_, ty)| ll(ty)).collect();
-        writeln!(out, "%S.{} = type {{ {} }}", sym(name), fields.join(", ")).unwrap();
-    }
-    for (name, info) in &types.enums {
-        writeln!(out, "%E.{} = type {{ i32, [{} x i64] }}", sym(name), types.payload_words(info)).unwrap();
-    }
+    // The glue goes here once it is known what of it is used: a type is
+    // defined before the first use of its size.
+    let head = out.len();
     // The file names, for run-time errors, are in the module with `main`.
     let names: Vec<String> = match entry {
         Some(_) => files.iter().map(|file| format!("ptr {}", gen.cstr(file))).collect(),
         None => Vec::new(),
     };
-    let descriptors = gen.descriptors();
     out.push_str(&gen.globals);
     if entry.is_some() {
         writeln!(out, "@nxrt_files = constant [{} x ptr] [{}]", names.len(), names.join(", ")).unwrap();
@@ -313,11 +417,9 @@ fn emit(types: &Types, entry: Option<Entry>, files: &[String], own: &[&Function]
         writeln!(out, "declare {} @nxrt_{name}({})", runtime_ret(&sig.ret).unwrap_or("void".into()), params.join(", ")).unwrap();
     }
     out.push('\n');
-    out.push_str(&descriptors);
-    out.push_str(&drop_glue(types));
-    out.push_str(&value_glue(types));
     out.push_str(&functions);
     out.extend(gen.trampolines.values().map(String::as_str));
+    out.insert_str(head, &glue.used(&out));
 
     let Some(entry) = entry else { return out };
     match entry {
@@ -1123,6 +1225,8 @@ fn payload_ll(payload: &[Ty]) -> String {
 
 struct Gen<'a> {
     types: &'a Types,
+    /// What the names of the texts in `globals` start with.
+    prefix: &'static str,
     globals: String,
     strings: HashMap<String, String>,
     body: String,
@@ -1152,6 +1256,23 @@ fn catches(name: &str) -> bool {
 }
 
 impl<'a> Gen<'a> {
+    fn new(types: &'a Types, prefix: &'static str, external: bool) -> Gen<'a> {
+        Gen {
+            types,
+            prefix,
+            globals: String::new(),
+            strings: HashMap::new(),
+            body: String::new(),
+            allocas: String::new(),
+            counter: 0,
+            line: 0,
+            external,
+            held: (0, 0),
+            pads: BTreeSet::new(),
+            trampolines: BTreeMap::new(),
+        }
+    }
+
     /// A description of every type, for the runtime functions that go
     /// through a value part by part: `compare`, `clone` and `to_string`.
     fn descriptors(&mut self) -> String {
@@ -1344,7 +1465,7 @@ impl<'a> Gen<'a> {
         if let Some(name) = self.strings.get(text) {
             return name.clone();
         }
-        let name = format!("@nxs.{}", self.strings.len());
+        let name = format!("{}.{}", self.prefix, self.strings.len());
         let mut encoded = String::new();
         for &byte in text.as_bytes() {
             if byte.is_ascii_graphic() && byte != b'"' && byte != b'\\' || byte == b' ' {
