@@ -1139,6 +1139,70 @@ fn chat_server_carries_messages() {
     let _ = std::fs::remove_file(&exe);
 }
 
+/// The HTTP/2 server of `examples/http2`: two requests on one connection,
+/// the second of which does not wait for the first. The rest is in
+/// `std/net/http2_test.nx` and `scripts/test-h2spec.sh`.
+#[test]
+fn http2_server_answers_requests_beside_each_other() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let exe = std::env::temp_dir().join(format!("nexus-http2-{}", std::process::id()));
+    let status = Command::new(env!("CARGO_BIN_EXE_nexus")).args(["build", "examples/http2/server.nx", "-o"]).arg(&exe).current_dir(root).status().unwrap();
+    assert!(status.success(), "the server did not build");
+    struct Stopped(std::process::Child);
+    impl Drop for Stopped {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut server = Stopped(Command::new(&exe).env("PORT", "0").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
+    let mut line = String::new();
+    BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let port: u16 = line.trim().rsplit(':').next().unwrap().parse().unwrap_or_else(|_| panic!("no port in `{line}`"));
+
+    let frame = |kind: u8, flags: u8, stream: u8, payload: &[u8]| {
+        let length = payload.len() as u32;
+        let mut bytes = length.to_be_bytes()[1..].to_vec();
+        bytes.extend([kind, flags, 0, 0, 0, stream]);
+        bytes.extend(payload);
+        bytes
+    };
+    let get = |stream: u8, path: &str| {
+        let mut block = Vec::new();
+        for (name, value) in [(":method", "GET"), (":scheme", "http"), (":path", path), (":authority", "a.test")] {
+            block.extend([0, name.len() as u8]);
+            block.extend(name.as_bytes());
+            block.push(value.len() as u8);
+            block.extend(value.as_bytes());
+        }
+        // HEADERS, with END_STREAM and END_HEADERS.
+        frame(1, 5, stream, &block)
+    };
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut out = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+    out.extend(frame(4, 0, 0, &[]));
+    out.extend(get(1, "/slow"));
+    out.extend(get(3, "/hello?name=two"));
+    stream.write_all(&out).unwrap();
+    let mut bodies = Vec::new();
+    while bodies.len() < 2 {
+        let mut head = [0u8; 9];
+        stream.read_exact(&mut head).expect("a frame");
+        let mut payload = vec![0u8; u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize];
+        stream.read_exact(&mut payload).unwrap();
+        if head[3] == 0 {
+            bodies.push((head[8], String::from_utf8(payload).unwrap()));
+        }
+    }
+    assert_eq!(bodies, [(3, "Hello, two!\n".to_string()), (1, "done\n".to_string())]);
+    let _ = std::fs::remove_file(&exe);
+}
+
 /// The HTTP server of `examples/http`, which is `std/net/http`, with real connections: requests
 /// that are right, requests that are wrong, many clients at once, and a
 /// stop that leaves no memory behind.

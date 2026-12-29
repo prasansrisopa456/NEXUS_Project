@@ -979,7 +979,146 @@ fn test_a_mailbox_with_no_connection_takes_nothing() {
             assert(!net.attach(&mut conn, box))
             assert(!net.post(&sender, string_from("x")))
             assert(list_len(&net.take_mail(&mut conn)) == 0)
+            // Nor one that has none to tie a second to.
+            let second = net.mailbox(100)
+            assert(!net.also_wake(&conn, &second))
         },
         Result.Err(_) => assert(false),
     }
+}
+
+// ---- work beside a connection ----
+
+// What a connection keeps: the work that its client has asked for, how
+// much of it is done, and how much of that the client was told.
+struct Errand {
+    known: bool,
+    asked: i32,
+    done: Shared<sync.Atomic>,
+    told: i64,
+}
+
+fn errand() -> Errand {
+    Errand { known: false, asked: 0, done: shared_new(sync.atomic(0)), told: 0 }
+}
+
+struct Labour {
+    kind: i32,
+    done: Shared<sync.Atomic>,
+}
+
+fn labour(state: &Labour) {
+    if state.kind == 'l' {
+        time.sleep(400 * time.MILLISECOND)
+    }
+    assert(state.kind != 'x')
+    sync.add(&*state.done, 1)
+}
+
+// A client says "s" for work that is short, "l" for some that is long,
+// and "x" for some that fails; it hears "d" when it is done. Anything
+// else comes back at once.
+fn aside(nothing: &i32, conn: &mut net.Conn, kept: &mut Errand, on: net.On) -> net.Turn {
+    if !kept.known {
+        kept.known = true
+        assert(net.attach(conn, net.mailbox(1)))
+    }
+    let mut out = string_new()
+    while kept.told < sync.load(&*kept.done) {
+        kept.told += 1
+        string_push(&mut out, 'd')
+    }
+    if kept.asked == 0 {
+        let mut said = string_new()
+        net.read_within(conn, 1)
+        match conn.read(&mut said, 1) {
+            Result.Ok(count) => if count == 0 {
+                return net.Turn.Close
+            },
+            Result.Err(error) => if !net.timed_out(&error) {
+                return net.Turn.Close
+            },
+        }
+        if is(&said, "s") || is(&said, "l") || is(&said, "x") {
+            kept.asked = string_byte(&said, 0)
+        } else {
+            string_append(&mut out, &said)
+        }
+    }
+    match conn.write(&out) {
+        Result.Ok(_) => {},
+        Result.Err(_) => return net.Turn.Close,
+    }
+    if kept.asked == 0 {
+        return net.Turn.WaitOrStop(if net.stopping() { 1 } else { time.steady() + 20 * time.SECOND })
+    }
+    let work: Bound<fn()> = bind(Labour { kind: kept.asked, done: clone(&kept.done) }, labour)
+    match on {
+        net.On.Loop => {},
+        net.On.Thread => kept.asked = 0,
+    }
+    net.Turn.Beside(work)
+}
+
+fn serve_aside(listener: net.Listener) {
+    net.serve_turns(listener, bind(0, aside), errand, 100, 0)
+}
+
+fn start_aside() -> Server {
+    let listener = listener()
+    let port = net.port(&listener)
+    let group = task.group()
+    assert(task.start_with(&group, listener, serve_aside))
+    Server { port: port, group: group }
+}
+
+fn hears(conn: &mut net.Conn, what: str) {
+    let mut got = string_new()
+    read_count(conn, &mut got, str_len(what))
+    assert(is(&got, what))
+}
+
+fn test_work_beside_a_connection() {
+    let server = start_aside()
+    let mut conn = connected(server.port)
+    for i in 0..200 {
+        say(&mut conn, "s")
+        hears(&mut conn, "d")
+    }
+    // Several at once: each is told of once.
+    say(&mut conn, "ssss")
+    hears(&mut conn, "dddd")
+    for i in 0..3 {
+        let begun = time.steady()
+        say(&mut conn, "l")
+        // The connection has its turns meanwhile, and one when the work
+        // is done, for which nothing else wakes it.
+        for j in 0..10 {
+            say(&mut conn, "e")
+            hears(&mut conn, "e")
+        }
+        assert(time.steady() - begun < 350 * time.MILLISECOND)
+        hears(&mut conn, "d")
+        assert(time.steady() - begun >= 400 * time.MILLISECOND)
+    }
+    // Work that fails takes its thread along, and not the connection.
+    say(&mut conn, "x")
+    say(&mut conn, "e")
+    hears(&mut conn, "e")
+    say(&mut conn, "s")
+    hears(&mut conn, "d")
+    drop_conn(conn)
+    let mut conn = connected(server.port)
+    say(&mut conn, "l")
+    time.sleep(100 * time.MILLISECOND)
+    // The server returns once the work is done.
+    drop_conn(conn)
+    let begun = time.steady()
+    net.stop()
+    task.wait(&server.group)
+    assert(time.steady() - begun < 5 * time.SECOND)
+    assert(net.open_connections() == 0)
+}
+
+fn drop_conn(conn: net.Conn) {
 }

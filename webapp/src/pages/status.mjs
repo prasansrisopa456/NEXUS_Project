@@ -15,7 +15,7 @@ export default () => [{
 <ul>
 <li>${t('Ownership, borrows, arenas and handles, <code>Shared</code>, generics, traits with static dispatch, <code>Option</code> and <code>Result</code>, C FFI, <code>Drop</code>.', 'ความเป็นเจ้าของ การยืม arena และ handle, <code>Shared</code>, generic, trait แบบ static dispatch, <code>Option</code> และ <code>Result</code>, เรียก C และ <code>Drop</code>')}</li>
 <li>${t('Packages with <code>nexus get</code>, <code>nexus.sum</code>, <code>nexus doc</code>, and <code>nexus serve</code>.', 'ระบบแพ็กเกจ: <code>nexus get</code>, <code>nexus.sum</code>, <code>nexus doc</code> และ <code>nexus serve</code>')}</li>
-<li>${t('A standard library with HTTP/1.1, gzip, TLS, JSON, cryptography, SQL, MySQL, Redis, and AWS. PostgreSQL, SQLite, and JWT as packages.', 'ไลบรารีมาตรฐานที่มี HTTP/1.1, gzip, TLS, JSON, การเข้ารหัส, SQL, MySQL, Redis และ AWS ส่วน PostgreSQL, SQLite และ JWT เป็นแพ็กเกจ')}</li>
+<li>${t('A standard library with HTTP/1.1, HTTP/2 without TLS, gzip, TLS, JSON, cryptography, SQL, MySQL, Redis, and AWS. PostgreSQL, SQLite, and JWT as packages.', 'ไลบรารีมาตรฐานที่มี HTTP/1.1, HTTP/2 แบบไม่มี TLS, gzip, TLS, JSON, การเข้ารหัส, SQL, MySQL, Redis และ AWS ส่วน PostgreSQL, SQLite และ JWT เป็นแพ็กเกจ')}</li>
 <li>${t('A message from any task to a connection that waits, answers sent in parts, server-sent events, WebSocket as server and client, and publish and subscribe.', 'task ใดก็ส่งข้อความไปยังการเชื่อมต่อที่รออยู่ได้ ส่งคำตอบทีละส่วน server-sent events, WebSocket ทั้งฝั่ง server และ client และ publish/subscribe')}</li>
 <li>${t('Threads owned by groups, a mutex, atomics, channels, and cancellation.', 'thread ที่มี group เป็นเจ้าของ mutex, atomic, channel และการสั่งหยุด')}</li>
 <li>${t('A failure that does not end the program: <code>task.attempt</code> returns from a failed call, a task that fails ends alone, the HTTP server answers 500 for a failed handler, <code>task.supervise</code> runs a failed task again, and a handler can be given a time limit.', 'ความผิดพลาดไม่ทำให้โปรแกรมหยุดทั้งตัว: <code>task.attempt</code> กลับออกมาจากการเรียกที่ผิดพลาด task ที่พังจบเฉพาะตัวมัน HTTP server ตอบ 500 เมื่อ handler พัง <code>task.supervise</code> รัน task ที่พังใหม่ และจำกัดเวลาของ handler ได้')}</li>
@@ -30,7 +30,7 @@ ${table([t('Step', 'ขั้น'), t('Contents', 'เนื้อหา'), t('S
   ['M3', t('SQL interface and SQLite', 'ส่วนต่อประสาน SQL และ SQLite'), done, t('A repository of its own for the SQLite driver', 'แยกไดรเวอร์ SQLite ไปอยู่ repository ของตัวเอง')],
   ['M4', t('Concurrency', 'การทำงานพร้อมกัน'), done, t('A borrow held by any task of a group', 'ให้ task ใด ๆ ใน group ถือการยืมได้')],
   ['M5', t('TLS, PostgreSQL, MySQL', 'TLS, PostgreSQL, MySQL'), done, t('A review from outside the project; a repository of its own for the PostgreSQL driver', 'ให้คนนอกโครงการตรวจทาน และแยกไดรเวอร์ PostgreSQL ไปอยู่ repository ของตัวเอง')],
-  ['M6', 'HTTP/2', no, t('All of it', 'ทั้งหมด')],
+  ['M6', 'HTTP/2', partly, t(`A server without TLS is built, stage 1 of 5 of <a href="${href(lang, 'docs/33-http2/')}">the design</a>. TLS, what gRPC needs, the client, and the measurement are left`, `สร้าง server ที่ยังไม่มี TLS แล้ว เป็นขั้นที่ 1 จาก 5 ขั้นของ<a href="${href(lang, 'docs/33-http2/')}">เอกสารออกแบบ</a> ยังเหลือ TLS, สิ่งที่ gRPC ต้องใช้, client และการวัดผล`)],
   ['M7', 'HTTP/3', no, t('All of it, only if a user needs it', 'ทั้งหมด ทำเมื่อมีผู้ใช้ต้องการ')],
   ['M8', t('A failure that does not end the program', 'ความผิดพลาดที่ไม่ทำให้โปรแกรมหยุดทั้งตัว'), done, t('A review from outside the project; injecting failures on Linux x86-64 and in the other cases the design lists', 'ให้คนนอกโครงการตรวจทาน และการจำลองความผิดพลาดบน Linux x86-64 รวมถึงกรณีอื่นที่เอกสารออกแบบระบุไว้')],
   ['M9', t('A connection another task can write to', 'การเชื่อมต่อที่ task อื่นเขียนได้'), done, t('A review from outside', 'ให้คนนอกโครงการตรวจทาน')],
@@ -43,7 +43,7 @@ ${table([t('Step', 'ขั้น'), t('Contents', 'เนื้อหา'), t('S
 <ol>
 <li>${t('M11, then M12: tasks that cost little, then running it and several machines.', 'M11 แล้ว M12: task ต้นทุนต่ำ จากนั้นการดูแลระบบและหลายเครื่อง')}</li>
 </ol>
-<p>${t('M6 and M7 run beside these; a proxy in front covers both until then.', 'M6 และ M7 ทำคู่ขนานไป ระหว่างนี้ใช้ proxy ด้านหน้าแทนได้')}</p>
+<p>${t('M6 and M7 run beside these; a proxy in front covers both for browsers until then.', 'M6 และ M7 ทำคู่ขนานไป ระหว่างนี้ใช้ proxy ด้านหน้าให้ browser ได้ทั้งสองอย่าง')}</p>
 <h2 id="open">${t('Open questions', 'คำถามที่ยังเปิดอยู่')}</h2>
 <ul>
 <li>${t('Go developers have not tried the tutorial. If the borrow rules cannot be taught, the design has to change.', 'ยังไม่มีนักพัฒนา Go ลองบทเรียน ถ้าสอนกฎการยืมไม่ได้ การออกแบบต้องเปลี่ยน')}</li>

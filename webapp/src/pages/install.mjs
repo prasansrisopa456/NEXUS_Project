@@ -40,7 +40,7 @@ export default () => [{
 <ol>
 <li>${t('Install <code>git</code>, <code>clang</code>, and the libraries that some packages use.', 'ติดตั้ง <code>git</code>, <code>clang</code> และไลบรารีที่บางแพ็กเกจต้องใช้')}
 ${block(`sudo apt-get update
-sudo apt-get install git clang curl pkg-config libssl-dev libsqlite3-dev zlib1g-dev`, 'text')}</li>
+sudo apt-get install git clang curl pkg-config libssl-dev libsqlite3-dev zlib1g-dev libnghttp2-dev`, 'text')}</li>
 <li>${t('Install Rust with <code>rustup</code>. The second line makes <code>cargo</code> available in this terminal.', 'ติดตั้ง Rust ด้วย <code>rustup</code> บรรทัดที่สองทำให้เรียก <code>cargo</code> ได้ใน terminal นี้')}
 ${block(RUSTUP, 'text')}</li>${steps(t, '~/.bashrc')}
 </ol>
@@ -74,6 +74,7 @@ nexus run`, 'text')}
 <p>${t('A program that does not import these parts builds without them.', 'โปรแกรมที่ไม่ได้ import ส่วนเหล่านี้ build ได้โดยไม่ต้องติดตั้ง')}</p>
 ${table([t('To use', 'ถ้าจะใช้'), t('Install', 'ต้องติดตั้ง')], [
   [t('TLS, HTTPS, public-key signatures, <code>database/mysql</code>, <code>database/redis</code>, <code>aws</code>, <code>packages/postgres</code>, the public keys of <code>packages/jwt</code>, <code>examples/service</code>', 'TLS, HTTPS, ลายเซ็นแบบ public key, <code>database/mysql</code>, <code>database/redis</code>, <code>aws</code>, <code>packages/postgres</code>, public key ของ <code>packages/jwt</code>, <code>examples/service</code>'), 'OpenSSL 3.0+, <code>pkg-config</code>'],
+  ['<code>net/http2</code>', t('nghttp2 (<code>libnghttp2-dev</code>, on macOS <code>brew install libnghttp2</code>), <code>pkg-config</code>', 'nghttp2 (<code>libnghttp2-dev</code> ส่วน macOS ใช้ <code>brew install libnghttp2</code>), <code>pkg-config</code>')],
   ['<code>packages/sqlite</code>', 'SQLite 3.37+ (<code>libsqlite3-dev</code>)'],
   ['<code>compress/gzip</code>, <code>net/http/compress</code>', t('zlib (<code>zlib1g-dev</code> on Linux; macOS has it with the command line tools)', 'zlib (บน Linux ติดตั้ง <code>zlib1g-dev</code> ส่วน macOS มีมากับ command line tools)')],
   [t('<code>nexus get</code>, <code>nexus serve</code>', '<code>nexus get</code>, <code>nexus serve</code>'), t('<code>git</code>, and <code>curl</code> for a proxy', '<code>git</code> และ <code>curl</code> ถ้าใช้ proxy')],

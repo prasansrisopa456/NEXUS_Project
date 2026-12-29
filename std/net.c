@@ -346,6 +346,12 @@ static int32_t nothing_yet(int32_t answer) {
     return answer;
 }
 
+// Lets the other tasks run, when they share their thread with the one
+// that asks. Threads need no such help.
+void nxnet_let_others(void) {
+    if (nxrt_task_self() != NULL) nxrt_task_yield();
+}
+
 // Reads up to `room` bytes: how many, or 0 if the other side closed
 // the connection.
 int32_t nxnet_read(int32_t fd, char *into, int32_t room, int64_t wait) {

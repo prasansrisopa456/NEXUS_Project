@@ -1,0 +1,1237 @@
+// HTTP/2 (RFC 9113) for a server, by nghttp2: the handlers of
+// `std/net/http`, called with the same requests and giving the same
+// answers.
+//
+//     fn hello(request: &mut http.Request) -> http.Response {
+//         http.text(200, "hello")
+//     }
+//
+//     let mut router = http.router()
+//     http.route(&mut router, "GET", "/hello", bound(hello))
+//     http2.run(listener, http.handler(router), http2.limits())
+//
+// The connections are not encrypted (`h2c`), and a client must know that
+// the server speaks HTTP/2 ("prior knowledge"), as a proxy or another
+// service inside a network does. A browser does not: it speaks HTTP/2 only
+// over TLS.
+//
+// The requests of one connection are answered beside one another: quick
+// ones by the thread that has read them, and as soon as one takes long,
+// the others each by a task. nghttp2 makes and reads the frames, in
+// `http2.c`, from bytes that `std/net` reads and writes, so that a
+// connection waits here as one of HTTP/1.1 does. A program that uses this
+// module needs nghttp2 to build, found by `pkg-config`.
+//
+// Not here: TLS, a client, header fields after the body of an answer, a
+// push of the server, WebSocket over a stream, and the priorities that a
+// client gives its requests.
+
+import "std/net"
+import "std/net/http"
+import "std/sync"
+import "std/task"
+import "std/time"
+
+extern "../task.c" "pthread" fn nxtask_report(what: Ptr, message: Ptr)
+extern "../net.c" "pthread" fn nxnet_let_others()
+extern "http2.c" "pkg:libnghttp2" fn nxh2_new(now: i64, streams: i32, most_head: i64, most_body: i64, most_bodies: i64, head_time: i64, body_time: i64, idle_time: i64, write_time: i64, overhead: i64, resets: i32, resets_second: i32) -> Ptr
+extern "http2.c" "pkg:libnghttp2" fn nxh2_free(h: Ptr)
+extern "http2.c" "pkg:libnghttp2" fn nxh2_take(h: Ptr, now: i64, from: Ptr, count: i32) -> bool
+extern "http2.c" "pkg:libnghttp2" fn nxh2_give(h: Ptr, now: i64, into: Ptr, room: i32) -> i32
+extern "http2.c" "pkg:libnghttp2" fn nxh2_has_more(h: Ptr) -> bool
+extern "http2.c" "pkg:libnghttp2" fn nxh2_finished(h: Ptr) -> bool
+extern "http2.c" "pkg:libnghttp2" fn nxh2_look(h: Ptr, now: i64) -> i64
+extern "http2.c" "pkg:libnghttp2" fn nxh2_stop(h: Ptr)
+extern "http2.c" "pkg:libnghttp2" fn nxh2_ready(h: Ptr) -> i32
+extern "http2.c" "pkg:libnghttp2" fn nxh2_wrong(h: Ptr, id: i32) -> i32
+extern "http2.c" "pkg:libnghttp2" fn nxh2_head_length(h: Ptr, id: i32) -> i32
+extern "http2.c" "pkg:libnghttp2" fn nxh2_body_length(h: Ptr, id: i32) -> i32
+extern "http2.c" "pkg:libnghttp2" fn nxh2_take_head(h: Ptr, id: i32, into: Ptr)
+extern "http2.c" "pkg:libnghttp2" fn nxh2_take_body(h: Ptr, id: i32, into: Ptr)
+extern "http2.c" "pkg:libnghttp2" fn nxh2_let_go(h: Ptr, bytes: i32)
+extern "http2.c" "pkg:libnghttp2" fn nxh2_closed(h: Ptr) -> i32
+extern "http2.c" "pkg:libnghttp2" fn nxh2_hears(h: Ptr) -> bool
+extern "http2.c" "pkg:libnghttp2" fn nxh2_reset(h: Ptr, id: i32, code: i32)
+extern "http2.c" "pkg:libnghttp2" fn nxh2_add(h: Ptr, id: i32, from: Ptr, count: i32, last: bool)
+extern "http2.c" "pkg:libnghttp2" fn nxh2_waiting(h: Ptr, id: i32) -> i32
+extern "http2.c" "pkg:libnghttp2" fn nxh2_answer(h: Ptr, id: i32, head: Ptr, length: i32, with_body: bool)
+
+/// What clients can make a server use, and how long it waits for them.
+pub struct Limits {
+    /// The limits that HTTP/1.1 has too (`http.Limits`), for each
+    /// request. `head` counts 32 bytes more for each header field than
+    /// it has, as RFC 9113 does. `idle_time` is for a connection with no
+    /// request on it, and `connections` for the connections.
+    /// `park_after` is how long a connection keeps its thread for the
+    /// next request once every other is answered. `write_time` is for the
+    /// whole of an answer only while the client takes less than 1 MiB in
+    /// that time, on the whole connection: one that takes more gets all
+    /// that it has asked for. After `net.stop` it is for the whole again.
+    each: http.Limits,
+    /// The most requests of one connection at once. Handlers that still
+    /// run for a request that the client has given up count too. Less
+    /// than 1 is 1, here and for `handlers`.
+    streams: i32,
+    /// The most handlers that run at once, for all connections together;
+    /// a request beyond them waits for its turn.
+    handlers: i32,
+    /// The most bytes of bodies that one connection may have in the
+    /// server, on their way in or with a handler. A request that goes
+    /// beyond it is refused, and the client may send it again.
+    bodies: i64,
+    /// How many requests of a connection may be reset, by either side,
+    /// before the connection is ended, and how many more in each second.
+    /// 0 or less for `resets` is no limit.
+    resets: i32,
+    resets_second: i32,
+    /// Against floods of frames that ask for nothing, such as `PING`: the
+    /// connection is ended when the client has sent more than 8 times as
+    /// many bytes as this and the header fields and bodies of both sides
+    /// are together. 0 or less is no limit.
+    overhead: i64,
+}
+
+/// `http.limits()` for each request, 100 requests at once on a
+/// connection, 1024 handlers, 8 MiB of bodies for a connection, 1000
+/// resets and 33 more in a second, and 1 MiB of overhead.
+pub fn limits() -> Limits {
+    Limits { each: http.limits(), streams: 100, handlers: 1024, bodies: 8 * 1024 * 1024, resets: 1000, resets_second: 33, overhead: 1024 * 1024 }
+}
+
+// The error codes of HTTP/2 that are used here (RFC 9113, 7).
+const INTERNAL_ERROR: i32 = 2
+const REFUSED_STREAM: i32 = 7
+const CANCEL: i32 = 8
+
+// The most bytes that one read takes, and that are made ready to be
+// written at once.
+const READ_MOST: i32 = 16 * 1024
+const WRITE_MOST: i32 = 64 * 1024
+// What a turn on the loop may write before it asks for a thread, and how
+// often a turn may start over: then others are to have theirs.
+const LOOP_WRITES: i32 = 4
+const ROUNDS: i32 = 16
+// A handler that takes longer than this is slow. While most of a
+// connection's are, each request has a task at once, and none waits until
+// the loop takes the connection: a slow one adds 1 to the count of the
+// connection, up to `SLOW_MOST`, and a quick one takes 1 off. It has to
+// be most of them: on a busy machine a quick one is stopped in the middle
+// now and then.
+const SLOW: i64 = time.MILLISECOND
+const SLOW_MOST: i32 = 16
+// How long a connection that has said `GOAWAY` waits for its client to
+// close: closed at once, the system could throw away what the client has
+// not read yet. Go waits as long.
+const LEAVE_TIME: i64 = time.SECOND
+
+const FOREVER: i64 = 9223372036854775807
+
+// ---- the handlers ----
+
+// A request on its way to its handler.
+struct Job {
+    stream: i32,
+    request: http.Request,
+    // The bytes of the body, for the count of the connection.
+    bytes: i32,
+}
+
+// An answer on its way back.
+struct Answer {
+    stream: i32,
+    bytes: i32,
+    response: http.Response,
+    slow: bool,
+}
+
+// What the handlers of one connection have to do with its turns.
+struct Papers {
+    answers: List<Answer>,
+    // The requests of one round, for the thread that has read them: the
+    // last is the next.
+    jobs: List<Job>,
+    // That thread has the connection, or finds it lent to nobody else,
+    // when it is done: its answers need not wake anyone.
+    lent: bool,
+}
+
+struct Desk {
+    papers: sync.Mutex<Papers>,
+    // Wakes the connection.
+    bell: net.Sender,
+}
+
+// A job that waits, between the one before it and the one after it.
+struct Waiting {
+    job: Job,
+    desk: Shared<Desk>,
+    before: Option<Handle<Waiting>>,
+    after: Option<Handle<Waiting>>,
+}
+
+// The jobs that wait, in the order they came. A connection can take one
+// of its own out from the middle, when its client has gone: what waits
+// is held for clients that are there, and never more than `streams` for
+// each connection that is open.
+struct Queue {
+    waiting: Arena<Waiting>,
+    first: Option<Handle<Waiting>>,
+    last: Option<Handle<Waiting>>,
+    // The tasks that work or are being started.
+    running: i32,
+}
+
+struct Works {
+    handler: Bound<fn(&mut http.Request) -> http.Response>,
+    most: i32,
+    queue: sync.Mutex<Queue>,
+}
+
+fn put_answer(papers: &mut Papers, answer: Answer) {
+    list_push(&mut papers.answers, answer)
+}
+
+fn take_answers(papers: &mut Papers, unused: i32) -> List<Answer> {
+    if list_len(&papers.answers) == 0 { list_new() } else { exchange(&mut papers.answers, list_new()) }
+}
+
+// The connection is back in a turn. What its thread has not begun.
+fn end_loan(papers: &mut Papers, unused: i32) -> List<Job> {
+    papers.lent = false
+    if list_len(&papers.jobs) == 0 { list_new() } else { exchange(&mut papers.jobs, list_new()) }
+}
+
+fn put_jobs(papers: &mut Papers, jobs: List<Job>) {
+    papers.lent = true
+    exchange(&mut papers.jobs, jobs)
+}
+
+// What a thread does after an answer: wake the connection, which has gone
+// on without it, and the next request.
+struct Step {
+    wake: bool,
+    job: Option<Job>,
+}
+
+fn step(papers: &mut Papers, done: Option<Answer>) -> Step {
+    let mut wake = false
+    match done {
+        Option.Some(answer) => {
+            list_push(&mut papers.answers, answer)
+            wake = !papers.lent
+        },
+        Option.None => {},
+    }
+    Step { wake: wake, job: if list_len(&papers.jobs) == 0 { Option.None } else { Option.Some(list_pop(&mut papers.jobs)) } }
+}
+
+// What is posted says nothing: it wakes the connection.
+fn wake(desk: &Desk) {
+    net.post(&desk.bell, string_new())
+}
+
+fn hand_back(desk: &Desk, answer: Answer) {
+    sync.with(&desk.papers, answer, put_answer)
+    wake(desk)
+}
+
+// Where a job was put, and whether one more task should work.
+struct Placed {
+    at: Handle<Waiting>,
+    start: bool,
+}
+
+struct Queued {
+    job: Job,
+    desk: Shared<Desk>,
+    most: i32,
+}
+
+// A job that has left the queue, and where its answer goes.
+struct Taken {
+    job: Job,
+    desk: Shared<Desk>,
+}
+
+fn queue_job(queue: &mut Queue, queued: Queued) -> Placed {
+    let last = queue.last
+    let at = arena_add(&mut queue.waiting, Waiting { job: queued.job, desk: queued.desk, before: last, after: Option.None })
+    match last {
+        Option.Some(last) => queue.waiting[last].after = Option.Some(at),
+        Option.None => queue.first = Option.Some(at),
+    }
+    queue.last = Option.Some(at)
+    let start = queue.running < queued.most
+    if start {
+        queue.running += 1
+    }
+    Placed { at: at, start: start }
+}
+
+// Takes a job out of the queue, or nothing if a task has it already.
+fn take_job(queue: &mut Queue, at: Handle<Waiting>) -> Option<Taken> {
+    if !arena_has(&queue.waiting, at) {
+        return Option.None
+    }
+    let taken = arena_remove(&mut queue.waiting, at)
+    match taken.before {
+        Option.Some(before) => queue.waiting[before].after = taken.after,
+        Option.None => queue.first = taken.after,
+    }
+    match taken.after {
+        Option.Some(after) => queue.waiting[after].before = taken.before,
+        Option.None => queue.last = taken.before,
+    }
+    Option.Some(Taken { job: taken.job, desk: taken.desk })
+}
+
+fn next_job(queue: &mut Queue) -> Option<Taken> {
+    match queue.first {
+        Option.Some(first) => take_job(queue, first),
+        Option.None => Option.None,
+    }
+}
+
+// The next job, or none and one task fewer.
+fn job_or_end(queue: &mut Queue, unused: i32) -> Option<Taken> {
+    match next_job(queue) {
+        Option.Some(job) => Option.Some(job),
+        Option.None => {
+            queue.running -= 1
+            Option.None
+        },
+    }
+}
+
+// No thread was to be had. If no task is left, all the jobs that wait:
+// another start may have failed just before and left its job for the
+// task that this one was to be.
+fn jobs_or_leave(queue: &mut Queue, unused: i32) -> List<Taken> {
+    let mut left: List<Taken> = list_new()
+    queue.running -= 1
+    if queue.running > 0 {
+        return left
+    }
+    loop {
+        match next_job(queue) {
+            Option.Some(job) => list_push(&mut left, job),
+            Option.None => return left,
+        }
+    }
+}
+
+// `held.now` is the time now, and becomes that after the handler.
+fn answer_of(works: &Works, job: Job, held: &mut Hold) -> Answer {
+    let mut job = job
+    let response = http.answer_to(&works.handler, &mut job.request)
+    let ended = time.steady()
+    let slow = ended - held.now > SLOW
+    held.now = ended
+    Answer { stream: job.stream, bytes: job.bytes, response: response, slow: slow }
+}
+
+// Tasks that share one thread have to let go of it, or a queue that fills
+// as fast as it empties keeps the first turns of new connections waiting:
+// after each millisecond of handlers that one task has called. The time
+// that is now, and since when this task has it.
+struct Hold {
+    now: i64,
+    since: i64,
+}
+
+fn hold() -> Hold {
+    let now = time.steady()
+    Hold { now: now, since: now }
+}
+
+fn take_turns(held: &mut Hold) {
+    if held.now - held.since > SLOW {
+        unsafe { nxnet_let_others() }
+        held.now = time.steady()
+        held.since = held.now
+    }
+}
+
+fn work(works: &Shared<Works>) {
+    let mut held = hold()
+    loop {
+        match sync.with(&works.queue, 0, job_or_end) {
+            Option.Some(taken) => {
+                held.now = time.steady()
+                hand_back(&*taken.desk, answer_of(&*works, taken.job, &mut held))
+                take_turns(&mut held)
+            },
+            Option.None => return,
+        }
+    }
+}
+
+// Whether the thread that asks may work as one of the tasks, which it
+// does until it calls `job_or_end` and gets nothing. What waits in the
+// queue is no reason against it: each of those has its task already, or
+// there are `most`, and this thread takes from the queue too when it has
+// done its own. To refuse while anything waited, once here, kept a busy
+// server at a tenth of its speed: one full queue sent the next requests
+// there too, each with a task to start, and so it never emptied.
+fn may_work(queue: &mut Queue, most: i32) -> bool {
+    if queue.running >= most {
+        return false
+    }
+    queue.running += 1
+    true
+}
+
+// The requests at a desk, for the thread that has read them.
+struct Batch {
+    works: Shared<Works>,
+    desk: Shared<Desk>,
+}
+
+// The work of `Turn.Beside`. The turn after it finds the answers. If a
+// handler takes long, the connection goes on without this thread, and
+// starts a task for each request that is left here.
+fn work_batch(batch: &Batch) {
+    let mut done: Option<Answer> = Option.None
+    let mut held = hold()
+    loop {
+        let next = sync.with(&batch.desk.papers, done, step)
+        if next.wake {
+            wake(&*batch.desk)
+        }
+        match next.job {
+            Option.Some(job) => {
+                take_turns(&mut held)
+                done = Option.Some(answer_of(&*batch.works, job, &mut held))
+            },
+            Option.None => break,
+        }
+    }
+    work(&batch.works)
+}
+
+// Gives a job to the tasks. Where it waits, for `take_job`.
+fn hand_over(server: &Server, job: Job, desk: &Shared<Desk>) -> Handle<Waiting> {
+    let placed = sync.with(&server.works.queue, Queued { job: job, desk: clone(desk), most: server.works.most }, queue_job)
+    if placed.start && !task.start(&server.group, bind(clone(&server.works), work)) {
+        for left in &sync.with(&server.works.queue, 0, jobs_or_leave) {
+            hand_back(&*left.desk, Answer { stream: left.job.stream, bytes: left.job.bytes, response: http.status_only(503), slow: false })
+        }
+    }
+    placed.at
+}
+
+// ---- a connection ----
+
+struct Server {
+    works: Shared<Works>,
+    limits: Limits,
+    // The tasks of the handlers.
+    group: task.Group,
+}
+
+// A request that a handler has or is to have.
+struct Flight {
+    stream: i32,
+    head_only: bool,
+    // Where it waits, once it is in the queue of the server.
+    at: Option<Handle<Waiting>>,
+}
+
+// An answer whose body is sent as it is posted.
+struct Live {
+    stream: i32,
+    box: net.Mailbox,
+    beat: bool,
+    beat_at: i64,
+}
+
+// What the server keeps for a connection.
+struct Session {
+    // NULL before the first turn.
+    handle: Ptr,
+    // One that the handlers post to; what they have answered is at the
+    // desk.
+    desk: Option<Shared<Desk>>,
+    // Where its requests wait for their handlers.
+    works: Option<Shared<Works>>,
+    // The requests that were read in this turn, and whether the last turn
+    // left some to its thread.
+    fresh: List<Job>,
+    lent: bool,
+    // Above 0 while its handlers are slow.
+    slow: i32,
+    flights: List<Flight>,
+    // The requests that wait for a handler or have one, also those whose
+    // stream closed while the handler ran.
+    working: i32,
+    lives: List<Live>,
+    // What is being sent, how much of it has gone, and the time by which
+    // all of it must, 0 while the client takes what comes.
+    out: String,
+    sent: i32,
+    out_by: i64,
+    // The server stops, and the client was told.
+    stopped: bool,
+    // Nothing more is said, and the connection closes when its client
+    // does, or at this time: 0 before that.
+    leave_by: i64,
+    remote: String,
+    // The `date` of the answers, and the second it is for.
+    date: String,
+    dated: i64,
+}
+
+fn session() -> Session {
+    Session { handle: ptr_null(), desk: Option.None, works: Option.None, fresh: list_new(), lent: false, slow: 0, flights: list_new(), working: 0, lives: list_new(), out: string_new(), sent: 0, out_by: 0, stopped: false, leave_by: 0, remote: string_new(), date: string_new(), dated: -1 }
+}
+
+// Takes a request back that no handler has yet. The bytes of its body,
+// or -1 if a handler has it.
+fn withdraw(session: &Session, at: Option<Handle<Waiting>>) -> i32 {
+    let at = match at {
+        Option.Some(at) => at,
+        Option.None => return -1,
+    }
+    let works = &session.works
+    let taken = match works {
+        Option.Some(works) => sync.with(&works.queue, at, take_job),
+        Option.None => Option.None,
+    }
+    match taken {
+        Option.Some(taken) => taken.job.bytes,
+        Option.None => -1,
+    }
+}
+
+impl Drop for Session {
+    fn drop(self: &mut Session) {
+        // Nobody waits for these any more, and what they hold is not to
+        // be kept until a handler is free.
+        while list_len(&self.flights) > 0 {
+            let flight = list_pop(&mut self.flights)
+            withdraw(self, flight.at)
+        }
+        let desk = &self.desk
+        match desk {
+            Option.Some(desk) => {
+                sync.with(&desk.papers, 0, end_loan)
+            },
+            Option.None => {},
+        }
+        if !ptr_is_null(self.handle) {
+            unsafe { nxh2_free(self.handle) }
+            self.handle = ptr_null()
+        }
+    }
+}
+
+/// Accepts connections until `net.stop` is called, and answers every
+/// request with `handler`, as `http.run` does for HTTP/1.1: the same
+/// handler serves both. The connections are those of clients that speak
+/// HTTP/2 at once, without TLS.
+///
+/// The thread that has read requests calls their handlers, one after the
+/// other. If they take longer than a millisecond or two, the connection
+/// goes on without that thread, and each request that still waits gets a
+/// task: so a slow handler holds nobody up. One that fails is answered
+/// with 500. A connection has no thread while its client is quiet
+/// (`park_after`).
+///
+/// An answer of `http.streamed` or `http.events` is sent as it is posted;
+/// one of `http.switch_protocols` is answered with 500, since HTTP/2 has
+/// no such thing.
+///
+/// After `net.stop` every client is told `GOAWAY`, the handlers that run
+/// finish and their answers are sent, and what has not come whole is
+/// refused.
+pub fn run(listener: net.Listener, handler: Bound<fn(&mut http.Request) -> http.Response>, limits: Limits) {
+    let mut limits = limits
+    if limits.streams < 1 {
+        limits.streams = 1
+    }
+    if limits.handlers < 1 {
+        limits.handlers = 1
+    }
+    let most = limits.each.connections
+    let works = shared_new(Works { handler: handler, most: limits.handlers, queue: sync.mutex(Queue { waiting: arena_new(), first: Option.None, last: Option.None, running: 0 }) })
+    // The times of a connection are kept here, so `serve_turns` has none.
+    net.serve_turns(listener, bind(Server { works: works, limits: limits, group: task.group() }, on_turn), session, most, 0)
+}
+
+fn due(length: i64) -> i64 {
+    let now = time.steady()
+    if length <= 0 || length > FOREVER - now {
+        return FOREVER
+    }
+    now + length
+}
+
+fn begin(server: &Server, conn: &mut net.Conn, session: &mut Session) -> bool {
+    let limits = &server.limits
+    let each = &limits.each
+    session.handle = unsafe { nxh2_new(time.steady(), limits.streams, each.head as i64, each.body as i64, limits.bodies, each.head_time, each.body_time, each.idle_time, each.write_time, limits.overhead, limits.resets, limits.resets_second) }
+    if ptr_is_null(session.handle) {
+        return false
+    }
+    // Only empty messages are posted to it.
+    let box = net.mailbox(1)
+    session.works = Option.Some(clone(&server.works))
+    session.desk = Option.Some(shared_new(Desk { papers: sync.mutex(Papers { answers: list_new(), jobs: list_new(), lent: false }), bell: net.sender(&box) }))
+    session.remote = net.peer(conn).host
+    net.attach(conn, box)
+}
+
+// Work that a round has done, or what it found: nothing, something, or
+// that the connection is over.
+enum Did {
+    Nothing,
+    Something,
+    Failed,
+}
+
+// What a turn of a connection does: everything that can be done now, in
+// rounds, since one thing makes room for another.
+fn on_turn(server: &Server, conn: &mut net.Conn, session: &mut Session, on: net.On) -> net.Turn {
+    if ptr_is_null(session.handle) && !begin(server, conn, session) {
+        return net.Turn.Close
+    }
+    let on_loop = match on {
+        net.On.Loop => true,
+        net.On.Thread => false,
+    }
+    if session.lent {
+        // Its thread has done them, or a handler takes long and the loop
+        // has taken the connection: then each that is left gets a task.
+        session.lent = false
+        let desk = &session.desk
+        let left = match desk {
+            Option.Some(desk) => sync.with(&desk.papers, 0, end_loan),
+            Option.None => list_new(),
+        }
+        if list_len(&left) > 0 {
+            spread(server, session, left)
+        }
+    }
+    // What a turn on the loop has read goes to its handlers before more is
+    // read: the next read may find that the client has gone, which ends
+    // the connection, and the requests with it.
+    if !on_loop && list_len(&session.fresh) > 0 {
+        match give_out(server, session) {
+            Option.Some(beside) => return beside,
+            Option.None => {},
+        }
+    }
+    let mut writes = 0
+    let mut next: i64 = FOREVER
+    // A round has found nothing to do.
+    let mut settled = false
+    for round in 0..ROUNDS {
+        if session.leave_by != 0 {
+            return leave(conn, session)
+        }
+        if net.stopping() && !session.stopped {
+            stop(session)
+        }
+        let mut moved = false
+        let now = time.steady()
+        // Before the answers are looked for: a post after this one is
+        // seen by another turn.
+        net.take_mail(conn)
+        if send_answers(conn, session, &server.limits) {
+            moved = true
+        }
+        if feed(session, server.limits.each.beat_time) {
+            moved = true
+        }
+        match put_out(conn, session, &server.limits, now) {
+            Did.Nothing => {},
+            Did.Something => {
+                moved = true
+                writes += 1
+            },
+            Did.Failed => return net.Turn.Close,
+        }
+        if unsafe { nxh2_finished(session.handle) } && session.sent == string_len(&session.out) {
+            net.end_writing(conn)
+            session.leave_by = due(LEAVE_TIME)
+            continue
+        }
+        // The times that have passed, after the writing: a stream has one
+        // for what its client did not take. 0 is for one that asks for
+        // another round.
+        next = unsafe { nxh2_look(session.handle, now) }
+        // What is read may ask for an answer, so nothing is while the
+        // client does not take what it has. Nor is it while a `GOAWAY`
+        // waits to be sent: it names the last request that is answered,
+        // and one that is read now would come after it.
+        let mut full = false
+        if session.sent == string_len(&session.out) && unsafe { nxh2_hears(session.handle) } {
+            // After something was sent, the rest of it comes first.
+            let at_once: i64 = 1
+            let wait = if unsafe { nxh2_has_more(session.handle) } { at_once } else { patience(session, on_loop, server.limits.each.park_after, next, now) }
+            match take_in(conn, session, wait) {
+                Read.Nothing => {},
+                Read.Some => moved = true,
+                Read.Full => {
+                    moved = true
+                    full = true
+                },
+                Read.Failed => return net.Turn.Close,
+            }
+        }
+        // Those that the client has given up leave their places to the
+        // requests that came after them.
+        forget(session)
+        if start_requests(server, session) {
+            moved = true
+        }
+        if list_len(&session.fresh) > 0 {
+            // Handlers run on no loop; to start tasks for them needs no
+            // thread.
+            if on_loop && session.slow == 0 {
+                return net.Turn.Thread
+            }
+            match give_out(server, session) {
+                Option.Some(beside) => return beside,
+                Option.None => {},
+            }
+        }
+        if on_loop && (full || writes >= LOOP_WRITES) {
+            return net.Turn.Thread
+        }
+        if !moved && next != 0 {
+            settled = true
+            break
+        }
+    }
+    if session.leave_by != 0 {
+        return leave(conn, session)
+    }
+    for live in &session.lives {
+        if live.beat && live.beat_at < next {
+            next = live.beat_at
+        }
+    }
+    if session.sent < string_len(&session.out) {
+        return net.Turn.WaitToWrite(if next == 0 || session.out_by < next { session.out_by } else { next })
+    }
+    if !settled || unsafe { nxh2_has_more(session.handle) } {
+        // The rounds are over and the work is not, or it is not known:
+        // the last round may have made room for what was posted, which
+        // rings no more. There is room to write, so the next turn comes
+        // when others have had theirs.
+        return net.Turn.WaitToWrite(next)
+    }
+    net.Turn.WaitOrStop(next)
+}
+
+// The end of a connection to which nothing more is said.
+fn leave(conn: &mut net.Conn, session: &Session) -> net.Turn {
+    let mut unread = string_new()
+    net.read_within(conn, 1)
+    match conn.read(&mut unread, READ_MOST) {
+        Result.Ok(count) => if count == 0 {
+            return net.Turn.Close
+        },
+        Result.Err(error) => if !net.timed_out(&error) {
+            return net.Turn.Close
+        },
+    }
+    if time.steady() >= session.leave_by {
+        return net.Turn.Close
+    }
+    net.Turn.WaitOrStop(session.leave_by)
+}
+
+fn stop(session: &mut Session) {
+    session.stopped = true
+    unsafe { nxh2_stop(session.handle) }
+    // They have no end of their own to wait for.
+    for live in &session.lives {
+        unsafe { nxh2_reset(session.handle, live.stream, CANCEL) }
+    }
+    exchange(&mut session.lives, list_new())
+}
+
+enum Read {
+    Nothing,
+    Some,
+    Full,
+    Failed,
+}
+
+fn take_in(conn: &mut net.Conn, session: &mut Session, wait: i64) -> Read {
+    let mut bytes = string_new()
+    net.read_within(conn, wait)
+    let count = match conn.read(&mut bytes, READ_MOST) {
+        Result.Ok(count) => count,
+        Result.Err(error) => return if net.timed_out(&error) { Read.Nothing } else { Read.Failed },
+    }
+    if count == 0 || !unsafe { nxh2_take(session.handle, time.steady(), string_ptr(&bytes), count) } {
+        return Read.Failed
+    }
+    if count == READ_MOST { Read.Full } else { Read.Some }
+}
+
+// How long a read may wait. On a thread, for the next request, if there
+// is nothing else that the connection waits for: what would tell it of an
+// answer finds it only when it waits without a thread. Else no time.
+fn patience(session: &Session, on_loop: bool, quiet: i64, next: i64, now: i64) -> i64 {
+    if on_loop || quiet <= 0 || net.stopping() || list_len(&session.flights) > 0 || list_len(&session.lives) > 0 {
+        return 1
+    }
+    let left = next - now
+    if left < 1 {
+        1
+    } else if left < quiet {
+        left
+    } else {
+        quiet
+    }
+}
+
+// The requests that this turn has read, to those who call their handlers:
+// this thread, or, if there are as many as may be already or the handlers
+// have taken long, the queue.
+fn give_out(server: &Server, session: &mut Session) -> Option<net.Turn> {
+    let desk = &session.desk
+    let desk = match desk {
+        Option.Some(desk) => clone(desk),
+        Option.None => return Option.None,
+    }
+    let mut fresh = exchange(&mut session.fresh, list_new())
+    if session.slow > 0 || !sync.with(&server.works.queue, server.works.most, may_work) {
+        spread(server, session, fresh)
+        return Option.None
+    }
+    // The first is to be the last.
+    let mut turned: List<Job> = list_new()
+    while list_len(&fresh) > 0 {
+        list_push(&mut turned, list_pop(&mut fresh))
+    }
+    sync.with(&desk.papers, turned, put_jobs)
+    session.lent = true
+    Option.Some(net.Turn.Beside(bind(Batch { works: clone(&server.works), desk: desk }, work_batch)))
+}
+
+// To the queue of the server, in the order they came.
+fn spread(server: &Server, session: &mut Session, jobs: List<Job>) {
+    let desk = &session.desk
+    let desk = match desk {
+        Option.Some(desk) => clone(desk),
+        Option.None => return,
+    }
+    let mut jobs = jobs
+    let mut turned: List<Job> = list_new()
+    while list_len(&jobs) > 0 {
+        list_push(&mut turned, list_pop(&mut jobs))
+    }
+    while list_len(&turned) > 0 {
+        let job = list_pop(&mut turned)
+        let stream = job.stream
+        let place = hand_over(server, job, &desk)
+        for i in 0..list_len(&session.flights) {
+            let flight = &mut session.flights[i]
+            if flight.stream == stream {
+                flight.at = Option.Some(place)
+                break
+            }
+        }
+    }
+}
+
+// Makes the frames and writes what the client takes of them.
+fn put_out(conn: &mut net.Conn, session: &mut Session, limits: &Limits, now: i64) -> Did {
+    let mut did = Did.Nothing
+    if session.sent == string_len(&session.out) {
+        if string_len(&session.out) > 0 {
+            exchange(&mut session.out, string_new())
+            session.sent = 0
+            session.out_by = 0
+        }
+        if !unsafe { nxh2_has_more(session.handle) } {
+            return did
+        }
+        unsafe {
+            let count = nxh2_give(session.handle, now, string_spare(&mut session.out, WRITE_MOST), WRITE_MOST)
+            if count < 0 {
+                return Did.Failed
+            }
+            string_added(&mut session.out, count)
+        }
+    }
+    while session.sent < string_len(&session.out) {
+        let count = match net.write_part(conn, &session.out, session.sent, 0) {
+            Result.Ok(count) => count,
+            Result.Err(_) => return Did.Failed,
+        }
+        if count == 0 {
+            if session.out_by == 0 {
+                session.out_by = due(limits.each.write_time)
+            }
+            return if now >= session.out_by { Did.Failed } else { did }
+        }
+        session.sent += count
+        did = Did.Something
+    }
+    did
+}
+
+// Lets go of what belongs to streams that have closed.
+fn forget(session: &mut Session) {
+    loop {
+        let id = unsafe { nxh2_closed(session.handle) }
+        if id == 0 {
+            return
+        }
+        match flight_of(session, id) {
+            Option.Some(flight) => {
+                let bytes = withdraw(session, flight.at)
+                if bytes >= 0 {
+                    session.working -= 1
+                    unsafe { nxh2_let_go(session.handle, bytes) }
+                }
+            },
+            Option.None => {},
+        }
+        for at in 0..list_len(&session.lives) {
+            if session.lives[at].stream == id {
+                list_remove(&mut session.lives, at)
+                break
+            }
+        }
+    }
+}
+
+fn flight_of(session: &mut Session, id: i32) -> Option<Flight> {
+    for at in 0..list_len(&session.flights) {
+        if session.flights[at].stream == id {
+            return Option.Some(list_remove(&mut session.flights, at))
+        }
+    }
+    Option.None
+}
+
+// ---- requests ----
+
+// Gives the requests that have come to their handlers.
+fn start_requests(server: &Server, session: &mut Session) -> bool {
+    let mut any = false
+    loop {
+        let id = unsafe { nxh2_ready(session.handle) }
+        if id == 0 {
+            return any
+        }
+        any = true
+        let wrong = unsafe { nxh2_wrong(session.handle, id) }
+        if wrong != 0 {
+            answer(session, id, http.status_only(wrong), false)
+            continue
+        }
+        // As many handlers as streams may be open run already, for
+        // streams that the client has reset.
+        if session.working >= server.limits.streams {
+            unsafe { nxh2_reset(session.handle, id, REFUSED_STREAM) }
+            continue
+        }
+        let head = take_head(session, id)
+        let body = take_body(session, id)
+        let bytes = string_len(&body)
+        match request_of(&head, body, &session.remote) {
+            Result.Err(status) => {
+                unsafe { nxh2_let_go(session.handle, bytes) }
+                answer(session, id, http.status_only(status), false)
+            },
+            Result.Ok(request) => start_one(session, id, request, bytes),
+        }
+    }
+}
+
+fn start_one(session: &mut Session, id: i32, request: http.Request, bytes: i32) {
+    list_push(&mut session.flights, Flight { stream: id, head_only: is(&request.method, "HEAD"), at: Option.None })
+    session.working += 1
+    list_push(&mut session.fresh, Job { stream: id, request: request, bytes: bytes })
+}
+
+fn take_head(session: &Session, id: i32) -> String {
+    let mut head = string_new()
+    unsafe {
+        let length = nxh2_head_length(session.handle, id)
+        nxh2_take_head(session.handle, id, string_spare(&mut head, length))
+        string_added(&mut head, length)
+    }
+    head
+}
+
+fn take_body(session: &Session, id: i32) -> String {
+    let mut body = string_new()
+    unsafe {
+        let length = nxh2_body_length(session.handle, id)
+        nxh2_take_body(session.handle, id, string_spare(&mut body, length))
+        string_added(&mut body, length)
+    }
+    body
+}
+
+fn is(text: &String, expected: str) -> bool {
+    if string_len(text) != str_len(expected) {
+        return false
+    }
+    for i in 0..string_len(text) {
+        if string_byte(text, i) != str_byte(expected, i) {
+            return false
+        }
+    }
+    true
+}
+
+fn end_of(head: &String, from: i32) -> i32 {
+    let mut at = from
+    while string_byte(head, at) != 0 {
+        at += 1
+    }
+    at
+}
+
+// The request that `head` is: a name, a zero byte, a value, and a zero
+// byte for each header field, those of HTTP/2 itself first, which start
+// with `:`. The error is the status to answer with.
+fn request_of(head: &String, body: String, remote: &String) -> Result<http.Request, i32> {
+    let mut method = string_new()
+    let mut target = string_new()
+    let mut headers: List<http.Header> = list_new()
+    // `:authority` is what `Host` is in HTTP/1.1, and goes before it.
+    let mut named = false
+    let mut cookie = -1
+    let mut at = 0
+    while at < string_len(head) {
+        let middle = end_of(head, at)
+        let end = end_of(head, middle + 1)
+        let name = string_slice(head, at, middle)
+        let value = string_slice(head, middle + 1, end)
+        at = end + 1
+        if is(&name, ":method") {
+            method = value
+        } else if is(&name, ":path") {
+            target = value
+        } else if is(&name, ":authority") {
+            named = true
+            list_push(&mut headers, http.Header { name: string_from("host"), value: value })
+        } else if string_byte(&name, 0) == ':' || named && is(&name, "host") {
+            continue
+        } else if is(&name, "cookie") && cookie >= 0 {
+            // HTTP/2 may send one header in parts (RFC 9113, 8.2.3).
+            let whole = &mut headers[cookie]
+            string_push_str(&mut whole.value, "; ")
+            string_append(&mut whole.value, &value)
+        } else {
+            if is(&name, "cookie") {
+                cookie = list_len(&headers)
+            }
+            list_push(&mut headers, http.Header { name: name, value: value })
+        }
+    }
+    http.received(method, &target, headers, body, string_clone(remote), false)
+}
+
+// ---- answers ----
+
+// Sends what the handlers have answered.
+fn send_answers(conn: &mut net.Conn, session: &mut Session, limits: &Limits) -> bool {
+    let desk = &session.desk
+    let answers = match desk {
+        Option.Some(desk) => sync.with(&desk.papers, 0, take_answers),
+        Option.None => return false,
+    }
+    let mut answers = answers
+    let any = list_len(&answers) > 0
+    while list_len(&answers) > 0 {
+        let given = list_pop(&mut answers)
+        session.working -= 1
+        unsafe { nxh2_let_go(session.handle, given.bytes) }
+        if !given.slow {
+            session.slow -= if session.slow > 0 { 1 } else { 0 }
+        } else if session.slow < SLOW_MOST {
+            session.slow += 1
+        }
+        let flight = match flight_of(session, given.stream) {
+            Option.Some(flight) => flight,
+            Option.None => continue,
+        }
+        let mut response = given.response
+        match http.take_stream(&mut response) {
+            Option.Some(box) => begin_live(conn, session, given.stream, &response, box, flight.head_only, limits),
+            Option.None => answer(session, given.stream, response, flight.head_only),
+        }
+    }
+    any
+}
+
+// The header fields that are the server's to say, or that HTTP/2 does not
+// have (RFC 9113, 8.2.2).
+fn is_ours(name: &String) -> bool {
+    is(name, "content-length") || is(name, "connection") || is(name, "transfer-encoding") || is(name, "keep-alive") || is(name, "proxy-connection") || is(name, "upgrade")
+}
+
+fn is_name(byte: i32) -> bool {
+    if byte >= 'a' && byte <= 'z' || byte >= '0' && byte <= '9' || byte == '-' || byte == '_' || byte == '.' {
+        return true
+    }
+    byte == '!' || byte >= '#' && byte <= '\'' || byte == '*' || byte == '+' || byte == '^' || byte == '`' || byte == '|' || byte == '~'
+}
+
+fn push_field(out: &mut String, name: str, value: &String) {
+    string_push_str(out, name)
+    string_push(out, 0)
+    string_append(out, value)
+    string_push(out, 0)
+}
+
+// A header of the program. The name in small letters, as HTTP/2 has them;
+// a byte that a name or a value may not have is left out, or a space.
+fn push_header(out: &mut String, header: &http.Header) {
+    let mut name = string_new()
+    for i in 0..string_len(&header.name) {
+        let byte = string_byte(&header.name, i)
+        let small = if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }
+        if is_name(small) {
+            string_push(&mut name, small)
+        }
+    }
+    if string_len(&name) == 0 || is_ours(&name) {
+        return
+    }
+    // A value has no space around it.
+    let value = &header.value
+    let mut first = 0
+    let mut last = string_len(value)
+    while first < last && string_byte(value, first) <= ' ' {
+        first += 1
+    }
+    while last > first && string_byte(value, last - 1) <= ' ' {
+        last -= 1
+    }
+    string_append(out, &name)
+    string_push(out, 0)
+    for i in first..last {
+        let byte = string_byte(value, i)
+        string_push(out, if byte == '\r' || byte == '\n' || byte == 0 { ' ' } else { byte })
+    }
+    string_push(out, 0)
+}
+
+fn number(value: i64) -> String {
+    let mut text = string_new()
+    string_push_int(&mut text, value)
+    text
+}
+
+// `length` is that of the body, or below zero if it is not known.
+fn head_of(session: &mut Session, response: &http.Response, length: i64) -> String {
+    let second = time.unix()
+    if second != session.dated {
+        session.dated = second
+        session.date = time.http_date(second)
+    }
+    let mut out = string_new()
+    push_field(&mut out, ":status", &number(response.status as i64))
+    for header in &response.headers {
+        push_header(&mut out, header)
+    }
+    if length >= 0 && !bodiless(response.status) {
+        push_field(&mut out, "content-length", &number(length))
+    }
+    push_field(&mut out, "date", &session.date)
+    push_field(&mut out, "server", &string_from("nexus"))
+    out
+}
+
+fn bodiless(status: i32) -> bool {
+    status == 204 || status == 304
+}
+
+// Says on stderr why a handler's answer cannot be sent, and gives the one
+// that is sent instead.
+fn unfit(why: str) -> http.Response {
+    let what = string_from("handler")
+    let why = string_from(why)
+    unsafe { nxtask_report(string_cstr(&what), string_cstr(&why)) }
+    http.status_only(500)
+}
+
+fn is_status(status: i32) -> bool {
+    status >= 200 && status <= 999
+}
+
+fn answer(session: &mut Session, id: i32, response: http.Response, head_only: bool) {
+    let response = if !http.is_whole(&response) {
+        unfit("an answer that switches the protocol needs HTTP/1.1")
+    } else if !is_status(response.status) {
+        unfit("an answer has a status from 200 to 999")
+    } else {
+        response
+    }
+    let head = head_of(session, &response, string_len(&response.body) as i64)
+    let with_body = !head_only && !bodiless(response.status) && string_len(&response.body) > 0
+    unsafe {
+        nxh2_answer(session.handle, id, string_ptr(&head), string_len(&head), with_body)
+        if with_body {
+            nxh2_add(session.handle, id, string_ptr(&response.body), string_len(&response.body), true)
+        }
+    }
+}
+
+// Starts an answer whose body comes from `box`. For `HEAD`, or a status
+// with no body, the mailbox ends here.
+fn begin_live(conn: &mut net.Conn, session: &mut Session, id: i32, response: &http.Response, box: net.Mailbox, head_only: bool, limits: &Limits) {
+    if !is_status(response.status) {
+        answer(session, id, unfit("an answer has a status from 200 to 999"), head_only)
+        return
+    }
+    let with_body = !head_only && !bodiless(response.status)
+    let head = head_of(session, response, -1)
+    unsafe { nxh2_answer(session.handle, id, string_ptr(&head), string_len(&head), with_body) }
+    if !with_body {
+        return
+    }
+    if session.stopped || !net.also_wake(conn, &box) {
+        unsafe { nxh2_reset(session.handle, id, CANCEL) }
+        return
+    }
+    list_push(&mut session.lives, Live { stream: id, box: box, beat: http.beats(response), beat_at: due(limits.each.beat_time) })
+}
+
+// Takes what was posted to the answers that are sent as they are made,
+// each once its client has taken what was posted before: until then the
+// mailbox holds it, and says no when it is full.
+fn feed(session: &mut Session, beat_time: i64) -> bool {
+    let mut any = false
+    let mut at = 0
+    while at < list_len(&session.lives) {
+        let live = &mut session.lives[at]
+        if unsafe { nxh2_waiting(session.handle, live.stream) } != 0 {
+            at += 1
+            continue
+        }
+        let mut out = string_new()
+        for message in &net.take_from(&live.box) {
+            string_append(&mut out, &*message)
+        }
+        let ended = net.box_ended(&live.box)
+        if live.beat && !ended && string_len(&out) == 0 && time.steady() >= live.beat_at {
+            // A line that a reader of events takes no notice of.
+            string_push_str(&mut out, ":\n\n")
+        }
+        if string_len(&out) > 0 || ended {
+            any = true
+            live.beat_at = due(beat_time)
+            unsafe { nxh2_add(session.handle, live.stream, string_ptr(&out), string_len(&out), ended) }
+        }
+        if ended {
+            list_remove(&mut session.lives, at)
+        } else {
+            at += 1
+        }
+    }
+    any
+}

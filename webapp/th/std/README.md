@@ -1,4 +1,4 @@
-<!-- source: f73a24d1589b6a08 -->
+<!-- source: edcbc1f9bf0cafad -->
 # ไลบรารีมาตรฐาน
 
 `std` มาพร้อมกับ compiler โปรแกรม import module ด้วย path ของมัน และไม่ต้องมีทั้ง `require` และ `nexus.mod`:
@@ -13,8 +13,8 @@ compiler หาไลบรารีใน directory ที่ `NEXUS_STD` ร�
 
 - **ข้อมูลแบบ byte คือ `String`** `String` เก็บ byte อะไรก็ได้ เหมือน string ใน Go; ข้อความเป็น UTF-8 ตามข้อตกลง `string_byte` อ่านหนึ่ง byte และ `string_push` เพิ่มหนึ่ง byte
 - **สิ่งที่ fail ได้จะคืน `Option` หรือ `Result`** และ `?` ส่งความผิดพลาดต่อขึ้นไป ไม่มีอะไรในนี้ทำให้โปรแกรมหยุดเพราะ input ที่ไม่ดีจากภายนอก function จะหยุดโปรแกรมเฉพาะเมื่อผู้เรียกทำผิดเท่านั้น และ comment ของ function นั้นบอกไว้
-- **`unsafe` มีเฉพาะจุดที่ module ต่อกับ C**: `fs`, `os`, `time`, `net`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `task` และ `sync` ในจำนวนนี้มีสองตัวที่มีมากกว่านั้น: `sync` เป็นจุดที่ lock ซึ่งถืออยู่คือสิ่งที่ทำให้การยืมแบบ `&mut` ถูกต้อง และ `task` ส่งงานของมัน รวมถึง element ของ list ใน `each` ไปให้ thread อื่นด้วย address ส่วน `database/sql`, `net/http` และ middleware ของมัน, `net/websocket` และ `net/pubsub` ใช้ `unsafe` เพื่อเรียก task runtime เท่านั้น: เพื่อรายงานหรือส่งต่อความผิดพลาด และเพื่อจำกัดเวลาของ handler ที่เหลือทั้งหมดเป็น NEXUS ที่ compiler ตรวจ
-- **มีแค่ TLS, public key และ gzip ที่ต้องใช้ library ของระบบ** สองอย่างแรกต้องใช้ OpenSSL 3.0 ขึ้นไป พร้อม header และ `pkg-config`: โปรแกรมที่ไม่ได้ import ทั้ง `crypto/tls`, `crypto/pkey` และสิ่งที่สร้างบนสองตัวนี้ (`net/https`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) จะถูก build โดยไม่ใช้ OpenSSL ส่วน `compress/gzip` และ `net/http/compress` ต้องใช้ zlib พร้อม header ของมัน (`zlib1g-dev` บน Debian)
+- **`unsafe` มีเฉพาะจุดที่ module ต่อกับ C**: `fs`, `os`, `time`, `net`, `net/http2`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `task` และ `sync` ในจำนวนนี้มีสองตัวที่มีมากกว่านั้น: `sync` เป็นจุดที่ lock ซึ่งถืออยู่คือสิ่งที่ทำให้การยืมแบบ `&mut` ถูกต้อง และ `task` ส่งงานของมัน รวมถึง element ของ list ใน `each` ไปให้ thread อื่นด้วย address ส่วน `database/sql`, `net/http` และ middleware ของมัน, `net/websocket` และ `net/pubsub` ใช้ `unsafe` เพื่อเรียก task runtime เท่านั้น: เพื่อรายงานหรือส่งต่อความผิดพลาด และเพื่อจำกัดเวลาของ handler ที่เหลือทั้งหมดเป็น NEXUS ที่ compiler ตรวจ
+- **มีแค่ TLS, public key, gzip และ HTTP/2 ที่ต้องใช้ library ของระบบ** สองอย่างแรกต้องใช้ OpenSSL 3.0 ขึ้นไป พร้อม header และ `pkg-config`: โปรแกรมที่ไม่ได้ import ทั้ง `crypto/tls`, `crypto/pkey` และสิ่งที่สร้างบนสองตัวนี้ (`net/https`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) จะถูก build โดยไม่ใช้ OpenSSL ส่วน `compress/gzip` และ `net/http/compress` ต้องใช้ zlib พร้อม header ของมัน (`zlib1g-dev` บน Debian) และ `net/http2` ต้องใช้ nghttp2 พร้อม header และ `pkg-config` (`libnghttp2-dev`)
 - **สิ่งที่ถือของของระบบอยู่จะคืนให้เอง** file, connection และ listener ถูกปิดเมื่อเจ้าของจบ ในทุกทางที่ออกจาก function นี่คือ trait `Drop` ของภาษา ซึ่งโปรแกรมใช้กับชนิดข้อมูลของตัวเองได้ (ดู `docs/20-v0.1-scope.md`)
 
 ตัวอย่างทุกตัวในหน้านี้ที่มีผลลัพธ์อยู่ข้างใต้ ถูกรันโดยชุด test `nexus doc std/<file>.nx` พิมพ์ชื่อ public ทุกชื่อของ module พร้อม comment
@@ -50,6 +50,7 @@ compiler หาไลบรารีใน directory ที่ `NEXUS_STD` ร�
 | [`std/net`](#stdnet) | TCP, UDP และ address ของชื่อ |
 | [`std/net/http`](#stdnethttp) | server HTTP/1.1, router และ client |
 | [`std/net/https`](#stdnethttps) | server และ client ตัวนั้นบน TLS |
+| [`std/net/http2`](#stdnethttp2) | handler ชุดเดียวกันบน HTTP/2 โดยไม่มี TLS |
 | [`std/net/websocket`](#stdnetwebsocket-stdnetwss) | WebSocket บน server ตัวนั้น และ client |
 | [`std/net/wss`](#stdnetwebsocket-stdnetwss) | client ของ WebSocket บน TLS |
 | [`std/net/pubsub`](#stdnetpubsub) | ห้องตามชื่อ ส่งหนึ่งข้อความถึงหลายคน |
@@ -519,7 +520,7 @@ item ของ DynamoDB คือ `json.Value` ในรูปแบบที่
 - `On.Loop`: บน thread ที่เฝ้า socket ทั้งหมด (สำหรับ mail ที่ connection จำนวนมากมีพร้อมกัน จะรันบนหนึ่งใน thread จำนวนไม่กี่ตัวที่อยู่ข้าง ๆ) เมื่อมี byte เข้ามา มีที่ว่างให้เขียน ถึงเวลาที่ connection นั้นตั้งไว้ หรือมีข้อความถูก post ถึงมัน turn แบบนี้ต้องไม่รอ และต้องไม่รันอะไรที่อาจทำให้ต้องรอ เพราะ connection อื่นรอมันอยู่ระหว่างนั้น ให้อ่านเท่าที่มีอยู่ หรือเขียนเท่าที่ใส่ได้
 - `On.Thread`: บน thread ของตัวเอง ซึ่ง connection ใหม่ได้ทันที และ connection อื่นได้เมื่อ turn บน loop คืน `Turn.Thread`
 
-สิ่งที่ turn คืนบอกว่า connection จะเป็นอย่างไรต่อ: `Turn.Wait` ให้มันรอโดยไม่ใช้ thread จนกว่าจะมีอะไรให้อ่าน นานไม่เกิน `idle` nanosecond (0 หรือน้อยกว่า: ไม่มีสิ้นสุด); `Turn.WaitUntil(time)` สำหรับสิ่งที่ต้องมาภายในเวลาหนึ่งของ `time.steady` ซึ่งเมื่อถึงเวลานั้นมันจะได้ turn แม้ไม่มีอะไรเข้ามา; `Turn.WaitToWrite(time)` รอจนกว่ามันจะรับ byte เพิ่มได้ หรือจนถึงเวลานั้น; `Turn.Thread` ซึ่งคืนจาก loop ให้ thread กับมัน; `Turn.Close` ปิดมัน turn ที่ fail หรือ `fresh` ที่ fail จะปิด connection ของตัวเอง พร้อมบรรทัด `turn failed: ...` บน stderr แล้ว server ทำงานต่อ `open_connections()` นับ connection ที่เปิดอยู่ และ `busy_connections()` นับตัวที่มี thread อยู่ตอนนี้ เมื่อ `serve_turns` ถูกหยุด connection ที่รออ่านอยู่จะถูกปิด รวมถึงตัวที่มี request มาครึ่งเดียว; turn ที่กำลังรันจะทำจนจบ และตัวที่รอเขียนจะได้รับบริการจนถึงเวลาของมัน
+สิ่งที่ turn คืนบอกว่า connection จะเป็นอย่างไรต่อ: `Turn.Wait` ให้มันรอโดยไม่ใช้ thread จนกว่าจะมีอะไรให้อ่าน นานไม่เกิน `idle` nanosecond (0 หรือน้อยกว่า: ไม่มีสิ้นสุด); `Turn.WaitUntil(time)` สำหรับสิ่งที่ต้องมาภายในเวลาหนึ่งของ `time.steady` ซึ่งเมื่อถึงเวลานั้นมันจะได้ turn แม้ไม่มีอะไรเข้ามา; `Turn.WaitOrStop(time)` คือ `WaitUntil` สำหรับ connection ที่มีงานต้องทำให้จบเมื่อ server หยุด; `Turn.WaitToWrite(time)` รอจนกว่ามันจะรับ byte เพิ่มได้ หรือจนถึงเวลานั้น; `Turn.Thread` ซึ่งคืนจาก loop ให้ thread กับมัน; `Turn.Beside(work)` ซึ่งคืนจาก thread ทำ `work` ซึ่งเป็น `Bound<fn()>` บน thread นั้นขณะที่ connection ว่างอยู่ แล้วให้ turn ถัดไปกับมันที่นั่น หรือถ้างานใช้เวลาเกินหนึ่งหรือสอง millisecond ก็ให้ loop เป็นตัวให้ turn กับมันไประหว่างนั้น; `Turn.Close` ปิดมัน turn ที่ fail หรือ `fresh` ที่ fail จะปิด connection ของตัวเอง พร้อมบรรทัด `turn failed: ...` บน stderr แล้ว server ทำงานต่อ `open_connections()` นับ connection ที่เปิดอยู่ และ `busy_connections()` นับตัวที่มี thread อยู่ตอนนี้ เมื่อ `serve_turns` ถูกหยุด connection ที่รออ่านอยู่จะถูกปิด รวมถึงตัวที่มี request มาครึ่งเดียว; turn ที่กำลังรันจะทำจนจบ และตัวที่รอเขียนจะได้รับบริการจนถึงเวลาของมัน ส่วนตัวที่รอด้วย `Turn.WaitOrStop` จะไม่ถูกปิด: มันจะได้ turn ซึ่งใน turn นั้น `stopping()` เป็นจริง ไปจนกว่า turn หนึ่งจะคืน `Turn.Close` และ server จะ return หลังจากนั้นเท่านั้น
 
 @@code@@
 
@@ -528,6 +529,8 @@ item ของ DynamoDB คือ `json.Value` ในรูปแบบที่
 **การส่งไปยัง connection ที่รออยู่** connection ของ `serve_turns` ให้ mailbox ได้ ซึ่ง task ใดก็ post เข้าไปได้; การ post ปลุก connection ขึ้นมาทำ turn บน loop และระหว่างนั้นไม่มี thread ใดรอมันอยู่ เมื่อมี connection ตั้งแต่ 256 ตัวขึ้นไปมี mail พร้อมกัน turn ของพวกมันจะถูกแบ่งให้ thread ไม่เกิน 8 ตัว และ loop กลับไปดู socket ของมัน `mailbox(most)` สร้าง mailbox ที่มี byte รออยู่ได้ไม่เกิน `most`, `sender(&box)` ให้ปลายด้านที่ task ใช้ post, `same(&sender)` ให้ปลายแบบนั้นเพิ่มอีกตัว และ `attach(conn, box)` ซึ่งเรียกใน turn จะมอบ mailbox ให้ connection ใน turn ของมัน connection หยิบสิ่งที่ถูก post ด้วย `take_mail(conn)` ได้เป็น `List<Shared<String>>` ตามลำดับที่ post แล้วเขียนออกไปตามที่ protocol ของมันต้องการ; server ไม่เขียนให้
 
 `post(&sender, message)` ไม่มีวันรอ ได้ false ถ้าข้อความไม่ได้เข้าคิว: mailbox จะเก็บเกินกว่าที่เก็บได้ หรือมันถูกปิดแล้ว `post_shared` ส่งข้อความสำเนาเดียวให้หลาย mailbox `finish(&sender)` บอกว่าจะไม่มีอะไรมาอีก หลังจากนั้น `mail_ended(conn)` จะเป็นจริงเมื่อหยิบไปหมดแล้ว mailbox ถูกปิดพร้อมกับ connection ของมัน ไม่ว่า connection จะจบแบบไหน และ mailbox ที่ไม่มี connection รับไปจะถูกปิดเมื่อเจ้าของจบ; `attach` เป็น false และ mailbox ถูกปิด สำหรับ connection ที่ไม่มี loop ของ `serve_turns` ให้บริการ
+
+protocol ที่ส่งข้อความของหลาย mailbox บน connection เดียว อย่าง HTTP/2 ต้องเก็บ mailbox ตัวอื่นไว้เอง: `also_wake(conn, &box)` ทำให้การ post เข้า `box` ปลุก connection ด้วย, `take_from(&box)` หยิบสิ่งที่ถูก post เข้าไป และ `box_ended(&box)` คือ `mail_ended` ของมัน `also_wake` ให้ false ถ้า connection ไม่มี mailbox จาก `attach`
 
 มีกฎสองข้อสำหรับ turn ของ connection ที่มี mailbox turn บน loop ที่เกิดจากข้อความจะไม่มีอะไรให้อ่าน จึงต้องอ่านแบบมีเวลากำกับ (`read_within`) และมันต้องหยิบ mail ของมันก่อนคืน `Turn.Wait`; ขณะที่มันยังมีของของตัวเองที่ต้องเขียนอยู่ จะปล่อย mail ไว้หยิบทีหลังก็ได้
 
@@ -558,7 +561,7 @@ server อ่าน body ได้ทั้งแบบระบุความ�
 
 ฝั่ง client: `get(client, url)`, `post_json(client, url, value)` และ `fetch(client, method, url, headers, body)` ส่งหนึ่ง request ผ่าน connection ของตัวเอง และให้ response ไม่ว่า status จะเป็นอะไรตั้งแต่ 200 ขึ้นไป ไม่มีการตาม redirect คำตอบที่มี status ต่ำกว่า 100 ไม่ใช่ HTTP และถือเป็น error `client()` รอ 30 วินาทีในแต่ละขั้น และรับคำตอบขนาดได้ถึง 16 MiB client ตัวนี้รับเฉพาะ `http://`; ส่วนของ `std/net/https` รับทั้งสองแบบ
 
-**สิ่งที่มันไม่ทำ** HTTP/2 (ให้วาง proxy ไว้ข้างหน้า; `deploy/Caddyfile` มีตัวอย่าง) ส่วน TLS อยู่ใน `std/net/https` ด้านล่าง
+**สิ่งที่มันไม่ทำ** TLS อยู่ใน `std/net/https` และ HTTP/2 แบบไม่มี TLS อยู่ใน `std/net/http2` ทั้งคู่อยู่ด้านล่าง ถ้าต้องการ HTTP/2 ไปยัง browser ให้วาง proxy ไว้ข้างหน้า; `deploy/Caddyfile` มีตัวอย่าง
 
 **handler ที่ fail** (`assert` ที่ไม่ผ่าน, index เกินช่วง และกรณีอื่น ๆ ของ `task.attempt`) จะถูกตอบด้วย 500 และสาเหตุถูกเขียนไปที่ stderr เป็น `handler failed: ...` ไม่ได้ส่งให้ client สิ่งที่ handler ถืออยู่ถูกปล่อยคืน ส่วน connection และ server ทำงานต่อ mutex ที่มันถืออยู่จะถูกทำเครื่องหมาย เหมือนใน `std/sync`
 
@@ -583,6 +586,35 @@ connection รอโดยไม่ใช้ thread เหมือนภาย�
 
     let answer = https.get(&http.client(), &string_from("https://example.com/"))?
     print(answer.status)
+
+## `std/net/http2`
+
+server ของ `std/net/http` สำหรับ client ที่พูด HTTP/2: handler, router และ middleware ชุดเดียวกัน ส่งให้ `run` อีกตัว ตัว protocol เป็นงานของไลบรารี C ชื่อ nghttp2 โปรแกรมที่ import module นี้จึงต้องมีมัน พร้อม header และ `pkg-config` (`libnghttp2-dev` บน Debian); โปรแกรมอื่นไม่ต้องมี
+
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/hello", bound(hello))
+    http2.run(listener, http.handler(router), http2.limits())
+
+ยังไม่มี TLS จึงยังไม่มี browser ตัวไหนพูดกับมันได้ server นี้มีไว้สำหรับ client ที่รู้อยู่แล้วว่า server พูด HTTP/2 และอยู่ในเครือข่ายที่ไว้ใจได้ หรืออยู่บนเครื่องเดียวกัน: proxy, service อื่น, `curl --http2-prior-knowledge` client ที่พูด HTTP/1.1 จะไม่ได้รับคำตอบ `examples/http2/server.nx` เป็น server ที่ครบทั้งตัว
+
+request ของ connection เดียวกันได้รับคำตอบเคียงกันไป และคำตอบออกไปเมื่อพร้อม ไม่ว่าอะไรจะมาก่อน thread ที่อ่าน request มาเป็นตัวเรียก handler; ถ้าตัวหนึ่งใช้เวลาเกินหนึ่งหรือสอง millisecond connection จะทำงานต่อโดยไม่มี thread นั้น และ request ที่อยู่ข้างหลังได้ task ตัวละหนึ่ง handler ที่ fail จะถูกตอบด้วย 500 และ request อื่นของ connection ทำงานต่อ connection ที่เงียบไปนาน `park_after` ไม่ถือ thread `http.streamed` และ `http.events` ใช้ได้ หลายตัวบน connection เดียวก็ได้ ส่วน `http.switch_protocols` ซึ่งรวมถึง WebSocket จะถูกตอบด้วย 500: HTTP/2 ไม่มีสิ่งนี้ สิ่งที่ client ส่งมาเป็น `:authority` คือ header `host`
+
+`limits()` ให้ขีดจำกัดของ `http.limits()` สำหรับแต่ละ request ใน field `each` และขีดจำกัดที่มีเฉพาะ HTTP/2 ต้องใช้ server เปลี่ยน field ที่ต้องการได้:
+
+| Field | ค่าเริ่มต้น | จำกัดอะไร |
+|---|---:|---|
+| `each` | `http.limits()` | header, body, เวลารอ และจำนวน connection เหมือนบน HTTP/1.1 |
+| `streams` | 100 | request ของหนึ่ง connection ในเวลาเดียวกัน; handler ที่ยังทำงานให้ request ซึ่ง client เลิกรอแล้วก็ถูกนับด้วย |
+| `handlers` | 1024 | handler ที่ทำงานพร้อมกัน ของทุก connection รวมกัน; request ถัดไปรอ |
+| `bodies` | 8 MiB | body ของหนึ่ง connection ที่อยู่ใน server พร้อมกัน; request ที่เกินจะถูกปฏิเสธ และ client ส่งใหม่ได้ |
+| `resets`, `resets_second` | 1000, 33 | จำนวน request ของ connection ที่ถูก reset ได้ก่อนที่ connection จะถูกจบ และจำนวนที่เพิ่มให้ในแต่ละวินาที |
+| `overhead` | 1 MiB | byte ที่ไม่ได้ขออะไร เช่น `PING`: connection ถูกจบเมื่อ client ส่งมามากกว่า 8 เท่าของค่านี้รวมกับ header และ body |
+
+คำตอบถูกเก็บไว้จนกว่า client จะรับไป นานไม่เกิน `write_time` หรือนานกว่านั้นตราบที่ connection รับไปอย่างน้อย 1 MiB ในแต่ละ `write_time` ดังนั้น client ตัวเดียวที่ขอมากและอ่านน้อย ทำให้มีคำตอบค้างในหน่วยความจำได้ถึง `streams` ชุด server ที่มีคำตอบขนาดใหญ่ให้ส่งด้วย `http.streamed` หรือลด `streams` ลง
+
+`net.stop` บอก client ทุกตัวว่า request ไหนเป็นตัวสุดท้าย ปล่อยให้ handler ที่กำลังทำงานทำจนจบ และส่งคำตอบของมันออกไป; request ที่ยังมาไม่ครบจะถูกปฏิเสธ เพื่อให้ client รู้ว่าส่งใหม่ได้
+
+**สิ่งที่มันไม่ทำ** TLS, client, header หลัง body ของคำตอบ (ซึ่ง gRPC ต้องใช้), body ที่ handler อ่านไปพร้อมกับที่มันเข้ามา, ลำดับความสำคัญ (priority) และ push `docs/33-http2.md` บอกว่าขีดจำกัดแต่ละตัวมาจากไหน ตรวจอะไรไปแล้ว และเหลือขั้นไหนบ้าง
 
 ## `std/net/websocket`, `std/net/wss`
 
@@ -703,4 +735,4 @@ middleware รับ handler แล้วให้ handler ที่ทำบา
 
 ## สิ่งที่ไม่มีในนี้
 
-แผนใน `docs/24-production-plan.md` บอกว่าอะไรจะมาต่อไป: HTTP/2 และ HTTP/3, task ที่มีต้นทุนต่ำ และการทำงานหลายเครื่อง (M6, M7, M11 และ M12) ในบรรดาสิ่งที่ผู้อ่านอาจมองหาในวันนี้: ไม่มีการพิมพ์แบบจัดรูปแบบนอกเหนือจาก `print` และ function กลุ่ม `string_push_...`, ไม่มี time zone แบบเรียกตามชื่อ, ไม่มีการ sort, ไม่มีวิธีจบ task ที่ไม่ดูว่าตัวเองถูกขอให้หยุดหรือไม่ ไม่มีวิธีเริ่มโปรแกรมอื่น ไม่มี gzip แบบทีละส่วน และไม่มี zstd หรือ brotli
+แผนใน `docs/24-production-plan.md` บอกว่าอะไรจะมาต่อไป: HTTP/2 บน TLS และ client ของมัน, HTTP/3, task ที่มีต้นทุนต่ำ และการทำงานหลายเครื่อง (M6, M7, M11 และ M12) ในบรรดาสิ่งที่ผู้อ่านอาจมองหาในวันนี้: ไม่มีการพิมพ์แบบจัดรูปแบบนอกเหนือจาก `print` และ function กลุ่ม `string_push_...`, ไม่มี time zone แบบเรียกตามชื่อ, ไม่มีการ sort, ไม่มีวิธีจบ task ที่ไม่ดูว่าตัวเองถูกขอให้หยุดหรือไม่ ไม่มีวิธีเริ่มโปรแกรมอื่น ไม่มี gzip แบบทีละส่วน และไม่มี zstd หรือ brotli

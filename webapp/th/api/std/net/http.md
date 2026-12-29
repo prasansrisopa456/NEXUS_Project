@@ -1,4 +1,4 @@
-<!-- source: cddfddb61accef9f -->
+<!-- source: c1e25183de033d5e -->
 ### ชนิดข้อมูล
 
 #### Chunks
@@ -55,6 +55,20 @@ handler แยกตาม method และ path
 เพิ่ม header ลงใน response ส่วน `Content-Length`, `Connection` และ
 `Transfer-Encoding` เป็นเรื่องที่ server กำหนดเอง ค่าที่ให้มาสำหรับ header เหล่านี้
 จะไม่ถูกส่ง การขึ้นบรรทัดใหม่ในค่าจะถูกส่งเป็นช่องว่าง
+
+#### answer_to
+
+@@code@@
+
+สิ่งที่ handler ตอบ `request` หรือ 500 ถ้ามัน fail: เป็นวิธีที่
+server เรียก handler เหตุผลไปที่ stderr ไม่ใช่ไปที่ client
+
+#### beats
+
+@@code@@
+
+บอกว่าคำตอบที่ส่งออกไปตามที่ถูก post จะได้บรรทัด comment
+เมื่อเงียบนาน `beat_time` หรือไม่: เป็นจริงสำหรับคำตอบของ `events`
 
 #### body_length
 
@@ -207,6 +221,18 @@ host มี port ที่ไม่ใช่ port หรือมีช่อง
 
 คำที่มาคู่กับ status code
 
+#### received
+
+@@code@@
+
+request ที่เข้ามาในรูปแบบอื่นที่ไม่ใช่ของ HTTP/1.1 สำหรับส่งให้
+handler ของมัน: ใช้กับ server ของ HTTP version อื่น `target` คือ
+path พร้อม query ตามที่ถูกส่งมา, `remote` คือ address ของ
+client และ `secure` บอกว่ามันมาบน TLS หรือไม่ error คือ
+status ที่จะใช้ตอบ: 400 สำหรับ target ที่ไม่ได้ขึ้นต้นด้วย `/`,
+มีช่องว่าง, มี control byte หรือมี `%` ที่ไม่มี byte ตามหลัง และสำหรับ
+request ที่ไม่ได้มี `Host` หนึ่งตัวพอดี; 414 สำหรับ target ที่ยาวเกินไป
+
 #### request
 
 @@code@@
@@ -354,6 +380,13 @@ protocol นั้นต้องการ และนับจากนั้�
 byte มาอีก, 1 ถ้า body ครบแล้ว โดย `chunks.at` อยู่ถัดจากจุดจบ
 ของมัน หรือคืน status ที่ต้องใช้ตอบถ้า body ผิดรูปแบบหรือยาวเกิน
 `most`
+
+#### take_stream
+
+@@code@@
+
+หยิบ mailbox ออกจากคำตอบของ `streamed` หรือ `events`: สำหรับ
+server ของ HTTP version อื่น ซึ่งส่งสิ่งที่ถูก post ด้วยตัวเอง
 
 #### text
 

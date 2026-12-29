@@ -1,0 +1,76 @@
+// A server of HTTP/2 without TLS, for clients that know it is one: a
+// proxy, a service in the same network, `curl` when it is told so.
+//
+//     nexus run examples/http2/server.nx
+//     curl --http2-prior-knowledge http://127.0.0.1:8080/hello?name=NEXUS
+//
+// The handlers are those of `std/net/http`: with `http.run` and
+// `http.limits` in the last lines, the same program speaks HTTP/1.1.
+//
+// It listens on this machine only, on the port in the environment
+// variable `PORT` (8080 if it is not set; 0 lets the system pick one).
+
+import "std/net/http"
+import "std/net/http2"
+import "std/net"
+import "std/os"
+import "std/time"
+
+const PLAIN_TEXT: str = "text/plain; charset=utf-8"
+
+fn hello(request: &mut http.Request) -> http.Response {
+    let mut body = string_from("Hello, ")
+    match http.query_value(request, "name") {
+        Option.Some(name) => string_append(&mut body, &name),
+        Option.None => string_push_str(&mut body, "world"),
+    }
+    string_push_str(&mut body, "!\n")
+    http.respond(200, PLAIN_TEXT, body)
+}
+
+// A second of work: the requests of one connection do not wait for each
+// other.
+fn slow(request: &mut http.Request) -> http.Response {
+    time.sleep(time.SECOND)
+    http.text(200, "done")
+}
+
+fn echo(request: &mut http.Request) -> http.Response {
+    http.respond(200, "application/octet-stream", clone(&request.body))
+}
+
+fn stop(request: &mut http.Request) -> http.Response {
+    net.stop()
+    http.text(200, "stopping")
+}
+
+fn main() -> i32 {
+    let port = match string_to_int(&os.env_or("PORT", "8080")) {
+        Option.Some(port) => port as i32,
+        Option.None => 8080,
+    }
+    let listener = match net.listen(&string_from("127.0.0.1"), port) {
+        Result.Ok(listener) => listener,
+        Result.Err(error) => {
+            print(&error.message)
+            return 1
+        },
+    }
+    let mut line = string_from("listening on http://127.0.0.1:")
+    string_push_int(&mut line, net.port(&listener) as i64)
+    string_push(&mut line, '\n')
+    os.write_out(&line)
+
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/", bound(hello))
+    http.route(&mut router, "GET", "/hello", bound(hello))
+    http.route(&mut router, "GET", "/slow", bound(slow))
+    http.route(&mut router, "POST", "/", bound(echo))
+    // For tests: `POST /stop` ends the server.
+    match os.env("NEXUS_HTTP_CAN_STOP") {
+        Option.Some(_) => http.route(&mut router, "POST", "/stop", bound(stop)),
+        Option.None => {},
+    }
+    http2.run(listener, http.handler(router), http2.limits())
+    0
+}

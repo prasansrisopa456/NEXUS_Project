@@ -1,4 +1,4 @@
-<!-- source: c3604174acdfb8f9 -->
+<!-- source: 27f18f405621c8bb -->
 ### ชนิดข้อมูล
 
 #### Address
@@ -60,6 +60,16 @@ socket สำหรับ packet ถูกปิดเมื่อเจ้า�
 connection ถัดไปที่เข้ามาหา listener โดย `wait` คือเวลาที่จะรอ
 หน่วยเป็นนาโนวินาที ค่าต่ำกว่าศูนย์คือรอไม่มีกำหนด
 
+#### also_wake
+
+@@code@@
+
+ผูก `box` เข้ากับ connection ซึ่งมี mailbox จาก `attach` อยู่แล้ว: การ post
+เข้า `box` จะปลุก connection ด้วย ผู้เรียกเก็บ `box` ไว้เอง และ turn
+หยิบของจากมันด้วย `take_from` มีไว้สำหรับ protocol ที่ส่งข้อความของ
+หลาย mailbox บน connection เดียว อย่างที่ HTTP/2 ทำ
+ได้ false ถ้า connection ไม่มี mailbox
+
 #### attach
 
 @@code@@
@@ -68,6 +78,12 @@ connection ถัดไปที่เข้ามาหา listener โดย `
 turn connection ถือได้ตัวเดียว ตัวใหม่จะเข้ามาแทนที่ และตัวแรก
 จะถูกปิด mailbox ถูกปิดไปพร้อมกับ connection ได้ false และ mailbox
 ถูกปิด ถ้าไม่มี loop ของ `serve_turns` ให้บริการ connection นั้นอยู่
+
+#### box_ended
+
+@@code@@
+
+`mail_ended` สำหรับ mailbox ที่ `also_wake` ผูกไว้กับ connection
 
 #### busy_connections
 
@@ -310,7 +326,8 @@ stderr และ server ทำงานต่อ
 รวมถึงเส้นที่ส่ง request มาแค่ครึ่งเดียว ส่วนเส้นที่อยู่ใน turn จะทำ turn จนจบ แล้ว
 ถูกปิดเมื่อถึงคราวรออ่านครั้งถัดไป เส้นที่มีอะไรจะส่ง
 ตลอดเวลาจึงไม่ทำให้ server ต้องค้างอยู่ ส่วนเส้นที่รอ
-เขียนจะได้รับบริการจนครบเวลาของมัน
+เขียนจะได้รับบริการจนครบเวลาของมัน และเส้นของ `Turn.WaitOrStop`
+จะได้รับบริการจนกว่า turn ของมันจะปิดมัน
 
 #### settling
 
@@ -337,6 +354,20 @@ return โปรแกรมที่รัน server มากกว่าห�
 เป็น true ถ้าการรอจบลงเพราะ task ที่รออยู่ถูกขอให้
 หยุด (`task.stop` หรือเวลาของ `task.stop_after`) การรอทุกแบบของ
 module นี้จบลงในลักษณะนั้นใน task ที่ถูกขอให้หยุด โดยจบทันทีและเป็นเช่นนั้นตลอดหลังจากนั้น
+
+#### stopping
+
+@@code@@
+
+บอกว่ามีการเรียก `stop` แล้วและ server ยังไม่ return หรือไม่: สำหรับ
+turn ของ connection ที่มีงานต้องทำให้จบ
+(`Turn.WaitOrStop`)
+
+#### take_from
+
+@@code@@
+
+`take_mail` สำหรับ mailbox ที่ `also_wake` ผูกไว้กับ connection
 
 #### take_mail
 

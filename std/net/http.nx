@@ -24,7 +24,8 @@
 // client while the connection waits with no thread.
 //
 // TLS is in `std/net/https`, so that a program without it needs no
-// OpenSSL. Not here: HTTP/2.
+// OpenSSL, and HTTP/2 is in `std/net/http2`, which takes the same
+// handlers and needs nghttp2.
 
 import "std/net"
 import "std/io"
@@ -44,7 +45,7 @@ pub struct Request {
     path: String,
     /// What follows `?`, as it was sent.
     query: String,
-    /// 1 for HTTP/1.1, 0 for HTTP/1.0.
+    /// 1 for HTTP/1.1 and for HTTP/2, 0 for HTTP/1.0.
     minor: i32,
     headers: List<Header>,
     body: String,
@@ -213,6 +214,18 @@ pub fn is_whole(response: &Response) -> bool {
         Option.None => false,
     }
     !streams && !switches
+}
+
+/// Takes the mailbox out of an answer of `streamed` or `events`: for a
+/// server of another version of HTTP, which sends the posts itself.
+pub fn take_stream(response: &mut Response) -> Option<net.Mailbox> {
+    exchange(&mut response.stream, Option.None)
+}
+
+/// Whether an answer that is sent as it is posted gets a comment line
+/// when it is quiet for `beat_time`: true for one of `events`.
+pub fn beats(response: &Response) -> bool {
+    response.beat
 }
 
 /// The text of one server-sent event: its name, which may be empty, and
@@ -638,6 +651,57 @@ fn parse_headers(head: &String, line: i32) -> Result<List<Header>, i32> {
     Result.Ok(headers)
 }
 
+// What a request asks for.
+struct Target {
+    path: String,
+    query: String,
+}
+
+// The target of a request, which is `text` from `from` to `to`.
+fn read_target(text: &String, from: i32, to: i32) -> Result<Target, i32> {
+    if from >= to || string_byte(text, from) != '/' {
+        return Result.Err(400)
+    }
+    if to - from > MAX_TARGET {
+        return Result.Err(414)
+    }
+    let mut question = from
+    while question < to && string_byte(text, question) != '?' {
+        question += 1
+    }
+    let path = match decode(&text[from..question], false) {
+        Option.Some(path) => path,
+        Option.None => return Result.Err(400),
+    }
+    let query = if question < to { string_slice(text, question + 1, to) } else { string_new() }
+    Result.Ok(Target { path: path, query: query })
+}
+
+/// A request that came in another form than that of HTTP/1.1, for its
+/// handler: for a server of another version of HTTP. `target` is the
+/// path with its query as it was sent, `remote` the address of the
+/// client, and `secure` whether it came over TLS. The error is the
+/// status to answer with: 400 for a target that does not start with `/`,
+/// has a space, a control byte, or a `%` with no byte after it, and for
+/// a request without one `Host`; 414 for a target that is too long.
+pub fn received(method: String, target: &String, headers: List<Header>, body: String, remote: String, secure: bool) -> Result<Request, i32> {
+    for i in 0..string_len(target) {
+        if string_byte(target, i) <= ' ' || string_byte(target, i) >= 127 {
+            return Result.Err(400)
+        }
+    }
+    for i in 0..string_len(&method) {
+        if !is_token(string_byte(&method, i)) {
+            return Result.Err(400)
+        }
+    }
+    if string_len(&method) == 0 || count_headers(&headers, "Host") != 1 {
+        return Result.Err(400)
+    }
+    let asked = read_target(target, 0, string_len(target))?
+    Result.Ok(Request { method: method, path: asked.path, query: asked.query, minor: 1, headers: headers, body: body, params: list_new(), values: list_new(), remote: remote, secure: secure })
+}
+
 /// Reads the head of a request: the request line and the headers, up
 /// to and with the empty line. The error is the status to answer with.
 pub fn parse_head(head: &String) -> Result<Request, i32> {
@@ -659,21 +723,10 @@ pub fn parse_head(head: &String) -> Result<Request, i32> {
     while at < end && string_byte(head, at) > ' ' && string_byte(head, at) < 127 {
         at += 1
     }
-    if at == target || at >= end || string_byte(head, at) != ' ' || string_byte(head, target) != '/' {
+    if at == target || at >= end || string_byte(head, at) != ' ' {
         return Result.Err(400)
     }
-    if at - target > MAX_TARGET {
-        return Result.Err(414)
-    }
-    let mut question = target
-    while question < at && string_byte(head, question) != '?' {
-        question += 1
-    }
-    let path = match decode(&head[target..question], false) {
-        Option.Some(path) => path,
-        Option.None => return Result.Err(400),
-    }
-    let query = if question < at { string_slice(head, question + 1, at) } else { string_new() }
+    let asked = read_target(head, target, at)?
     // The version is looked at where it is, without a copy.
     let version = &head[at + 1..end]
     let minor = if same_bytes(version, "HTTP/1.1") {
@@ -687,7 +740,7 @@ pub fn parse_head(head: &String) -> Result<Request, i32> {
     }
 
     let headers = parse_headers(head, end + 2)?
-    let request = Request { method: method, path: path, query: query, minor: minor, headers: headers, body: string_new(), params: list_new(), values: list_new(), remote: string_new(), secure: false }
+    let request = Request { method: method, path: asked.path, query: asked.query, minor: minor, headers: headers, body: string_new(), params: list_new(), values: list_new(), remote: string_new(), secure: false }
     // HTTP/1.1 needs the name of the host.
     if minor == 1 && count_headers(&request.headers, "Host") != 1 {
         return Result.Err(400)
@@ -1106,9 +1159,9 @@ fn call_handler(handler: &Bound<fn(&mut Request) -> Response>, request: &mut Req
     handler(request)
 }
 
-// What the handler answers, or 500 if it failed. The reason goes to
-// stderr and not to the client.
-fn answer_to(handler: &Bound<fn(&mut Request) -> Response>, request: &mut Request) -> Response {
+/// What the handler answers to `request`, or 500 if it failed: how a
+/// server calls it. The reason goes to stderr and not to the client.
+pub fn answer_to(handler: &Bound<fn(&mut Request) -> Response>, request: &mut Request) -> Response {
     let mut out: List<Response> = list_new()
     let why = catch_call_with(handler, request, call_handler, &mut out)
     if list_len(&out) == 0 {

@@ -21,8 +21,8 @@ Five things hold for the library:
 
 - **Bytes are a `String`.** A `String` holds any bytes, as a string does in Go; text is UTF-8 by convention. `string_byte` reads one byte and `string_push` adds one.
 - **What can fail returns an `Option` or a `Result`**, and `?` passes the failure on. Nothing here stops the program for bad input from outside. A function stops the program only for a mistake of the caller, and its comment says so.
-- **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `task`, and `sync`. Two of these have more: `sync` is where a lock that is held is what makes a `&mut` borrow right, and `task` hands its work, and in `each` the elements of a list, to other threads by address. `database/sql`, `net/http` and its middleware, `net/websocket`, and `net/pubsub` use it only for calls of the task runtime: to report or pass on a failure, and to limit the time of a handler. Everything else is NEXUS that the compiler checks.
-- **Only TLS, the public keys, and gzip need a library of the system.** The first two need OpenSSL 3.0 or later with its header and `pkg-config`: a program that imports neither `crypto/tls`, `crypto/pkey`, nor what is built on them (`net/https`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) is built without it. `compress/gzip` and `net/http/compress` need zlib and its header (`zlib1g-dev` on Debian).
+- **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `net/http2`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `task`, and `sync`. Two of these have more: `sync` is where a lock that is held is what makes a `&mut` borrow right, and `task` hands its work, and in `each` the elements of a list, to other threads by address. `database/sql`, `net/http` and its middleware, `net/websocket`, and `net/pubsub` use it only for calls of the task runtime: to report or pass on a failure, and to limit the time of a handler. Everything else is NEXUS that the compiler checks.
+- **Only TLS, the public keys, gzip, and HTTP/2 need a library of the system.** The first two need OpenSSL 3.0 or later with its header and `pkg-config`: a program that imports neither `crypto/tls`, `crypto/pkey`, nor what is built on them (`net/https`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) is built without it. `compress/gzip` and `net/http/compress` need zlib and its header (`zlib1g-dev` on Debian), and `net/http2` needs nghttp2 with its header and `pkg-config` (`libnghttp2-dev`).
 - **What holds something of the system gives it back by itself.** A file, a connection, and a listener are closed when their owner ends, on every way out of a function. This is the `Drop` trait of the language, which a program can use for its own types (see `docs/20-v0.1-scope.md`).
 
 Every example on this page that has its output under it is run by the test suite. `nexus doc std/<file>.nx` prints every public name of a module with its comment.
@@ -58,6 +58,7 @@ Every example on this page that has its output under it is run by the test suite
 | [`std/net`](#stdnet) | TCP, UDP, and the addresses of a name |
 | [`std/net/http`](#stdnethttp) | an HTTP/1.1 server, a router, and a client |
 | [`std/net/https`](#stdnethttps) | that server and client over TLS |
+| [`std/net/http2`](#stdnethttp2) | the same handlers over HTTP/2, without TLS |
 | [`std/net/websocket`](#stdnetwebsocket-stdnetwss) | WebSocket on that server, and a client |
 | [`std/net/wss`](#stdnetwebsocket-stdnetwss) | the client of WebSocket over TLS |
 | [`std/net/pubsub`](#stdnetpubsub) | rooms by name, one message to many |
@@ -1377,7 +1378,7 @@ ExecStart=/usr/local/bin/app
 - `On.Loop`: on the thread that watches all the sockets (for mail that many connections have at once, on one of a few threads beside it), when bytes have come, there is room to write, a time of the connection has come, or a message was posted to it. It must not wait and must not run anything that could, because other connections wait for it meanwhile. It reads what is there or writes what fits.
 - `On.Thread`: on a thread of its own, which a new connection gets at once and another gets when a turn on the loop returns `Turn.Thread`.
 
-What the turn returns says what becomes of the connection: `Turn.Wait` lets it wait without a thread until it has something to read, for at most `idle` nanoseconds (0 or less: without end); `Turn.WaitUntil(time)` for something that must come by a time of `time.steady`, at which it gets a turn even if nothing came; `Turn.WaitToWrite(time)` until it takes more bytes, or until that time; `Turn.Thread`, from the loop, gives it a thread; `Turn.Close` closes it. A turn that fails, or a `fresh`, closes its connection, with a line `turn failed: ...` on stderr, and the server goes on. `open_connections()` counts the connections that are open and `busy_connections()` those that have a thread now. When `serve_turns` is stopped, the connections that wait to read are closed, one with half a request among them; the turns that run finish, and those that wait to write are served until their time.
+What the turn returns says what becomes of the connection: `Turn.Wait` lets it wait without a thread until it has something to read, for at most `idle` nanoseconds (0 or less: without end); `Turn.WaitUntil(time)` for something that must come by a time of `time.steady`, at which it gets a turn even if nothing came; `Turn.WaitOrStop(time)` is `WaitUntil` for a connection that has something to finish when the server stops; `Turn.WaitToWrite(time)` until it takes more bytes, or until that time; `Turn.Thread`, from the loop, gives it a thread; `Turn.Beside(work)`, from a thread, does `work`, a `Bound<fn()>`, on that thread while the connection is free, and then gives it the next turn there, or if the work takes longer than a millisecond or two lets the loop give it its turns meanwhile; `Turn.Close` closes it. A turn that fails, or a `fresh`, closes its connection, with a line `turn failed: ...` on stderr, and the server goes on. `open_connections()` counts the connections that are open and `busy_connections()` those that have a thread now. When `serve_turns` is stopped, the connections that wait to read are closed, one with half a request among them; the turns that run finish, and those that wait to write are served until their time. One of `Turn.WaitOrStop` is not closed: it gets turns, in which `stopping()` is true, until one of them returns `Turn.Close`, and the server returns only then.
 
 ```nexus
 import "std/net"
@@ -1435,6 +1436,8 @@ no such host
 **Sending to a connection that waits.** A connection of `serve_turns` can be given a mailbox, to which any task posts; the post wakes the connection for a turn, on the loop, and no thread waits for it meanwhile. When 256 connections or more have mail at once, their turns are shared by up to 8 threads, and the loop goes back to its sockets. `mailbox(most)` makes one in which at most `most` bytes may wait, `sender(&box)` gives the end that tasks post to, `same(&sender)` one more of it, and `attach(conn, box)`, in a turn, gives the mailbox to the connection. In its turns the connection takes what was posted with `take_mail(conn)`, a `List<Shared<String>>` in the order of the posts, and writes it as its protocol wants; the server does not write it for it.
 
 `post(&sender, message)` never waits. It is false if the message was not queued: the mailbox would hold more than it may, or it is closed. `post_shared` gives one copy of a message to many mailboxes. `finish(&sender)` says that no more will come, after which `mail_ended(conn)` is true once all has been taken. A mailbox is closed with its connection, however that ends, and one that no connection took is closed where its owner ends; `attach` is false, and the mailbox closed, for a connection that no loop of `serve_turns` serves.
+
+A protocol that sends the messages of several mailboxes on one connection, as HTTP/2 does, keeps the others itself: `also_wake(conn, &box)` lets a post to `box` wake the connection too, `take_from(&box)` takes what was posted to it, and `box_ended(&box)` is `mail_ended` for it. `also_wake` is false if the connection has no mailbox by `attach`.
 
 Two rules for a turn of a connection with a mailbox. A turn on the loop for a message has nothing to read, so it reads within a time (`read_within`). And it takes its mail before it returns `Turn.Wait`; while it has something of its own still to write it may leave the mail for later.
 
@@ -1622,7 +1625,7 @@ The server reads bodies with a length or in chunks, answers `Expect: 100-continu
 
 The client: `get(client, url)`, `post_json(client, url, value)`, and `fetch(client, method, url, headers, body)` send one request over a connection of its own and give the response, whatever its status from 200 on. A redirect is not followed. An answer with a status below 100 is not HTTP and is an error. `client()` waits 30 seconds for each step and takes answers of up to 16 MiB. This client takes only `http://`; that of `std/net/https` takes both.
 
-**What it does not do.** HTTP/2 (put a proxy in front; `deploy/Caddyfile` shows one). TLS is in `std/net/https`, below.
+**What it does not do.** TLS is in `std/net/https`, and HTTP/2 without TLS in `std/net/http2`, both below. For HTTP/2 to browsers put a proxy in front; `deploy/Caddyfile` shows one.
 
 **A handler that fails** (a failed `assert`, an index out of range, and the rest of `task.attempt`) is answered with 500, and the reason is written to stderr as `handler failed: ...`, not to the client. What the handler held is released, and the connection and the server go on. A mutex that it held is marked, as in `std/sync`.
 
@@ -1718,6 +1721,35 @@ A connection waits without a thread as under `http.run`, and its handshake must 
 
     let answer = https.get(&http.client(), &string_from("https://example.com/"))?
     print(answer.status)
+
+## `std/net/http2`
+
+The server of `std/net/http` for clients that speak HTTP/2: the same handlers, router, and middleware, given to another `run`. The protocol is the work of the C library nghttp2, so a program that imports this module needs it, with its header and `pkg-config` (`libnghttp2-dev` on Debian); no other program does.
+
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/hello", bound(hello))
+    http2.run(listener, http.handler(router), http2.limits())
+
+There is no TLS yet, and so no browser speaks to it. It is for clients that know that the server speaks HTTP/2 and are in a network that is trusted, or on the same machine: a proxy, another service, `curl --http2-prior-knowledge`. A client that speaks HTTP/1.1 is not answered. `examples/http2/server.nx` is a whole server.
+
+The requests of one connection are answered beside one another, and an answer goes out when it is ready, whatever came first. The thread that has read them calls their handlers; if one takes longer than a millisecond or two, the connection goes on without that thread and the requests behind it get a task each. A handler that fails is answered with 500, and the other requests of the connection go on. A connection that is quiet for `park_after` holds no thread. `http.streamed` and `http.events` work, several on one connection too. `http.switch_protocols`, and so WebSocket, is answered with 500: HTTP/2 has no such thing. What a client sent as `:authority` is the header `host`.
+
+`limits()` gives the limits of `http.limits()` for each request, in the field `each`, and those that only HTTP/2 needs. A server changes the fields it wants to:
+
+| Field | Default | What it limits |
+|---|---:|---|
+| `each` | `http.limits()` | the header fields, the body, the waits, and the connections, as over HTTP/1.1 |
+| `streams` | 100 | requests of one connection at once; handlers that still run for a request that its client gave up count too |
+| `handlers` | 1024 | handlers that run at once, for all connections; the next request waits |
+| `bodies` | 8 MiB | bodies of one connection that are in the server at once; a request beyond it is refused, and the client may send it again |
+| `resets`, `resets_second` | 1000, 33 | requests of a connection that may be reset before it is ended, and how many more in each second |
+| `overhead` | 1 MiB | bytes that ask for nothing, such as `PING`: the connection is ended when a client has sent more than 8 times as many bytes as this and the header fields and bodies are together |
+
+An answer is kept until its client has taken it, for `write_time` at most, or longer while the connection takes at least 1 MiB in each `write_time`. So one client that asks for much and reads little can hold `streams` answers in memory. A server with large answers sends them with `http.streamed`, or lowers `streams`.
+
+`net.stop` tells every client which request was the last one, lets the handlers that run finish, and sends their answers; a request that had not come whole is refused, so that the client knows it can send it again.
+
+**What it does not do.** TLS, a client, header fields after the body of an answer (which gRPC needs), a body that the handler reads as it comes, priorities, and push. `docs/33-http2.md` has where each limit comes from, what was checked, and the stages that are left.
 
 ## `std/net/websocket`, `std/net/wss`
 
@@ -2135,4 +2167,4 @@ Text, JSON, XML, JavaScript, YAML, and WebAssembly are compressed. An answer is 
 
 ## What is not here
 
-The plan in `docs/24-production-plan.md` has what comes next: HTTP/2 and HTTP/3, tasks that cost little, and several machines (M6, M7, M11, and M12). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, no way to start another program, no gzip piece by piece, and no zstd or brotli.
+The plan in `docs/24-production-plan.md` has what comes next: HTTP/2 over TLS and its client, HTTP/3, tasks that cost little, and several machines (M6, M7, M11, and M12). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, no way to start another program, no gzip piece by piece, and no zstd or brotli.

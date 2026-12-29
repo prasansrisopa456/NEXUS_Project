@@ -1,0 +1,42 @@
+<!-- source: ca192b90ee7c9c7f -->
+### ชนิดข้อมูล
+
+#### Limits
+
+@@code@@
+
+สิ่งที่ client ทำให้ server ใช้ได้ และเวลาที่ server รอ client
+
+### ฟังก์ชัน
+
+#### limits
+
+@@code@@
+
+`http.limits()` สำหรับแต่ละ request, 100 request พร้อมกันบนหนึ่ง
+connection, 1024 handler, body 8 MiB ต่อหนึ่ง connection, reset 1000
+ครั้งและเพิ่มอีก 33 ในแต่ละวินาที และ overhead 1 MiB
+
+#### run
+
+@@code@@
+
+รับ connection จนกว่าจะมีการเรียก `net.stop` และตอบทุก
+request ด้วย `handler` เหมือนที่ `http.run` ทำกับ HTTP/1.1: handler
+ตัวเดียวกันใช้ได้กับทั้งสองแบบ connection ที่รับคือของ client ที่พูด
+HTTP/2 ตั้งแต่แรกโดยไม่มี TLS
+
+thread ที่อ่าน request มาเป็นตัวเรียก handler ทีละตัวต่อกันไป ถ้าใช้เวลา
+เกินหนึ่งหรือสอง millisecond connection จะทำงานต่อโดยไม่มี thread นั้น
+และ request แต่ละตัวที่ยังรออยู่ได้ task ของตัวเอง ดังนั้น handler
+ที่ช้าไม่ถ่วงใคร ตัวที่ fail จะถูกตอบด้วย 500 connection ไม่มี thread
+ขณะที่ client ของมันเงียบ (`park_after`)
+
+คำตอบของ
+`http.streamed` หรือ `http.events` ถูกส่งออกไปตามที่ถูก post; ส่วนคำตอบของ
+`http.switch_protocols` จะกลายเป็น 500 เพราะ HTTP/2 ไม่มี
+สิ่งนี้
+
+หลัง `net.stop` client ทุกตัวได้รับ `GOAWAY`, handler ที่กำลังทำงาน
+ทำจนจบและคำตอบของมันถูกส่งออกไป ส่วนสิ่งที่ยังมาไม่ครบจะถูก
+ปฏิเสธ

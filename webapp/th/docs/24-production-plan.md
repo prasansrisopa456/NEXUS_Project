@@ -1,7 +1,7 @@
-<!-- source: 2fea9105a7fcd77b -->
+<!-- source: 369f7d710b72f14d -->
 # 24 — แผน: package ที่ service ใน production ต้องใช้
 
-**สถานะ:** เป็นแผน เขียนเมื่อ 2026-12-26 ตามคำขอของเจ้าของโปรเจกต์ M0 ถึง M5 และ M8 ถึง M10 สร้างแล้ว โดย ของ M11 สร้างแล้วข้อแรก กับขั้นที่ 1 และ 2 จาก 4 ของ task ที่ไม่ใช่ thread ซึ่งยังไม่เปิดเป็นค่าเริ่มต้น; M6, M7 และ M12 ยังไม่เริ่ม M8 ถึง M12 เพิ่มเข้ามาเมื่อ 2026-12-27 จากการเปรียบเทียบกับ Erlang/Elixir เอกสารนี้ระบุว่าระหว่างภาษาตามที่เป็นอยู่กับ service ที่ใครสักคนจะรันใน production ได้ยังขาดอะไร และลำดับที่จะสร้างมัน ขนาดของงานเป็นการประมาณโดยคนที่เขียน compiler ไม่ใช่การวัด
+**สถานะ:** เป็นแผน เขียนเมื่อ 2026-12-26 ตามคำขอของเจ้าของโปรเจกต์ M0 ถึง M5 และ M8 ถึง M10 สร้างแล้ว โดย ของ M11 สร้างแล้วข้อแรก กับขั้นที่ 1 และ 2 จาก 4 ของ task ที่ไม่ใช่ thread ซึ่งยังไม่เปิดเป็นค่าเริ่มต้น; ของ M6 สร้างแล้วขั้นที่ 1 จาก 5 คือ server ที่ไม่มี TLS; M7 และ M12 ยังไม่เริ่ม M8 ถึง M12 เพิ่มเข้ามาเมื่อ 2026-12-27 จากการเปรียบเทียบกับ Erlang/Elixir เอกสารนี้ระบุว่าระหว่างภาษาตามที่เป็นอยู่กับ service ที่ใครสักคนจะรันใน production ได้ยังขาดอะไร และลำดับที่จะสร้างมัน ขนาดของงานเป็นการประมาณโดยคนที่เขียน compiler ไม่ใช่การวัด
 
 เอกสารนี้ไม่ได้แทนที่ `16-roadmap-and-team.md` แต่เติม Phase 4 ถึง 6 ของเอกสารนั้นด้วย package โดยระบุชื่อ
 
@@ -17,7 +17,7 @@
 | M3 | interface ของ SQL และ SQLite | สร้างแล้ว | `sqlite` ใน repository ของตัวเอง |
 | M4 | การทำงานพร้อมกัน | สร้างแล้ว สามขั้น | การยืมที่ task ใดก็ได้ของ group ถือไว้ (ร่างไว้ใน `31-light-tasks.md` หัวข้อที่ 10 ยังไม่ได้ตรวจ); task ที่ไม่ใช่ thread คือ M11 |
 | M5 | TLS, PostgreSQL, MySQL | สร้างแล้ว | การรีวิว protocol ทั้งสองและการใช้ OpenSSL โดยคนภายนอก; `postgres` ใน repository ของตัวเอง |
-| M6 | HTTP/2 | ยังไม่เริ่ม | ทั้งหมด |
+| M6 | HTTP/2 | สร้างแล้วขั้นที่ 1 จาก 5: server ที่ไม่มี TLS บน nghttp2 (`33-http2.md`) | TLS พร้อม ALPN, สิ่งที่ gRPC ต้องใช้จาก server, client, การวัดผล; การตรวจทานจากคนนอก |
 | M7 | HTTP/3 | ยังไม่เริ่ม | ทั้งหมด และทำก็ต่อเมื่อมีผู้ใช้ต้องการ |
 | M8 | ความผิดพลาดที่ไม่ทำให้โปรแกรมจบ | สร้างแล้ว รีวิวภายในโปรเจกต์แล้ว | การรีวิวจากภายนอก; สิ่งที่ `26-failure-isolation.md` หัวข้อที่ 17 ยังระบุว่าไม่ครอบคลุม ซึ่งรวมถึง x86-64 |
 | M9 | connection ที่ task อื่นเขียนใส่ได้ | สร้างแล้ว สี่ขั้น รวมการวัดด้วย (`29-waiting-connections.md`) | การรีวิวจากภายนอก |
@@ -30,7 +30,7 @@
 1. M11
 2. M12
 
-M6 และ M7 ทำคู่ขนานไปกับสองข้อนี้; ระหว่างนั้นมี proxy ด้านหน้าครอบคลุมทั้งสองอย่างให้ เจ้าของให้ทำ milestone ก่อนการปรับจูนความเร็ว
+M6 และ M7 ทำคู่ขนานไปกับสองข้อนี้; ระหว่างนั้นมี proxy ด้านหน้าครอบคลุมทั้งสองอย่างให้ browser เจ้าของให้ทำ milestone ก่อนการปรับจูนความเร็ว
 
 **เรื่องที่ค้างอยู่นอกเหนือจาก milestone** ไม่มีข้อไหนเป็นโค้ดของ milestone และหลายข้ออาจเปลี่ยนได้ว่า milestone ควรเป็นอะไร
 
@@ -49,7 +49,7 @@ M6 และ M7 ทำคู่ขนานไปกับสองข้อน�
 | compiler สำหรับ macOS Apple Silicon และ Linux x86-64 พร้อม ownership, การยืม, arena, generic, trait แบบ static dispatch, `Option`/`Result`, `for`, C FFI, operator ระดับ bit และ destructor (`Drop`) | task ที่ไม่ใช่ thread ตั้งแต่ M4 มี thread ที่ group เป็นเจ้าของและถูก group สั่งให้หยุดได้, mutex ที่เป็นเจ้าของค่าของมัน, ตัวเลข atomic, channel และ connection ที่รอได้โดยไม่ใช้ thread (`std/task`, `std/sync`, `std/net`, `25-concurrency-threads.md`) |
 | Package: `nexus.mod`, `nexus get`, `nexus.sum`, `nexus doc`, `nexus serve` | package ที่อยู่ใน repository ของตัวเอง: `jwt`, `sqlite` และ `postgres` ดึงจาก repository นี้ |
 | ไลบรารีมาตรฐาน `std/` ที่โปรแกรม import ได้โดยไม่ต้องมี `require`: encoding, gzip, JSON, hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random byte, `io`, `fs`, `os`, `time`, `log` | byte ในฐานะชนิดข้อมูล, ชนิด error กลาง, struct ที่เติมค่าจาก JSON ตามชื่อ field |
-| `std/net`, `std/net/http` และ `std/net/https`: TCP, UDP, การค้นชื่อ; HTTP/1.1 server พร้อม router และ middleware; client; TLS 1.2 และ 1.3 สำหรับทั้งสองฝั่ง | HTTP/2, HTTP/3, zstd และ brotli, gzip ของ body ระหว่างที่สร้าง |
+| `std/net`, `std/net/http` และ `std/net/https`: TCP, UDP, การค้นชื่อ; HTTP/1.1 server พร้อม router และ middleware; client; TLS 1.2 และ 1.3 สำหรับทั้งสองฝั่ง `std/net/http2`: handler ชุดเดียวกันบน HTTP/2 ที่ไม่มี TLS | HTTP/2 บน TLS และ client ของมัน, HTTP/3, zstd และ brotli, gzip ของ body ระหว่างที่สร้าง |
 | `std/crypto/tls`, `rsa`, `ecdsa`, `ed25519`, `x509` บน OpenSSL | |
 | `packages/jwt`: รองรับ HS256, HS384, HS512, ML-DSA-44, 65, 87, RS256, ES256, EdDSA, JWKS | การรีวิวโค้ด ML-DSA โดยใครก็ตามนอกโปรเจกต์ |
 | `std/database/sql` ซึ่งเป็น interface ของฐานข้อมูล และ driver ที่มี pool: `packages/sqlite`, `packages/postgres`, `std/database/mysql`; `std/database/redis` และ `std/aws` | Migration |
@@ -196,7 +196,9 @@ SQLite มาก่อนเพราะไม่ต้องใช้เคร�
 - ทำ server ก่อน แล้วจึง client; `h2c` สำหรับ traffic ที่อยู่หลัง proxy;
 - handler ตัวเดียวกันให้บริการทั้ง HTTP/1.1 และ HTTP/2
 
-เขียนหรือห่อ: ทางไหนก็ได้ การเขียนเองประมาณ 5,000 บรรทัด และมีเครื่องมือตรวจความสอดคล้องแบบสาธารณะ (`h2spec`) ให้ test เทียบ การห่อ `nghttp2` เร็วกว่าแต่เพิ่มไลบรารี C เข้าไปใน server ทุกตัว
+เขียนหรือห่อ: ทางไหนก็ได้ การเขียนเองประมาณ 5,000 บรรทัด และมีเครื่องมือตรวจความสอดคล้องแบบสาธารณะ (`h2spec`) ให้ test เทียบ การห่อ `nghttp2` เร็วกว่าแต่เพิ่มไลบรารี C เข้าไปใน server ทุกตัว (เจ้าของเลือกแบบห่อ; เฉพาะโปรแกรมที่ import `std/net/http2` เท่านั้นที่ต้องใช้ไลบรารีนี้)
+
+ที่สร้างแล้ว: ขั้นที่ 1 คือ server ที่ไม่มี TLS (`33-http2.md`) จาก 146 กรณีของ `h2spec` ผ่าน 144 หรือ 145 กรณี แล้วแต่ version ของ nghttp2; เอกสารนั้นบอกว่าทำไมกรณีที่เหลือจึงไม่ผ่าน ที่เหลือ: TLS พร้อม ALPN, สิ่งที่ gRPC ต้องใช้จาก server, client และการวัดผล
 
 ถือว่าเสร็จเมื่อ: `h2spec` ผ่าน และ gRPC เป็นไปได้ (หัวข้อที่ 7)
 
@@ -290,7 +292,7 @@ wire protocol ของ Socket.IO เป็น package แยกของตั�
 
 ### สิ่งที่ใช้ได้กับทั้งสาม version ก่อน M5
 
-คือ reverse proxy ด้านหน้า Caddy, nginx หรือ cloud load balancer พูด TLS, HTTP/2 และ HTTP/3 กับ client และพูด HTTP/1.1 กับ service บนเครื่องเดียวกัน `deploy/Caddyfile` ทำแบบนี้ให้ `nexus serve` service ส่วนใหญ่ใน production ไม่ว่าภาษาใดก็รันแบบนี้ ดังนั้นหลัง M2 ก็เข้าถึง service ของ NEXUS ได้ผ่านทั้งสาม version แล้ว และ M6 กับ M7 คือเรื่องการจบ protocol เหล่านั้นในตัว process เอง ตั้งแต่ M5 process จบ TLS เองได้ด้วย `std/net/https`; ส่วน HTTP/2 และ HTTP/3 ยังเป็นหน้าที่ของ proxy
+คือ reverse proxy ด้านหน้า Caddy, nginx หรือ cloud load balancer พูด TLS, HTTP/2 และ HTTP/3 กับ client และพูด HTTP/1.1 กับ service บนเครื่องเดียวกัน `deploy/Caddyfile` ทำแบบนี้ให้ `nexus serve` service ส่วนใหญ่ใน production ไม่ว่าภาษาใดก็รันแบบนี้ ดังนั้นหลัง M2 ก็เข้าถึง service ของ NEXUS ได้ผ่านทั้งสาม version แล้ว และ M6 กับ M7 คือเรื่องการจบ protocol เหล่านั้นในตัว process เอง ตั้งแต่ M5 process จบ TLS เองได้ด้วย `std/net/https`; ส่วน HTTP/2 ไปยัง browser และ HTTP/3 ยังเป็นหน้าที่ของ proxy
 
 ## 6. ลำดับ และอะไรขึ้นกับอะไร
 
@@ -357,7 +359,7 @@ M0 ถึง M3 เป็นงานสำหรับคนเดียว: �
 1. service ของหัวข้อที่ 2 เป็นเป้าหมายที่ถูกต้องหรือไม่ หรือมี service จริงรออยู่ซึ่งควรเป็นเป้าหมายแทน?
 2. `std` ส่งมาพร้อม compiler และ driver อยู่ข้างนอก: ยอมรับหรือไม่?
 3. OpenSSL หรือ BoringSSL สำหรับ TLS? M5 เลือก OpenSSL 3.0 หรือใหม่กว่า ซึ่งระบบต่างๆ มีอยู่แล้ว; เจ้าของยังไม่ได้ยืนยัน
-4. HTTP/2: เขียนเอง หรือห่อ `nghttp2`?
+4. ตอบแล้ว: เจ้าของเลือกห่อ `nghttp2`
 5. ตอบแล้ว: M4 ไม่ได้รอให้นักพัฒนา Go ลองบทสอน; เจ้าของเป็นคนสั่ง ที่ยังค้างคือจะให้พวกเขาลองก่อนที่จะสร้างอะไรต่อบนกฎการยืมหรือไม่
 6. ตอบแล้วเมื่อ 2026-12-27: M8 ถึง M10 มาก่อน M6 และ M7 proxy พูด HTTP/2 และ HTTP/3 ให้อยู่แล้ว (หัวข้อที่ 5); แต่ไม่มีอะไรที่อยู่หน้า server ให้ M8 ถึง M10 แก่มันได้
 7. ตอบแล้วเมื่อ 2026-12-27: task ถูกขอให้หยุดเท่านั้น M8 ไม่จบ task จากภายนอก

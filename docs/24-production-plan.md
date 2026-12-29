@@ -1,6 +1,6 @@
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 to M10 are built; of M11 the first item is built, and stages 1 and 2 of 4 of tasks that are not threads, which are off by default; M6, M7, and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 to M10 are built; of M11 the first item is built, and stages 1 and 2 of 4 of tasks that are not threads, which are off by default; of M6 stage 1 of 5 is built, a server without TLS; M7 and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -16,7 +16,7 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 | M3 | SQL interface and SQLite | built | `sqlite` in a repository of its own |
 | M4 | Concurrency | built, three stages | a borrow held by any task of a group (sketched in `31-light-tasks.md`, section 10, not checked); tasks that are not threads are M11 |
 | M5 | TLS, PostgreSQL, MySQL | built | a review of the two protocols and of the use of OpenSSL by someone outside; `postgres` in a repository of its own |
-| M6 | HTTP/2 | not started | all of it |
+| M6 | HTTP/2 | stage 1 of 5 built: a server without TLS, on nghttp2 (`33-http2.md`) | TLS with ALPN, what gRPC needs of a server, the client, the measurement; a review from outside |
 | M7 | HTTP/3 | not started | all of it, and only if a user needs it |
 | M8 | A failure that does not end the program | built, reviewed inside the project | a review from outside; what `26-failure-isolation.md`, section 17, still lists as not covered, x86-64 among it |
 | M9 | A connection another task can write to | built, four stages, the measurement among them (`29-waiting-connections.md`) | a review from outside |
@@ -29,7 +29,7 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 1. M11.
 2. M12.
 
-M6 and M7 run beside these; a proxy in front covers both until then. The owner put the milestones before the tuning of speed.
+M6 and M7 run beside these; a proxy in front covers both for browsers until then. The owner put the milestones before the tuning of speed.
 
 **Open beside the milestones.** None of these is code of a milestone, and several can change what the milestones should be.
 
@@ -48,7 +48,7 @@ M6 and M7 run beside these; a proxy in front covers both until then. The owner p
 | A compiler for macOS Apple Silicon and Linux x86-64, with ownership, borrows, arenas, generics, traits with static dispatch, `Option`/`Result`, `for`, C FFI, operators on bits, and a destructor (`Drop`) | Tasks that are not threads. Since M4 there are threads owned by a group and asked to stop by it, a mutex that owns its value, an atomic number, a channel, and connections that wait without a thread (`std/task`, `std/sync`, `std/net`, `25-concurrency-threads.md`) |
 | Packages: `nexus.mod`, `nexus get`, `nexus.sum`, `nexus doc`, `nexus serve` | A package in a repository of its own: `jwt`, `sqlite`, and `postgres` are fetched from this one |
 | A standard library, `std/`, that a program imports without a `require`: encodings, gzip, JSON, a hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random bytes, `io`, `fs`, `os`, `time`, `log` | Bytes as a type, a common error type, a struct filled from JSON by its field names |
-| `std/net`, `std/net/http`, and `std/net/https`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client; TLS 1.2 and 1.3 for both | HTTP/2, HTTP/3, zstd and brotli, gzip of a body as it is made |
+| `std/net`, `std/net/http`, and `std/net/https`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client; TLS 1.2 and 1.3 for both. `std/net/http2`: the same handlers over HTTP/2 without TLS | HTTP/2 over TLS and its client, HTTP/3, zstd and brotli, gzip of a body as it is made |
 | `std/crypto/tls`, `rsa`, `ecdsa`, `ed25519`, `x509`, on OpenSSL | |
 | `packages/jwt`: HS256, HS384, HS512, ML-DSA-44, 65, 87, RS256, ES256, EdDSA, JWKS | A review of the ML-DSA code by anyone outside the project |
 | `std/database/sql`, a database interface, and drivers with pools: `packages/sqlite`, `packages/postgres`, `std/database/mysql`; `std/database/redis` and `std/aws` | Migrations |
@@ -195,7 +195,9 @@ Needs M4, because one connection carries many requests at once, and M5, because 
 - server first, then client; `h2c` for traffic behind a proxy;
 - the same handler serves HTTP/1.1 and HTTP/2.
 
-Write or wrap: either. Writing it is about 5,000 lines and has a public conformance tool (`h2spec`) to test against. Wrapping `nghttp2` is quicker and adds a C library to every server.
+Write or wrap: either. Writing it is about 5,000 lines and has a public conformance tool (`h2spec`) to test against. Wrapping `nghttp2` is quicker and adds a C library to every server. (The owner chose to wrap it; only a program that imports `std/net/http2` needs the library.)
+
+Built so far: stage 1, a server without TLS (`33-http2.md`). Of the 146 cases of `h2spec`, 144 or 145 pass, by the version of nghttp2; the document says why the others do not. Left: TLS with ALPN, what gRPC needs of a server, the client, and the measurement.
 
 Done when: `h2spec` passes, and gRPC becomes possible (section 7).
 
@@ -289,7 +291,7 @@ Done when: a server is replaced under load without a failed request, and the loo
 
 ### What works for all three versions before M5
 
-A reverse proxy in front. Caddy, nginx, or a cloud load balancer speaks TLS, HTTP/2, and HTTP/3 to clients and HTTP/1.1 to the service on the same machine. `deploy/Caddyfile` does this for `nexus serve`. Most services in production in any language run this way, so after M2 a NEXUS service can be reached over all three versions, and M6 and M7 are about ending those protocols in the process itself. Since M5 the process can end TLS itself, with `std/net/https`; HTTP/2 and HTTP/3 are still the proxy's.
+A reverse proxy in front. Caddy, nginx, or a cloud load balancer speaks TLS, HTTP/2, and HTTP/3 to clients and HTTP/1.1 to the service on the same machine. `deploy/Caddyfile` does this for `nexus serve`. Most services in production in any language run this way, so after M2 a NEXUS service can be reached over all three versions, and M6 and M7 are about ending those protocols in the process itself. Since M5 the process can end TLS itself, with `std/net/https`; HTTP/2 to browsers and HTTP/3 are still the proxy's.
 
 ## 6. Order and what depends on what
 
@@ -368,7 +370,7 @@ M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of
 1. Is the service of section 2 the right target, or is there a real service waiting that should be the target instead?
 2. `std` shipped with the compiler, and drivers outside it: accepted?
 3. OpenSSL or BoringSSL for TLS? M5 took OpenSSL 3.0 or later, which systems already have; the owner has not confirmed it.
-4. HTTP/2: write it, or wrap `nghttp2`?
+4. Answered: the owner chose to wrap `nghttp2`.
 5. Answered: M4 did not wait for Go developers to try the tutorial; the owner ordered it. Still open is whether they try it before more is built on the borrow rules.
 6. Answered 2026-12-27: M8 to M10 come before M6 and M7. A proxy already speaks HTTP/2 and HTTP/3 (section 5); nothing in front of a server gives it M8 to M10.
 7. Answered 2026-12-27: a task is only asked to stop. M8 does not end one from outside.

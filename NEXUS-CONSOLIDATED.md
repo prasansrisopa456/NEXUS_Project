@@ -1758,7 +1758,7 @@ What writing it showed about the language, as the server was first written:
 The four gaps are closed, and the server now uses what closed them. The next section says how.
 
 Limits:
-- a body sent in chunks is not read; the answer is 501. There is no TLS, no compression, and no HTTP/2 (since then: chunked bodies in the third part, TLS in the eighth);
+- a body sent in chunks is not read; the answer is 501. There is no TLS, no compression, and no HTTP/2 (since then: chunked bodies in the third part, TLS in the eighth, HTTP/2 without TLS in `33-http2.md`);
 - the server listens on this machine only (127.0.0.1), with IPv4;
 - the number of threads is not limited, and the only timeout is the 5 seconds of silence. This is a server for a test, not for the open internet;
 - a run-time error in the code of one connection, such as an integer overflow, ends the whole server;
@@ -2964,7 +2964,7 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 to M10 are built; of M11 the first item is built, and stages 1 and 2 of 4 of tasks that are not threads, which are off by default; M6, M7, and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 to M10 are built; of M11 the first item is built, and stages 1 and 2 of 4 of tasks that are not threads, which are off by default; of M6 stage 1 of 5 is built, a server without TLS; M7 and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -2980,7 +2980,7 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 | M3 | SQL interface and SQLite | built | `sqlite` in a repository of its own |
 | M4 | Concurrency | built, three stages | a borrow held by any task of a group (sketched in `31-light-tasks.md`, section 10, not checked); tasks that are not threads are M11 |
 | M5 | TLS, PostgreSQL, MySQL | built | a review of the two protocols and of the use of OpenSSL by someone outside; `postgres` in a repository of its own |
-| M6 | HTTP/2 | not started | all of it |
+| M6 | HTTP/2 | stage 1 of 5 built: a server without TLS, on nghttp2 (`33-http2.md`) | TLS with ALPN, what gRPC needs of a server, the client, the measurement; a review from outside |
 | M7 | HTTP/3 | not started | all of it, and only if a user needs it |
 | M8 | A failure that does not end the program | built, reviewed inside the project | a review from outside; what `26-failure-isolation.md`, section 17, still lists as not covered, x86-64 among it |
 | M9 | A connection another task can write to | built, four stages, the measurement among them (`29-waiting-connections.md`) | a review from outside |
@@ -2993,7 +2993,7 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 1. M11.
 2. M12.
 
-M6 and M7 run beside these; a proxy in front covers both until then. The owner put the milestones before the tuning of speed.
+M6 and M7 run beside these; a proxy in front covers both for browsers until then. The owner put the milestones before the tuning of speed.
 
 **Open beside the milestones.** None of these is code of a milestone, and several can change what the milestones should be.
 
@@ -3012,7 +3012,7 @@ M6 and M7 run beside these; a proxy in front covers both until then. The owner p
 | A compiler for macOS Apple Silicon and Linux x86-64, with ownership, borrows, arenas, generics, traits with static dispatch, `Option`/`Result`, `for`, C FFI, operators on bits, and a destructor (`Drop`) | Tasks that are not threads. Since M4 there are threads owned by a group and asked to stop by it, a mutex that owns its value, an atomic number, a channel, and connections that wait without a thread (`std/task`, `std/sync`, `std/net`, `25-concurrency-threads.md`) |
 | Packages: `nexus.mod`, `nexus get`, `nexus.sum`, `nexus doc`, `nexus serve` | A package in a repository of its own: `jwt`, `sqlite`, and `postgres` are fetched from this one |
 | A standard library, `std/`, that a program imports without a `require`: encodings, gzip, JSON, a hash map, SHA-1, SHA-2, SHA-3, HMAC, ML-DSA, random bytes, `io`, `fs`, `os`, `time`, `log` | Bytes as a type, a common error type, a struct filled from JSON by its field names |
-| `std/net`, `std/net/http`, and `std/net/https`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client; TLS 1.2 and 1.3 for both | HTTP/2, HTTP/3, zstd and brotli, gzip of a body as it is made |
+| `std/net`, `std/net/http`, and `std/net/https`: TCP, UDP, name lookup; an HTTP/1.1 server with a router and middleware; a client; TLS 1.2 and 1.3 for both. `std/net/http2`: the same handlers over HTTP/2 without TLS | HTTP/2 over TLS and its client, HTTP/3, zstd and brotli, gzip of a body as it is made |
 | `std/crypto/tls`, `rsa`, `ecdsa`, `ed25519`, `x509`, on OpenSSL | |
 | `packages/jwt`: HS256, HS384, HS512, ML-DSA-44, 65, 87, RS256, ES256, EdDSA, JWKS | A review of the ML-DSA code by anyone outside the project |
 | `std/database/sql`, a database interface, and drivers with pools: `packages/sqlite`, `packages/postgres`, `std/database/mysql`; `std/database/redis` and `std/aws` | Migrations |
@@ -3159,7 +3159,9 @@ Needs M4, because one connection carries many requests at once, and M5, because 
 - server first, then client; `h2c` for traffic behind a proxy;
 - the same handler serves HTTP/1.1 and HTTP/2.
 
-Write or wrap: either. Writing it is about 5,000 lines and has a public conformance tool (`h2spec`) to test against. Wrapping `nghttp2` is quicker and adds a C library to every server.
+Write or wrap: either. Writing it is about 5,000 lines and has a public conformance tool (`h2spec`) to test against. Wrapping `nghttp2` is quicker and adds a C library to every server. (The owner chose to wrap it; only a program that imports `std/net/http2` needs the library.)
+
+Built so far: stage 1, a server without TLS (`33-http2.md`). Of the 146 cases of `h2spec`, 144 or 145 pass, by the version of nghttp2; the document says why the others do not. Left: TLS with ALPN, what gRPC needs of a server, the client, and the measurement.
 
 Done when: `h2spec` passes, and gRPC becomes possible (section 7).
 
@@ -3253,7 +3255,7 @@ Done when: a server is replaced under load without a failed request, and the loo
 
 ### What works for all three versions before M5
 
-A reverse proxy in front. Caddy, nginx, or a cloud load balancer speaks TLS, HTTP/2, and HTTP/3 to clients and HTTP/1.1 to the service on the same machine. `deploy/Caddyfile` does this for `nexus serve`. Most services in production in any language run this way, so after M2 a NEXUS service can be reached over all three versions, and M6 and M7 are about ending those protocols in the process itself. Since M5 the process can end TLS itself, with `std/net/https`; HTTP/2 and HTTP/3 are still the proxy's.
+A reverse proxy in front. Caddy, nginx, or a cloud load balancer speaks TLS, HTTP/2, and HTTP/3 to clients and HTTP/1.1 to the service on the same machine. `deploy/Caddyfile` does this for `nexus serve`. Most services in production in any language run this way, so after M2 a NEXUS service can be reached over all three versions, and M6 and M7 are about ending those protocols in the process itself. Since M5 the process can end TLS itself, with `std/net/https`; HTTP/2 to browsers and HTTP/3 are still the proxy's.
 
 ## 6. Order and what depends on what
 
@@ -3332,7 +3334,7 @@ M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of
 1. Is the service of section 2 the right target, or is there a real service waiting that should be the target instead?
 2. `std` shipped with the compiler, and drivers outside it: accepted?
 3. OpenSSL or BoringSSL for TLS? M5 took OpenSSL 3.0 or later, which systems already have; the owner has not confirmed it.
-4. HTTP/2: write it, or wrap `nghttp2`?
+4. Answered: the owner chose to wrap `nghttp2`.
 5. Answered: M4 did not wait for Go developers to try the tutorial; the owner ordered it. Still open is whether they try it before more is built on the borrow rules.
 6. Answered 2026-12-27: M8 to M10 come before M6 and M7. A proxy already speaks HTTP/2 and HTTP/3 (section 5); nothing in front of a server gives it M8 to M10.
 7. Answered 2026-12-27: a task is only asked to stop. M8 does not end one from outside.
@@ -4093,7 +4095,7 @@ Each ends with something that runs, and each is removed by deleting what it adde
 
 ## 10. Order against the plan, and open questions
 
-This work is not in `24-production-plan.md`. When this was written, M8 was part built. Today M8 to M10 are built, M11 has its first item, and M6, M7, and M12 are not started. Proposed: N0 to N2 next, which are small beside M11 and give the language a user that does numeric work.
+This work is not in `24-production-plan.md`. When this was written, M8 was part built. Today M8 to M10 are built, M11 has its first item, M6 its first stage, and M7 and M12 are not started. Proposed: N0 to N2 next, which are small beside M11 and give the language a user that does numeric work.
 
 1. Is the order above accepted, or does NCI come before or after the whole plan?
 2. Is the first learner to stay small and written in NEXUS (proposed), or is a neural network trained outside needed from the start?
@@ -4869,3 +4871,198 @@ A sketch, for which the borrow checker was not read and which no review has seen
 ## 11. Not measured
 
 A real handler on a task, and how much stack it uses: the 5.2 KB are for 2 KB of stack. The memory of a task that waits on a connection, and of one with more stack in use. A queue with several workers. More than 10,000 tasks on macOS. A Linux before 6.13.
+
+---
+
+# NEXUS — HTTP/2
+
+Status: stage 1 of 5 built 2026-12-29: `std/net/http2`, a server without TLS that takes the handlers of `std/net/http`. This is M6 in `24-production-plan.md`. The frames are read and written by the C library nghttp2, which the owner chose over writing the protocol. Sections 1 to 6 say what it is and why; section 7 what was checked, with the result of h2spec; section 8 its speed beside HTTP/1.1, and where the time goes; section 9 the stages that are left; section 10 what it does not do.
+
+## 1. What is missing without it
+
+A proxy in front of a NEXUS service speaks HTTP/2 to browsers, and HTTP/1.1 to the service. That is enough for a site. It is not enough for a service that is asked by other services over HTTP/2 without a proxy, for gRPC, which has no other form, or for a program that is to be reached by browsers with nothing in front of it. In HTTP/1.1 one connection answers one request at a time; in HTTP/2 it answers many beside one another.
+
+## 2. What a program writes
+
+The same handler, given to another `run`:
+
+```
+import "std/net/http"
+import "std/net/http2"
+
+fn hello(request: &mut http.Request) -> http.Response {
+    http.text(200, "hello")
+}
+
+let mut router = http.router()
+http.route(&mut router, "GET", "/hello", bound(hello))
+http2.run(listener, http.handler(router), http2.limits())
+```
+
+The router, the middleware, gzip, `http.streamed`, and `http.events` work as they do over HTTP/1.1. `examples/http2/server.nx` is a whole server.
+
+What a handler can tell apart:
+
+- the header `host` is what the client sent as `:authority`, and header names are in small letters, as HTTP/2 has them. `http.header` never looked at capitals;
+- `cookie` that came in several parts is one header, joined with `; ` (RFC 9113, 8.2.3);
+- `http.switch_protocols`, and so WebSocket, is answered with 500 and a line on stderr: HTTP/2 has no status 101;
+- header fields of an answer that HTTP/2 does not have (`Connection`, `Keep-Alive`, `Transfer-Encoding`, `Upgrade`, `Proxy-Connection`) are left out, and the names of the others are written in small letters.
+
+## 3. Why a library, and how it is held
+
+nghttp2 is the library that curl and the HTTP/2 of Apache use. It keeps the states of the streams, HPACK, and flow control, which is where a first version of our own would have its faults. What it costs is a library to install: a program that imports `std/net/http2` needs nghttp2 with its header and `pkg-config` to build, and no other program does.
+
+It is used in memory: bytes go in (`nghttp2_session_mem_recv`) and bytes come out (`nghttp2_session_mem_send`). It never sees a socket, never waits, and starts no thread. So the waits are those of `std/net`, a connection waits as one of HTTP/1.1 does, and all of it works the same with `NEXUS_TASKS` set, where a C call that blocks would hold every task.
+
+| Where | What |
+|---|---|
+| `std/net/http2.c`, about 800 lines | what nghttp2 leaves to its user: the header fields and the body of each request, what is still to be sent of each answer, and the limits of section 5 |
+| `std/net/http2.nx`, about 1,200 lines | the connection and its turns, the handlers and their queue, requests and answers |
+
+nghttp2 lets pass a frame for a stream that has closed, because it does not keep who closed it. `http2.c` reads the head of each frame as well and remembers the last 128 streams, so that a client that goes on after its own end is told `STREAM_CLOSED`, one that uses a stream it has passed over `PROTOCOL_ERROR`, and one that has not yet seen the server's end of a stream nothing. The same place counts `CONTINUATION` frames, which nghttp2 before 1.61 does not.
+
+The functions of nghttp2 with `ssize_t` are used, which newer versions mark as old and still have: the ones that replace them are not in the nghttp2 of Ubuntu 24.04.
+
+## 4. How it works
+
+**A connection** is one of `net.serve_turns`. A turn does everything that can be done now, in rounds: it takes the answers that handlers have given and what was posted to answers that are sent as they are made, writes, reads what has come, and gives requests to handlers. On the loop it never waits, reads 16 KiB and writes four times 64 KiB at most, and then asks for a thread, so that no client holds the others. On a thread it waits only when every request is answered: for the next one, for `park_after` (5 ms), as HTTP/1.1 does.
+
+**A request** is given to its handler once it is whole, its body among it, as in HTTP/1.1. A handler that fails is answered with 500, on its stream alone.
+
+**Quick handlers cost no second thread.** The thread that has read requests lets go of the connection (`Turn.Beside` of `std/net`), calls their handlers one after the other, takes the connection back, and writes all the answers at once. If it is not back within a millisecond or two, the loop takes the connection: each request that no handler has yet gets a task of its own, and the connection reads and writes on. So a slow handler delays the other requests of its connection by a millisecond or two, and those of other connections not at all: a quick request that came 300 times right behind one of 10 ms was answered after 0.3 ms (median), 1 ms (99 of 100), and 4.3 ms at worst. While most handlers of a connection take longer than a millisecond, the thread is not tried first, and each request has a task at once.
+
+**The queue.** There are never more handlers at once than `handlers`, those on the threads of connections among them. What goes beyond that waits in one queue for the whole server, and whoever has answered takes the next request from it. With `NEXUS_TASKS`, where all tasks share one thread, one that has called handlers for a millisecond lets the others run before the next. A request whose client goes, or resets it, before its turn came leaves the queue with its body at that moment.
+
+**An answer** goes into a list of the connection. If the connection has gone on without the thread, an empty message to its mailbox wakes it. No thread waits for a handler.
+
+**An answer that is sent as it is posted** (`streamed`, `events`) has a mailbox of its own, and a connection may have as many of them as it has streams. `std/net` had one mailbox for a connection; `net.also_wake(conn, &box)` ties more to it. A mailbox is emptied only when its client has taken what was there before, so what waits for a slow reader is bounded by the mailbox, and `net.post` says no when it is full.
+
+**Priorities.** The streams of a connection get its room in turns, a frame each. What a client says of priorities is not followed: the scheme of RFC 7540 is gone from RFC 9113, and the server says so with `SETTINGS_NO_RFC7540_PRIORITIES`; that of RFC 9218 would let a client name one stream before the others.
+
+**The end.** After `net.stop` each connection sends `GOAWAY` with the last stream that it serves. The handlers that run finish, and their answers are sent. A request that had not come whole is refused with `REFUSED_STREAM`, which tells the client that it may send it again; an answer of `streamed` or `events` is cut with `CANCEL`. A request that comes while `GOAWAY` is on its way is not read, since the client will send it to another server. Then the server ends its side and reads what still comes until the client has closed, for one second at most: to close at once with bytes unread would reset the connection, and `GOAWAY` could be lost. For this `std/net` has `Turn.WaitOrStop`: a connection that `net.stop` does not close but gives a turn. A server that ends because its task was asked to stop (`task.stop`) closes its connections at once, as that of HTTP/1.1 does.
+
+## 5. The limits, and where they come from
+
+Every value is a field of `http2.Limits`, except where the table says "fixed". `streams` and `handlers` below 1 are 1. Those of `http.Limits` are in the field `each` and mean the same as for HTTP/1.1.
+
+| Against | Limit | Value | What happens | From |
+|---|---|---|---|---|
+| Many requests at once | `streams` | 100 | nghttp2 refuses the stream (`REFUSED_STREAM`), or ends the connection if the client knew | RFC 9113, 6.5.2: not below 100. nginx has 128, Go 250 |
+| Rapid reset (CVE-2023-44487): a request is reset as soon as it is sent, so it never counts as open while its handler works | `streams`, also for the handlers | 100 | a request beyond 100 handlers of the connection that still run is refused, whatever became of their streams | Go, since the CVE: no more handlers than streams |
+| The same, and resets that a client provokes from the server (CVE-2025-8671) | `resets`, `resets_second` | 1000, and 33 more each second | `GOAWAY` with `ENHANCE_YOUR_CALM` | the numbers of nghttp2, whose own limit is switched off so that this one holds; here both sides count, and every error code. 0 is no limit |
+| Handlers of all connections together | `handlers` | 1024 | a request waits for its turn | the 1024 of HTTP/1.1, where a connection has one handler |
+| Header fields that are too long | `each.head` | 8 KiB, and 32 bytes for each field | 431; the server says the limit in `SETTINGS_MAX_HEADER_LIST_SIZE` | RFC 9113, 6.5.2, for the count; 8 KiB as in HTTP/1.1. Go has 1 MiB |
+| A few bytes that stand for long header fields (HPACK) | fixed | 8 times `each.head` | `ENHANCE_YOUR_CALM`; what is over the limit is never kept | Go closes when a block is far over its limit |
+| `CONTINUATION` without end (CVE-2024-27316, CVE-2024-28182) | fixed | 8 frames | `ENHANCE_YOUR_CALM` | nghttp2 since 1.61 |
+| A body that is too long | `each.body` | 1 MiB | 413, when `content-length` says so or as it comes; the rest is not wanted (`RST_STREAM` with `NO_ERROR`) | as in HTTP/1.1 |
+| Many bodies at once | `bodies` | 8 MiB for a connection | `REFUSED_STREAM`: nothing was done, the client may send it again | a choice made here: 8 bodies of the most size |
+| `PING`, `SETTINGS`, `PRIORITY`, `WINDOW_UPDATE`, empty `DATA` without end | `overhead` | 1 MiB: the bytes that came may be 8 times what was of use and this together | `ENHANCE_YOUR_CALM`, after 8 MiB of nothing else | nginx, the same rule and number |
+| Answers to those that are not read | fixed, in nghttp2 | 1000 | the connection is closed. Nothing is read either while a client does not take what it is sent | nghttp2's default; Go has 10,000 |
+| Small faults and frames without use, such as those of an unknown kind | fixed, in nghttp2, newer versions | 10,000, and 330 more each second | the connection is closed | nghttp2's default (seen in 1.71; 1.59 has none) |
+| Settings in one frame | fixed, in nghttp2 | 32 | the connection is closed | nghttp2's default |
+| A client that says nothing, or stops inside its header fields | `each.head_time` | 10 s | `GOAWAY`, closed | as in HTTP/1.1. Go waits 10 s for the first bytes |
+| A body that does not come | `each.body_time` | 30 s | 408 | as in HTTP/1.1 |
+| A client that does not read, or gives no window | `each.write_time` | 30 s for each answer that waits, and as long again while the connection took 1 MiB or more in that time (fixed): about 35 KB in a second | the answers are given up, each with `CANCEL`, and the connection is closed; if the system took the last bytes into its own buffer, the connection is a quiet one from then on and ends by `idle_time` | 30 s as in HTTP/1.1; the 1 MiB is a choice made here, the window of a stream |
+| A connection with no request on it | `each.idle_time` | 60 s; `PING` does not lengthen it | `GOAWAY`, closed | as in HTTP/1.1 |
+| Connections | `each.connections` | 1024 | closed at once | as in HTTP/1.1 |
+
+The windows of flow control are 1 MiB for the connection and as much as a body may be, 1 MiB at most, for a stream, the numbers of Go. They do not limit memory, because a body is kept until it is whole: `bodies` does. HPACK has the table of 4 KiB that RFC 9113 starts with, on both sides.
+
+**What one connection can hold in memory** at the defaults: 8 MiB of bodies, 100 heads of 8 KiB, and the answers that its client has asked for and not taken. The size of an answer is the program's: a handler that gives 10 MiB lets one connection hold 1,000 MiB. A client that takes nothing holds them for 30 seconds. One that takes 1 MiB in each 30 seconds, on purpose, holds them for as long as that lasts, about 8 hours for these 1,000 MiB: that is the price of not cutting a client that reads steadily, of whom 100 answers of 1 MB at 3 MB in a second used to be reset. After `net.stop` nobody gets more time, so that the server ends. A program with large answers lowers `streams` or sends them with `http.streamed`.
+
+## 6. Changes to `std/net` and `std/net/http`
+
+- `net.also_wake`, `take_from`, `box_ended`: more than one mailbox for a connection.
+- `Turn.Beside(work)`: a thread that does short work for its connection without holding it (section 4). While a thread uses it, the loop looks every millisecond instead of every 50; a server that does not is not changed.
+- `Turn.WaitOrStop(time)` and `net.stopping()`: a connection that has something to finish when the server stops.
+- `http.received`, `answer_to`, `take_stream`, `beats`: what a server of another version of HTTP needs to call a handler and to send what it gives. Targets are read by the same code as in HTTP/1.1, so a path means the same in both.
+
+The server of HTTP/1.1 does what it did, and its speed did not change: 306,000 requests a second at 16 connections, 308,000 before.
+
+## 7. What was checked
+
+**h2spec** 2.6.0 (`scripts/test-h2spec.sh`, which CI runs on Linux, with threads and with `NEXUS_TASKS`) has 146 cases:
+
+| nghttp2 | Where | Passed | Failed |
+|---|---|---:|---|
+| 1.71.0 | macOS arm64 | 144 | the two below |
+| 1.64.0 | Debian 13, arm64 | 145 | the first |
+| 1.59.0 | Ubuntu 24.04, arm64 | 145 | the first |
+
+1. *5.3.1, case 2: a `PRIORITY` frame that makes a stream depend on itself* is to be answered with `PROTOCOL_ERROR`. The rule is in RFC 7540; RFC 9113 took it out with the scheme of priorities, and says of the fields of this frame only what they are (6.3). The frame is ignored.
+2. *6.9.1, case 3: `WINDOW_UPDATE` frames that take the window of a stream above 2^31-1* are to be answered with `RST_STREAM`. nghttp2 1.71 ends the connection, with `GOAWAY`. RFC 9113 has a server end "either the stream or the connection" there (6.9.1), and lets it treat any error of a stream as one of the connection (5.4.1).
+
+The tool goes by the older RFC in the first, and in the second asks for one of two ways that are allowed. Neither is worked around. The first run had 9 failures; the other 7 were frames after the end of a stream, a `PRIORITY` frame on stream 0, and a stream below one that was open, which `http2.c` now sees for itself (section 3).
+
+**The tests of the module** (`std/net/http2_test.nx`, 29, which `cargo test` runs) speak the protocol frame by frame: every row of section 5 but the three that are fixed in nghttp2 and the count of connections; requests, answers, `HEAD`, trailers, `100-continue`; handlers beside one another, slow ones among quick ones; two large answers that share a connection; the window; two streams of events on one connection; a stop with a handler that runs, half a request, and a quiet client. Each read has an end of 10 seconds and each test one of 60.
+
+They pass with the leak check, with AddressSanitizer, and with ThreadSanitizer, each with threads and with `NEXUS_TASKS`, on macOS arm64 and Linux arm64. nghttp2 itself is not built with the sanitizers. On x86-64 they had not run when this was written; CI does.
+
+**Other clients.** `curl --http2-prior-knowledge`, alone and with 20 requests of a second each on one connection, which were answered in 2 seconds; `h2load`, 1,800,000 requests with no failure.
+
+What the tests found in this code, among others: a turn that ended while there was more to send and room for it, so that the rest never went; a time that had passed and whose answer waited for the next bytes of the client; and with nghttp2 1.59 a connection that ended without `GOAWAY`.
+
+**A review that tried to break it** found six more, each held by a test now: requests of clients that had left stayed in the queue with their bodies (866 MB after 120 connections); handlers ran for requests after the last one that `GOAWAY` names; an answer sent as it is posted could stop for good when a turn used up its rounds; `streams` of 0 refused everything; nghttp2's own limit on resets came before that of the program, and resets with the code 0 were not counted; and two failed starts of a thread could leave a request with nobody to answer it. The last cannot be brought about from outside any more, and its test holds only that requests are answered when the system has no thread.
+
+**A second review**, of the faster form of section 8, checked that each answer belongs to its request, in millions of them, and found none wrong, missing, or given twice. It found one fault, held by a test now: a request whose client closed right after sending it was not run.
+
+## 8. Its speed, and where the time goes
+
+Not the measurement of the milestone, which is stage 5 and is beside Go. `h2load` and the servers of `examples/http` and `examples/http2` in one container, Linux arm64 on an Apple M4 Max with 16 processors, `GET /hello?name=NEXUS`, on a desktop with other programs open. Each number is the median of 12 runs (HTTP/2) or 8 (HTTP/1.1) of 2 seconds, each with a server of its own. "32" is 32 requests at once on a connection: streams of HTTP/2, and for HTTP/1.1 pipelining (`h2load --h1 -m 32`), which browsers do not use.
+
+| Thousands of requests a second, with threads | 1 connection | 16 | 64 | 256 | 1000 |
+|---|---:|---:|---:|---:|---:|
+| HTTP/1.1, one at a time | 79 | 305 | 1,113 | 1,114 | 950 |
+| HTTP/2, one at a time | 66 | 297 | 803 | 769 | 695 |
+| HTTP/1.1, 32 | 368 | 3,312 | 3,825 | 3,854 | 3,696 |
+| HTTP/2, 32 | 310 | 2,558 | 3,873 | 3,642 | 3,000 |
+
+| With `NEXUS_TASKS` | 1 connection | 16 | 64 | 256 | 1000 |
+|---|---:|---:|---:|---:|---:|
+| HTTP/1.1, one at a time | 71 | 248 | 247 | 175 | 167 |
+| HTTP/2, one at a time | 63 | 160 | 158 | 123 | 111 |
+| HTTP/1.1, 32 | 353 | 355 | 367 | 367 | 360 |
+| HTTP/2, 32 | 288 | 445 | 444 | 437 | 420 |
+
+So HTTP/2 is not faster than HTTP/1.1 for the same number of requests at once. With threads it does 69 to 97% as many one at a time, and 77 to 101% as many at 32. What it gains over a client that sends one request at a time on each connection is that 32 share a connection, and over pipelining, that a slow one holds none of those that came after it.
+
+**No collapse.** In the 12 runs of each HTTP/2 number the slowest was within 13% of the median. With 8 busy loops beside the server the slowest of 8 runs was within 17%. With 16, one for each processor, the runs spread widely for one connection (31,000 to 189,000 a second at 32), and from 16 connections on the slowest was within 17%. A server that was disturbed for 1.3 of 6 seconds, by handlers that burn the processor and by a stop of the whole program for 100 milliseconds, still answered 79 to 84% of what it does undisturbed (medians of 5 runs, 16 to 1000 connections).
+
+An earlier form of this did collapse, to a tenth: with 64 connections and 32 streams, runs of the same program gave from 390,000 to 3,700,000 requests a second. A thread was not allowed to call the handlers of its own connection while anything waited in the queue of the server. So one full queue, after one short delay, sent the requests of every connection there, each with a task to start, and it never emptied. In a second of a slow run 150,000 requests went through the queue, and in a fast one none. Now only the limit `handlers` keeps a thread from working.
+
+**The first form** handed every request to another thread, and at 16 connections made 65,000 requests a second one at a time and 95,000 at 32. Its loop thread was busy all the time and the others hardly, since every answer went through it; at 32, 61% of the time was in the kernel. **Now** the threads share the work, and at 16 connections and 32 streams the kernel has 7% of the time, the C library with `malloc` and `free` 41%, the code of NEXUS 26%, and nghttp2 25%. For one request at a time the kernel has 47%: a read and a write for each request, as in HTTP/1.1.
+
+**Why `NEXUS_TASKS` is behind** with one request at a time: all tasks share one thread until stage 3 of `31-light-tasks.md`, so what counts is the work for a request, 6.4 microseconds against 3.9 for HTTP/1.1. The difference is the frames and HPACK, and the copies between nghttp2 and the program.
+
+**Other handlers**, with threads, beside the first form, at 16, 256, and 1000 connections. One that waits 1 or 10 milliseconds is answered as fast as it was or faster. One that burns 100 microseconds of a processor is answered 1.4 to 2.5 times as fast. One that burns 2 milliseconds is answered up to a fifth slower, but for 1000 connections with 32 streams, where the first form was not steady.
+
+**Where the waits are long.** With `NEXUS_TASKS` and hundreds of connections some requests waited for one or two seconds while others were answered in microseconds, over HTTP/1.1 as over HTTP/2: one thread serves whoever is ready, and does not share it evenly. That is for stage 3 of `31-light-tasks.md`.
+
+**Memory.** After 900,000 requests the server held 7 MB. 1,000 connections that had asked once and were quiet held 19 KB each, and no thread.
+
+**What did not help.** Fewer locks, fewer looks at the clock, and a `date` that is made once a second gave nothing that can be told from the noise with one request at a time, and about 7% with 32; they stayed.
+
+## 9. The stages
+
+| Stage | What | State |
+|---:|---|---|
+| 1 | A server without TLS, the limits, h2spec | built |
+| 2 | Over TLS with ALPN, one server that speaks HTTP/1.1 or HTTP/2 as the client asks; without TLS, the two told apart by the first bytes | not started |
+| 3 | What gRPC needs of a server: header fields after the body of an answer, and a body that a handler reads as it comes | not started |
+| 4 | The client | not started |
+| 5 | The measurement, beside Go, and the tuning that it names | not started |
+
+Stage 3 was not in the plan by name. The plan has "gRPC becomes possible" as part of being done, and a `http.Response` has no place for the status of a gRPC answer, which comes after its body.
+
+## 10. What it does not do
+
+- **No TLS**, until stage 2, and so no browsers. The server is for a network that is trusted, or this machine.
+- **Only clients that know.** One that speaks HTTP/1.1 gets `GOAWAY`, which it cannot read. `Upgrade: h2c`, which RFC 9113 took out, is not answered.
+- **A client that shuts its sending side gets no answer.** The end of what it sends ends the connection. HTTP/1.1 answers such a client. A request whose client has gone may also not be run at all, above all when the server is busy: a client that has to know that its message arrived waits for the answer.
+- **Without a thread, a connection is lost without a word.** When the system has no thread for a turn, `serve_turns` closes the connection. Over HTTP/2 that drops all its requests, and no `GOAWAY` says which of them were answered.
+- **A handler is not told that its client has gone.** It runs to its end, or to the limit of time of the middleware, and its answer is thrown away. The same is so for HTTP/1.1.
+- **No limit for each address.** A client that is cut off for a flood can connect again, as many times as `connections` allows. A proxy or a firewall is where that belongs.
+- **One client can fill the queue.** `handlers` is for the whole server and first come, first served: 11 connections with 100 slow requests each hold all 1024.
+- **A body is kept whole** before the handler is called, as in HTTP/1.1.
+- **No push**, which browsers have dropped; no WebSocket over a stream (RFC 8441); no priorities; no `CONNECT`, which is answered with 400.
+- **Nobody outside the project has reviewed it**, and `http2.c` is not among the targets of `scripts/fuzz.sh`.
