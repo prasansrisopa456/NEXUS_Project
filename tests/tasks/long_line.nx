@@ -1,0 +1,52 @@
+// A request to stop wakes those that wait for a lock. They keep their
+// places in the line, so letting go of the lock stays cheap: a line
+// that was put out of order by it took seconds to empty.
+//
+// `suite.rs` runs this on Linux with NEXUS_TASKS set, and nowhere
+// else: 8,000 threads are not to be asked of a Mac.
+import "std/task"
+import "std/time"
+import "std/sync"
+
+fn nothing(n: &mut i64, unused: i32) {}
+
+fn queue(lock: Shared<sync.Mutex<i64>>) {
+    sync.with(&lock, 0, nothing)
+}
+
+struct Hold { lock: Shared<sync.Mutex<i64>>, others: Shared<task.Group> }
+
+// Returns the time at which it lets go of the lock.
+fn stop_the_line(n: &mut i64, others: Shared<task.Group>) -> i64 {
+    time.sleep(500 * time.MILLISECOND)
+    task.stop(&others)
+    time.sleep(200 * time.MILLISECOND)
+    time.steady()
+}
+
+fn holder(hold: Hold) -> i64 {
+    sync.with(&hold.lock, clone(&hold.others), stop_the_line)
+}
+
+fn main() {
+    let lock: Shared<sync.Mutex<i64>> = shared_new(sync.mutex(0 as i64))
+    let holding = task.group()
+    let waiting: Shared<task.Group> = shared_new(task.group())
+    let began = task.spawn(&holding, Hold { lock: clone(&lock), others: clone(&waiting) }, holder)
+    time.sleep(10 * time.MILLISECOND)
+    for i in 0..8000 { assert(task.start_with(&waiting, clone(&lock), queue)) }
+    match began {
+        Option.Some(held) => {
+            let let_go = task.join(held)
+            task.wait(&waiting)
+            let ms = (time.steady() - let_go) / time.MILLISECOND
+            if ms < 700 {
+                print("the line for the lock emptied at once")
+            } else {
+                print("the line for the lock was slow to empty, in milliseconds:")
+                print(ms)
+            }
+        },
+        Option.None => print("not started"),
+    }
+}

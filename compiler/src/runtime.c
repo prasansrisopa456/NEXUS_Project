@@ -77,7 +77,7 @@ typedef struct NxBoundary {
 void *nxrt_task_self(void);
 void nxrt_task_park(int32_t fd, int32_t events, int64_t wait);
 void nxrt_task_yield(void);
-void nxrt_tasks_wake(void);
+void nxrt_task_wake(void *task);
 
 // A shared value that waits to be ended, and how.
 struct NxReleasing {
@@ -105,6 +105,10 @@ typedef struct NxFlow {
     int64_t limit;
     // How many waits that must not be given up the flow is inside of.
     int shields;
+    // For a task (`tasks.c`), the task and its place among those of its
+    // group, which a request to stop wakes. NULL for a thread.
+    void *task;
+    struct NxFlow *group_next, **group_link;
 } NxFlow;
 
 static _Thread_local NxFlow flow_of_thread;
@@ -119,7 +123,11 @@ __attribute__((noinline)) static NxFlow *here(void) {
     return flow_of_task != NULL ? flow_of_task : &flow_of_thread;
 }
 
-void *nxrt_flow_new(void) { return calloc(1, sizeof(NxFlow)); }
+void *nxrt_flow_new(void *task) {
+    NxFlow *flow = calloc(1, sizeof *flow);
+    if (flow != NULL) flow->task = task;
+    return flow;
+}
 
 void nxrt_flow_free(void *flow) { free(flow); }
 
@@ -1376,6 +1384,8 @@ typedef struct NxStop {
     int *pipes;
     int pipe_count, pipe_room;
     struct NxStop *parent;
+    // The tasks of this group that are tasks of `tasks.c` and run it now.
+    NxFlow *tasks;
     // The groups made inside tasks of this one, and this one's place
     // among those of its parent.
     struct NxStop *below, *next, *before;
@@ -1459,6 +1469,9 @@ static void wake_all(NxStop *stop) {
         // already.
         (void)!write(wake, "", 1);
     }
+    for (NxFlow *flow = stop->tasks; flow != NULL; flow = flow->group_next) {
+        nxrt_task_wake(flow->task);
+    }
     for (NxStop *below = stop->below; below != NULL; below = below->next) {
         wake_all(below);
     }
@@ -1470,7 +1483,6 @@ void nxrt_stop_now(void *handle) {
     NxStop *stop = handle;
     atomic_store(&stop->stopped, 1);
     wake_all(stop);
-    nxrt_tasks_wake();
 }
 
 // A time `wait` nanoseconds after `now`, or the last time the clock can
@@ -1490,7 +1502,6 @@ void nxrt_stop_by(void *handle, int64_t wait) {
         if (atomic_compare_exchange_weak(&stop->deadline, &set, at)) {
             // A task that sleeps already has not seen this time.
             wake_all(stop);
-            nxrt_tasks_wake();
             return;
         }
     }
@@ -1616,7 +1627,23 @@ void nxrt_stop_enter(void *handle) {
         close(wake_write);
     }
     wake_read = wake_write = -1;
-    here()->stop = handle;
+    NxFlow *flow = here();
+    flow->stop = handle;
+    if (flow->task == NULL) return;
+    if (old != NULL) {
+        pthread_mutex_lock(&old->mutex);
+        *flow->group_link = flow->group_next;
+        if (flow->group_next != NULL) flow->group_next->group_link = flow->group_link;
+        pthread_mutex_unlock(&old->mutex);
+    }
+    NxStop *stop = handle;
+    if (stop == NULL) return;
+    pthread_mutex_lock(&stop->mutex);
+    flow->group_next = stop->tasks;
+    if (stop->tasks != NULL) stop->tasks->group_link = &flow->group_next;
+    flow->group_link = &stop->tasks;
+    stop->tasks = flow;
+    pthread_mutex_unlock(&stop->mutex);
 }
 
 // The end of this task's pipe to wait on, or -1 if there is none.

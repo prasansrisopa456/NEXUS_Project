@@ -145,6 +145,9 @@ static int64_t now_nanos(void) {
 }
 
 int32_t nxrt_wait_fd(int32_t fd, int32_t events, int64_t wait);
+void *nxrt_task_self(void);
+void nxrt_task_park(int32_t fd, int32_t events, int64_t wait);
+void nxrt_task_yield(void);
 
 // Waits until `fd` can be read (`events` POLLIN) or written (POLLOUT),
 // for at most `wait` nanoseconds; below zero waits without end.
@@ -335,11 +338,22 @@ int32_t nxnet_connect(const char *host, int32_t port, int64_t wait) {
     return error;
 }
 
+// An answer of "nothing" that was given without a wait. A task lets
+// the others run first: one that asks again and again would else hold
+// the worker, with what it asks for never written.
+static int32_t nothing_yet(int32_t answer) {
+    if (nxrt_task_self() != NULL) nxrt_task_yield();
+    return answer;
+}
+
 // Reads up to `room` bytes: how many, or 0 if the other side closed
 // the connection.
 int32_t nxnet_read(int32_t fd, char *into, int32_t room, int64_t wait) {
     struct nx_layer *layer = nxnet_layer(fd);
-    if (layer != NULL) return layer->ops->read(layer, into, room, wait);
+    if (layer != NULL) {
+        int32_t got = layer->ops->read(layer, into, room, wait);
+        return wait == 0 && got == -ETIMEDOUT ? nothing_yet(got) : got;
+    }
     for (;;) {
         // What is there already is taken without asking the system to
         // wait first.
@@ -349,7 +363,7 @@ int32_t nxnet_read(int32_t fd, char *into, int32_t room, int64_t wait) {
         if (errno != EAGAIN && errno != EWOULDBLOCK) return -errno;
         // With no time to wait, `recv` has given the answer: the system
         // is not asked a second time, as in `nxnet_write_some`.
-        if (wait == 0) return -ETIMEDOUT;
+        if (wait == 0) return nothing_yet(-ETIMEDOUT);
         int32_t ready = wait_for(fd, POLLIN, wait);
         if (ready < 0) return ready;
     }
@@ -382,14 +396,17 @@ int32_t nxnet_write(int32_t fd, const char *from, int32_t count, int64_t wait) {
 // none. With a `wait` of 0 it never waits.
 int32_t nxnet_write_some(int32_t fd, const char *from, int32_t count, int64_t wait) {
     struct nx_layer *layer = nxnet_layer(fd);
-    if (layer != NULL) return layer->ops->write_some(layer, from, count, wait);
+    if (layer != NULL) {
+        int32_t took = layer->ops->write_some(layer, from, count, wait);
+        return wait <= 0 && took == 0 ? nothing_yet(took) : took;
+    }
     int64_t end = 0;
     for (;;) {
         ssize_t wrote = send(fd, from, (size_t)count, MSG_DONTWAIT);
         if (wrote >= 0) return (int32_t)wrote;
         if (errno == EINTR) continue;
         if (errno != EAGAIN && errno != EWOULDBLOCK) return -errno;
-        if (wait <= 0) return 0;
+        if (wait <= 0) return nothing_yet(0);
         if (end == 0) {
             int64_t now = now_nanos();
             end = wait > INT64_MAX - now ? INT64_MAX : now + wait;
@@ -633,10 +650,6 @@ static int32_t poller_take(int32_t poller, int64_t wait) {
         if (errno != EINTR) return -errno;
     }
 }
-
-void *nxrt_task_self(void);
-void nxrt_task_park(int32_t fd, int32_t events, int64_t wait);
-void nxrt_task_yield(void);
 
 // A socket of the set that is ready, after waiting at most `wait`
 // nanoseconds for one; -ETIMEDOUT if none was, NX_WOKEN if the wait was

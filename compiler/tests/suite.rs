@@ -139,6 +139,19 @@ fn tasks_that_share_a_thread_wait_as_threads_do() {
     let expected: String = directives(&std::fs::read_to_string(&file).unwrap(), "expect").iter().map(|line| format!("{line}\n")).collect();
     assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{}", String::from_utf8_lossy(&output.stderr));
     assert!(output.status.success());
+
+    // How long letting go of a lock takes with a long line for it. On
+    // Linux only: 8,000 threads, which a fault here could make of the
+    // tasks, are not to be asked of a Mac. Not with a sanitizer, under
+    // which each task costs many times as much.
+    let sanitized = std::env::var("NEXUS_CLANG_FLAGS").is_ok_and(|flags| flags.contains("fsanitize"));
+    if cfg!(target_os = "linux") && !sanitized {
+        let file = root.join("tests/tasks/long_line.nx");
+        let built = Command::new(env!("CARGO_BIN_EXE_nexus")).arg("build").arg(&file).args(["-o", "line"]).current_dir(&scratch).output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let output = Command::new(scratch.join("line")).env("NEXUS_TASKS", "1").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "the line for the lock emptied at once\n", "{}", String::from_utf8_lossy(&output.stderr));
+    }
     std::fs::remove_dir_all(&scratch).unwrap();
 }
 

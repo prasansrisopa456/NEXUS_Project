@@ -4,10 +4,17 @@
 // gives up by itself, so that a fault is a wrong line and not a test
 // that never ends.
 //
+// expect: no task without a descriptor
+// expect: a task once there is one
 // expect: the lock was handed on
 // expect: all received
 // expect: in time
 // expect: the other task had its turn
+// expect: woke in the order of their times
+// expect: the wait for the socket was given up
+// expect: the line for the lock kept its order
+// expect: took what came after the request to stop
+// expect: read what it asked for without waiting
 
 import "std/task"
 import "std/time"
@@ -82,7 +89,143 @@ fn finish(done: Shared<sync.Atomic>) {
     sync.store(&done, 1)
 }
 
+struct Sleep { turn: i32, woke: Shared<sync.Mutex<List<i32>>> }
+
+fn sleeper(sleep: Sleep) {
+    time.sleep((sleep.turn + 1) as i64 * 10 * time.MILLISECOND)
+    sync.with(&sleep.woke, sleep.turn, append)
+}
+
+fn append(list: &mut List<i32>, turn: i32) -> i32 {
+    list_push(list, turn)
+    0
+}
+
+fn in_order(list: &mut List<i32>, unused: i32) -> bool {
+    let mut good = list_len(list) == 30
+    let mut i = 0
+    while i < list_len(list) {
+        good = good && list[i] == i
+        i += 1
+    }
+    good
+}
+
+// Nothing is ever sent to it.
+fn listen(socket: Shared<net.Udp>) {
+    let began = time.steady()
+    let mut got = string_new()
+    match net.receive(&socket, &mut got, 100, time.HOUR) {
+        Result.Ok(_) => print("received"),
+        Result.Err(_) => {
+            if time.steady() - began < 5 * time.SECOND { print("the wait for the socket was given up") }
+        },
+    }
+}
+
+fn nothing(unused: i32) {}
+
+// Run before any other task, so that the worker is not there yet.
+fn without_descriptors() {
+    let host = string_from("127.0.0.1")
+    let group = task.group()
+    {
+        let mut held: List<net.Udp> = list_new()
+        loop {
+            match net.udp(&host, 0) {
+                Result.Ok(socket) => list_push(&mut held, socket),
+                Result.Err(_) => break,
+            }
+        }
+        if !task.start_with(&group, 0, nothing) { print("no task without a descriptor") }
+    }
+    if task.start_with(&group, 0, nothing) { print("a task once there is one") }
+    task.wait(&group)
+}
+
+struct Line { order: Shared<sync.Mutex<List<i32>>>, turn: i32 }
+
+fn queue(line: Line) {
+    sync.with(&line.order, line.turn, append)
+}
+
+// Asks those that wait for the lock to stop, and lets go of it only
+// after they have been woken by that. They still have it in the order
+// they asked in; `long_line.nx` holds that it costs no more.
+fn stop_the_line(list: &mut List<i32>, others: Shared<task.Group>) -> i32 {
+    time.sleep(50 * time.MILLISECOND)
+    task.stop(&others)
+    time.sleep(50 * time.MILLISECOND)
+    0
+}
+
+struct Hold { order: Shared<sync.Mutex<List<i32>>>, others: Shared<task.Group> }
+
+fn holder(hold: Hold) {
+    sync.with(&hold.order, clone(&hold.others), stop_the_line)
+}
+
+fn as_asked(list: &mut List<i32>, unused: i32) -> bool {
+    let mut good = list_len(list) == 100
+    let mut i = 0
+    while i < list_len(list) {
+        good = good && list[i] == i
+        i += 1
+    }
+    good
+}
+
+// Asked to stop, it still takes what comes until the end mark.
+fn drain(line: Shared<sync.Channel<i32>>) {
+    let began = time.steady()
+    while time.steady() - began < 5 * time.SECOND {
+        match sync.receive(&line) {
+            Option.Some(value) => {
+                if value == 99 {
+                    print("took what came after the request to stop")
+                    break
+                }
+            },
+            Option.None => {},
+        }
+    }
+}
+
+fn feed(line: Shared<sync.Channel<i32>>) {
+    for i in 0..5 {
+        time.sleep(10 * time.MILLISECOND)
+        sync.send(&line, 1)
+    }
+    sync.send(&line, 99)
+}
+
+// Looks for data again and again, and never waits.
+fn look(conn: net.Conn) {
+    let mut conn = conn
+    let mut got = string_new()
+    let began = time.steady()
+    while string_len(&got) < 5 && time.steady() - began < 5 * time.SECOND {
+        net.read_within(&mut conn, 1)
+        match conn.read(&mut got, 100) {
+            Result.Ok(count) => { if count == 0 { break } },
+            Result.Err(error) => { if !net.timed_out(&error) { break } },
+        }
+    }
+    if string_len(&got) == 5 { print("read what it asked for without waiting") }
+}
+
+fn say(conn: net.Conn) {
+    let mut conn = conn
+    time.sleep(20 * time.MILLISECOND)
+    match conn.write(&string_from("hello")) {
+        Result.Ok(_) => {},
+        Result.Err(_) => print("not written"),
+    }
+}
+
 fn main() {
+    without_descriptors()
+
     let group = task.group()
     let state: Shared<sync.Mutex<State>> = shared_new(sync.mutex(State { stop: false, rounds: 0 }))
     assert(task.start_with(&group, clone(&state), ticker))
@@ -124,5 +267,55 @@ fn main() {
             task.wait(&group)
         },
         Result.Err(_) => print("no socket"),
+    }
+
+    // Started in an order that is not that of their times.
+    let woke: Shared<sync.Mutex<List<i32>>> = shared_new(sync.mutex(list_new()))
+    for i in 0..30 { assert(task.start_with(&group, Sleep { turn: i * 7 % 30, woke: clone(&woke) }, sleeper)) }
+    task.wait(&group)
+    if sync.with(&woke, 0, in_order) { print("woke in the order of their times") }
+
+    match net.udp(&host, 0) {
+        Result.Ok(quiet) => {
+            let listening = task.group()
+            assert(task.start_with(&listening, shared_new(quiet), listen))
+            time.sleep(20 * time.MILLISECOND)
+            task.stop(&listening)
+            task.wait(&listening)
+        },
+        Result.Err(_) => print("no socket"),
+    }
+
+    let order: Shared<sync.Mutex<List<i32>>> = shared_new(sync.mutex(list_new()))
+    let waiting: Shared<task.Group> = shared_new(task.group())
+    assert(task.start_with(&group, Hold { order: clone(&order), others: clone(&waiting) }, holder))
+    time.sleep(10 * time.MILLISECOND)
+    for i in 0..100 { assert(task.start_with(&waiting, Line { order: clone(&order), turn: i }, queue)) }
+    task.wait(&waiting)
+    task.wait(&group)
+    if sync.with(&order, 0, as_asked) { print("the line for the lock kept its order") }
+
+    let line: Shared<sync.Channel<i32>> = shared_new(sync.channel(10))
+    let draining = task.group()
+    assert(task.start_with(&draining, clone(&line), drain))
+    assert(task.start_with(&group, clone(&line), feed))
+    time.sleep(20 * time.MILLISECOND)
+    task.stop(&draining)
+    task.wait(&draining)
+    task.wait(&group)
+
+    match net.listen(&host, 0) {
+        Result.Ok(listener) => match net.connect(&host, net.port(&listener), time.SECOND) {
+            Result.Ok(near) => match net.accept(&listener, time.SECOND) {
+                Result.Ok(far) => {
+                    assert(task.start_with(&group, near, look))
+                    assert(task.start_with(&group, far, say))
+                    task.wait(&group)
+                },
+                Result.Err(_) => print("no accept"),
+            },
+            Result.Err(_) => print("no connect"),
+        },
+        Result.Err(_) => print("no listener"),
     }
 }

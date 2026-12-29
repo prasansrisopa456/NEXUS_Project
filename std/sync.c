@@ -18,11 +18,13 @@ int32_t nxrt_stopped(void);
 int64_t nxrt_stop_left(void);
 int32_t nxrt_tasks(void);
 void *nxrt_task_self(void);
+void nxrt_task_yield(void);
 const void *nxrt_flow_self(void);
 void *nxrt_place_new(void);
 void nxrt_place_free(void *place);
-void nxrt_place_wait(void *place, pthread_mutex_t *guard, int64_t wait);
+void nxrt_place_wait(void *place, pthread_mutex_t *guard, int64_t wait, uint64_t turn);
 void nxrt_place_wake(void *place);
+void nxrt_place_wake_turn(void *place, uint64_t turn);
 
 struct lock {
     pthread_mutex_t mutex;
@@ -90,7 +92,7 @@ static _Noreturn void twice(void) {
 static void take_owner(struct lock *lock) {
     uint64_t mine = lock->next++;
     while (lock->serving != mine) {
-        nxrt_place_wait(lock->freed, &lock->mutex, -1);
+        nxrt_place_wait(lock->freed, &lock->mutex, -1, mine);
     }
     lock->owner = nxrt_flow_self();
 }
@@ -99,7 +101,7 @@ static void take_owner(struct lock *lock) {
 static void pass_on(struct lock *lock) {
     lock->owner = NULL;
     lock->serving++;
-    nxrt_place_wake(lock->freed);
+    nxrt_place_wake_turn(lock->freed, lock->serving);
 }
 
 // Lets go of the lock that tasks use. With `changed`, those that wait
@@ -221,7 +223,7 @@ static int32_t wait_owned(struct lock *lock, int64_t until, int watch) {
     pthread_mutex_lock(&lock->mutex);
     lock->waiting++;
     pass_on(lock);
-    nxrt_place_wait(lock->moved, &lock->mutex, left);
+    nxrt_place_wait(lock->moved, &lock->mutex, left, 0);
     lock->waiting--;
     take_owner(lock);
     pthread_mutex_unlock(&lock->mutex);
@@ -242,7 +244,12 @@ int32_t nxsync_wait(void *handle, int64_t until, int32_t stoppable) {
     struct lock *lock = handle;
     int code = 0;
     int watch = stoppable && nxrt_stoppable();
-    if (watch && nxrt_stopped()) return 0;
+    if (watch && nxrt_stopped()) {
+        // A thread runs beside the others. A task that was asked to
+        // stop and asks again and again would else hold the worker.
+        if (nxrt_task_self() != NULL) nxrt_task_yield();
+        return 0;
+    }
     if (nxrt_tasks()) return wait_owned(lock, until, watch);
     lock->waiting++;
     if (!watch && until < 0) {
