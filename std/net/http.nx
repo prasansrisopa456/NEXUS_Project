@@ -21,7 +21,9 @@
 //
 // An answer can also be sent as it is made: `streamed` and `events`
 // take a mailbox of `std/net`, and what tasks post to it goes to the
-// client while the connection waits with no thread.
+// client while the connection waits with no thread. `trailers` puts
+// header fields after a body, and `body` reads one of a request piece by
+// piece, which a server of HTTP/2 can give a handler as it comes.
 //
 // TLS is in `std/net/https`, so that a program without it needs no
 // OpenSSL, and HTTP/2 is in `std/net/http2`, which takes the same
@@ -29,11 +31,15 @@
 
 import "std/net"
 import "std/io"
+import "std/sync"
 import "std/task"
 import "std/time"
 import "std/encoding/json"
 
 extern "../task.c" "pthread" fn nxtask_report(what: Ptr, message: Ptr)
+extern "../net.c" "pthread" fn nxnet_timeout_code() -> i32
+extern "../net.c" "pthread" fn nxnet_stopped_code() -> i32
+extern "../net.c" "pthread" fn nxnet_reset_code() -> i32
 
 pub struct Header {
     name: String,
@@ -60,6 +66,8 @@ pub struct Request {
     remote: String,
     // Whether it came through a layer of the connection, such as TLS.
     private secure: bool,
+    // The body, if the handler was called before it had come.
+    private coming: Option<Coming>,
 }
 
 /// Whether the request came over TLS. Behind a proxy that ends TLS it
@@ -69,9 +77,9 @@ pub fn secure(request: &Request) -> bool {
 }
 
 /// The request once more, for who must look at it after the handler has
-/// returned.
+/// returned. A body that is still coming (`body`) stays with the first.
 pub fn copy(request: &Request) -> Request {
-    Request { method: clone(&request.method), path: clone(&request.path), query: clone(&request.query), minor: request.minor, headers: clone(&request.headers), body: clone(&request.body), params: clone(&request.params), values: clone(&request.values), remote: clone(&request.remote), secure: request.secure }
+    Request { method: clone(&request.method), path: clone(&request.path), query: clone(&request.query), minor: request.minor, headers: clone(&request.headers), body: clone(&request.body), params: clone(&request.params), values: clone(&request.values), remote: clone(&request.remote), secure: request.secure, coming: Option.None }
 }
 
 pub struct Response {
@@ -84,6 +92,8 @@ pub struct Response {
     private beat: bool,
     // What the connection is handed to once this answer is sent.
     private switched: Option<Bound<fn(&mut net.Conn, &mut String, net.On) -> net.Turn>>,
+    // The header fields after the body.
+    private trailers: Option<Trailers>,
 }
 
 /// What clients can make a server use, and how long it waits for them.
@@ -144,7 +154,7 @@ const PLAIN_TEXT: str = "text/plain; charset=utf-8"
 pub fn respond(status: i32, content_type: str, body: String) -> Response {
     let mut headers = list_new()
     list_push(&mut headers, Header { name: string_from("Content-Type"), value: string_from(content_type) })
-    Response { status: status, headers: headers, body: body, stream: Option.None, beat: false, switched: Option.None }
+    Response { status: status, headers: headers, body: body, stream: Option.None, beat: false, switched: Option.None, trailers: Option.None }
 }
 
 /// A response with a line of plain text.
@@ -234,6 +244,63 @@ pub fn take_stream(response: &mut Response) -> Option<net.Mailbox> {
 /// when it is quiet for `beat_time`: true for one of `events`.
 pub fn beats(response: &Response) -> bool {
     response.beat
+}
+
+/// Header fields that go after the body of an answer: what is known only
+/// when the body has been made, such as the status of a gRPC call.
+pub struct Trailers {
+    private fields: Shared<sync.Mutex<List<Header>>>,
+}
+
+fn push_trailer(fields: &mut List<Header>, header: Header) {
+    list_push(fields, header)
+}
+
+fn all_trailers(fields: &mut List<Header>, unused: i32) -> List<Header> {
+    clone(fields)
+}
+
+/// The header fields after the body of `response`. What is added to them
+/// (`add_trailer`) before the end of the body is sent: for an answer of
+/// `streamed` that is `net.finish`, so whoever posts the body may take
+/// them along and say at the end how it went.
+///
+///     let mut response = http.streamed(200, "text/plain", box)
+///     let after = http.trailers(&mut response)
+///     // later, in the task that posts
+///     http.add_trailer(&after, "checksum", &sum)
+///     net.finish(&to)
+///
+/// Over HTTP/1.1 such a body is sent in chunks. Many clients and proxies
+/// of HTTP/1.1 drop these fields, and HTTP/1.0, the answer to `HEAD`,
+/// and a status without a body have no place for them.
+pub fn trailers(response: &mut Response) -> Trailers {
+    let given = &response.trailers
+    match given {
+        Option.Some(given) => return Trailers { fields: clone(&given.fields) },
+        Option.None => {},
+    }
+    let fields = shared_new(sync.mutex(list_new()))
+    response.trailers = Option.Some(Trailers { fields: clone(&fields) })
+    Trailers { fields: fields }
+}
+
+/// Adds a header field after the body. As in `add_header`, those that
+/// are the server's to say are not sent.
+pub fn add_trailer(trailers: &Trailers, name: str, value: &String) {
+    sync.with(&*trailers.fields, Header { name: string_from(name), value: string_clone(value) }, push_trailer)
+}
+
+/// Takes the header fields after the body out of an answer: for a server
+/// of another version of HTTP, which reads them with `trailer_fields`
+/// once the body has ended.
+pub fn take_trailers(response: &mut Response) -> Option<Trailers> {
+    exchange(&mut response.trailers, Option.None)
+}
+
+/// What was added so far.
+pub fn trailer_fields(trailers: &Trailers) -> List<Header> {
+    sync.with(&*trailers.fields, 0, all_trailers)
 }
 
 /// The text of one server-sent event: its name, which may be empty, and
@@ -381,11 +448,38 @@ pub fn write_response(response: &Response, keep: bool, with_body: bool) -> Strin
 
 // `write_response`, behind what is in `out`.
 fn push_response(out: &mut String, response: &Response, keep: bool, with_body: bool, date: &String) {
-    let length = if is_none(&response.stream) { string_len(&response.body) as i64 } else { CHUNKED }
-    push_head(out, response, keep, length, date)
-    if with_body && !bodiless(response.status) {
-        string_append(out, &response.body)
+    let whole = is_none(&response.stream) && is_none(&response.trailers)
+    push_head(out, response, keep, if whole { string_len(&response.body) as i64 } else { CHUNKED }, date)
+    if !with_body || bodiless(response.status) {
+        return
     }
+    if whole {
+        string_append(out, &response.body)
+    } else if is_none(&response.stream) {
+        push_part(out, &response.body, true)
+        push_last(out, &response.trailers)
+    }
+}
+
+// The end of a body in chunks, with the header fields after it.
+fn push_last(out: &mut String, trailers: &Option<Trailers>) {
+    string_push_str(out, "0\r\n")
+    match trailers {
+        Option.Some(trailers) => for header in &trailer_fields(trailers) {
+            if !is_servers(&header.name) {
+                push_header(out, &header.name, &header.value)
+            }
+        },
+        Option.None => {},
+    }
+    string_push_str(out, "\r\n")
+}
+
+// Whether a header is the server's to say.
+fn is_servers(name: &String) -> bool {
+    // Most names have none of their lengths.
+    let length = string_len(name)
+    (length == 14 || length == 10 || length == 17) && (same_name(name, "Content-Length") || same_name(name, "Connection") || same_name(name, "Transfer-Encoding"))
 }
 
 // An answer of these kinds has no body and says no length (RFC 9110,
@@ -419,10 +513,7 @@ fn push_head(out: &mut String, response: &Response, keep: bool, length: i64, dat
         string_push_str(out, "\r\n")
     }
     for header in &response.headers {
-        // These three are the server's to say. Most names have none of
-        // their lengths.
-        let length = string_len(&header.name)
-        if length != 14 && length != 10 && length != 17 || !same_name(&header.name, "Content-Length") && !same_name(&header.name, "Connection") && !same_name(&header.name, "Transfer-Encoding") {
+        if !is_servers(&header.name) {
             push_header(out, &header.name, &header.value)
         }
     }
@@ -448,6 +539,252 @@ fn push_head(out: &mut String, response: &Response, keep: bool, length: i64, dat
 
 // ---- requests ----
 
+// What has come of a body and is not read yet, between the connection
+// it comes on and whoever reads it.
+struct Flow {
+    bytes: String,
+    // All of it has come, or the rest never will.
+    ended: bool,
+    broken: bool,
+    // Nobody reads it any more.
+    left: bool,
+    // How many bytes are done with since the connection last asked, and
+    // how many it wants to hear of; every one if it is `eager`.
+    used: i64,
+    enough: i64,
+    eager: bool,
+}
+
+// The end of a flow that is read.
+struct Coming {
+    flow: Shared<sync.Mutex<Flow>>,
+    // Wakes the connection.
+    tell: Bound<fn()>,
+    wait: i64,
+}
+
+fn leave_flow(flow: &mut Flow, unused: i32) -> bool {
+    flow.left = true
+    flow.used += string_len(&flow.bytes) as i64
+    exchange(&mut flow.bytes, string_new())
+    !flow.broken && (!flow.ended || flow.used > 0)
+}
+
+impl Drop for Coming {
+    fn drop(self: &mut Coming) {
+        if sync.with(&*self.flow, 0, leave_flow) {
+            let tell = &self.tell
+            tell()
+        }
+    }
+}
+
+enum State {
+    More,
+    Ended,
+    Broken,
+    Waits,
+}
+
+struct Part {
+    bytes: String,
+    state: State,
+    tell: bool,
+}
+
+fn take_part(flow: &mut Flow, used: i64) -> Part {
+    flow.used += used
+    let bytes = if string_len(&flow.bytes) == 0 { string_new() } else { exchange(&mut flow.bytes, string_new()) }
+    let state = if string_len(&bytes) > 0 {
+        State.More
+    } else if flow.ended {
+        State.Ended
+    } else if flow.broken {
+        State.Broken
+    } else {
+        State.Waits
+    }
+    // Once all has come the client needs no more room.
+    Part { bytes: bytes, state: state, tell: flow.used > 0 && !flow.broken && (flow.eager || !flow.ended && flow.used >= flow.enough) }
+}
+
+fn has_part(flow: &Flow) -> bool {
+    string_len(&flow.bytes) > 0 || flow.ended || flow.broken
+}
+
+// What has come since the last part, after waiting for it, or nothing at
+// the end. `used` is how much of what it gave before is done with.
+fn next_part(coming: &Coming, used: i64, wait: i64) -> Result<String, io.Error> {
+    let mut part = sync.with(&*coming.flow, used, take_part)
+    if part.tell {
+        let tell = &coming.tell
+        tell()
+    }
+    match part.state {
+        State.Waits => {
+            let none: i64 = 0
+            let later = if wait <= 0 { sync.when(&*coming.flow, has_part, none, take_part) } else { sync.when_within(&*coming.flow, has_part, wait, none, take_part) }
+            part = match later {
+                Option.Some(part) => part,
+                Option.None => return Result.Err(net.error_of(0 - unsafe { if task.stopped() { nxnet_stopped_code() } else { nxnet_timeout_code() } })),
+            }
+        },
+        _ => {},
+    }
+    match part.state {
+        State.Broken => Result.Err(net.error_of(0 - unsafe { nxnet_reset_code() })),
+        _ => Result.Ok(part.bytes),
+    }
+}
+
+/// The body of a request, to be read piece by piece: an `io.Reader`.
+pub struct Body {
+    // What was taken and is not read yet starts at `at`.
+    private here: String,
+    private at: i32,
+    private used: i64,
+    private coming: Option<Coming>,
+    private wait: i64,
+}
+
+/// The body of a request as something to read from (`io.Reader`), in
+/// place of `request.body`, which is empty from then on.
+///
+/// Most requests come to their handler whole, and this gives what is
+/// there. A server of HTTP/2 can call a handler as soon as the header
+/// fields are here (`early` of its limits): then a read waits for what
+/// comes next, for `body_time` of the server or as `body_within` says,
+/// and the client sends only as fast as it is read. So a handler that
+/// reads its body this way works for both.
+///
+///     let mut body = http.body(request)
+///     let mut piece = string_new()
+///     while body.read(&mut piece, 65536)? > 0 {
+///         ...
+///         piece = string_new()
+///     }
+///
+/// It may be moved to a task that reads on after the handler has given
+/// its answer. An error is a wait that was too long (`net.timed_out`), or
+/// the rest that will not come: the client has given the request up or
+/// has gone, the server stops, or the answer was sent whole.
+pub fn body(request: &mut Request) -> Body {
+    let coming = exchange(&mut request.coming, Option.None)
+    let given = &coming
+    let wait = match given {
+        Option.Some(given) => given.wait,
+        Option.None => 0,
+    }
+    Body { here: exchange(&mut request.body, string_new()), at: 0, used: 0, coming: coming, wait: wait }
+}
+
+/// How long each read of the body may wait for the client, in
+/// nanoseconds; 0 or less is no limit.
+pub fn body_within(body: &mut Body, length: i64) {
+    body.wait = length
+}
+
+impl io.Reader for Body {
+    fn read(self: &mut Body, into: &mut String, most: i32) -> Result<i32, io.Error> {
+        if most <= 0 {
+            return Result.Ok(0)
+        }
+        if self.at == string_len(&self.here) {
+            self.here = string_new()
+            self.at = 0
+            let coming = &self.coming
+            match coming {
+                Option.Some(coming) => {
+                    let used = self.used
+                    self.used = 0
+                    self.here = next_part(coming, used, self.wait)?
+                },
+                Option.None => {},
+            }
+        }
+        let left = string_len(&self.here) - self.at
+        let count = if left < most { left } else { most }
+        if count == string_len(&self.here) && string_len(into) == 0 {
+            exchange(into, exchange(&mut self.here, string_new()))
+        } else {
+            string_append(into, &self.here[self.at..self.at + count])
+            self.at += count
+        }
+        self.used += count as i64
+        Result.Ok(count)
+    }
+}
+
+/// The other end of a body that is read as it comes: for a server, which
+/// gives a request one with `comes_by` and puts in what comes.
+pub struct Inflow {
+    private flow: Shared<sync.Mutex<Flow>>,
+}
+
+/// `enough` is how many bytes are to be read before the server wants to
+/// hear of it.
+pub fn inflow(enough: i64) -> Inflow {
+    Inflow { flow: shared_new(sync.mutex(Flow { bytes: string_new(), ended: false, broken: false, left: false, used: 0, enough: enough, eager: false })) }
+}
+
+/// Lets the body of `request` come by `inflow`. `tell` is called, from
+/// any thread, when `drained` has something to say, and `wait` is how long
+/// a read waits unless the program says otherwise.
+pub fn comes_by(request: &mut Request, inflow: &Inflow, tell: Bound<fn()>, wait: i64) {
+    request.coming = Option.Some(Coming { flow: clone(&inflow.flow), tell: tell, wait: wait })
+}
+
+struct Poured {
+    bytes: String,
+    last: bool,
+}
+
+fn take_poured(flow: &mut Flow, poured: Poured) {
+    if flow.left {
+        flow.used += string_len(&poured.bytes) as i64
+    } else if string_len(&flow.bytes) == 0 {
+        flow.bytes = poured.bytes
+    } else {
+        string_append(&mut flow.bytes, &poured.bytes)
+    }
+    flow.ended = flow.ended || poured.last
+}
+
+/// More of the body, and whether it is the last.
+pub fn pour(inflow: &Inflow, bytes: String, last: bool) {
+    sync.with(&*inflow.flow, Poured { bytes: bytes, last: last }, take_poured)
+}
+
+fn break_flow(flow: &mut Flow, unused: i32) {
+    if !flow.ended {
+        flow.broken = true
+        exchange(&mut flow.bytes, string_new())
+    }
+}
+
+/// The rest will not come. A body that has come whole can still be read.
+pub fn break_off(inflow: &Inflow) {
+    sync.with(&*inflow.flow, 0, break_flow)
+}
+
+/// How many bytes are done with since the last call, and whether nobody
+/// reads the body any more.
+pub struct Drained {
+    bytes: i64,
+    left: bool,
+}
+
+fn take_used(flow: &mut Flow, eager: bool) -> Drained {
+    flow.eager = eager
+    Drained { bytes: exchange(&mut flow.used, 0), left: flow.left }
+}
+
+/// `eager` says whether the server wants to hear of every read from now
+/// on.
+pub fn drained(inflow: &Inflow, eager: bool) -> Drained {
+    sync.with(&*inflow.flow, eager, take_used)
+}
+
 /// A request that did not come over a connection, for tests of
 /// handlers: `target` is the path with its query, such as `/a?b=1`.
 pub fn request(method: str, target: str, body: String) -> Request {
@@ -463,7 +800,7 @@ pub fn request(method: str, target: str, body: String) -> Request {
     let query = if question < string_len(&target) { string_slice(&target, question + 1, string_len(&target)) } else { string_new() }
     let mut headers = list_new()
     list_push(&mut headers, Header { name: string_from("Host"), value: string_from("test") })
-    Request { method: string_from(method), path: path, query: query, minor: 1, headers: headers, body: body, params: list_new(), values: list_new(), remote: string_from("127.0.0.1"), secure: false }
+    Request { method: string_from(method), path: path, query: query, minor: 1, headers: headers, body: body, params: list_new(), values: list_new(), remote: string_from("127.0.0.1"), secure: false, coming: Option.None }
 }
 
 /// The value of a header of the request, where it is: no copy is made.
@@ -749,7 +1086,7 @@ pub fn received(method: String, target: &String, headers: List<Header>, body: St
         return Result.Err(400)
     }
     let asked = read_target(target, 0, string_len(target))?
-    Result.Ok(Request { method: method, path: asked.path, query: asked.query, minor: 1, headers: headers, body: body, params: list_new(), values: list_new(), remote: remote, secure: secure })
+    Result.Ok(Request { method: method, path: asked.path, query: asked.query, minor: 1, headers: headers, body: body, params: list_new(), values: list_new(), remote: remote, secure: secure, coming: Option.None })
 }
 
 /// Reads the head of a request: the request line and the headers, up
@@ -790,7 +1127,7 @@ pub fn parse_head(head: &String) -> Result<Request, i32> {
     }
 
     let headers = parse_headers(head, end + 2)?
-    let request = Request { method: method, path: asked.path, query: asked.query, minor: minor, headers: headers, body: string_new(), params: list_new(), values: list_new(), remote: string_new(), secure: false }
+    let request = Request { method: method, path: asked.path, query: asked.query, minor: minor, headers: headers, body: string_new(), params: list_new(), values: list_new(), remote: string_new(), secure: false, coming: Option.None }
     // HTTP/1.1 needs the name of the host.
     if minor == 1 && count_headers(&request.headers, "Host") != 1 {
         return Result.Err(400)
@@ -1094,6 +1431,8 @@ struct Progress {
     // has yet to be called for the first time.
     switched: Option<Bound<fn(&mut net.Conn, &mut String, net.On) -> net.Turn>>,
     unstarted: bool,
+    // The header fields after an answer that is sent as it is posted.
+    trailers: Option<Trailers>,
 }
 
 struct Half {
@@ -1106,7 +1445,7 @@ struct Half {
 }
 
 fn progress() -> Progress {
-    Progress { buffer: string_new(), looked: 0, half: Option.None, by: 0, out: string_new(), sent: 0, out_by: 0, closing: false, remote: string_new(), read: false, started: false, settle_by: 0, streaming: false, chunked: false, beat: false, beat_at: 0, last: false, switched: Option.None, unstarted: false }
+    Progress { buffer: string_new(), looked: 0, half: Option.None, by: 0, out: string_new(), sent: 0, out_by: 0, closing: false, remote: string_new(), read: false, started: false, settle_by: 0, streaming: false, chunked: false, beat: false, beat_at: 0, last: false, switched: Option.None, unstarted: false, trailers: Option.None }
 }
 
 // How long whoever has a connection waits for its client: for the
@@ -1469,8 +1808,9 @@ fn stream_on(conn: &mut net.Conn, progress: &mut Progress, limits: &Limits, pati
     }
     if net.mail_ended(conn) {
         if progress.chunked {
-            string_push_str(&mut out, "0\r\n\r\n")
+            push_last(&mut out, &progress.trailers)
         }
+        progress.trailers = Option.None
         progress.streaming = false
         progress.closing = progress.last
         progress.out = out
@@ -1512,6 +1852,10 @@ fn answer(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut 
     let keep = keeps_open(&request)
     let with_body = !same_bytes(&request.method, "HEAD")
     let mut response = answer_to(handler, &mut request)
+    if request.minor == 0 {
+        // HTTP/1.0 has no chunks for them to come after.
+        response.trailers = Option.None
+    }
     let stream = exchange(&mut response.stream, Option.None)
     let switched = exchange(&mut response.switched, Option.None)
     if is_none(&stream) && is_none(&switched) {
@@ -1524,7 +1868,10 @@ fn answer(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut 
     match switched {
         Option.Some(protocol) => begin_switch(progress, &response, protocol, request.minor == 0 || patience.alone, keep),
         Option.None => match stream {
-            Option.Some(box) => begin_stream(conn, progress, &response, box, keep, with_body, request.minor, limits),
+            Option.Some(box) => {
+                begin_stream(conn, progress, &response, box, keep, with_body, request.minor, limits)
+                progress.trailers = take_trailers(&mut response)
+            },
             Option.None => {},
         },
     }
@@ -2106,6 +2453,6 @@ fn read_response(conn: &mut net.Conn, head_only: bool, most: i32) -> Result<Resp
                 body = string_slice(&buffer, end, string_len(&buffer))
             }
         }
-        return Result.Ok(Response { status: status, headers: headers, body: body, stream: Option.None, beat: false, switched: Option.None })
+        return Result.Ok(Response { status: status, headers: headers, body: body, stream: Option.None, beat: false, switched: Option.None, trailers: Option.None })
     }
 }

@@ -501,6 +501,50 @@ pub fn post(to: &Sender, message: String) -> bool {
     post_shared(to, &message)
 }
 
+// Whether a message may fit that did not before: a connection takes all
+// that waits at once.
+fn has_room(mail: &Mail) -> bool {
+    mail.closed || mail.finished || mail.bytes == 0
+}
+
+fn is_open(mail: &mut Mail, unused: i32) -> bool {
+    !mail.closed && !mail.finished
+}
+
+/// `post` that waits for room, for at most `wait` nanoseconds, or as long
+/// as it takes if that is 0 or less: for a task that makes messages faster
+/// than its client may read them. False if the mailbox is closed, as when
+/// the client has gone, or finished, if there was no room in time, if the
+/// message is longer than the mailbox may hold, or if the task was asked
+/// to stop.
+pub fn post_within(to: &Sender, message: String, wait: i64) -> bool {
+    let by = if wait > 0 { time.steady() + wait } else { 0 }
+    let message = shared_new(message)
+    loop {
+        if post_shared(to, &message) {
+            return true
+        }
+        if string_len(&*message) as i64 > sync.with(&*to.mail, 0, room_of) {
+            return false
+        }
+        let left = by - time.steady()
+        if by != 0 && left <= 0 {
+            return false
+        }
+        let open = if by == 0 { sync.when(&*to.mail, has_room, 0, is_open) } else { sync.when_within(&*to.mail, has_room, left, 0, is_open) }
+        match open {
+            Option.Some(open) => if !open {
+                return false
+            },
+            Option.None => return false,
+        }
+    }
+}
+
+fn room_of(mail: &mut Mail, unused: i32) -> i64 {
+    mail.most
+}
+
 fn end_mail(mail: &mut Mail, unused: i32) -> Option<Tell> {
     if mail.closed || mail.finished {
         return Option.None

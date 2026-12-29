@@ -1,4 +1,4 @@
-<!-- source: 8ff4c15eb47b7ae3 -->
+<!-- source: 9cbf189fde9b4c88 -->
 ### ชนิดข้อมูล
 
 #### Limits
@@ -15,7 +15,8 @@
 
 `http.limits()` สำหรับแต่ละ request, 100 request พร้อมกันบนหนึ่ง
 connection, 1024 handler, body 8 MiB ต่อหนึ่ง connection, reset 1000
-ครั้งและเพิ่มอีก 33 ในแต่ละวินาที และ overhead 1 MiB
+ครั้งและเพิ่มอีก 33 ในแต่ละวินาที และ overhead 1 MiB ทุก request
+มาแบบครบทั้งก้อน
 
 #### run
 

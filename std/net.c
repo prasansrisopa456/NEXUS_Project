@@ -138,6 +138,9 @@ int32_t nxnet_timeout_code(void) { return ETIMEDOUT; }
 
 int32_t nxnet_stopped_code(void) { return ECANCELED; }
 
+// Of a body whose client has gone.
+int32_t nxnet_reset_code(void) { return ECONNRESET; }
+
 // How many processors the machine has, at least 1.
 int32_t nxnet_processors(void) {
     long count = sysconf(_SC_NPROCESSORS_ONLN);

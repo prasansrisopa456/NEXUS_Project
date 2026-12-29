@@ -46,6 +46,10 @@
 // were for: with the 30 seconds of `write_time`, 35 KB in a second.
 #define TAKES_WELL (1 << 20)
 
+// The window of the connection: the most that can still come once no more
+// room is given.
+#define WINDOW (1 << 20)
+
 // Bytes that grow.
 struct bytes {
     char *at;
@@ -86,12 +90,24 @@ struct stream {
     struct bytes out;
     size_t out_at;
     bool out_ended;
+    // The header fields that go after the body, as those in `head`.
+    struct bytes trailer;
     // The status of an answer that no handler gives, such as 413.
     int32_t wrong;
     // The header fields are all here; the request is; it was given out,
     // or waits to be.
     bool has_head, whole, given;
     bool expects;
+    // In the list of those that are ready.
+    bool queued;
+    // `http2.nx` is to say whether the handler gets the request before its
+    // body; it does; and nobody reads that body any more.
+    bool asks, early, left;
+    // `content-length` is more than a body may have.
+    bool too_long;
+    // The bytes of such a body that are in the server, and those that came
+    // while it was asked about, for which no room was given yet.
+    int64_t unread, held;
     // By when the body must be here, and what is to be sent be sent: 0
     // while there is no such time.
     int64_t body_by, sent_by;
@@ -116,6 +132,10 @@ struct nxh2 {
     size_t closed_at;
     // The bytes of the bodies that are here, and that handlers have.
     int64_t bodies;
+    // Whether requests are asked about, and for how many bytes of their
+    // bodies the client has not been given room on the connection again.
+    bool asks;
+    int64_t owed;
     // Everything that came, and what of it and of what was sent is of use
     // to someone: header fields and bodies.
     int64_t came, useful;
@@ -155,17 +175,35 @@ struct nxh2 {
 
 static struct stream *stream_of(struct nxh2 *h, int32_t id) { return nghttp2_session_get_stream_user_data(h->session, id); }
 
-// The request can be given to its handler, or has a `wrong` to answer.
-static void make_ready(struct nxh2 *h, struct stream *s) {
-    if (s->given) return;
-    s->given = true;
-    s->body_by = 0;
+// `nxh2_ready` is to give it out.
+static void queue(struct nxh2 *h, struct stream *s) {
+    if (s->queued) return;
+    s->queued = true;
     s->next_ready = NULL;
     *h->ready_end = s;
     h->ready_end = &s->next_ready;
 }
 
+// The body is one that is kept until it is whole: `most_body` and
+// `most_bodies` limit those, not their windows.
+static void not_early(struct nxh2 *h, struct stream *s) {
+    s->asks = false;
+    if (s->held > 0) nghttp2_session_consume(h->session, s->id, (size_t)s->held);
+    s->held = 0;
+}
+
+// The request can be given to its handler, or has a `wrong` to answer.
+static void make_ready(struct nxh2 *h, struct stream *s) {
+    if (s->given) return;
+    s->given = true;
+    not_early(h, s);
+    s->body_by = 0;
+    queue(h, s);
+}
+
 static void not_ready(struct nxh2 *h, struct stream *s) {
+    if (!s->queued) return;
+    s->queued = false;
     for (struct stream **at = &h->ready; *at != NULL; at = &(*at)->next_ready) {
         if (*at != s) continue;
         *at = s->next_ready;
@@ -185,11 +223,27 @@ static void refuse(struct nxh2 *h, struct stream *s, int32_t status) {
     make_ready(h, s);
 }
 
+// Gives the client room on the connection again for bytes of bodies that
+// are read as they come: at once while there is place for all that may
+// still come, else only for what has left.
+static void pay(struct nxh2 *h, int64_t left) {
+    int64_t count = h->bodies <= h->most_bodies - WINDOW || h->owed < left ? h->owed : left;
+    if (count <= 0) return;
+    h->owed -= count;
+    nghttp2_session_consume_connection(h->session, (size_t)count);
+}
+
 static void end_stream(struct nxh2 *h, struct stream *s) {
     not_ready(h, s);
-    drop_body(h, s);
+    if (s->early) {
+        h->bodies -= s->unread;
+        drop(&s->body);
+    } else {
+        drop_body(h, s);
+    }
     drop(&s->head);
     drop(&s->out);
+    drop(&s->trailer);
     if (s->before != NULL) s->before->after = s->after;
     else h->open = s->after;
     if (s->after != NULL) s->after->before = s->before;
@@ -251,7 +305,7 @@ static int on_header(nghttp2_session *session, const nghttp2_frame *frame, const
         // nghttp2 has seen that it is one number.
         int64_t length = 0;
         for (size_t i = 0; i < value_length && length <= h->most_body; i++) length = length * 10 + (value[i] - '0');
-        if (length > h->most_body && s->wrong == 0) s->wrong = 413;
+        if (length > h->most_body) s->too_long = true;
     }
     if (is(name, name_length, "expect") && is(value, value_length, "100-continue")) s->expects = true;
     if (!add(&s->head, name, name_length) || !add(&s->head, "", 1) || !add(&s->head, value, value_length) || !add(&s->head, "", 1)) return NGHTTP2_ERR_CALLBACK_FAILURE;
@@ -286,6 +340,20 @@ static void count_reset(struct nxh2 *h) {
     if (h->resets_left-- <= 0) h->too_much = true;
 }
 
+// The body of the request is wanted.
+static void go_on(struct nxh2 *h, struct stream *s) {
+    if (!s->expects) return;
+    nghttp2_nv status = {(uint8_t *)":status", (uint8_t *)"100", 7, 3, NGHTTP2_NV_FLAG_NONE};
+    nghttp2_submit_headers(h->session, NGHTTP2_FLAG_NONE, s->id, NULL, &status, 1, NULL);
+}
+
+// The request goes to its handler once it is whole.
+static void wait_for_body(struct nxh2 *h, struct stream *s) {
+    not_early(h, s);
+    if (s->too_long || (int64_t)s->body.length > h->most_body) refuse(h, s, 413);
+    else go_on(h, s);
+}
+
 static int on_frame(nghttp2_session *session, const nghttp2_frame *frame, void *user) {
     struct nxh2 *h = user;
     if (frame->hd.type == NGHTTP2_RST_STREAM) {
@@ -310,16 +378,18 @@ static int on_frame(nghttp2_session *session, const nghttp2_frame *frame, void *
         nghttp2_session_change_extpri_stream_priority(session, s->id, &share, 1);
     }
     s->whole = (frame->hd.flags & NGHTTP2_FLAG_END_STREAM) != 0;
-    if (s->wrong != 0) {
+    if (s->early) {
+        // The end of its body is news too.
+        if (s->whole) queue(h, s);
+    } else if (s->wrong != 0) {
         refuse(h, s, s->wrong);
     } else if (s->whole) {
         make_ready(h, s);
     } else if (s->body_by == 0 && !s->given) {
         s->body_by = after(h->now, h->body_time);
-        if (s->expects) {
-            nghttp2_nv go_on = {(uint8_t *)":status", (uint8_t *)"100", 7, 3, NGHTTP2_NV_FLAG_NONE};
-            nghttp2_submit_headers(session, NGHTTP2_FLAG_NONE, s->id, NULL, &go_on, 1, NULL);
-        }
+        s->asks = h->asks;
+        if (s->asks) queue(h, s);
+        else wait_for_body(h, s);
     }
     return 0;
 }
@@ -328,14 +398,32 @@ static int on_data(nghttp2_session *session, uint8_t flags, int32_t id, const ui
     (void)flags;
     struct nxh2 *h = user;
     struct stream *s = nghttp2_session_get_stream_user_data(session, id);
+    if (s != NULL && s->early) {
+        if (s->left) {
+            nghttp2_session_consume_connection(session, length);
+            return 0;
+        }
+        h->useful += (int64_t)length;
+        if (!add(&s->body, data, length)) return NGHTTP2_ERR_CALLBACK_FAILURE;
+        s->unread += (int64_t)length;
+        h->bodies += (int64_t)length;
+        h->owed += (int64_t)length;
+        pay(h, 0);
+        queue(h, s);
+        return 0;
+    }
+    if (s != NULL && s->asks) s->held += (int64_t)length;
+    else nghttp2_session_consume(session, id, length);
     // What still comes for a request that was refused is for nobody.
     if (s == NULL || s->given) return 0;
     h->useful += (int64_t)length;
-    if ((int64_t)(s->body.length + length) > h->most_body) {
+    if (!s->asks && (int64_t)(s->body.length + length) > h->most_body) {
         refuse(h, s, 413);
     } else if (h->bodies + (int64_t)length > h->most_bodies) {
         // The client may send it again: nothing was done with it.
         drop_body(h, s);
+        not_early(h, s);
+        not_ready(h, s);
         s->given = true;
         s->body_by = 0;
         nghttp2_submit_rst_stream(session, NGHTTP2_FLAG_NONE, id, NGHTTP2_REFUSED_STREAM);
@@ -352,7 +440,10 @@ static int on_close(nghttp2_session *session, int32_t id, uint32_t code, void *u
     struct stream *s = nghttp2_session_get_stream_user_data(session, id);
     if (s == NULL) return 0;
     nghttp2_session_set_stream_user_data(session, id, NULL);
+    not_early(h, s);
+    int64_t unread = s->unread;
     end_stream(h, s);
+    pay(h, unread);
     return add(&h->closed, &id, sizeof id) ? 0 : NGHTTP2_ERR_CALLBACK_FAILURE;
 }
 
@@ -378,6 +469,34 @@ static int on_not_sent(nghttp2_session *session, const nghttp2_frame *frame, int
     return 0;
 }
 
+// The header fields in `block`: name, zero byte, value, zero byte for
+// each. NULL without memory; they point into the block.
+static nghttp2_nv *fields_of(char *block, size_t length, size_t *count) {
+    size_t zeros = 0;
+    for (size_t i = 0; i < length; i++) zeros += block[i] == 0;
+    *count = zeros / 2;
+    nghttp2_nv *fields = calloc(*count, sizeof *fields);
+    if (fields == NULL) return NULL;
+    for (size_t i = 0; i < *count; i++) {
+        fields[i].name = (uint8_t *)block;
+        fields[i].namelen = strlen(block);
+        block += fields[i].namelen + 1;
+        fields[i].value = (uint8_t *)block;
+        fields[i].valuelen = strlen(block);
+        block += fields[i].valuelen + 1;
+    }
+    return fields;
+}
+
+static bool send_trailer(nghttp2_session *session, struct stream *s) {
+    size_t count;
+    nghttp2_nv *fields = fields_of(s->trailer.at, s->trailer.length, &count);
+    if (fields == NULL) return false;
+    int code = nghttp2_submit_trailer(session, s->id, fields, count);
+    free(fields);
+    return code == 0;
+}
+
 static ssize_t on_read(nghttp2_session *session, int32_t id, uint8_t *into, size_t room, uint32_t *flags, nghttp2_data_source *source, void *user) {
     (void)source, (void)user;
     struct stream *s = nghttp2_session_get_stream_user_data(session, id);
@@ -391,7 +510,13 @@ static ssize_t on_read(nghttp2_session *session, int32_t id, uint8_t *into, size
         drop(&s->out);
         s->out_at = 0;
         s->sent_by = 0;
-        if (s->out_ended) *flags |= NGHTTP2_DATA_FLAG_EOF;
+        if (s->out_ended) {
+            *flags |= NGHTTP2_DATA_FLAG_EOF;
+            if (s->trailer.length > 0) {
+                *flags |= NGHTTP2_DATA_FLAG_NO_END_STREAM;
+                if (!send_trailer(session, s)) return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
+            }
+        }
     }
     return (ssize_t)count;
 }
@@ -409,8 +534,9 @@ void nxh2_free(struct nxh2 *h) {
 }
 
 // A connection that has just come, or NULL without memory. Times are in
-// nanoseconds, and 0 or less is no limit.
-struct nxh2 *nxh2_new(int64_t now, int32_t streams, int64_t most_head, int64_t most_body, int64_t most_bodies, int64_t head_time, int64_t body_time, int64_t idle_time, int64_t write_time, int64_t overhead, int32_t resets, int32_t resets_second) {
+// nanoseconds, and 0 or less is no limit. With `asks`, `nxh2_ready` gives
+// out requests before their body has come (`nxh2_news`).
+struct nxh2 *nxh2_new(int64_t now, int32_t streams, int64_t most_head, int64_t most_body, int64_t most_bodies, int64_t head_time, int64_t body_time, int64_t idle_time, int64_t write_time, int64_t overhead, int32_t resets, int32_t resets_second, bool asks) {
     struct nxh2 *h = calloc(1, sizeof *h);
     if (h == NULL) return NULL;
     h->now = now;
@@ -422,6 +548,7 @@ struct nxh2 *nxh2_new(int64_t now, int32_t streams, int64_t most_head, int64_t m
     h->idle_time = idle_time;
     h->write_time = write_time;
     h->overhead = overhead;
+    h->asks = asks;
     h->resets = resets;
     h->resets_second = resets_second;
     h->resets_left = resets;
@@ -447,6 +574,8 @@ struct nxh2 *nxh2_new(int64_t now, int32_t streams, int64_t most_head, int64_t m
     nghttp2_session_callbacks_set_on_frame_not_send_callback(calls, on_not_sent);
     nghttp2_option *option = NULL;
     int code = nghttp2_option_new(&option);
+    // Room is given for what has been read.
+    if (code == 0) nghttp2_option_set_no_auto_window_update(option, 1);
 #if NGHTTP2_VERSION_NUM >= 0x013900
     // nghttp2 has a limit of its own on the resets of a client, 1000 and
     // 33 a second, which ends the connection as if the server had failed.
@@ -471,7 +600,7 @@ struct nxh2 *nxh2_new(int64_t now, int32_t streams, int64_t most_head, int64_t m
         {NGHTTP2_SETTINGS_NO_RFC7540_PRIORITIES, 1},
     };
     if (nghttp2_submit_settings(h->session, NGHTTP2_FLAG_NONE, settings, sizeof settings / sizeof settings[0]) != 0 ||
-        nghttp2_session_set_local_window_size(h->session, NGHTTP2_FLAG_NONE, 0, 1 << 20) != 0) {
+        nghttp2_session_set_local_window_size(h->session, NGHTTP2_FLAG_NONE, 0, WINDOW) != 0) {
         nxh2_free(h);
         return NULL;
     }
@@ -656,7 +785,9 @@ void nxh2_stop(struct nxh2 *h) {
     // One that is ending has its `GOAWAY`, and hears nothing.
     if (!h->ending) h->telling = nghttp2_submit_goaway(h->session, NGHTTP2_FLAG_NONE, nghttp2_session_get_last_proc_stream_id(h->session), NGHTTP2_NO_ERROR, NULL, 0) == 0;
     for (struct stream *s = h->open; s != NULL; s = s->after) {
+        if (s->early && !s->whole) nghttp2_submit_rst_stream(h->session, NGHTTP2_FLAG_NONE, s->id, NGHTTP2_CANCEL);
         if (s->given) continue;
+        not_ready(h, s);
         s->given = true;
         s->body_by = 0;
         drop_body(h, s);
@@ -671,7 +802,7 @@ int32_t nxh2_hears(struct nxh2 *h) { return !h->telling; }
 // Whether the body of a request is on its way.
 int32_t nxh2_has_part(struct nxh2 *h) {
     for (struct stream *s = h->open; s != NULL; s = s->after) {
-        if (s->body_by != 0) return 1;
+        if (s->body_by != 0 || (s->early && !s->whole)) return 1;
     }
     return 0;
 }
@@ -683,8 +814,61 @@ int32_t nxh2_ready(struct nxh2 *h) {
     if (s == NULL) return 0;
     h->ready = s->next_ready;
     if (h->ready == NULL) h->ready_end = &h->ready;
+    s->queued = false;
     return s->id;
 }
+
+// What `nxh2_ready` gave it out for: 0 for a request that is whole or has
+// a `wrong`, 1 for one whose header fields are here, to be followed by
+// `nxh2_early` or `nxh2_late`, 2 for more of the body of an early one.
+int32_t nxh2_news(struct nxh2 *h, int32_t id) {
+    struct stream *s = stream_of(h, id);
+    return s == NULL ? 0 : s->early ? 2 : s->asks ? 1 : 0;
+}
+
+// Its handler gets the request now, and the body by `nxh2_take_body`
+// whenever there is news of it.
+void nxh2_early(struct nxh2 *h, int32_t id) {
+    struct stream *s = stream_of(h, id);
+    if (s == NULL) return;
+    s->early = s->given = true;
+    s->asks = false;
+    s->body_by = 0;
+    // Counted already.
+    s->unread = s->held;
+    h->owed += s->held;
+    s->held = 0;
+    pay(h, 0);
+    go_on(h, s);
+}
+
+void nxh2_late(struct nxh2 *h, int32_t id) {
+    struct stream *s = stream_of(h, id);
+    if (s != NULL) wait_for_body(h, s);
+}
+
+int32_t nxh2_whole(struct nxh2 *h, int32_t id) {
+    struct stream *s = stream_of(h, id);
+    return s != NULL && s->whole;
+}
+
+// Of an early request, `bytes` more were read or are not wanted; with
+// `left`, no more of them is.
+void nxh2_used(struct nxh2 *h, int32_t id, int64_t bytes, int32_t left) {
+    struct stream *s = stream_of(h, id);
+    if (s == NULL || !s->early) return;
+    if (left) s->left = true;
+    if (bytes > s->unread) bytes = s->unread;
+    if (bytes <= 0) return;
+    s->unread -= bytes;
+    h->bodies -= bytes;
+    // One that nobody reads gets no more room.
+    if (!s->whole && !s->left) nghttp2_session_consume_stream(h->session, id, (size_t)bytes);
+    pay(h, bytes);
+}
+
+// Whether the client waits for room until some of the bodies is read.
+int32_t nxh2_tight(struct nxh2 *h) { return h->owed > 0; }
 
 // The status that such a request is answered with by the server itself,
 // or 0.
@@ -708,7 +892,8 @@ void nxh2_take_head(struct nxh2 *h, int32_t id, char *into) {
     struct stream *s = stream_of(h, id);
     if (s == NULL || s->head.length == 0) return;
     memcpy(into, s->head.at, s->head.length);
-    drop(&s->head);
+    // They are asked for again if the body is waited for.
+    if (!s->asks) drop(&s->head);
 }
 
 // The same for the body, whose bytes count until `nxh2_let_go`.
@@ -752,6 +937,14 @@ void nxh2_add(struct nxh2 *h, int32_t id, const char *from, int32_t count, int32
     nghttp2_session_resume_data(h->session, id);
 }
 
+// The header fields after the body of an answer, before `nxh2_add` gives
+// the last of the body: as `head` of `nxh2_answer`.
+void nxh2_trailer(struct nxh2 *h, int32_t id, const char *from, int32_t length) {
+    struct stream *s = stream_of(h, id);
+    if (s == NULL || s->out_ended) return;
+    if (!add(&s->trailer, from, (size_t)length)) nghttp2_submit_rst_stream(h->session, NGHTTP2_FLAG_NONE, id, NGHTTP2_INTERNAL_ERROR);
+}
+
 // How many bytes of the answer nghttp2 has not taken yet; -1 if the
 // stream has closed.
 int32_t nxh2_waiting(struct nxh2 *h, int32_t id) {
@@ -766,21 +959,10 @@ int32_t nxh2_waiting(struct nxh2 *h, int32_t id) {
 // body.
 void nxh2_answer(struct nxh2 *h, int32_t id, char *head, int32_t length, int32_t with_body) {
     if (stream_of(h, id) == NULL) return;
-    size_t zeros = 0;
-    for (int32_t i = 0; i < length; i++) zeros += head[i] == 0;
-    size_t count = zeros / 2;
-    nghttp2_nv *fields = calloc(count, sizeof *fields);
+    size_t count;
+    nghttp2_nv *fields = fields_of(head, (size_t)length, &count);
     int code = NGHTTP2_ERR_NOMEM;
     if (fields != NULL) {
-        char *at = head;
-        for (size_t i = 0; i < count; i++) {
-            fields[i].name = (uint8_t *)at;
-            fields[i].namelen = strlen(at);
-            at += fields[i].namelen + 1;
-            fields[i].value = (uint8_t *)at;
-            fields[i].valuelen = strlen(at);
-            at += fields[i].valuelen + 1;
-        }
         nghttp2_data_provider body = {.read_callback = on_read};
         code = nghttp2_submit_response(h->session, id, fields, count, with_body ? &body : NULL);
         free(fields);

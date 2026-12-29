@@ -1,0 +1,191 @@
+// gRPC by hand: the four kinds of calls that `echo.proto` names. It shows
+// what gRPC needs of HTTP/2: a body that is read as it comes, an answer
+// that is sent as it is made, and a status that goes after it. The
+// messages are given back as they came, so nothing here reads protobuf.
+//
+//     nexus run examples/http2/grpc.nx
+//     cd examples/http2
+//     grpcurl -plaintext -proto echo.proto -d '{"text": "hello"}' 127.0.0.1:8080 echo.Echo/Say
+//     grpcurl -plaintext -proto echo.proto -d '{"text": "a"} {"text": "b"}' 127.0.0.1:8080 echo.Echo/Talk
+//
+// `PORT` in the environment names another port.
+
+import routes
+import "std/io"
+import "std/net"
+import "std/net/http"
+import "std/net/http2"
+import "std/task"
+import "std/time"
+
+// The longest message, which is what gRPC servers take by default.
+const MESSAGE_MOST: i64 = 4 * 1024 * 1024
+
+// The codes of gRPC that are used here.
+const OK: i32 = 0
+const RESOURCE_EXHAUSTED: i32 = 8
+const UNIMPLEMENTED: i32 = 12
+const INTERNAL: i32 = 13
+
+// A call: its messages, where the answers go, and what is said at the end.
+struct Call {
+    body: http.Body,
+    // What has come and is not a whole message yet.
+    buffer: String,
+    to: net.Sender,
+    after: http.Trailers,
+}
+
+enum Next {
+    Message(String),
+    End,
+    Failed(i32),
+}
+
+// The next message with its head of five bytes: 1 if it is compressed,
+// which nobody was told that this server reads, and its length.
+fn next(call: &mut Call) -> Next {
+    loop {
+        let have = string_len(&call.buffer)
+        if have >= 5 {
+            let mut length: i64 = 0
+            for i in 1..5 {
+                length = length * 256 + string_byte(&call.buffer, i) as i64
+            }
+            if string_byte(&call.buffer, 0) != 0 {
+                return Next.Failed(UNIMPLEMENTED)
+            }
+            if length > MESSAGE_MOST {
+                return Next.Failed(RESOURCE_EXHAUSTED)
+            }
+            let end = 5 + length as i32
+            if have >= end {
+                let message = string_slice(&call.buffer, 0, end)
+                call.buffer = string_slice(&call.buffer, end, have)
+                return Next.Message(message)
+            }
+        }
+        match call.body.read(&mut call.buffer, 65536) {
+            Result.Ok(count) => if count == 0 {
+                return if have == 0 { Next.End } else { Next.Failed(INTERNAL) }
+            },
+            Result.Err(_) => return Next.Failed(INTERNAL),
+        }
+    }
+}
+
+// Waits while the client reads slower than this makes messages. False if
+// it has gone.
+fn say(call: &Call, message: String) -> bool {
+    net.post_within(&call.to, message, 30 * time.SECOND)
+}
+
+fn end(call: &Call, status: i32) {
+    let mut code = string_new()
+    string_push_int(&mut code, status as i64)
+    http.add_trailer(&call.after, "grpc-status", &code)
+    net.finish(&call.to)
+}
+
+fn repeat(call: Call) {
+    let mut call = call
+    match next(&mut call) {
+        Next.Message(message) => {
+            for i in 0..3 {
+                if i > 0 {
+                    time.sleep(100 * time.MILLISECOND)
+                }
+                if !say(&call, clone(&message)) {
+                    return
+                }
+            }
+            end(&call, OK)
+        },
+        Next.End => end(&call, INTERNAL),
+        Next.Failed(status) => end(&call, status),
+    }
+}
+
+// Of one message or of many, the last. That is `Say` too.
+fn last(call: Call) {
+    let mut call = call
+    let mut message = string_new()
+    loop {
+        match next(&mut call) {
+            Next.Message(one) => message = one,
+            Next.End => break,
+            Next.Failed(status) => {
+                end(&call, status)
+                return
+            },
+        }
+    }
+    if string_len(&message) == 0 {
+        end(&call, INTERNAL)
+    } else if say(&call, message) {
+        end(&call, OK)
+    }
+}
+
+fn talk(call: Call) {
+    let mut call = call
+    loop {
+        match next(&mut call) {
+            Next.Message(message) => if !say(&call, message) {
+                return
+            },
+            Next.End => {
+                end(&call, OK)
+                return
+            },
+            Next.Failed(status) => {
+                end(&call, status)
+                return
+            },
+        }
+    }
+}
+
+struct Method {
+    group: task.Group,
+    work: fn(Call),
+}
+
+// The answer begins at once, and a task goes on with the call.
+fn begin(method: &Method, request: &mut http.Request) -> http.Response {
+    let box = net.mailbox(MESSAGE_MOST as i32 + 5)
+    let to = net.sender(&box)
+    let mut response = http.streamed(200, "application/grpc", box)
+    let after = http.trailers(&mut response)
+    let mut body = http.body(request)
+    // A client may be quiet for as long as it likes between two messages.
+    http.body_within(&mut body, 0)
+    if !task.start_with(&method.group, Call { body: body, buffer: string_new(), to: to, after: after }, method.work) {
+        return http.status_only(503)
+    }
+    response
+}
+
+fn is_call(request: &http.Request) -> bool {
+    match http.header(request, "content-type") {
+        Option.Some(kind) => string_len(kind) >= 16 && string_eq(&string_slice(kind, 0, 16), &string_from("application/grpc")),
+        Option.None => false,
+    }
+}
+
+fn main() -> i32 {
+    let mut router = routes.router()
+    http.route(&mut router, "POST", "/echo.Echo/Say", bind(Method { group: task.group(), work: last }, begin))
+    http.route(&mut router, "POST", "/echo.Echo/Repeat", bind(Method { group: task.group(), work: repeat }, begin))
+    http.route(&mut router, "POST", "/echo.Echo/Last", bind(Method { group: task.group(), work: last }, begin))
+    http.route(&mut router, "POST", "/echo.Echo/Talk", bind(Method { group: task.group(), work: talk }, begin))
+    let mut limits = http2.limits()
+    limits.early = Option.Some(bound(is_call))
+    match routes.listen("http") {
+        Option.Some(listener) => {
+            http2.run(listener, http.handler(router), limits)
+            0
+        },
+        Option.None => 1,
+    }
+}

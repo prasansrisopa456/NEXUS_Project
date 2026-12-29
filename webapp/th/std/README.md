@@ -1,4 +1,4 @@
-<!-- source: 7af241889e771231 -->
+<!-- source: 51efda21445f574e -->
 # ไลบรารีมาตรฐาน
 
 `std` มาพร้อมกับ compiler โปรแกรม import module ด้วย path ของมัน และไม่ต้องมีทั้ง `require` และ `nexus.mod`:
@@ -529,7 +529,7 @@ item ของ DynamoDB คือ `json.Value` ในรูปแบบที่
 
 **การส่งไปยัง connection ที่รออยู่** connection ของ `serve_turns` ให้ mailbox ได้ ซึ่ง task ใดก็ post เข้าไปได้; การ post ปลุก connection ขึ้นมาทำ turn บน loop และระหว่างนั้นไม่มี thread ใดรอมันอยู่ เมื่อมี connection ตั้งแต่ 256 ตัวขึ้นไปมี mail พร้อมกัน turn ของพวกมันจะถูกแบ่งให้ thread ไม่เกิน 8 ตัว และ loop กลับไปดู socket ของมัน `mailbox(most)` สร้าง mailbox ที่มี byte รออยู่ได้ไม่เกิน `most`, `sender(&box)` ให้ปลายด้านที่ task ใช้ post, `same(&sender)` ให้ปลายแบบนั้นเพิ่มอีกตัว และ `attach(conn, box)` ซึ่งเรียกใน turn จะมอบ mailbox ให้ connection ใน turn ของมัน connection หยิบสิ่งที่ถูก post ด้วย `take_mail(conn)` ได้เป็น `List<Shared<String>>` ตามลำดับที่ post แล้วเขียนออกไปตามที่ protocol ของมันต้องการ; server ไม่เขียนให้
 
-`post(&sender, message)` ไม่มีวันรอ ได้ false ถ้าข้อความไม่ได้เข้าคิว: mailbox จะเก็บเกินกว่าที่เก็บได้ หรือมันถูกปิดแล้ว `post_shared` ส่งข้อความสำเนาเดียวให้หลาย mailbox `finish(&sender)` บอกว่าจะไม่มีอะไรมาอีก หลังจากนั้น `mail_ended(conn)` จะเป็นจริงเมื่อหยิบไปหมดแล้ว mailbox ถูกปิดพร้อมกับ connection ของมัน ไม่ว่า connection จะจบแบบไหน และ mailbox ที่ไม่มี connection รับไปจะถูกปิดเมื่อเจ้าของจบ; `attach` เป็น false และ mailbox ถูกปิด สำหรับ connection ที่ไม่มี loop ของ `serve_turns` ให้บริการ
+`post(&sender, message)` ไม่มีวันรอ; `post_within(&sender, message, time)` รอให้มีที่ว่างนานไม่เกินเท่านั้น หรือไม่จำกัดเมื่อเป็น 0 สำหรับ task ที่สร้างข้อความเร็วกว่าที่ client อ่าน ได้ false ถ้าข้อความไม่ได้เข้าคิว: mailbox จะเก็บเกินกว่าที่เก็บได้ หรือมันถูกปิดแล้ว `post_shared` ส่งข้อความสำเนาเดียวให้หลาย mailbox `finish(&sender)` บอกว่าจะไม่มีอะไรมาอีก หลังจากนั้น `mail_ended(conn)` จะเป็นจริงเมื่อหยิบไปหมดแล้ว mailbox ถูกปิดพร้อมกับ connection ของมัน ไม่ว่า connection จะจบแบบไหน และ mailbox ที่ไม่มี connection รับไปจะถูกปิดเมื่อเจ้าของจบ; `attach` เป็น false และ mailbox ถูกปิด สำหรับ connection ที่ไม่มี loop ของ `serve_turns` ให้บริการ
 
 protocol ที่ส่งข้อความของหลาย mailbox บน connection เดียว อย่าง HTTP/2 ต้องเก็บ mailbox ตัวอื่นไว้เอง: `also_wake(conn, &box)` ทำให้การ post เข้า `box` ปลุก connection ด้วย, `take_from(&box)` หยิบสิ่งที่ถูก post เข้าไป และ `box_ended(&box)` คือ `mail_ended` ของมัน `also_wake` ให้ false ถ้า connection ไม่มี mailbox จาก `attach`
 
@@ -566,7 +566,7 @@ server อ่าน body ได้ทั้งแบบระบุความ�
 
 **handler ที่ fail** (`assert` ที่ไม่ผ่าน, index เกินช่วง และกรณีอื่น ๆ ของ `task.attempt`) จะถูกตอบด้วย 500 และสาเหตุถูกเขียนไปที่ stderr เป็น `handler failed: ...` ไม่ได้ส่งให้ client สิ่งที่ handler ถืออยู่ถูกปล่อยคืน ส่วน connection และ server ทำงานต่อ mutex ที่มันถืออยู่จะถูกทำเครื่องหมาย เหมือนใน `std/sync`
 
-**คำตอบที่ส่งไปขณะที่กำลังสร้าง** `http.streamed(status, content_type, box)` ตอบด้วยส่วนหัวทันที ส่วน body ตามมาภายหลัง: สิ่งที่ task post ไปยัง sender ของ `box` ซึ่งเป็น mailbox ของ `std/net` จะออกไปหา client ตามลำดับที่ post ข้อความละหนึ่ง chunk จนกว่าจะเรียก `net.finish` หลังจากนั้น connection ไปต่อที่ request ถัดไปของมัน `http.events(box)` เป็นแบบเดียวกันสำหรับ server-sent events ตามที่ `EventSource` ของ browser อ่าน และ `http.event(name, data)` คือข้อความของ event หนึ่งตัว ไม่มี thread ใดรอ stream ขณะที่ไม่มีอะไรถูก post เข้าไป ดังนั้น client หนึ่งหมื่นตัวที่ฟังอยู่จึงเสียแค่ socket และหน่วยความจำ `net.post` เป็น false เมื่อ client ไปแล้ว หรือเมื่อ mailbox จะเก็บเกินกว่าที่เก็บได้ แล้วโปรแกรมเป็นคนตัดสินใจว่าจะทำอย่างไรกับ client นั้น
+**คำตอบที่ส่งไปขณะที่กำลังสร้าง** `http.streamed(status, content_type, box)` ตอบด้วยส่วนหัวทันที ส่วน body ตามมาภายหลัง: สิ่งที่ task post ไปยัง sender ของ `box` ซึ่งเป็น mailbox ของ `std/net` จะออกไปหา client ตามลำดับที่ post ข้อความละหนึ่ง chunk จนกว่าจะเรียก `net.finish` หลังจากนั้น connection ไปต่อที่ request ถัดไปของมัน `http.events(box)` เป็นแบบเดียวกันสำหรับ server-sent events ตามที่ `EventSource` ของ browser อ่าน และ `http.event(name, data)` คือข้อความของ event หนึ่งตัว ไม่มี thread ใดรอ stream ขณะที่ไม่มีอะไรถูก post เข้าไป ดังนั้น client หนึ่งหมื่นตัวที่ฟังอยู่จึงเสียแค่ socket และหน่วยความจำ `net.post` เป็น false เมื่อ client ไปแล้ว หรือเมื่อ mailbox จะเก็บเกินกว่าที่เก็บได้ แล้วโปรแกรมเป็นคนตัดสินใจว่าจะทำอย่างไรกับ client นั้น `http.trailers(&mut response)` ให้ที่สำหรับ header ที่ไปหลัง body ซึ่ง `http.add_trailer(&trailers, name, &value)` เติมได้ทุกเมื่อก่อน `net.finish` บน HTTP/1.1 client จำนวนมากทิ้งมันไป
 
 @@code@@
 
@@ -609,13 +609,35 @@ request ของ connection เดียวกันได้รับคำต
 | `handlers` | 1024 | handler ที่ทำงานพร้อมกัน ของทุก connection รวมกัน; request ถัดไปรอ |
 | `bodies` | 8 MiB | body ของหนึ่ง connection ที่อยู่ใน server พร้อมกัน; request ที่เกินจะถูกปฏิเสธ และ client ส่งใหม่ได้ |
 | `resets`, `resets_second` | 1000, 33 | จำนวน request ของ connection ที่ถูก reset ได้ก่อนที่ connection จะถูกจบ และจำนวนที่เพิ่มให้ในแต่ละวินาที |
+| `early` | ไม่มี | request ไหนไปถึง handler ก่อนที่ body จะมาถึง ซึ่ง `http.body` อ่านต่อ (ด้านล่าง) |
 | `overhead` | 1 MiB | byte ที่ไม่ได้ขออะไร เช่น `PING`: connection ถูกจบเมื่อ client ส่งมามากกว่า 8 เท่าของค่านี้รวมกับ header และ body |
 
 คำตอบถูกเก็บไว้จนกว่า client จะรับไป นานไม่เกิน `write_time` หรือนานกว่านั้นตราบที่ connection รับไปอย่างน้อย 1 MiB ในแต่ละ `write_time` ดังนั้น client ตัวเดียวที่ขอมากและอ่านน้อย ทำให้มีคำตอบค้างในหน่วยความจำได้ถึง `streams` ชุด server ที่มีคำตอบขนาดใหญ่ให้ส่งด้วย `http.streamed` หรือลด `streams` ลง
 
 `net.stop` บอก client ทุกตัวว่า request ไหนเป็นตัวสุดท้าย ปล่อยให้ handler ที่กำลังทำงานทำจนจบ และส่งคำตอบของมันออกไป; request ที่ยังมาไม่ครบจะถูกปฏิเสธ เพื่อให้ client รู้ว่าส่งใหม่ได้
 
-**สิ่งที่มันไม่ทำ** client, header หลัง body ของคำตอบ (ซึ่ง gRPC ต้องใช้), body ที่ handler อ่านไปพร้อมกับที่มันเข้ามา, ลำดับความสำคัญ (priority) และ push `docs/33-http2.md` บอกว่าขีดจำกัดแต่ละตัวมาจากไหน ตรวจอะไรไปแล้ว และเหลือขั้นไหนบ้าง
+**body ที่อ่านไปพร้อมกับที่มันเข้ามา** `early` คือ function ที่ถูกถามเมื่อ header ของ request มาถึงแล้วแต่ body ยังไม่มา ตัวที่มันตอบว่าใช่ handler ถูกเรียกทันทีใน task ของตัวเอง และอ่าน body ด้วย `http.body(request)` ซึ่งเป็น `io.Reader` ระหว่างที่ client ส่ง โดย client ส่งได้เร็วเท่าที่มันถูกอ่านเท่านั้น:
+
+    fn is_upload(request: &http.Request) -> bool {
+        string_eq(&request.path, &string_from("/upload"))
+    }
+
+    let mut limits = http2.limits()
+    limits.early = Option.Some(bound(is_upload))
+
+    // in the handler
+    let mut body = http.body(request)
+    let mut piece = string_new()
+    while body.read(&mut piece, 65536)? > 0 {
+        // use the piece
+        piece = string_new()
+    }
+
+การอ่านแต่ละครั้งรอไม่เกิน `each.body_time` หรือตามที่ `http.body_within(&mut body, time)` บอก โดย 0 คือไม่จำกัด error คือการรอที่นานเกินไป (`net.timed_out`) หรือส่วนที่เหลือที่จะไม่มาแล้ว `each.body` ไม่จำกัด body แบบนี้ handler จึงนับเองและหยุดเมื่อพอแล้ว `http.body` ใช้กับ request ที่มาครบแล้วได้ด้วย และบน HTTP/1.1 ซึ่งทุกตัวมาแบบนั้น
+
+**gRPC** ต้องใช้สิ่งนี้กับ `http.trailers` เพราะ status ของการเรียกไปหลังคำตอบ `examples/http2/grpc.nx` ตอบการเรียกทั้งสี่แบบด้วยโค้ดที่เขียนเอง ที่นี่ไม่มี protobuf
+
+**สิ่งที่มันไม่ทำ** client, ลำดับความสำคัญ (priority) และ push `docs/33-http2.md` บอกว่าขีดจำกัดแต่ละตัวมาจากไหน ตรวจอะไรไปแล้ว และเหลือขั้นไหนบ้าง
 
 ## `std/net/https2`
 
@@ -745,4 +767,4 @@ middleware รับ handler แล้วให้ handler ที่ทำบา
 
 ## สิ่งที่ไม่มีในนี้
 
-แผนใน `docs/24-production-plan.md` บอกว่าอะไรจะมาต่อไป: สิ่งที่ gRPC ต้องใช้จาก HTTP/2 และ client ของมัน, HTTP/3, task ที่มีต้นทุนต่ำ และการทำงานหลายเครื่อง (M6, M7, M11 และ M12) ในบรรดาสิ่งที่ผู้อ่านอาจมองหาในวันนี้: ไม่มีการพิมพ์แบบจัดรูปแบบนอกเหนือจาก `print` และ function กลุ่ม `string_push_...`, ไม่มี time zone แบบเรียกตามชื่อ, ไม่มีการ sort, ไม่มีวิธีจบ task ที่ไม่ดูว่าตัวเองถูกขอให้หยุดหรือไม่ ไม่มีวิธีเริ่มโปรแกรมอื่น ไม่มี gzip แบบทีละส่วน และไม่มี zstd หรือ brotli
+แผนใน `docs/24-production-plan.md` บอกว่าอะไรจะมาต่อไป: client ของ HTTP/2, HTTP/3, task ที่มีต้นทุนต่ำ และการทำงานหลายเครื่อง (M6, M7, M11 และ M12) ในบรรดาสิ่งที่ผู้อ่านอาจมองหาในวันนี้: ไม่มีการพิมพ์แบบจัดรูปแบบนอกเหนือจาก `print` และ function กลุ่ม `string_push_...`, ไม่มี time zone แบบเรียกตามชื่อ, ไม่มีการ sort, ไม่มีวิธีจบ task ที่ไม่ดูว่าตัวเองถูกขอให้หยุดหรือไม่ ไม่มีวิธีเริ่มโปรแกรมอื่น ไม่มี gzip แบบทีละส่วน และไม่มี zstd หรือ brotli

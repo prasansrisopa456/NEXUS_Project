@@ -37,6 +37,8 @@ const END_HEADERS: i32 = 4
 
 struct Hall {
     senders: sync.Channel<net.Sender>,
+    // The bodies that `/early/keep` was given.
+    bodies: sync.Channel<http.Body>,
     // How many calls of `/count` there were, and how many `/wait` still
     // wait for `gate`.
     calls: sync.Atomic,
@@ -118,6 +120,89 @@ fn switches(request: &mut http.Request) -> http.Response {
     http.switch_protocols(http.text(101, ""), bound(never))
 }
 
+// ---- handlers that have their request before its body ----
+
+fn is_early(request: &http.Request) -> bool {
+    let none: List<i32> = list_new()
+    if is(&request.path, "/early/fails") {
+        return none[0] == 0
+    }
+    string_len(&request.path) > 7 && is(&string_slice(&request.path, 0, 7), "/early/")
+}
+
+fn number_of(value: i64) -> String {
+    let mut text = string_new()
+    string_push_int(&mut text, value)
+    text
+}
+
+// How many bytes the body has, which is in the answer and after it.
+fn count_body(request: &mut http.Request) -> http.Response {
+    let mut body = http.body(request)
+    let mut count: i64 = 0
+    loop {
+        let mut piece = string_new()
+        match body.read(&mut piece, 1000) {
+            Result.Ok(read) => {
+                assert(read == string_len(&piece) && read <= 1000)
+                if read == 0 {
+                    break
+                }
+                count += read as i64
+            },
+            Result.Err(error) => return http.text(if net.timed_out(&error) { 408 } else { 500 }, "cut"),
+        }
+    }
+    let mut response = http.respond(200, "text/plain", number_of(count))
+    let after = http.trailers(&mut response)
+    http.add_trailer(&after, "X-Count", &number_of(count))
+    http.add_trailer(&after, "Content-Length", &string_from("7"))
+    http.add_trailer(&http.trailers(&mut response), "x-line", &string_from("two\r\nlines"))
+    response
+}
+
+struct Talk {
+    body: http.Body,
+    to: net.Sender,
+    after: http.Trailers,
+}
+
+// Says every piece again, until there are no more.
+fn repeat(talk: Talk) {
+    let mut talk = talk
+    loop {
+        let mut piece = string_new()
+        match talk.body.read(&mut piece, 65536) {
+            Result.Ok(read) => if read == 0 {
+                http.add_trailer(&talk.after, "grpc-status", &string_from("0"))
+                break
+            },
+            Result.Err(_) => break,
+        }
+        if !net.post_within(&talk.to, piece, 10 * time.SECOND) {
+            return
+        }
+    }
+    net.finish(&talk.to)
+}
+
+fn talks(group: &Shared<task.Group>, request: &mut http.Request) -> http.Response {
+    let box = net.mailbox(65536)
+    let to = net.sender(&box)
+    let mut response = http.streamed(200, "application/grpc", box)
+    let after = http.trailers(&mut response)
+    assert(task.start_with(&*group, Talk { body: http.body(request), to: to, after: after }, repeat))
+    response
+}
+
+// The test reads the body, and ends the answer.
+fn keep_body(hall: &Shared<Hall>, request: &mut http.Request) -> http.Response {
+    assert(sync.send(&hall.bodies, http.body(request)))
+    let box = net.mailbox(64)
+    assert(sync.send(&hall.senders, net.sender(&box)))
+    http.streamed(200, "text/plain", box)
+}
+
 struct Big {
     size: i32,
 }
@@ -150,7 +235,13 @@ fn serve(serving: Serving) {
     http.route(&mut router, "GET", "/count", bind(clone(&hall), counted))
     http.route(&mut router, "GET", "/wait", bind(clone(&hall), wait_here))
     http.route(&mut router, "GET", "/alone", bind(clone(&hall), alone))
-    http.route(&mut router, "GET", "/live", bind(hall, live))
+    http.route(&mut router, "GET", "/live", bind(clone(&hall), live))
+    http.route(&mut router, "POST", "/early/count", bound(count_body))
+    http.route(&mut router, "HEAD", "/early/count", bound(count_body))
+    http.route(&mut router, "POST", "/early/talk", bind(shared_new(task.group()), talks))
+    http.route(&mut router, "POST", "/early/hello", bound(hello))
+    http.route(&mut router, "POST", "/early/fails", bound(echo))
+    http.route(&mut router, "POST", "/early/keep", bind(hall, keep_body))
     http2.run(serving.listener, http.handler(router), serving.limits)
 }
 
@@ -185,7 +276,7 @@ fn start(limits: http2.Limits) -> Running {
 fn start_on(listener: net.Listener, limits: http2.Limits) -> Running {
     let port = net.port(&listener)
     let senders: sync.Channel<net.Sender> = sync.channel(8)
-    let hall = shared_new(Hall { senders: senders, calls: sync.atomic(0), gate: sync.atomic(0), waiting: sync.atomic(0) })
+    let hall = shared_new(Hall { senders: senders, bodies: sync.channel(8), calls: sync.atomic(0), gate: sync.atomic(0), waiting: sync.atomic(0) })
     let group = task.group()
     assert(task.start_with(&group, Serving { listener: listener, limits: limits, hall: clone(&hall) }, serve))
     Running { port: port, group: group, hall: hall }
@@ -1563,4 +1654,487 @@ fn ask_until_closed(peer: Peer) {
             }
         }
     }
+}
+
+// ---- bodies that are read as they come, and what goes after an answer ----
+
+fn early_limits() -> http2.Limits {
+    let mut limits = limits()
+    limits.early = Option.Some(bound(is_early))
+    limits
+}
+
+// A connection whose client has agreed to the settings of the server, so
+// that its windows are as large as they say.
+fn agreed(server: &Running) -> Peer {
+    let mut peer = open(server)
+    next_of(&mut peer, SETTINGS)
+    send(&mut peer, SETTINGS, 1, 0, &string_new())
+    peer
+}
+
+fn body_of(server: &Running) -> http.Body {
+    match sync.receive_within(&server.hall.bodies, 10 * time.SECOND) {
+        Option.Some(body) => body,
+        Option.None => {
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+// Reads `count` bytes of a body.
+fn read_some(body: &mut http.Body, count: i32) -> String {
+    let mut all = string_new()
+    while string_len(&all) < count {
+        match body.read(&mut all, count - string_len(&all)) {
+            Result.Ok(read) => assert(read > 0),
+            Result.Err(_) => assert(false),
+        }
+    }
+    all
+}
+
+// How a read of a body that has nothing more ends: 0 at its end, 1 when
+// the time is over, 2 when the rest will not come.
+fn end_of_body(body: &mut http.Body) -> i32 {
+    let mut none = string_new()
+    match body.read(&mut none, 10) {
+        Result.Ok(read) => {
+            assert(read == 0)
+            0
+        },
+        Result.Err(error) => if net.timed_out(&error) { 1 } else { 2 },
+    }
+}
+
+fn cancel(peer: &mut Peer, stream: i32) {
+    let mut code = string_new()
+    push_number(&mut code, 8, 4)
+    send(peer, RST_STREAM, 0, stream, &code)
+}
+
+fn send_body(peer: &mut Peer, stream: i32, count: i32) {
+    let piece = filled(16384)
+    let mut left = count
+    while left > 0 {
+        let size = if left < 16384 { left } else { 16384 }
+        send(peer, DATA, 0, stream, &piece[..size])
+        left -= size
+    }
+}
+
+// The bytes of room given on `stream` until the answer to a `PING`, which
+// comes after everything that was sent before it.
+fn room_given(peer: &mut Peer, stream: i32) -> i64 {
+    send(peer, PING, 0, 0, &string_from("12345678"))
+    let mut room: i64 = 0
+    loop {
+        let frame = next(peer)
+        assert(frame.kind != CLOSED && frame.kind != GOAWAY && frame.kind != RST_STREAM)
+        if frame.kind == PING {
+            return room
+        }
+        if frame.kind == WINDOW_UPDATE && frame.stream == stream {
+            room += number_at(&frame.payload, 0)
+        }
+    }
+}
+
+fn test_a_body_is_answered_as_it_comes() {
+    let server = start(early_limits())
+    let mut peer = agreed(&server)
+    post(&mut peer, 1, "/early/talk")
+    let first = next_of(&mut peer, HEADERS)
+    assert(first.stream == 1 && first.flags == END_HEADERS && has(&first.payload, "content-type: application/grpc\n"))
+    for i in 0..50 {
+        send(&mut peer, DATA, 0, 1, &string_from("ping"))
+        assert(is(&hear(&mut peer, 1, 4), "ping"))
+    }
+    // Others are answered beside it.
+    get(&mut peer, 3, "/hello")
+    assert(answer(&mut peer, 3).status == 200)
+    // More than the windows and the mailbox hold.
+    let window = 16 * 1024 * 1024
+    let mut more = string_new()
+    push_number(&mut more, window as i64, 4)
+    send(&mut peer, WINDOW_UPDATE, 0, 0, &more)
+    send(&mut peer, WINDOW_UPDATE, 0, 1, &more)
+    for i in 0..40 {
+        send_body(&mut peer, 1, 100000)
+        assert(string_len(&hear(&mut peer, 1, 100000)) == 100000)
+    }
+    send(&mut peer, DATA, END_STREAM, 1, &string_from("bye"))
+    let end = answer(&mut peer, 1)
+    assert(is(&end.body, "bye") && end.reset == -1)
+    finish(server)
+}
+
+fn test_header_fields_follow_a_body() {
+    let server = start(early_limits())
+    let mut peer = agreed(&server)
+    // A request that is whole at once, and one in pieces.
+    for stream in 0..2 {
+        let id = stream * 2 + 1
+        let mut out = string_new()
+        push_frame(&mut out, HEADERS, END_HEADERS, id, &head("POST", "/early/count"))
+        push_frame(&mut out, DATA, stream * -1 + 1, id, &filled(3000))
+        send_bytes(&mut peer, &out)
+        if stream == 1 {
+            time.sleep(20 * time.MILLISECOND)
+            send(&mut peer, DATA, END_STREAM, id, &string_new())
+        }
+        let first = next_of(&mut peer, HEADERS)
+        assert(first.stream == id && first.flags == END_HEADERS && has(&first.payload, "content-length: 4\n"))
+        let body = next_of(&mut peer, DATA)
+        assert(is(&body.payload, "3000") && body.flags == 0)
+        let after = next_of(&mut peer, HEADERS)
+        assert(after.stream == id && after.flags == END_STREAM + END_HEADERS)
+        assert(is(&after.payload, "x-count: 3000\nx-line: two  lines\n"))
+    }
+    // Without a body there is nothing for them to follow.
+    send(&mut peer, HEADERS, END_STREAM + END_HEADERS, 5, &head("HEAD", "/early/count"))
+    let only = next_of(&mut peer, HEADERS)
+    assert(only.flags == END_STREAM + END_HEADERS && !has(&only.payload, "x-count"))
+    // After an answer that is sent as it is posted.
+    post(&mut peer, 7, "/early/talk")
+    send(&mut peer, DATA, END_STREAM, 7, &string_new())
+    next_of(&mut peer, HEADERS)
+    let after = next_of(&mut peer, HEADERS)
+    assert(after.stream == 7 && after.flags == END_STREAM + END_HEADERS && is(&after.payload, "grpc-status: 0\n"))
+
+    // The same handler over HTTP/1.1, where the body comes whole.
+    let mut old = dial(server.port)
+    send_bytes(&mut old, &string_from("POST /early/count HTTP/1.1\r\nHost: a.test\r\nContent-Length: 5\r\n\r\nhello"))
+    let said = read_to(&mut old, "lines\r\n\r\n")
+    assert(has(&said, "Transfer-Encoding: chunked\r\n") && !has(&said, "Content-Length"))
+    assert(has(&said, "\r\n\r\n1\r\n5\r\n0\r\nX-Count: 5\r\nx-line: two  lines\r\n\r\n"))
+    send_bytes(&mut old, &string_from("POST /early/talk HTTP/1.1\r\nHost: a.test\r\nContent-Length: 5\r\n\r\nhello"))
+    let said = read_to(&mut old, "0\r\ngrpc-status: 0\r\n\r\n")
+    assert(has(&said, "5\r\nhello\r\n"))
+    // HTTP/1.0 has no chunks, and so no place for them.
+    send_bytes(&mut old, &string_from("POST /early/count HTTP/1.0\r\nHost: a.test\r\nContent-Length: 5\r\n\r\nhello"))
+    let said = read_to(&mut old, "\r\n\r\n5")
+    assert(has(&said, "Content-Length: 1\r\n") && !has(&said, "X-Count"))
+    finish(server)
+}
+
+// One whose reader is slow fills its own window. The others go on.
+fn test_a_body_that_nobody_reads_stops_only_itself() {
+    let server = start(early_limits())
+    let mut peer = agreed(&server)
+    let whole = 1024 * 1024
+    post(&mut peer, 1, "/early/keep")
+    let mut body = body_of(&server)
+    let sender = sender_of(&server)
+    next_of(&mut peer, HEADERS)
+    send_body(&mut peer, 1, whole)
+    assert(room_given(&mut peer, 1) == 0)
+    // The connection has room for others, as much as came.
+    post(&mut peer, 3, "/echo")
+    send_body(&mut peer, 3, whole - 1)
+    send(&mut peer, DATA, END_STREAM, 3, &string_from("."))
+    let mut window = string_new()
+    push_number(&mut window, 2000000, 4)
+    send(&mut peer, WINDOW_UPDATE, 0, 0, &window)
+    send(&mut peer, WINDOW_UPDATE, 0, 3, &window)
+    assert(string_len(&answer(&mut peer, 3).body) == whole)
+    // What is read makes room.
+    let read = read_some(&mut body, whole)
+    assert(string_eq(&string_slice(&read, 0, 16384), &filled(16384)))
+    body_waits(&mut body)
+    let by = time.steady() + 5 * time.SECOND
+    let mut room: i64 = 0
+    while room < whole as i64 / 2 {
+        assert(time.steady() < by)
+        room += room_given(&mut peer, 1)
+    }
+    assert(room <= whole as i64)
+    send(&mut peer, DATA, END_STREAM, 1, &string_from("end"))
+    assert(is(&read_some(&mut body, 3), "end") && end_of_body(&mut body) == 0 && end_of_body(&mut body) == 0)
+    net.finish(&sender)
+    assert(answer(&mut peer, 1).reset == -1)
+    finish(server)
+}
+
+// Asks for more, which says that what came before is done with.
+fn body_waits(body: &mut http.Body) {
+    http.body_within(body, time.MILLISECOND)
+    assert(end_of_body(body) == 1)
+    http.body_within(body, 10 * time.SECOND)
+}
+
+// Beyond `bodies` the client gets no more room on the connection until
+// something is read.
+fn test_early_bodies_have_a_limit_together() {
+    let mut limits = early_limits()
+    limits.bodies = 1024 * 1024
+    let server = start(limits)
+    let mut peer = agreed(&server)
+    // That of the whole connection comes with the settings.
+    room_given(&mut peer, 0)
+    let half = 512 * 1024
+    let mut bodies: List<http.Body> = list_new()
+    let mut senders: List<net.Sender> = list_new()
+    for stream in 0..2 {
+        post(&mut peer, stream * 2 + 1, "/early/keep")
+        list_push(&mut bodies, body_of(&server))
+        list_push(&mut senders, sender_of(&server))
+        send_body(&mut peer, stream * 2 + 1, half)
+    }
+    assert(room_given(&mut peer, 0) == 0)
+    // A little is told too, since the client waits for it.
+    for i in 0..2 {
+        assert(string_len(&read_some(&mut bodies[i], half)) == half)
+        body_waits(&mut bodies[i])
+    }
+    let by = time.steady() + 5 * time.SECOND
+    while room_given(&mut peer, 0) == 0 {
+        assert(time.steady() < by)
+    }
+    // A body that ends with its client leaves its place too.
+    for round in 0..8 {
+        let stream = round * 2 + 5
+        post(&mut peer, stream, "/early/keep")
+        let mut body = body_of(&server)
+        list_push(&mut senders, sender_of(&server))
+        send_body(&mut peer, stream, half)
+        cancel(&mut peer, stream)
+        http.body_within(&mut body, 10 * time.SECOND)
+        let mut all = string_new()
+        loop {
+            match body.read(&mut all, 65536) {
+                Result.Ok(read) => assert(read > 0),
+                Result.Err(error) => {
+                    assert(!net.timed_out(&error))
+                    break
+                },
+            }
+        }
+        room_given(&mut peer, 0)
+    }
+    finish(server)
+}
+
+fn test_a_body_that_does_not_end() {
+    let mut limits = early_limits()
+    limits.each.body_time = 200 * time.MILLISECOND
+    let server = start(limits)
+    let mut peer = agreed(&server)
+    // The client is slow, and then gives up.
+    post(&mut peer, 1, "/early/keep")
+    let mut body = body_of(&server)
+    sender_of(&server)
+    assert(end_of_body(&mut body) == 1)
+    send(&mut peer, DATA, 0, 1, &string_from("late"))
+    http.body_within(&mut body, 0)
+    assert(is(&read_some(&mut body, 4), "late"))
+    cancel(&mut peer, 1)
+    assert(end_of_body(&mut body) == 2 && end_of_body(&mut body) == 2)
+    // It goes.
+    post(&mut peer, 3, "/early/keep")
+    let mut body = body_of(&server)
+    sender_of(&server)
+    http.body_within(&mut body, 0)
+    // What has come whole can still be read, whoever has gone.
+    post(&mut peer, 5, "/early/keep")
+    let mut whole = body_of(&server)
+    sender_of(&server)
+    send(&mut peer, DATA, END_STREAM, 5, &string_from("whole"))
+    room_given(&mut peer, 0)
+    net.end_writing(&mut peer.conn)
+    assert(end_of_body(&mut body) == 2)
+    assert(is(&read_some(&mut whole, 5), "whole") && end_of_body(&mut whole) == 0)
+    // The handler answers when it has waited long enough.
+    let mut peer = agreed(&server)
+    post(&mut peer, 1, "/early/count")
+    assert(answer(&mut peer, 1).status == 408)
+    // The server stops: what is not whole is cut.
+    post(&mut peer, 3, "/early/keep")
+    let mut body = body_of(&server)
+    sender_of(&server)
+    http.body_within(&mut body, 0)
+    next_of(&mut peer, HEADERS)
+    net.stop()
+    assert(end_of_body(&mut body) == 2)
+    assert(number_at(&next_of(&mut peer, RST_STREAM).payload, 0) == 8)
+    finish(server)
+}
+
+fn test_a_handler_need_not_read_a_body() {
+    let server = start(early_limits())
+    let mut peer = agreed(&server)
+    // The answer is whole, so the rest of the request is not wanted.
+    post(&mut peer, 1, "/early/hello")
+    let hello = next_of(&mut peer, HEADERS)
+    assert(hello.stream == 1 && has(&hello.payload, ":status: 200\n"))
+    assert(number_at(&next_of(&mut peer, RST_STREAM).payload, 0) == 0)
+    // The answer goes on, and what still comes is thrown away: it gets no
+    // more room, and takes none from others.
+    post(&mut peer, 3, "/early/keep")
+    let body = body_of(&server)
+    let sender = sender_of(&server)
+    next_of(&mut peer, HEADERS)
+    send_body(&mut peer, 3, 100000)
+    drop_it(body)
+    send_body(&mut peer, 3, 900000)
+    assert(room_given(&mut peer, 3) == 0)
+    assert(net.post(&sender, string_from("still here")))
+    assert(is(&hear(&mut peer, 3, 10), "still here"))
+    for stream in 0..12 {
+        post(&mut peer, stream * 2 + 5, "/echo")
+        send_body(&mut peer, stream * 2 + 5, 500000)
+        cancel(&mut peer, stream * 2 + 5)
+    }
+    net.finish(&sender)
+    assert(answer(&mut peer, 3).reset == -1)
+    still_serves(&server)
+    finish(server)
+}
+
+fn drop_it(body: http.Body) {
+}
+
+// A server that has early requests treats the others as one that has none.
+fn test_what_is_not_early_comes_whole() {
+    let mut limits = early_limits()
+    limits.each.body = 40000
+    let server = start(limits)
+    let mut peer = agreed(&server)
+    let body = filled(40000)
+    let mut window = string_new()
+    push_number(&mut window, 100000, 4)
+    send(&mut peer, WINDOW_UPDATE, 0, 0, &window)
+    // Of the second, the server cannot be told whether it is early.
+    for i in 0..2 {
+        let stream = i * 2 + 1
+        post(&mut peer, stream, if i == 0 { "/echo" } else { "/early/fails" })
+        time.sleep(10 * time.MILLISECOND)
+        send(&mut peer, DATA, 0, stream, &body[..16384])
+        send(&mut peer, DATA, 0, stream, &body[16384..32768])
+        send(&mut peer, DATA, END_STREAM, stream, &body[32768..])
+        assert(string_eq(&answer(&mut peer, stream).body, &body))
+    }
+    // Too long, as it says or as it comes.
+    let mut block = head("POST", "/echo")
+    field(&mut block, "content-length", &string_from("40001"))
+    send(&mut peer, HEADERS, END_HEADERS, 5, &block)
+    assert(answer(&mut peer, 5).status == 413)
+    assert(number_at(&next_of(&mut peer, RST_STREAM).payload, 0) == 0)
+    post(&mut peer, 7, "/echo")
+    send_body(&mut peer, 7, 40001)
+    assert(answer(&mut peer, 7).status == 413)
+    assert(number_at(&next_of(&mut peer, RST_STREAM).payload, 0) == 0)
+    // An early one may be as long as its handler likes, and is told to go
+    // ahead.
+    let mut block = head("POST", "/early/count")
+    field(&mut block, "content-length", &string_from("400000"))
+    field(&mut block, "expect", &string_from("100-continue"))
+    send(&mut peer, HEADERS, END_HEADERS, 9, &block)
+    loop {
+        let frame = next_of(&mut peer, HEADERS)
+        if frame.stream == 9 {
+            assert(is(&frame.payload, ":status: 100\n"))
+            break
+        }
+    }
+    // It sends whatever there is room for.
+    let mut room: i64 = 65535
+    let mut left = 400000
+    while left > 0 {
+        while room == 0 {
+            time.sleep(time.MILLISECOND)
+            room += room_given(&mut peer, 9)
+        }
+        let most = if room < left as i64 { room as i32 } else { left }
+        send_body(&mut peer, 9, most)
+        room -= most as i64
+        left -= most
+    }
+    send(&mut peer, DATA, END_STREAM, 9, &string_new())
+    assert(is(&answer(&mut peer, 9).body, "400000"))
+    // The path is wrong.
+    let mut block = string_new()
+    field(&mut block, ":method", &string_from("POST"))
+    field(&mut block, ":scheme", &string_from("http"))
+    field(&mut block, ":path", &string_from("/%zz"))
+    field(&mut block, ":authority", &string_from("a.test"))
+    send(&mut peer, HEADERS, END_HEADERS, 11, &block)
+    send(&mut peer, DATA, END_STREAM, 11, &string_new())
+    assert(answer(&mut peer, 11).status == 400)
+    finish(server)
+}
+
+struct Talker {
+    port: i32,
+    streams: i32,
+}
+
+// Many bodies on one connection, each answered as it comes.
+fn talk_much(talker: Talker) {
+    let mut peer = open_at(talker.port, &string_new())
+    for i in 0..talker.streams {
+        post(&mut peer, i * 2 + 1, "/early/talk")
+    }
+    for round in 0..60 {
+        let mut out = string_new()
+        for i in 0..talker.streams {
+            push_frame(&mut out, DATA, if round == 59 { END_STREAM } else { 0 }, i * 2 + 1, &filled(1 + (round * 7 + i) % 40))
+        }
+        send_bytes(&mut peer, &out)
+    }
+    let mut left = talker.streams
+    while left > 0 {
+        let frame = next(&mut peer)
+        assert(frame.kind != CLOSED && frame.kind != GOAWAY && frame.kind != RST_STREAM)
+        if frame.kind == HEADERS && frame.flags % 2 == 1 {
+            assert(is(&frame.payload, "grpc-status: 0\n"))
+            left -= 1
+        }
+    }
+}
+
+fn test_many_talk_at_once() {
+    let mut limits = early_limits()
+    limits.handlers = 64
+    let server = start(limits)
+    let group = task.group()
+    for i in 0..6 {
+        assert(task.start_with(&group, Talker { port: server.port, streams: 20 }, talk_much))
+    }
+    task.wait(&group)
+    match task.failed(&group) {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+    finish(server)
+}
+
+// What only fills a frame is done with as it comes, whoever reads the rest.
+fn test_padding_takes_no_room() {
+    let server = start(early_limits())
+    let mut peer = agreed(&server)
+    // 255 bytes of it behind one of the body, and the byte that says so.
+    let mut padded = string_new()
+    string_push(&mut padded, 255)
+    string_push(&mut padded, 'x')
+    for i in 0..255 {
+        string_push(&mut padded, 0)
+    }
+    for stream in 0..2 {
+        let id = stream * 2 + 1
+        post(&mut peer, id, if stream == 0 { "/early/count" } else { "/echo" })
+        // More than the windows, and the client never waits.
+        for i in 0..5 {
+            let mut out = string_new()
+            for frame in 0..1000 {
+                push_frame(&mut out, DATA, 8, id, &padded)
+            }
+            send_bytes(&mut peer, &out)
+        }
+        send(&mut peer, DATA, END_STREAM, id, &string_new())
+        let body = answer(&mut peer, id).body
+        assert(if stream == 0 { is(&body, "5000") } else { string_len(&body) == 5000 })
+    }
+    finish(server)
 }

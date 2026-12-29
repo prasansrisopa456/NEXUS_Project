@@ -241,6 +241,8 @@ fn sized(state: &Sized, request: &mut http.Request) -> http.Response {
 /// for routes that take less than the server does as a whole. The
 /// body has been read by then: the limit that keeps a body out of
 /// memory is `Limits.body` of the server.
+/// It does not see a body that comes while the handler runs (`early` of
+/// `std/net/http2`): such a handler counts what it reads.
 pub fn body_limit(next: Bound<fn(&mut http.Request) -> http.Response>, most: i32) -> Bound<fn(&mut http.Request) -> http.Response> {
     bind(Sized { next: next, most: most }, sized)
 }

@@ -23,9 +23,13 @@
 // connection waits here as one of HTTP/1.1 does. A program that uses this
 // module needs nghttp2 to build, found by `pkg-config`.
 //
-// Not here: a client, header fields after the body of an answer, a
-// push of the server, WebSocket over a stream, and the priorities that a
-// client gives its requests.
+// A handler can also be called as soon as the header fields of its request
+// are here, and read the body as it comes (`early` of `Limits`,
+// `http.body`), and give header fields that go after the body of its
+// answer (`http.trailers`). Together they are what gRPC needs of a server.
+//
+// Not here: a client, a push of the server, WebSocket over a stream, and
+// the priorities that a client gives its requests.
 
 import "std/net"
 import "std/net/http"
@@ -36,7 +40,7 @@ import "std/time"
 extern "../task.c" "pthread" fn nxtask_report(what: Ptr, message: Ptr)
 extern "../net.c" "pthread" fn nxnet_let_others()
 extern "../net.c" "pthread" fn nxnet_arrived(fd: i32) -> i32
-extern "http2.c" "pkg:libnghttp2" fn nxh2_new(now: i64, streams: i32, most_head: i64, most_body: i64, most_bodies: i64, head_time: i64, body_time: i64, idle_time: i64, write_time: i64, overhead: i64, resets: i32, resets_second: i32) -> Ptr
+extern "http2.c" "pkg:libnghttp2" fn nxh2_new(now: i64, streams: i32, most_head: i64, most_body: i64, most_bodies: i64, head_time: i64, body_time: i64, idle_time: i64, write_time: i64, overhead: i64, resets: i32, resets_second: i32, asks: bool) -> Ptr
 extern "http2.c" "pkg:libnghttp2" fn nxh2_free(h: Ptr)
 extern "http2.c" "pkg:libnghttp2" fn nxh2_take(h: Ptr, now: i64, from: Ptr, count: i32) -> bool
 extern "http2.c" "pkg:libnghttp2" fn nxh2_give(h: Ptr, now: i64, into: Ptr, room: i32) -> i32
@@ -45,6 +49,13 @@ extern "http2.c" "pkg:libnghttp2" fn nxh2_finished(h: Ptr) -> bool
 extern "http2.c" "pkg:libnghttp2" fn nxh2_look(h: Ptr, now: i64) -> i64
 extern "http2.c" "pkg:libnghttp2" fn nxh2_stop(h: Ptr)
 extern "http2.c" "pkg:libnghttp2" fn nxh2_ready(h: Ptr) -> i32
+extern "http2.c" "pkg:libnghttp2" fn nxh2_news(h: Ptr, id: i32) -> i32
+extern "http2.c" "pkg:libnghttp2" fn nxh2_early(h: Ptr, id: i32)
+extern "http2.c" "pkg:libnghttp2" fn nxh2_late(h: Ptr, id: i32)
+extern "http2.c" "pkg:libnghttp2" fn nxh2_whole(h: Ptr, id: i32) -> bool
+extern "http2.c" "pkg:libnghttp2" fn nxh2_used(h: Ptr, id: i32, bytes: i64, left: bool)
+extern "http2.c" "pkg:libnghttp2" fn nxh2_tight(h: Ptr) -> bool
+extern "http2.c" "pkg:libnghttp2" fn nxh2_trailer(h: Ptr, id: i32, from: Ptr, length: i32)
 extern "http2.c" "pkg:libnghttp2" fn nxh2_wrong(h: Ptr, id: i32) -> i32
 extern "http2.c" "pkg:libnghttp2" fn nxh2_head_length(h: Ptr, id: i32) -> i32
 extern "http2.c" "pkg:libnghttp2" fn nxh2_body_length(h: Ptr, id: i32) -> i32
@@ -92,13 +103,30 @@ pub struct Limits {
     /// many bytes as this and the header fields and bodies of both sides
     /// are together. 0 or less is no limit.
     overhead: i64,
+    /// Which requests go to their handlers as soon as their header fields
+    /// are here, with the body to be read as it comes (`http.body`): those
+    /// for which this says yes. All others, and all with nothing here,
+    /// come whole. It is not asked about a request that is whole already,
+    /// nor over HTTP/1.1.
+    ///
+    /// It is called with a request without its body, by the thread that
+    /// reads for every connection, so it only looks at the request and
+    /// waits for nothing. `each.body` does not limit such a body: the
+    /// handler stops reading when it has had enough. `each.body_time` is
+    /// how long one read waits, unless the handler says otherwise. What of
+    /// such bodies is not read yet is at most a window for each, 1 MiB,
+    /// and counts in `bodies`; beyond that the client gets no more room.
+    /// Each of these handlers has a task, and is one of `handlers` for as
+    /// long as it runs.
+    early: Option<Bound<fn(&http.Request) -> bool>>,
 }
 
 /// `http.limits()` for each request, 100 requests at once on a
 /// connection, 1024 handlers, 8 MiB of bodies for a connection, 1000
-/// resets and 33 more in a second, and 1 MiB of overhead.
+/// resets and 33 more in a second, and 1 MiB of overhead. Every request
+/// comes whole.
 pub fn limits() -> Limits {
-    Limits { each: http.limits(), streams: 100, handlers: 1024, bodies: 8 * 1024 * 1024, resets: 1000, resets_second: 33, overhead: 1024 * 1024 }
+    Limits { each: http.limits(), streams: 100, handlers: 1024, bodies: 8 * 1024 * 1024, resets: 1000, resets_second: 33, overhead: 1024 * 1024, early: Option.None }
 }
 
 // The error codes of HTTP/2 that are used here (RFC 9113, 7).
@@ -132,6 +160,10 @@ const SLOW_MOST: i32 = 16
 // not read yet. Go waits as long.
 const LEAVE_TIME: i64 = time.SECOND
 
+// A reader of an early body tells the connection once it has read this
+// much, a quarter of the smallest window that a stream has.
+const READ_ENOUGH: i64 = 16 * 1024
+
 const FOREVER: i64 = 9223372036854775807
 
 // ---- the handlers ----
@@ -140,8 +172,10 @@ const FOREVER: i64 = 9223372036854775807
 struct Job {
     stream: i32,
     request: http.Request,
-    // The bytes of the body, for the count of the connection.
+    // The bytes of the body, for the count of the connection. Those of an
+    // early request are counted as they are read.
     bytes: i32,
+    early: bool,
 }
 
 // An answer on its way back.
@@ -149,7 +183,9 @@ struct Answer {
     stream: i32,
     bytes: i32,
     response: http.Response,
-    slow: bool,
+    // 1 if the handler was slow, -1 if it was quick, 0 if its time says
+    // nothing.
+    slow: i32,
 }
 
 // What the handlers of one connection have to do with its turns.
@@ -161,6 +197,8 @@ struct Papers {
     // That thread has the connection, or finds it lent to nobody else,
     // when it is done: its answers need not wake anyone.
     lent: bool,
+    // A reader of an early body has something to say.
+    drained: bool,
 }
 
 struct Desk {
@@ -199,8 +237,27 @@ fn put_answer(papers: &mut Papers, answer: Answer) {
     list_push(&mut papers.answers, answer)
 }
 
-fn take_answers(papers: &mut Papers, unused: i32) -> List<Answer> {
-    if list_len(&papers.answers) == 0 { list_new() } else { exchange(&mut papers.answers, list_new()) }
+// What the handlers have left at the desk.
+struct Left {
+    answers: List<Answer>,
+    drained: bool,
+}
+
+fn take_answers(papers: &mut Papers, unused: i32) -> Left {
+    let answers = if list_len(&papers.answers) == 0 { list_new() } else { exchange(&mut papers.answers, list_new()) }
+    let drained = papers.drained
+    papers.drained = false
+    Left { answers: answers, drained: drained }
+}
+
+fn note_drained(papers: &mut Papers, unused: i32) {
+    papers.drained = true
+}
+
+// What a reader of an early body calls.
+fn tell_drained(desk: &Shared<Desk>) {
+    sync.with(&desk.papers, 0, note_drained)
+    wake(&*desk)
 }
 
 // The connection is back in a turn. What its thread has not begun.
@@ -333,7 +390,8 @@ fn answer_of(works: &Works, job: Job, held: &mut Hold) -> Answer {
     let mut job = job
     let response = http.answer_to(&works.handler, &mut job.request)
     let ended = time.steady()
-    let slow = ended - held.now > SLOW
+    // One that waits for its body says nothing of the others.
+    let slow = if job.early { 0 } else if ended - held.now > SLOW { 1 } else { -1 }
     held.now = ended
     Answer { stream: job.stream, bytes: job.bytes, response: response, slow: slow }
 }
@@ -422,7 +480,7 @@ fn hand_over(server: &Server, job: Job, desk: &Shared<Desk>) -> Handle<Waiting> 
     let placed = sync.with(&server.works.queue, Queued { job: job, desk: clone(desk), most: server.works.most }, queue_job)
     if placed.start && !task.start(&server.group, bind(clone(&server.works), work)) {
         for left in &sync.with(&server.works.queue, 0, jobs_or_leave) {
-            hand_back(&*left.desk, Answer { stream: left.job.stream, bytes: left.job.bytes, response: http.status_only(503), slow: false })
+            hand_back(&*left.desk, Answer { stream: left.job.stream, bytes: left.job.bytes, response: http.status_only(503), slow: 0 })
         }
     }
     placed.at
@@ -471,6 +529,13 @@ struct Live {
     box: net.Mailbox,
     beat: bool,
     beat_at: i64,
+    trailers: Option<http.Trailers>,
+}
+
+// A body that is read as it comes.
+struct Early {
+    stream: i32,
+    inflow: http.Inflow,
 }
 
 // What the server keeps for a connection.
@@ -494,6 +559,7 @@ struct Session {
     // stream closed while the handler ran.
     working: i32,
     lives: List<Live>,
+    earlies: List<Early>,
     // What is being sent, how much of it has gone, and the time by which
     // all of it must, 0 while the client takes what comes.
     out: String,
@@ -513,7 +579,7 @@ struct Session {
 }
 
 fn session(begun: String) -> Session {
-    Session { handle: ptr_null(), begun: begun, desk: Option.None, works: Option.None, fresh: list_new(), lent: false, slow: 0, flights: list_new(), working: 0, lives: list_new(), out: string_new(), sent: 0, out_by: 0, stopped: false, leave_by: 0, remote: string_new(), secure: false, date: string_new(), dated: -1 }
+    Session { handle: ptr_null(), begun: begun, desk: Option.None, works: Option.None, fresh: list_new(), lent: false, slow: 0, flights: list_new(), working: 0, lives: list_new(), earlies: list_new(), out: string_new(), sent: 0, out_by: 0, stopped: false, leave_by: 0, remote: string_new(), secure: false, date: string_new(), dated: -1 }
 }
 
 // Takes a request back that no handler has yet. The bytes of its body,
@@ -548,6 +614,9 @@ impl Drop for Session {
                 sync.with(&desk.papers, 0, end_loan)
             },
             Option.None => {},
+        }
+        for early in &self.earlies {
+            http.break_off(&early.inflow)
         }
         if !ptr_is_null(self.handle) {
             unsafe { nxh2_free(self.handle) }
@@ -732,17 +801,25 @@ fn due(length: i64) -> i64 {
     now + length
 }
 
+fn asks(limits: &Limits) -> bool {
+    let early = &limits.early
+    match early {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+}
+
 fn begin(server: &Server, conn: &mut net.Conn, session: &mut Session) -> bool {
     let limits = &server.limits
     let each = &limits.each
-    session.handle = unsafe { nxh2_new(time.steady(), limits.streams, each.head as i64, each.body as i64, limits.bodies, each.head_time, each.body_time, each.idle_time, each.write_time, limits.overhead, limits.resets, limits.resets_second) }
+    session.handle = unsafe { nxh2_new(time.steady(), limits.streams, each.head as i64, each.body as i64, limits.bodies, each.head_time, each.body_time, each.idle_time, each.write_time, limits.overhead, limits.resets, limits.resets_second, asks(limits)) }
     if ptr_is_null(session.handle) {
         return false
     }
     // Only empty messages are posted to it.
     let box = net.mailbox(1)
     session.works = Option.Some(clone(&server.works))
-    session.desk = Option.Some(shared_new(Desk { papers: sync.mutex(Papers { answers: list_new(), jobs: list_new(), lent: false }), bell: net.sender(&box) }))
+    session.desk = Option.Some(shared_new(Desk { papers: sync.mutex(Papers { answers: list_new(), jobs: list_new(), lent: false, drained: false }), bell: net.sender(&box) }))
     session.remote = net.peer(conn).host
     session.secure = net.encrypted(conn)
     net.attach(conn, box)
@@ -949,7 +1026,7 @@ fn take_in(conn: &mut net.Conn, session: &mut Session, wait: i64) -> Read {
 // is nothing else that the connection waits for: what would tell it of an
 // answer finds it only when it waits without a thread. Else no time.
 fn patience(session: &Session, on_loop: bool, quiet: i64, next: i64, now: i64) -> i64 {
-    if on_loop || quiet <= 0 || net.stopping() || list_len(&session.flights) > 0 || list_len(&session.lives) > 0 {
+    if on_loop || quiet <= 0 || net.stopping() || list_len(&session.flights) > 0 || list_len(&session.lives) > 0 || list_len(&session.earlies) > 0 {
         return 1
     }
     let left = next - now
@@ -1072,6 +1149,13 @@ fn forget(session: &mut Session) {
                 break
             }
         }
+        for at in 0..list_len(&session.earlies) {
+            if session.earlies[at].stream == id {
+                http.break_off(&session.earlies[at].inflow)
+                list_remove(&mut session.earlies, at)
+                break
+            }
+        }
     }
 }
 
@@ -1086,6 +1170,97 @@ fn flight_of(session: &mut Session, id: i32) -> Option<Flight> {
 
 // ---- requests ----
 
+// What `nxh2_news` says beside 0.
+const ASKS: i32 = 1
+const MORE: i32 = 2
+
+// The header fields of a request are here, and its body is not: whether
+// its handler gets it now.
+fn start_early(server: &Server, session: &mut Session, id: i32) {
+    let head = take_head(session, id)
+    let mut request = match request_of(&head, string_new(), &session.remote, session.secure) {
+        Result.Ok(request) => request,
+        // It is answered with its status once it is whole, as others are.
+        Result.Err(_) => {
+            unsafe { nxh2_late(session.handle, id) }
+            return
+        },
+    }
+    if !wants(&server.limits, &mut request) {
+        unsafe { nxh2_late(session.handle, id) }
+        return
+    }
+    if session.working >= server.limits.streams {
+        unsafe { nxh2_reset(session.handle, id, REFUSED_STREAM) }
+        return
+    }
+    let desk = &session.desk
+    let desk = match desk {
+        Option.Some(desk) => clone(desk),
+        Option.None => return,
+    }
+    unsafe { nxh2_early(session.handle, id) }
+    let inflow = http.inflow(READ_ENOUGH)
+    http.comes_by(&mut request, &inflow, bind(desk, tell_drained), server.limits.each.body_time)
+    list_push(&mut session.earlies, Early { stream: id, inflow: inflow })
+    pour(session, id)
+    list_push(&mut session.flights, Flight { stream: id, head_only: is(&request.method, "HEAD"), at: Option.None })
+    session.working += 1
+    // It waits for its client, so it is not for the thread that others
+    // share.
+    let mut jobs: List<Job> = list_new()
+    list_push(&mut jobs, Job { stream: id, request: request, bytes: 0, early: true })
+    spread(server, session, jobs)
+}
+
+fn ask(early: &Bound<fn(&http.Request) -> bool>, request: &mut http.Request) -> bool {
+    early(request)
+}
+
+// What the program says of a request. If it fails there, which must not
+// end the loop, the request is not early.
+fn wants(limits: &Limits, request: &mut http.Request) -> bool {
+    let early = &limits.early
+    let mut said: List<bool> = list_new()
+    match early {
+        Option.Some(early) => {
+            let why = catch_call_with(early, request, ask, &mut said)
+            if list_len(&said) == 0 {
+                let what = string_from("early")
+                unsafe { nxtask_report(string_cstr(&what), string_cstr(&why)) }
+                return false
+            }
+        },
+        Option.None => return false,
+    }
+    list_pop(&mut said)
+}
+
+// What has come of an early body, to whoever reads it.
+fn pour(session: &mut Session, id: i32) {
+    let body = take_body(session, id)
+    let whole = unsafe { nxh2_whole(session.handle, id) }
+    for early in &session.earlies {
+        if early.stream == id {
+            http.pour(&early.inflow, body, whole)
+            return
+        }
+    }
+}
+
+// Gives the clients of early bodies room for what was read of them.
+fn drain(session: &mut Session, tight: bool) -> bool {
+    let mut any = false
+    for early in &session.earlies {
+        let drained = http.drained(&early.inflow, tight)
+        if drained.bytes > 0 || drained.left {
+            unsafe { nxh2_used(session.handle, early.stream, drained.bytes, drained.left) }
+            any = any || drained.bytes > 0
+        }
+    }
+    any
+}
+
 // Gives the requests that have come to their handlers.
 fn start_requests(server: &Server, session: &mut Session) -> bool {
     let mut any = false
@@ -1095,6 +1270,15 @@ fn start_requests(server: &Server, session: &mut Session) -> bool {
             return any
         }
         any = true
+        let news = unsafe { nxh2_news(session.handle, id) }
+        if news == MORE {
+            pour(session, id)
+            continue
+        }
+        if news == ASKS {
+            start_early(server, session, id)
+            continue
+        }
         let wrong = unsafe { nxh2_wrong(session.handle, id) }
         if wrong != 0 {
             answer(session, id, http.status_only(wrong), false)
@@ -1122,7 +1306,7 @@ fn start_requests(server: &Server, session: &mut Session) -> bool {
 fn start_one(session: &mut Session, id: i32, request: http.Request, bytes: i32) {
     list_push(&mut session.flights, Flight { stream: id, head_only: is(&request.method, "HEAD"), at: Option.None })
     session.working += 1
-    list_push(&mut session.fresh, Job { stream: id, request: request, bytes: bytes })
+    list_push(&mut session.fresh, Job { stream: id, request: request, bytes: bytes, early: false })
 }
 
 fn take_head(session: &Session, id: i32) -> String {
@@ -1211,20 +1395,26 @@ fn request_of(head: &String, body: String, remote: &String, secure: bool) -> Res
 // Sends what the handlers have answered.
 fn send_answers(conn: &mut net.Conn, session: &mut Session, limits: &Limits) -> bool {
     let desk = &session.desk
-    let answers = match desk {
+    let left = match desk {
         Option.Some(desk) => sync.with(&desk.papers, 0, take_answers),
         Option.None => return false,
     }
-    let mut answers = answers
-    let any = list_len(&answers) > 0
+    let mut answers = left.answers
+    let mut any = list_len(&answers) > 0
+    if list_len(&session.earlies) > 0 {
+        let tight = unsafe { nxh2_tight(session.handle) }
+        if (tight || left.drained) && drain(session, tight) {
+            any = true
+        }
+    }
     while list_len(&answers) > 0 {
         let given = list_pop(&mut answers)
         session.working -= 1
         unsafe { nxh2_let_go(session.handle, given.bytes) }
-        if !given.slow {
+        if given.slow < 0 {
             session.slow -= if session.slow > 0 { 1 } else { 0 }
         } else if session.slow < SLOW_MOST {
-            session.slow += 1
+            session.slow += given.slow
         }
         let flight = match flight_of(session, given.stream) {
             Option.Some(flight) => flight,
@@ -1232,7 +1422,7 @@ fn send_answers(conn: &mut net.Conn, session: &mut Session, limits: &Limits) -> 
         }
         let mut response = given.response
         match http.take_stream(&mut response) {
-            Option.Some(box) => begin_live(conn, session, given.stream, &response, box, flight.head_only, limits),
+            Option.Some(box) => begin_live(conn, session, given.stream, &mut response, box, flight.head_only, limits),
             Option.None => answer(session, given.stream, response, flight.head_only),
         }
     }
@@ -1335,8 +1525,22 @@ fn is_status(status: i32) -> bool {
     status >= 200 && status <= 999
 }
 
+// The header fields that go after the body that is about to end.
+fn give_trailers(handle: Ptr, id: i32, trailers: &Option<http.Trailers>) {
+    let mut block = string_new()
+    match trailers {
+        Option.Some(trailers) => for header in &http.trailer_fields(trailers) {
+            push_header(&mut block, header)
+        },
+        Option.None => return,
+    }
+    if string_len(&block) > 0 {
+        unsafe { nxh2_trailer(handle, id, string_ptr(&block), string_len(&block)) }
+    }
+}
+
 fn answer(session: &mut Session, id: i32, response: http.Response, head_only: bool) {
-    let response = if !http.is_whole(&response) {
+    let mut response = if !http.is_whole(&response) {
         unfit("an answer that switches the protocol needs HTTP/1.1")
     } else if !is_status(response.status) {
         unfit("an answer has a status from 200 to 999")
@@ -1344,7 +1548,16 @@ fn answer(session: &mut Session, id: i32, response: http.Response, head_only: bo
         response
     }
     let head = head_of(session, &response, string_len(&response.body) as i64)
-    let with_body = !head_only && !bodiless(response.status) && string_len(&response.body) > 0
+    let trailers = http.take_trailers(&mut response)
+    let given = &trailers
+    let after = match given {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+    let with_body = !head_only && !bodiless(response.status) && (after || string_len(&response.body) > 0)
+    if with_body {
+        give_trailers(session.handle, id, &trailers)
+    }
     unsafe {
         nxh2_answer(session.handle, id, string_ptr(&head), string_len(&head), with_body)
         if with_body {
@@ -1355,7 +1568,7 @@ fn answer(session: &mut Session, id: i32, response: http.Response, head_only: bo
 
 // Starts an answer whose body comes from `box`. For `HEAD`, or a status
 // with no body, the mailbox ends here.
-fn begin_live(conn: &mut net.Conn, session: &mut Session, id: i32, response: &http.Response, box: net.Mailbox, head_only: bool, limits: &Limits) {
+fn begin_live(conn: &mut net.Conn, session: &mut Session, id: i32, response: &mut http.Response, box: net.Mailbox, head_only: bool, limits: &Limits) {
     if !is_status(response.status) {
         answer(session, id, unfit("an answer has a status from 200 to 999"), head_only)
         return
@@ -1370,7 +1583,7 @@ fn begin_live(conn: &mut net.Conn, session: &mut Session, id: i32, response: &ht
         unsafe { nxh2_reset(session.handle, id, CANCEL) }
         return
     }
-    list_push(&mut session.lives, Live { stream: id, box: box, beat: http.beats(response), beat_at: due(limits.each.beat_time) })
+    list_push(&mut session.lives, Live { stream: id, box: box, beat: http.beats(response), beat_at: due(limits.each.beat_time), trailers: http.take_trailers(response) })
 }
 
 // Takes what was posted to the answers that are sent as they are made,
@@ -1397,6 +1610,9 @@ fn feed(session: &mut Session, beat_time: i64) -> bool {
         if string_len(&out) > 0 || ended {
             any = true
             live.beat_at = due(beat_time)
+            if ended {
+                give_trailers(session.handle, live.stream, &live.trailers)
+            }
             unsafe { nxh2_add(session.handle, live.stream, string_ptr(&out), string_len(&out), ended) }
         }
         if ended {

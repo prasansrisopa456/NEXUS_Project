@@ -30,7 +30,7 @@ ${table([t('Step', 'ขั้น'), t('Contents', 'เนื้อหา'), t('S
   ['M3', t('SQL interface and SQLite', 'ส่วนต่อประสาน SQL และ SQLite'), done, t('A repository of its own for the SQLite driver', 'แยกไดรเวอร์ SQLite ไปอยู่ repository ของตัวเอง')],
   ['M4', t('Concurrency', 'การทำงานพร้อมกัน'), done, t('A borrow held by any task of a group', 'ให้ task ใด ๆ ใน group ถือการยืมได้')],
   ['M5', t('TLS, PostgreSQL, MySQL', 'TLS, PostgreSQL, MySQL'), done, t('A review from outside the project; a repository of its own for the PostgreSQL driver', 'ให้คนนอกโครงการตรวจทาน และแยกไดรเวอร์ PostgreSQL ไปอยู่ repository ของตัวเอง')],
-  ['M6', 'HTTP/2', partly, t(`A server without TLS is built, stage 1 of 5 of <a href="${href(lang, 'docs/33-http2/')}">the design</a>. TLS, what gRPC needs, the client, and the measurement are left`, `สร้าง server ที่ยังไม่มี TLS แล้ว เป็นขั้นที่ 1 จาก 5 ขั้นของ<a href="${href(lang, 'docs/33-http2/')}">เอกสารออกแบบ</a> ยังเหลือ TLS, สิ่งที่ gRPC ต้องใช้, client และการวัดผล`)],
+  ['M6', 'HTTP/2', partly, t(`A server is built, with and without TLS and with what gRPC needs: stages 1 to 3 of 5 of <a href="${href(lang, 'docs/33-http2/')}">the design</a>. The client and the measurement are left`, `สร้าง server แล้ว ทั้งแบบมีและไม่มี TLS และมีสิ่งที่ gRPC ต้องใช้ เป็นขั้นที่ 1 ถึง 3 จาก 5 ขั้นของ<a href="${href(lang, 'docs/33-http2/')}">เอกสารออกแบบ</a> ยังเหลือ client และการวัดผล`)],
   ['M7', 'HTTP/3', no, t('All of it, only if a user needs it', 'ทั้งหมด ทำเมื่อมีผู้ใช้ต้องการ')],
   ['M8', t('A failure that does not end the program', 'ความผิดพลาดที่ไม่ทำให้โปรแกรมหยุดทั้งตัว'), done, t('A review from outside the project; injecting failures on Linux x86-64 and in the other cases the design lists', 'ให้คนนอกโครงการตรวจทาน และการจำลองความผิดพลาดบน Linux x86-64 รวมถึงกรณีอื่นที่เอกสารออกแบบระบุไว้')],
   ['M9', t('A connection another task can write to', 'การเชื่อมต่อที่ task อื่นเขียนได้'), done, t('A review from outside', 'ให้คนนอกโครงการตรวจทาน')],
@@ -41,9 +41,11 @@ ${table([t('Step', 'ขั้น'), t('Contents', 'เนื้อหา'), t('S
 <p><a href="${href(lang, 'docs/24-production-plan/')}">${t('The full plan', 'อ่านแผนฉบับเต็ม')}</a></p>
 <h2 id="next">${t('What comes next', 'งานถัดไป')}</h2>
 <ol>
-<li>${t('M11, then M12: tasks that cost little, then running it and several machines.', 'M11 แล้ว M12: task ต้นทุนต่ำ จากนั้นการดูแลระบบและหลายเครื่อง')}</li>
+<li>${t('M6: the client of HTTP/2, and its measurement beside Go.', 'M6: client ของ HTTP/2 และการวัดผลเทียบกับ Go')}</li>
+<li>${t('M7: HTTP/3.', 'M7: HTTP/3')}</li>
+<li>${t('M12: running it, and several machines.', 'M12: การดูแลระบบและหลายเครื่อง')}</li>
 </ol>
-<p>${t('M6 and M7 run beside these; a proxy in front covers both for browsers until then.', 'M6 และ M7 ทำคู่ขนานไป ระหว่างนี้ใช้ proxy ด้านหน้าให้ browser ได้ทั้งสองอย่าง')}</p>
+<p>${t('Until M7 is there, a proxy in front speaks HTTP/3 to browsers.', 'ก่อนที่ M7 จะเสร็จ ใช้ proxy ด้านหน้าพูด HTTP/3 กับ browser')}</p>
 <h2 id="open">${t('Open questions', 'คำถามที่ยังเปิดอยู่')}</h2>
 <ul>
 <li>${t('Go developers have not tried the tutorial. If the borrow rules cannot be taught, the design has to change.', 'ยังไม่มีนักพัฒนา Go ลองบทเรียน ถ้าสอนกฎการยืมไม่ได้ การออกแบบต้องเปลี่ยน')}</li>

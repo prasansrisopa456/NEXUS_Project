@@ -54,6 +54,10 @@ jobs:
       - name: Test against h2spec
         if: runner.os == 'Linux'
         run: scripts/test-h2spec.sh
+      # The gRPC server of `examples/http2` against the client of Go.
+      - name: Test against gRPC
+        if: runner.os == 'Linux'
+        run: scripts/test-grpc.sh
       # `std/aws` against moto, a stand-in for AWS in a container.
       - name: Test against the stand-in for AWS
         if: runner.os == 'Linux'

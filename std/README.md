@@ -1436,7 +1436,7 @@ no such host
 
 **Sending to a connection that waits.** A connection of `serve_turns` can be given a mailbox, to which any task posts; the post wakes the connection for a turn, on the loop, and no thread waits for it meanwhile. When 256 connections or more have mail at once, their turns are shared by up to 8 threads, and the loop goes back to its sockets. `mailbox(most)` makes one in which at most `most` bytes may wait, `sender(&box)` gives the end that tasks post to, `same(&sender)` one more of it, and `attach(conn, box)`, in a turn, gives the mailbox to the connection. In its turns the connection takes what was posted with `take_mail(conn)`, a `List<Shared<String>>` in the order of the posts, and writes it as its protocol wants; the server does not write it for it.
 
-`post(&sender, message)` never waits. It is false if the message was not queued: the mailbox would hold more than it may, or it is closed. `post_shared` gives one copy of a message to many mailboxes. `finish(&sender)` says that no more will come, after which `mail_ended(conn)` is true once all has been taken. A mailbox is closed with its connection, however that ends, and one that no connection took is closed where its owner ends; `attach` is false, and the mailbox closed, for a connection that no loop of `serve_turns` serves.
+`post(&sender, message)` never waits; `post_within(&sender, message, time)` waits for room for at most that long, or without a limit for 0, for a task that makes messages faster than its client reads them. It is false if the message was not queued: the mailbox would hold more than it may, or it is closed. `post_shared` gives one copy of a message to many mailboxes. `finish(&sender)` says that no more will come, after which `mail_ended(conn)` is true once all has been taken. A mailbox is closed with its connection, however that ends, and one that no connection took is closed where its owner ends; `attach` is false, and the mailbox closed, for a connection that no loop of `serve_turns` serves.
 
 A protocol that sends the messages of several mailboxes on one connection, as HTTP/2 does, keeps the others itself: `also_wake(conn, &box)` lets a post to `box` wake the connection too, `take_from(&box)` takes what was posted to it, and `box_ended(&box)` is `mail_ended` for it. `also_wake` is false if the connection has no mailbox by `attach`.
 
@@ -1630,7 +1630,7 @@ The client: `get(client, url)`, `post_json(client, url, value)`, and `fetch(clie
 
 **A handler that fails** (a failed `assert`, an index out of range, and the rest of `task.attempt`) is answered with 500, and the reason is written to stderr as `handler failed: ...`, not to the client. What the handler held is released, and the connection and the server go on. A mutex that it held is marked, as in `std/sync`.
 
-**An answer that is sent as it is made.** `http.streamed(status, content_type, box)` answers with a head at once and a body that comes later: what tasks post to a sender of `box`, a mailbox of `std/net`, goes to the client in the order of the posts, each message as a chunk, until `net.finish`, after which the connection goes on to its next request. `http.events(box)` is the same for server-sent events, as `EventSource` of a browser reads them, and `http.event(name, data)` is the text of one of them. No thread waits for a stream while nothing is posted to it, so ten thousand clients that listen cost sockets and memory. `net.post` is false once the client has gone, or when the mailbox would hold more than it may, and the program then decides what to do with that client.
+**An answer that is sent as it is made.** `http.streamed(status, content_type, box)` answers with a head at once and a body that comes later: what tasks post to a sender of `box`, a mailbox of `std/net`, goes to the client in the order of the posts, each message as a chunk, until `net.finish`, after which the connection goes on to its next request. `http.events(box)` is the same for server-sent events, as `EventSource` of a browser reads them, and `http.event(name, data)` is the text of one of them. No thread waits for a stream while nothing is posted to it, so ten thousand clients that listen cost sockets and memory. `net.post` is false once the client has gone, or when the mailbox would hold more than it may, and the program then decides what to do with that client. `http.trailers(&mut response)` gives a place for header fields that go after the body, which `http.add_trailer(&trailers, name, &value)` fills at any time before `net.finish`. Over HTTP/1.1 many clients drop them.
 
 ```nexus
 import "std/net"
@@ -1744,13 +1744,35 @@ The requests of one connection are answered beside one another, and an answer go
 | `handlers` | 1024 | handlers that run at once, for all connections; the next request waits |
 | `bodies` | 8 MiB | bodies of one connection that are in the server at once; a request beyond it is refused, and the client may send it again |
 | `resets`, `resets_second` | 1000, 33 | requests of a connection that may be reset before it is ended, and how many more in each second |
+| `early` | none | which requests go to their handler before their body is here, which `http.body` then reads (below) |
 | `overhead` | 1 MiB | bytes that ask for nothing, such as `PING`: the connection is ended when a client has sent more than 8 times as many bytes as this and the header fields and bodies are together |
 
 An answer is kept until its client has taken it, for `write_time` at most, or longer while the connection takes at least 1 MiB in each `write_time`. So one client that asks for much and reads little can hold `streams` answers in memory. A server with large answers sends them with `http.streamed`, or lowers `streams`.
 
 `net.stop` tells every client which request was the last one, lets the handlers that run finish, and sends their answers; a request that had not come whole is refused, so that the client knows it can send it again.
 
-**What it does not do.** A client, header fields after the body of an answer (which gRPC needs), a body that the handler reads as it comes, priorities, and push. `docs/33-http2.md` has where each limit comes from, what was checked, and the stages that are left.
+**A body that is read as it comes.** `early` is a function that is asked when the header fields of a request are here and its body is not. For those it says yes to, the handler is called at once, in a task of its own, and reads the body with `http.body(request)`, an `io.Reader`, while the client sends it, which may send only as fast as it is read:
+
+    fn is_upload(request: &http.Request) -> bool {
+        string_eq(&request.path, &string_from("/upload"))
+    }
+
+    let mut limits = http2.limits()
+    limits.early = Option.Some(bound(is_upload))
+
+    // in the handler
+    let mut body = http.body(request)
+    let mut piece = string_new()
+    while body.read(&mut piece, 65536)? > 0 {
+        // use the piece
+        piece = string_new()
+    }
+
+A read waits for `each.body_time` at most, or as `http.body_within(&mut body, time)` says, 0 for no limit. An error is a wait that was too long (`net.timed_out`), or a rest that will not come. `each.body` does not limit such a body, so the handler counts for itself and stops when it has had enough. `http.body` works for a request that came whole too, and over HTTP/1.1, where every one does.
+
+**gRPC** needs this and `http.trailers`, for the status of a call goes after its answer. `examples/http2/grpc.nx` answers the four kinds of calls by hand. There is no protobuf here.
+
+**What it does not do.** A client, priorities, and push. `docs/33-http2.md` has where each limit comes from, what was checked, and the stages that are left.
 
 ## `std/net/https2`
 
@@ -2177,4 +2199,4 @@ Text, JSON, XML, JavaScript, YAML, and WebAssembly are compressed. An answer is 
 
 ## What is not here
 
-The plan in `docs/24-production-plan.md` has what comes next: what gRPC needs of HTTP/2 and a client of it, HTTP/3, tasks that cost little, and several machines (M6, M7, M11, and M12). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, no way to start another program, no gzip piece by piece, and no zstd or brotli.
+The plan in `docs/24-production-plan.md` has what comes next: a client of HTTP/2, HTTP/3, tasks that cost little, and several machines (M6, M7, M11, and M12). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, no way to start another program, no gzip piece by piece, and no zstd or brotli.

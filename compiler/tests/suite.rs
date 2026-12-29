@@ -1300,7 +1300,44 @@ fn http2_server_answers_requests_beside_each_other() {
     let _ = std::fs::remove_file(&exe);
 }
 
-/// With NEXUS_TASKS all handlers share one thread. Clients that ask again
+/// The gRPC server of `examples/http2`, whose status goes after the body.
+/// It is asked over HTTP/1.1, where that is text; gRPC itself is for
+/// `scripts/test-grpc.sh`.
+#[test]
+fn grpc_example_says_its_status_after_the_answer() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::Stdio;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let exe = std::env::temp_dir().join(format!("nexus-grpc-{}", std::process::id()));
+    let status = Command::new(env!("CARGO_BIN_EXE_nexus")).args(["build", "examples/http2/grpc.nx", "-o"]).arg(&exe).current_dir(root).status().unwrap();
+    assert!(status.success(), "the server did not build");
+    let mut server = Command::new(&exe).env("PORT", "0").env("NEXUS_HTTP_CAN_STOP", "1").env("NEXUS_LEAK_CHECK", "1").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    BufReader::new(server.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let port: u16 = line.trim().rsplit(':').next().unwrap().parse().unwrap_or_else(|_| panic!("no port in `{line}`"));
+    let ask = |path: &str, body: &[u8]| {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        write!(stream, "POST {path} HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Type: application/grpc\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
+        stream.write_all(body).unwrap();
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).unwrap();
+        String::from_utf8(answer).unwrap()
+    };
+    // Two messages, each behind its head: not compressed, 2 bytes.
+    let said = ask("/echo.Echo/Last", b"\0\0\0\0\x02ab\0\0\0\0\x02cd");
+    assert!(said.ends_with("\r\n\r\n7\r\n\0\0\0\0\x02cd\r\n0\r\ngrpc-status: 0\r\n\r\n"), "{said:?}");
+    // One that is longer than the server takes, and one cut in the middle.
+    assert!(ask("/echo.Echo/Say", b"\0\x01\0\0\0").ends_with("\r\n\r\n0\r\ngrpc-status: 8\r\n\r\n"));
+    assert!(ask("/echo.Echo/Say", b"\0\0\0\0\x09ab").ends_with("0\r\ngrpc-status: 13\r\n\r\n"));
+    ask("/stop", b"");
+    let output = server.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let _ = std::fs::remove_file(&exe);
+}
+
+/// With NEXUS_TASKS all handlers share a few threads. Clients that ask again
 /// as soon as they are answered keep it busy without end, and still no
 /// connection takes the turns of the others: a task that went on as long
 /// as there was something to do once left most of them without a single

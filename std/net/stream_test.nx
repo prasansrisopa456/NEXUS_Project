@@ -429,3 +429,75 @@ fn test_serve_answers_500_to_a_stream() {
     read_all(&mut client, &mut got)
     assert(find(&got, "HTTP/1.1 500 ", 0) == 0)
 }
+
+struct Pour {
+    to: net.Sender,
+    count: i32,
+}
+
+fn pour(state: Pour) -> bool {
+    for i in 0..state.count {
+        let mut message = string_new()
+        for byte in 0..1000 {
+            string_push(&mut message, 'a' + i % 26)
+        }
+        if !net.post_within(&state.to, message, 10 * time.SECOND) {
+            return false
+        }
+    }
+    net.finish(&state.to)
+    true
+}
+
+// A task that makes more than the mailbox holds waits for the client, and
+// hears when it has gone.
+fn test_a_post_that_waits_for_room() {
+    let server = start()
+    for goes in 0..2 {
+        let mut conn = connected(server.port)
+        say(&mut conn, "GET /raw HTTP/1.1\r\nHost: a\r\n\r\n")
+        let to = match sync.receive_within(&*server.senders, 10 * time.SECOND) {
+            Option.Some(to) => to,
+            Option.None => {
+                assert(false)
+                loop {}
+            },
+        }
+        let group = task.group()
+        // 20 MB, of which the system holds a few and the mailbox 64 KiB.
+        let poured = match task.spawn(&group, Pour { to: net.same(&to), count: 20000 }, pour) {
+            Option.Some(poured) => poured,
+            Option.None => {
+                assert(false)
+                loop {}
+            },
+        }
+        net.read_within(&mut conn, 10 * time.SECOND)
+        let mut come: i64 = 0
+        while goes == 0 && come < 20000000 || come == 0 {
+            let mut piece = string_new()
+            match conn.read(&mut piece, 65536) {
+                Result.Ok(count) => {
+                    assert(count > 0)
+                    come += count as i64
+                },
+                Result.Err(_) => assert(false),
+            }
+        }
+        if goes == 1 {
+            // Closed with much unread.
+            exchange(&mut conn, connected(server.port))
+        }
+        assert(task.join(poured) == (goes == 0))
+        assert(!net.post_within(&to, string_from("x"), 0))
+    }
+    // One that never fits, and one for which nobody makes room.
+    let box = net.mailbox(10)
+    let to = net.sender(&box)
+    assert(!net.post_within(&to, string_from("12345678901"), 0))
+    assert(net.post_within(&to, string_from("1234567890"), 0))
+    let before = time.steady()
+    assert(!net.post_within(&to, string_from("1"), 30 * time.MILLISECOND))
+    assert(time.steady() - before >= 30 * time.MILLISECOND)
+    stop_server(&server)
+}

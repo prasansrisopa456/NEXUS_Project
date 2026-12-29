@@ -1,4 +1,4 @@
-<!-- source: 4f57e30f4cf0f144 -->
+<!-- source: 5751757d18af8260 -->
 ### ชนิดข้อมูล
 
 #### Cors
@@ -38,7 +38,8 @@ claim `sub` โดย bind ไว้กับ key (ดูคู่มือข�
 ตอบ 413 ให้ request ที่ body ยาวเกิน `most` byte
 ใช้กับ route ที่รับน้อยกว่าที่ server ทั้งตัวรับ ถึงจุดนี้
 body ถูกอ่านเข้ามาแล้ว ขีดจำกัดที่กัน body ไม่ให้เข้าสู่หน่วยความจำคือ
-`Limits.body` ของ server
+`Limits.body` ของ server มันไม่เห็น body ที่เข้ามาระหว่างที่ handler
+ทำงาน (`early` ของ `std/net/http2`): handler แบบนั้นนับสิ่งที่อ่านเอง
 
 #### cors
 

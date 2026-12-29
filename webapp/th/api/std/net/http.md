@@ -1,5 +1,11 @@
-<!-- source: e8ae9548da3067ba -->
+<!-- source: e0059932d3f31498 -->
 ### ชนิดข้อมูล
+
+#### Body
+
+@@code@@
+
+body ของ request สำหรับอ่านทีละส่วน เป็น `io.Reader`
 
 #### Chunks
 
@@ -15,9 +21,23 @@ body แบบ chunk ในขณะที่ถูกแยกออกจา�
 
 วิธีที่ client ส่ง request
 
+#### Drained
+
+@@code@@
+
+จำนวน byte ที่ใช้เสร็จแล้วตั้งแต่การเรียกครั้งก่อน และไม่มีใครอ่าน body
+นี้อีกแล้วหรือไม่
+
 #### Header
 
 @@code@@
+
+#### Inflow
+
+@@code@@
+
+อีกฝั่งของ body ที่อ่านไปพร้อมกับที่มันเข้ามา: สำหรับ server ซึ่งให้มันแก่
+request ด้วย `comes_by` และใส่สิ่งที่เข้ามาลงไป
 
 #### Limits
 
@@ -48,6 +68,13 @@ connection ของ HTTP/1.1 ใน server ที่พูดอีก version 
 และพบแล้วว่า client ตัวนี้ไม่พูด อย่างที่ `std/net/http2` ทำ:
 คือสิ่งที่ `run` เก็บไว้ให้ connection ระหว่าง turn
 
+#### Trailers
+
+@@code@@
+
+header ที่ไปหลัง body ของคำตอบ: สิ่งที่รู้ได้เมื่อสร้าง body เสร็จแล้วเท่านั้น
+เช่น status ของการเรียกแบบ gRPC
+
 #### Url
 
 @@code@@
@@ -64,6 +91,13 @@ connection ของ HTTP/1.1 ใน server ที่พูดอีก version 
 `Transfer-Encoding` เป็นเรื่องที่ server กำหนดเอง ค่าที่ให้มาสำหรับ header เหล่านี้
 จะไม่ถูกส่ง การขึ้นบรรทัดใหม่ในค่าจะถูกส่งเป็นช่องว่าง
 
+#### add_trailer
+
+@@code@@
+
+เพิ่ม header หลัง body หนึ่งตัว เหมือนใน `add_header` ตัวที่เป็นหน้าที่ของ
+server จะไม่ถูกส่ง
+
 #### answer_to
 
 @@code@@
@@ -78,12 +112,49 @@ server เรียก handler เหตุผลไปที่ stderr ไม�
 บอกว่าคำตอบที่ส่งออกไปตามที่ถูก post จะได้บรรทัด comment
 เมื่อเงียบนาน `beat_time` หรือไม่: เป็นจริงสำหรับคำตอบของ `events`
 
+#### body
+
+@@code@@
+
+body ของ request ในรูปที่อ่านได้ (`io.Reader`) แทน `request.body`
+ซึ่งว่างตั้งแต่จุดนี้ไป
+
+request ส่วนใหญ่มาถึง handler แบบครบทั้งก้อน และ function นี้ให้สิ่งที่มีอยู่
+server ของ HTTP/2 เรียก handler ได้ทันทีที่ header มาถึง (`early` ของ limits):
+เมื่อนั้นการอ่านจะรอสิ่งที่จะเข้ามาต่อ นาน `body_time` ของ server หรือตามที่
+`body_within` บอก และ client ส่งได้เร็วเท่าที่มันถูกอ่านเท่านั้น handler ที่อ่าน
+body ด้วยวิธีนี้จึงใช้ได้กับทั้งสองแบบ
+
+    let mut body = http.body(request)
+    let mut piece = string_new()
+    while body.read(&mut piece, 65536)? > 0 {
+        ...
+        piece = string_new()
+    }
+
+ย้ายมันไปอยู่กับ task ที่อ่านต่อหลัง handler ให้คำตอบแล้วได้ error คือการรอที่
+นานเกินไป (`net.timed_out`) หรือส่วนที่เหลือที่จะไม่มาแล้ว: client เลิก request
+หรือจากไป, server หยุด หรือคำตอบถูกส่งครบแล้ว
+
 #### body_length
 
 @@code@@
 
 ความยาวของ body ที่ตามหลังส่วนหัวของ request หรือ -1
 สำหรับ body แบบ chunk ส่วน error คือ status ที่ต้องใช้ตอบ
+
+#### body_within
+
+@@code@@
+
+การอ่าน body แต่ละครั้งรอ client ได้นานเท่าไร หน่วยเป็นนาโนวินาที; 0 หรือ
+น้อยกว่าคือไม่จำกัด
+
+#### break_off
+
+@@code@@
+
+ส่วนที่เหลือจะไม่มาแล้ว body ที่มาครบแล้วยังอ่านได้
 
 #### chunks
 
@@ -97,12 +168,26 @@ server เรียก handler เหตุผลไปที่ stderr ไม�
 
 30 วินาที และคำตอบขนาดไม่เกิน 16 MiB
 
+#### comes_by
+
+@@code@@
+
+ให้ body ของ `request` เข้ามาทาง `inflow` `tell` ถูกเรียกจาก thread ใดก็ได้
+เมื่อ `drained` มีอะไรจะบอก และ `wait` คือเวลาที่การอ่านหนึ่งครั้งรอ เว้นแต่
+โปรแกรมจะบอกเป็นอย่างอื่น
+
 #### copy
 
 @@code@@
 
 request อีกหนึ่งชุด สำหรับผู้ที่ต้องดูมันหลังจาก handler
-return ไปแล้ว
+return ไปแล้ว body ที่ยังเข้ามาอยู่ (`body`) อยู่กับตัวแรก
+
+#### drained
+
+@@code@@
+
+`eager` บอกว่าตั้งแต่จุดนี้ไป server ต้องการรู้ถึงการอ่านทุกครั้งหรือไม่
 
 #### event
 
@@ -160,6 +245,12 @@ router ในรูปของ handler โดย request จะไปที่ 
 ค่าของ header หนึ่งของ request ในตำแหน่งที่มันอยู่ โดยไม่มีการคัดลอก
 การเทียบชื่อไม่สนตัวพิมพ์เล็กใหญ่
 
+#### inflow
+
+@@code@@
+
+`enough` คือจำนวน byte ที่ต้องถูกอ่านก่อนที่ server จะต้องการรู้
+
 #### is_whole
 
 @@code@@
@@ -216,6 +307,12 @@ host มี port ที่ไม่ใช่ port หรือมีช่อง
 @@code@@
 
 คำตอบของ request ที่มี body เป็นค่า JSON
+
+#### pour
+
+@@code@@
+
+ส่วนถัดไปของ body และมันเป็นส่วนสุดท้ายหรือไม่
 
 #### query_value
 
@@ -397,6 +494,13 @@ byte มาอีก, 1 ถ้า body ครบแล้ว โดย `chunks.a
 หยิบ mailbox ออกจากคำตอบของ `streamed` หรือ `events`: สำหรับ
 server ของ HTTP version อื่น ซึ่งส่งสิ่งที่ถูก post ด้วยตัวเอง
 
+#### take_trailers
+
+@@code@@
+
+เอา header หลัง body ออกจากคำตอบ: สำหรับ server ของ HTTP version อื่น
+ซึ่งอ่านมันด้วย `trailer_fields` เมื่อ body จบแล้ว
+
 #### talk
 
 @@code@@
@@ -415,6 +519,30 @@ turn หนึ่งของ `net.serve_turns` สำหรับ connection �
 @@code@@
 
 response ที่เป็นข้อความธรรมดาหนึ่งบรรทัด
+
+#### trailer_fields
+
+@@code@@
+
+สิ่งที่ถูกเพิ่มไว้จนถึงตอนนี้
+
+#### trailers
+
+@@code@@
+
+header หลัง body ของ `response` สิ่งที่เพิ่มลงไป (`add_trailer`) ก่อน body จบ
+จะถูกส่ง: สำหรับคำตอบของ `streamed` จุดจบคือ `net.finish` ดังนั้นผู้ที่ post
+body เอามันไปด้วยได้ และบอกตอนจบว่าผลเป็นอย่างไร
+
+    let mut response = http.streamed(200, "text/plain", box)
+    let after = http.trailers(&mut response)
+    // later, in the task that posts
+    http.add_trailer(&after, "checksum", &sum)
+    net.finish(&to)
+
+บน HTTP/1.1 body แบบนี้ถูกส่งเป็น chunk client และ proxy ของ HTTP/1.1
+จำนวนมากทิ้ง header เหล่านี้ ส่วน HTTP/1.0, คำตอบของ `HEAD` และ status ที่
+ไม่มี body ไม่มีที่ให้มัน
 
 #### value
 
