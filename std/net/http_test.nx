@@ -467,6 +467,14 @@ fn nap(request: &mut http.Request) -> http.Response {
     http.text(200, "rested")
 }
 
+// A handler that holds its processor, and waits for nothing.
+fn toil(request: &mut http.Request) -> http.Response {
+    let end = time.steady() + 100 * time.MICROSECOND
+    while time.steady() < end {
+    }
+    http.text(200, "done")
+}
+
 // The server of a test: its port, and the group whose one task runs
 // it.
 struct Running {
@@ -493,6 +501,7 @@ fn serve(state: &Serving) {
     http.route(&mut router, "GET", "/empty", bound(empty))
     http.route(&mut router, "GET", "/huge", bound(huge))
     http.route(&mut router, "GET", "/nap", bound(nap))
+    http.route(&mut router, "GET", "/toil", bound(toil))
     http.route(&mut router, "POST", "/stop", bound(stop))
     http.route(&mut router, "GET", "/*path", bound(echo))
     http.route(&mut router, "POST", "/*path", bound(echo))
@@ -1272,6 +1281,48 @@ fn test_a_stop_answers_what_was_asked_before_it() {
     }
     assert(times(&answer, "GET /after ") == 200)
     task.wait(&server.group)
+}
+
+// A server whose task is asked to stop closes a connection that always
+// has its next request there, at which no read ever waits. The client is
+// on this thread, so that it is one also where tasks share theirs; and
+// what the system holds of its requests is work for a long time, so that
+// it may be late with more.
+fn test_a_stop_of_the_task_ends_a_flood() {
+    let server = start()
+    let mut open = connections_to(server.port, 1)
+    let mut requests = string_new()
+    for _ in 0..2000 {
+        string_push_str(&mut requests, "GET /toil HTTP/1.1\r\nHost: a\r\n\r\n")
+    }
+    let mut answers = 0
+    let mut sent = 0
+    let began = time.steady()
+    task.stop_after(&server.group, 300 * time.MILLISECOND)
+    net.read_within(&mut open[0], time.MILLISECOND)
+    while time.steady() - began < 10 * time.SECOND {
+        match net.write_part(&mut open[0], &requests, sent, 0) {
+            Result.Ok(count) => sent = (sent + count) % string_len(&requests),
+            Result.Err(_) => break,
+        }
+        let mut part = string_new()
+        match open[0].read(&mut part, 262144) {
+            Result.Ok(count) => {
+                if count == 0 {
+                    break
+                }
+                answers += count
+            },
+            Result.Err(error) => if !net.timed_out(&error) {
+                break
+            },
+        }
+    }
+    let took = time.steady() - began
+    assert(answers > 0)
+    assert(took >= 300 * time.MILLISECOND && took < 5 * time.SECOND)
+    task.wait(&server.group)
+    assert(net.open_connections() == 0)
 }
 
 // The time for an answer is for all of it: a client that takes a little

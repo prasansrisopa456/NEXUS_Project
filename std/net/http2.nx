@@ -34,6 +34,7 @@ import "std/time"
 
 extern "../task.c" "pthread" fn nxtask_report(what: Ptr, message: Ptr)
 extern "../net.c" "pthread" fn nxnet_let_others()
+extern "../net.c" "pthread" fn nxnet_arrived(fd: i32) -> i32
 extern "http2.c" "pkg:libnghttp2" fn nxh2_new(now: i64, streams: i32, most_head: i64, most_body: i64, most_bodies: i64, head_time: i64, body_time: i64, idle_time: i64, write_time: i64, overhead: i64, resets: i32, resets_second: i32) -> Ptr
 extern "http2.c" "pkg:libnghttp2" fn nxh2_free(h: Ptr)
 extern "http2.c" "pkg:libnghttp2" fn nxh2_take(h: Ptr, now: i64, from: Ptr, count: i32) -> bool
@@ -51,6 +52,7 @@ extern "http2.c" "pkg:libnghttp2" fn nxh2_take_body(h: Ptr, id: i32, into: Ptr)
 extern "http2.c" "pkg:libnghttp2" fn nxh2_let_go(h: Ptr, bytes: i32)
 extern "http2.c" "pkg:libnghttp2" fn nxh2_closed(h: Ptr) -> i32
 extern "http2.c" "pkg:libnghttp2" fn nxh2_hears(h: Ptr) -> bool
+extern "http2.c" "pkg:libnghttp2" fn nxh2_has_part(h: Ptr) -> bool
 extern "http2.c" "pkg:libnghttp2" fn nxh2_reset(h: Ptr, id: i32, code: i32)
 extern "http2.c" "pkg:libnghttp2" fn nxh2_add(h: Ptr, id: i32, from: Ptr, count: i32, last: bool)
 extern "http2.c" "pkg:libnghttp2" fn nxh2_waiting(h: Ptr, id: i32) -> i32
@@ -110,6 +112,11 @@ const WRITE_MOST: i32 = 64 * 1024
 // What a turn on the loop may write before it asks for a thread, and how
 // often a turn may start over: then others are to have theirs.
 const LOOP_WRITES: i32 = 4
+// As many bytes as this, which are several requests, the loop leaves to a
+// thread unread. It reads for one connection after the other, about 0.1
+// milliseconds for 32 requests: with 1000 connections the last waited for
+// 0.15 seconds. A client that sends a little at a time costs no thread.
+const LOOP_READS: i32 = 256
 const ROUNDS: i32 = 16
 // A handler that takes longer than this is slow. While most of a
 // connection's are, each request has a task at once, and none waits until
@@ -666,6 +673,11 @@ fn on_turn(server: &Server, conn: &mut net.Conn, session: &mut Session, on: net.
         // and one that is read now would come after it.
         let mut full = false
         if session.sent == string_len(&session.out) && unsafe { nxh2_hears(session.handle) } {
+            // Requests need a thread in any case, unless their handlers are
+            // slow. The parts of a body do not.
+            if on_loop && session.slow == 0 && unsafe { nxnet_arrived(net.number(conn)) >= LOOP_READS && !nxh2_has_part(session.handle) } {
+                return net.Turn.Thread
+            }
             // After something was sent, the rest of it comes first.
             let at_once: i64 = 1
             let wait = if unsafe { nxh2_has_more(session.handle) } { at_once } else { patience(session, on_loop, server.limits.each.park_after, next, now) }

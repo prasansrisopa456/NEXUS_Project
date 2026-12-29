@@ -1273,6 +1273,121 @@ fn http2_server_answers_requests_beside_each_other() {
     let _ = std::fs::remove_file(&exe);
 }
 
+/// With NEXUS_TASKS all handlers share one thread. Clients that ask again
+/// as soon as they are answered keep it busy without end, and still no
+/// connection takes the turns of the others: a task that went on as long
+/// as there was something to do once left most of them without a single
+/// answer. Answers are counted here, and not time, so that a slow machine
+/// changes nothing.
+#[test]
+fn connections_get_their_turn_when_handlers_share_a_thread() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{Shutdown, TcpStream};
+    use std::process::Stdio;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let exe = std::env::temp_dir().join(format!("nexus-share-{}", std::process::id()));
+    let status = Command::new(env!("CARGO_BIN_EXE_nexus")).args(["build", "tests/tasks/share_a_worker.nx", "-o"]).arg(&exe).current_dir(root).status().unwrap();
+    assert!(status.success(), "the server did not build");
+    struct Stopped(std::process::Child);
+    impl Drop for Stopped {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn frame(kind: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
+        let mut bytes = (payload.len() as u32).to_be_bytes()[1..].to_vec();
+        bytes.extend([kind, flags]);
+        bytes.extend(stream.to_be_bytes());
+        bytes.extend(payload);
+        bytes
+    }
+    fn get(stream: u32, path: &str) -> Vec<u8> {
+        let mut block = Vec::new();
+        for (name, value) in [(":method", "GET"), (":scheme", "http"), (":path", path), (":authority", "a.test")] {
+            block.extend([0, name.len() as u8]);
+            block.extend(name.as_bytes());
+            block.push(value.len() as u8);
+            block.extend(value.as_bytes());
+        }
+        // HEADERS, with END_STREAM and END_HEADERS.
+        frame(1, 5, stream, &block)
+    }
+
+    // One request at a time on each connection, whose handlers are slow
+    // and wait in the queue of the server; and many at a time, whose
+    // handlers are called by the thread that has read them.
+    for (path, connections, at_once) in [("/long", 64, 1), ("/short", 200, 10)] {
+        let mut server = Stopped(Command::new(&exe).env("NEXUS_TASKS", "1").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
+        let mut line = String::new();
+        BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let port: u16 = line.trim().parse().unwrap();
+        let streams: Vec<TcpStream> = (0..connections).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
+        let answers: Vec<AtomicUsize> = (0..connections).map(|_| AtomicUsize::new(0)).collect();
+        let total = AtomicUsize::new(0);
+        // As many answers as would be 20 rounds for everyone.
+        let enough = 20 * connections * at_once;
+        std::thread::scope(|scope| {
+            for (mut stream, count) in streams.iter().zip(&answers) {
+                let (total, streams) = (&total, &streams);
+                scope.spawn(move || {
+                    stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+                    let mut out = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+                    out.extend(frame(4, 0, 0, &[]));
+                    let mut next = 1;
+                    for _ in 0..at_once {
+                        out.extend(get(next, path));
+                        next += 2;
+                    }
+                    let mut input = BufReader::new(stream);
+                    let mut payload = Vec::new();
+                    // The first to have seen enough ends all connections,
+                    // so an error here is the end and no fault.
+                    while (&mut stream).write_all(&out).is_ok() {
+                        out.clear();
+                        while out.is_empty() {
+                            let mut head = [0u8; 9];
+                            if input.read_exact(&mut head).is_err() {
+                                return;
+                            }
+                            payload.resize(u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize, 0);
+                            if input.read_exact(&mut payload).is_err() {
+                                return;
+                            }
+                            // DATA with END_STREAM is the end of an answer.
+                            if head[3] == 0 && head[4] & 1 == 1 {
+                                count.fetch_add(1, Ordering::Relaxed);
+                                if total.fetch_add(1, Ordering::Relaxed) + 1 >= enough {
+                                    for stream in streams {
+                                        let _ = stream.shutdown(Shutdown::Both);
+                                    }
+                                    return;
+                                }
+                                out.extend(get(next, path));
+                                next += 2;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let answers: Vec<usize> = answers.iter().map(|count| count.load(Ordering::Relaxed)).collect();
+        assert!(total.load(Ordering::Relaxed) >= enough, "{path}: the server stopped answering: {answers:?}");
+        // Without the fixes one connection had 35 to 65 times its share,
+        // with them at most 2.5 times.
+        let most = *answers.iter().max().unwrap();
+        assert!(most <= 10 * enough / connections, "{path}: one connection had most of the answers: {answers:?}");
+        // Of 200 connections some still wait for their first turn at this
+        // point: that is for the workers of `docs/31-light-tasks.md`.
+        assert!(connections > 64 || !answers.contains(&0), "{path}: a connection got no answer while others did: {answers:?}");
+    }
+    let _ = std::fs::remove_file(&exe);
+}
+
 /// The HTTP server of `examples/http`, which is `std/net/http`, with real connections: requests
 /// that are right, requests that are wrong, many clients at once, and a
 /// stop that leaves no memory behind.

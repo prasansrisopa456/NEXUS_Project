@@ -668,6 +668,14 @@ void nxh2_stop(struct nxh2 *h) {
 // sent: nghttp2 would take requests that are after the last one it names.
 int32_t nxh2_hears(struct nxh2 *h) { return !h->telling; }
 
+// Whether the body of a request is on its way.
+int32_t nxh2_has_part(struct nxh2 *h) {
+    for (struct stream *s = h->open; s != NULL; s = s->after) {
+        if (s->body_by != 0) return 1;
+    }
+    return 0;
+}
+
 // The next request to answer, by the number of its stream, or 0. Its
 // parts are taken before anything else is done with the connection.
 int32_t nxh2_ready(struct nxh2 *h) {

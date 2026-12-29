@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -103,6 +104,14 @@ int32_t nxnet_quiet(int32_t fd) {
     char byte;
     ssize_t count = recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
     return count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
+}
+
+// How many bytes have come and were not read yet, without reading them:
+// 0 also if the system does not say, or if a layer would have to.
+int32_t nxnet_arrived(int32_t fd) {
+    int count = 0;
+    if (nxnet_layer(fd) != NULL || ioctl(fd, FIONREAD, &count) < 0) return 0;
+    return count;
 }
 
 // The reason for an error code in words. Returns its length.

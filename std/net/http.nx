@@ -29,6 +29,7 @@
 
 import "std/net"
 import "std/io"
+import "std/task"
 import "std/time"
 import "std/encoding/json"
 
@@ -1685,6 +1686,12 @@ fn turn(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut Re
         match deliver(conn, progress, limits, patience.room) {
             Option.Some(turn) => return turn,
             Option.None => {},
+        }
+        // A client that sends its next request before it has the answer to
+        // the last never makes a read wait, and only a read that waits sees
+        // that the server was asked to stop.
+        if task.stopped() {
+            return net.Turn.Close
         }
     }
 }

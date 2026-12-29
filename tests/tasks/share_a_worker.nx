@@ -1,0 +1,39 @@
+// A server whose handlers hold the processor, for the test of the suite
+// that asks it from many connections at once with NEXUS_TASKS set: all
+// handlers share one thread then, and each connection must get its turn.
+import "std/net"
+import "std/net/http"
+import "std/net/http2"
+import "std/os"
+import "std/time"
+
+fn hold(length: i64) -> http.Response {
+    let end = time.steady() + length
+    while time.steady() < end {
+    }
+    http.text(200, "done")
+}
+
+fn long(request: &mut http.Request) -> http.Response {
+    hold(2 * time.MILLISECOND)
+}
+
+fn short(request: &mut http.Request) -> http.Response {
+    hold(50 * time.MICROSECOND)
+}
+
+fn main() {
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/long", bound(long))
+    http.route(&mut router, "GET", "/short", bound(short))
+    match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Ok(listener) => {
+            let mut line = string_new()
+            string_push_int(&mut line, net.port(&listener) as i64)
+            string_push(&mut line, '\n')
+            os.write_out(&line)
+            http2.run(listener, http.handler(router), http2.limits())
+        },
+        Result.Err(_) => assert(false),
+    }
+}
