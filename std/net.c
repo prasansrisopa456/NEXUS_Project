@@ -186,7 +186,10 @@ static int32_t bound(const char *host, int32_t port, int type) {
             continue;
         }
         int on = 1;
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+        // So that a server can listen again right after it stopped. Not
+        // for UDP, where Linux would then give one port to two sockets,
+        // also when asked for any free one.
+        if (type == SOCK_STREAM) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
         if (bind(fd, at->ai_addr, at->ai_addrlen) == 0 && (type == SOCK_DGRAM || listen(fd, 512) == 0)) {
             freeaddrinfo(found);
             return fd;

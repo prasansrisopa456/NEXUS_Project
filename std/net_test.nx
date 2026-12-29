@@ -339,6 +339,11 @@ fn test_packets() {
             Result.Ok(client) => {
                 let port = net.udp_port(&server)
                 assert(port > 0 && net.udp_port(&client) > 0 && port != net.udp_port(&client))
+                // A port that is in use is not given out a second time.
+                match net.udp(&local(), port) {
+                    Result.Ok(_) => assert(false),
+                    Result.Err(_) => {},
+                }
                 match net.send_to(&client, &string_from("a packet"), &local(), port) {
                     Result.Ok(count) => assert(count == 8),
                     Result.Err(_) => assert(false),
