@@ -1262,17 +1262,20 @@ static void *watch(void *unused) {
             if (turn % 2 != 0) busy = true;
             // One that has tasks enough may not ask for long.
             if (!atomic_exchange(&seats[i].looked, false) && turn % 2 != 0) look(&seats[i], 0, &woken);
-            if (turn % 2 == 0 || turn != seen[i].turn) {
+            if (turn != seen[i].turn) {
                 seen[i].turn = turn;
                 seen[i].looks = 0;
                 continue;
             }
-            // Its worker is with one task since the last look. What
-            // waits for the worker is for the others, and if it goes on
-            // the seat gets a new worker.
+            // Its worker is with one task since the last look, or the
+            // system has let it do nothing between two, as on a machine
+            // with more to do than processors: a worker that sleeps
+            // leaves no queue. What waits for the worker is for the
+            // others, who take from it only when they have nothing else.
+            // If it goes on with a task, the seat gets a new worker.
             Chain left = take(&seats[i].queue, INT32_MAX);
             append(&common, &left);
-            if (++seen[i].looks >= LOOKS_HELD) {
+            if (turn % 2 != 0 && ++seen[i].looks >= LOOKS_HELD) {
                 pthread_mutex_lock(&crew_lock);
                 worker_start(&seats[i], turn);
                 pthread_mutex_unlock(&crew_lock);

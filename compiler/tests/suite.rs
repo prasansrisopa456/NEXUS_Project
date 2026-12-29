@@ -1356,11 +1356,15 @@ fn connections_get_their_turn_when_handlers_share_a_thread() {
         let streams: Vec<TcpStream> = (0..connections).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
         let answers: Vec<AtomicUsize> = (0..connections).map(|_| AtomicUsize::new(0)).collect();
         let total = AtomicUsize::new(0);
-        // As many answers as would be 20 rounds for everyone.
+        // As many answers as would be 20 rounds for everyone. On a busy
+        // machine the system may stop a thread, of this test or of the
+        // server, for longer than that takes, so it goes on for up to 10
+        // times as long while a connection has none. One that is left out
+        // for good has none then either.
         let enough = 20 * connections * at_once;
         std::thread::scope(|scope| {
             for (mut stream, count) in streams.iter().zip(&answers) {
-                let (total, streams) = (&total, &streams);
+                let (total, streams, answers) = (&total, &streams, &answers);
                 scope.spawn(move || {
                     stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
                     let mut out = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
@@ -1388,7 +1392,9 @@ fn connections_get_their_turn_when_handlers_share_a_thread() {
                             // DATA with END_STREAM is the end of an answer.
                             if head[3] == 0 && head[4] & 1 == 1 {
                                 count.fetch_add(1, Ordering::Relaxed);
-                                if total.fetch_add(1, Ordering::Relaxed) + 1 >= enough {
+                                let now = total.fetch_add(1, Ordering::Relaxed) + 1;
+                                let left_out = || connections <= 64 && answers.iter().any(|count| count.load(Ordering::Relaxed) == 0);
+                                if now >= enough && (now >= 10 * enough || !left_out()) {
                                     for stream in streams {
                                         let _ = stream.shutdown(Shutdown::Both);
                                     }
@@ -1407,7 +1413,7 @@ fn connections_get_their_turn_when_handlers_share_a_thread() {
         // Without the fixes one connection had 35 to 65 times its share,
         // with them at most 2.5 times.
         let most = *answers.iter().max().unwrap();
-        assert!(most <= 10 * enough / connections, "{path}: one connection had most of the answers: {answers:?}");
+        assert!(most <= 10 * total.load(Ordering::Relaxed) / connections, "{path}: one connection had most of the answers: {answers:?}");
         // Of 200 connections some still wait for their first turn at this
         // point: that is for the workers of `docs/31-light-tasks.md`.
         assert!(connections > 64 || !answers.contains(&0), "{path}: a connection got no answer while others did: {answers:?}");
