@@ -362,6 +362,7 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 declare i32 @nxrt_finish(i32)
 declare void @nxrt_string_drop(ptr)
 declare void @nxrt_string_print(ptr)
+declare void @nxrt_string_push_bytes(ptr, ptr, i64)
 declare void @nxrt_list_new(ptr)
 declare void @nxrt_list_push(ptr, ptr, i64)
 declare void @nxrt_list_pop(ptr, ptr, i64, i32)
@@ -527,6 +528,30 @@ in:
   ret void
 slow:
   call void @nxrt_string_push(ptr %s, i32 %byte, i32 %line)
+  ret void
+}
+
+; Adds text whose length the compiler knows. The copy has a constant
+; length once this is in place, so that a short one is a few moves.
+define internal void @nxin_string_push_text(ptr %s, ptr %text, i64 %count) alwaysinline {
+entry:
+  %lenp = getelementptr inbounds %String, ptr %s, i32 0, i32 1
+  %len = load i64, ptr %lenp, !tbaa !1000003
+  %capp = getelementptr inbounds %String, ptr %s, i32 0, i32 2
+  %cap = load i64, ptr %capp, !tbaa !1000003
+  %next = add i64 %len, %count
+  %room = icmp sle i64 %next, %cap
+  br i1 %room, label %in, label %slow
+in:
+  %data = load ptr, ptr %s, !tbaa !1000003
+  %at = getelementptr inbounds i8, ptr %data, i64 %len
+  call void @llvm.memcpy.p0.p0.i64(ptr %at, ptr %text, i64 %count, i1 false)
+  store i64 %next, ptr %lenp, !tbaa !1000003
+  %after = getelementptr inbounds i8, ptr %data, i64 %next
+  store i8 0, ptr %after
+  ret void
+slow:
+  call void @nxrt_string_push_bytes(ptr %s, ptr %text, i64 %count)
   ret void
 }
 
@@ -1949,6 +1974,24 @@ impl<'a> Gen<'a> {
             let result = self.tmp();
             self.emit(format!("{result} = call {}{shape} @{target}({})", c_ret(&sig.ret), operands.join(", ")));
             return Some(result);
+        }
+        // Text that stands in the program: its length is not counted when
+        // the program runs. An empty one has no block to be written to,
+        // and C ends a text at its first 0 byte.
+        if let ("string_push_str", [Operand::Borrow(place, _), Operand::Str(text)]) = (name, args) {
+            if !text.is_empty() && !text.contains('\0') {
+                let (ptr, _) = self.place(f, place);
+                let bytes = self.cstr(text);
+                self.emit(format!("call void @nxin_string_push_text(ptr {ptr}, ptr {bytes}, i64 {})", text.len()));
+                return None;
+            }
+        }
+        if let ("string_from", [Operand::Str(text)], Some(out)) = (name, args, &out) {
+            if !text.contains('\0') {
+                let bytes = self.cstr(text);
+                self.emit(format!("call void @nxrt_string_from_bytes(ptr {out}, ptr {bytes}, i32 {}, i32 {line})", text.len()));
+                return None;
+            }
         }
         let runtime = RUNTIME_FNS.contains(&name);
         let mut operands = Vec::new();

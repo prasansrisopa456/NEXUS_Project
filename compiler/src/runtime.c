@@ -293,7 +293,24 @@ static void reserve(NxString *s, int64_t extra) {
 static void append_bytes(NxString *s, const char *bytes, int64_t count) {
     if (count > 0) {
         reserve(s, count);
-        memcpy(s->data + s->len, bytes, (size_t)count);
+        char *at = s->data + s->len;
+        // Most texts are short: two moves that may overlap in place of
+        // a call.
+        if (count >= 8 && count <= 16) {
+            uint64_t first, last;
+            memcpy(&first, bytes, 8);
+            memcpy(&last, bytes + count - 8, 8);
+            memcpy(at, &first, 8);
+            memcpy(at + count - 8, &last, 8);
+        } else if (count >= 4 && count < 8) {
+            uint32_t first, last;
+            memcpy(&first, bytes, 4);
+            memcpy(&last, bytes + count - 4, 4);
+            memcpy(at, &first, 4);
+            memcpy(at + count - 4, &last, 4);
+        } else {
+            memcpy(at, bytes, (size_t)count);
+        }
         s->len += count;
         s->data[s->len] = 0;
     }
@@ -454,6 +471,12 @@ void nxrt_string_push(NxString *s, int32_t byte, int32_t line) {
 
 void nxrt_string_push_str(NxString *s, const char *text) {
     append_bytes(s, text, (int64_t)strlen(text));
+}
+
+// Text whose length the compiler knows, where the string has no room for
+// it: `nxin_string_push_text` does the rest.
+void nxrt_string_push_bytes(NxString *s, const char *bytes, int64_t count) {
+    append_bytes(s, bytes, count);
 }
 
 void nxrt_string_append(NxString *s, const NxString *other) {

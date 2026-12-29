@@ -1,4 +1,4 @@
-<!-- source: c1e25183de033d5e -->
+<!-- source: 2942184361a82e34 -->
 ### ชนิดข้อมูล
 
 #### Chunks
@@ -178,6 +178,7 @@ response ที่มี body เป็นค่า JSON
 header 8 KiB, body 1 MiB, เวลา 10 วินาทีสำหรับ header, 30 สำหรับ
 body, 60 ระหว่าง request, 30 สำหรับการเขียน, 1024 connection และ
 บรรทัด comment หนึ่งบรรทัดเมื่อ stream ของ event เงียบครบ 30 วินาที
+ทุกคำตอบถูกส่งทันที
 
 #### param
 

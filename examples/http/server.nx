@@ -124,6 +124,12 @@ fn main() -> i32 {
                 Option.Some(most) => limits.connections = most as i32,
                 Option.None => {},
             }
+            // Answers that may be kept to be sent together, in bytes: none,
+            // or what `BATCH` says.
+            match string_to_int(&os.env_or("BATCH", "")) {
+                Option.Some(most) => limits.batch = most as i32,
+                Option.None => {},
+            }
             http.run(listener, http.handler(router), limits)
             0
         }

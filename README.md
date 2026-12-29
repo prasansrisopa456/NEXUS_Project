@@ -185,6 +185,8 @@ The HTTP server of `examples/http`, which is `std/net/http` with a router, again
 
 The three are close because most of the time of a request this small is in the system, not in the server, and the program that asks runs on the same machine. What it shows is that the server in NEXUS, with its checks, is not behind one in Rust that does the same work. To repeat it: `python3 benchmarks/http.py`.
 
+With many requests on the way at once on each connection (pipelining, which browsers do not use), the server is the limit and not the system. Set to send its answers together (`http.Limits.batch`, off unless it is set), it answers 23.6 million requests a second with 64 connections and 128 requests on each, on the same machine as the program that asks, on Linux in Docker, where it did 4.9 million before. With one request at a time on 64 connections it does 1.4 million there, set so or not: `benchmarks/results/linux-arm64-docker/pipeline.md`.
+
 The same three servers with 10,000 connections open that send nothing, and 16 others asking:
 
 | Server | Memory | Threads | Requests beside them |

@@ -112,13 +112,20 @@ pub struct Limits {
     /// line is sent, so that a client that has gone is found and a proxy
     /// keeps the connection; 0 or less sends none.
     beat_time: i64,
+    /// For a client that sends its next requests before it has the
+    /// answers to the last: the most bytes of answers that are kept to
+    /// be sent together while the next request is already here whole.
+    /// They then wait for the handlers behind them, for one that runs
+    /// long or for a millisecond at most. 0 or less sends each at once.
+    batch: i32,
 }
 
 /// 8 KiB of headers, 1 MiB of body, 10 seconds for the headers, 30 for
 /// the body, 60 between requests, 30 to write, 1024 connections, and a
-/// comment line after 30 seconds of a quiet stream of events.
+/// comment line after 30 seconds of a quiet stream of events. Every
+/// answer is sent at once.
 pub fn limits() -> Limits {
-    Limits { head: 8 * 1024, body: 1024 * 1024, head_time: 10 * time.SECOND, body_time: 30 * time.SECOND, idle_time: 60 * time.SECOND, park_after: 5 * time.MILLISECOND, write_time: 30 * time.SECOND, connections: 1024, beat_time: 30 * time.SECOND }
+    Limits { head: 8 * 1024, body: 1024 * 1024, head_time: 10 * time.SECOND, body_time: 30 * time.SECOND, idle_time: 60 * time.SECOND, park_after: 5 * time.MILLISECOND, write_time: 30 * time.SECOND, connections: 1024, beat_time: 30 * time.SECOND, batch: 0 }
 }
 
 // The longest target of a request, such as `/hello?name=NEXUS`.
@@ -331,16 +338,33 @@ pub fn reason(status: i32) -> str {
 // A header as one line. A value cannot start a line of its own: what
 // a handler took from a client must not become a second header.
 fn push_header(out: &mut String, name: &String, value: &String) {
+    let mut clean = true
     for i in 0..string_len(name) {
-        let byte = string_byte(name, i)
-        if is_token(byte) {
-            string_push(out, byte)
+        clean = clean && is_token(string_byte(name, i))
+    }
+    if clean {
+        string_append(out, name)
+    } else {
+        for i in 0..string_len(name) {
+            let byte = string_byte(name, i)
+            if is_token(byte) {
+                string_push(out, byte)
+            }
         }
     }
     string_push_str(out, ": ")
+    clean = true
     for i in 0..string_len(value) {
         let byte = string_byte(value, i)
-        string_push(out, if byte == '\r' || byte == '\n' || byte == 0 { ' ' } else { byte })
+        clean = clean && byte != '\r' && byte != '\n' && byte != 0
+    }
+    if clean {
+        string_append(out, value)
+    } else {
+        for i in 0..string_len(value) {
+            let byte = string_byte(value, i)
+            string_push(out, if byte == '\r' || byte == '\n' || byte == 0 { ' ' } else { byte })
+        }
     }
     string_push_str(out, "\r\n")
 }
@@ -349,16 +373,18 @@ fn push_header(out: &mut String, name: &String, value: &String) {
 /// open, and `with_body` is false for the answer to a `HEAD` request.
 /// An answer with status 204 or 304 is written without its body.
 pub fn write_response(response: &Response, keep: bool, with_body: bool) -> String {
-    let stream = &response.stream
-    let length = match stream {
-        Option.Some(_) => CHUNKED,
-        Option.None => string_len(&response.body) as i64,
-    }
-    let mut out = write_head(response, keep, length)
-    if with_body && !bodiless(response.status) {
-        string_append(&mut out, &response.body)
-    }
+    let mut out = string_new()
+    push_response(&mut out, response, keep, with_body, &time.http_date(time.unix()))
     out
+}
+
+// `write_response`, behind what is in `out`.
+fn push_response(out: &mut String, response: &Response, keep: bool, with_body: bool, date: &String) {
+    let length = if is_none(&response.stream) { string_len(&response.body) as i64 } else { CHUNKED }
+    push_head(out, response, keep, length, date)
+    if with_body && !bodiless(response.status) {
+        string_append(out, &response.body)
+    }
 }
 
 // An answer of these kinds has no body and says no length (RFC 9110,
@@ -376,32 +402,47 @@ const AT_CLOSE: i64 = -2
 // `CHUNKED`, or `AT_CLOSE` for a body that the end of the connection
 // ends.
 fn write_head(response: &Response, keep: bool, length: i64) -> String {
-    let mut out = string_from("HTTP/1.1 ")
-    string_push_int(&mut out, response.status as i64)
-    string_push(&mut out, ' ')
-    string_push_str(&mut out, reason(response.status))
-    string_push_str(&mut out, "\r\n")
+    let mut out = string_new()
+    push_head(&mut out, response, keep, length, &time.http_date(time.unix()))
+    out
+}
+
+fn push_head(out: &mut String, response: &Response, keep: bool, length: i64, date: &String) {
+    if response.status == 200 {
+        string_push_str(out, "HTTP/1.1 200 OK\r\n")
+    } else {
+        string_push_str(out, "HTTP/1.1 ")
+        string_push_int(out, response.status as i64)
+        string_push(out, ' ')
+        string_push_str(out, reason(response.status))
+        string_push_str(out, "\r\n")
+    }
     for header in &response.headers {
-        // These three are the server's to say.
-        if !same_name(&header.name, "Content-Length") && !same_name(&header.name, "Connection") && !same_name(&header.name, "Transfer-Encoding") {
-            push_header(&mut out, &header.name, &header.value)
+        // These three are the server's to say. Most names have none of
+        // their lengths.
+        let length = string_len(&header.name)
+        if length != 14 && length != 10 && length != 17 || !same_name(&header.name, "Content-Length") && !same_name(&header.name, "Connection") && !same_name(&header.name, "Transfer-Encoding") {
+            push_header(out, &header.name, &header.value)
         }
     }
     if !bodiless(response.status) {
         if length == CHUNKED {
-            string_push_str(&mut out, "Transfer-Encoding: chunked\r\n")
+            string_push_str(out, "Transfer-Encoding: chunked\r\n")
         } else if length >= 0 {
-            string_push_str(&mut out, "Content-Length: ")
-            string_push_int(&mut out, length)
-            string_push_str(&mut out, "\r\n")
+            string_push_str(out, "Content-Length: ")
+            string_push_int(out, length)
+            string_push_str(out, "\r\n")
         }
     }
-    string_push_str(&mut out, "Date: ")
-    string_append(&mut out, &time.http_date(time.unix()))
-    string_push_str(&mut out, "\r\nServer: nexus\r\nConnection: ")
-    string_push_str(&mut out, if response.status == 101 { "Upgrade" } else if keep { "keep-alive" } else { "close" })
-    string_push_str(&mut out, "\r\n\r\n")
-    out
+    string_push_str(out, "Date: ")
+    string_append(out, date)
+    if response.status == 101 {
+        string_push_str(out, "\r\nServer: nexus\r\nConnection: Upgrade\r\n\r\n")
+    } else if keep {
+        string_push_str(out, "\r\nServer: nexus\r\nConnection: keep-alive\r\n\r\n")
+    } else {
+        string_push_str(out, "\r\nServer: nexus\r\nConnection: close\r\n\r\n")
+    }
 }
 
 // ---- requests ----
@@ -504,15 +545,7 @@ pub fn query_value(request: &Request, name: str) -> Option<String> {
 
 // Whether the bytes of `text` are `name`.
 fn same_bytes(text: &String, name: str) -> bool {
-    if string_len(text) != str_len(name) {
-        return false
-    }
-    for i in 0..string_len(text) {
-        if string_byte(text, i) != str_byte(name, i) {
-            return false
-        }
-    }
-    true
+    string_eq(text, &name[..])
 }
 
 fn lower(byte: i32) -> i32 {
@@ -520,11 +553,14 @@ fn lower(byte: i32) -> i32 {
 }
 
 fn same_name(have: &String, name: str) -> bool {
-    if string_len(have) != str_len(name) {
+    // The length of a `str` is counted each time it is asked for, and
+    // that of its part is kept.
+    let name = &name[..]
+    if string_len(have) != string_len(name) {
         return false
     }
     for i in 0..string_len(have) {
-        if lower(string_byte(have, i)) != lower(str_byte(name, i)) {
+        if lower(string_byte(have, i)) != lower(string_byte(name, i)) {
             return false
         }
     }
@@ -547,9 +583,13 @@ fn hex(byte: i32) -> i32 {
 // space. `None` for a `%` that is not followed by two hex digits, and
 // for a decoded 0 byte.
 fn decode(text: &String, in_query: bool) -> Option<String> {
-    let mut out = string_new()
     let end = string_len(text)
     let mut i = 0
+    // Most have nothing to decode, and are copied whole.
+    while i < end && string_byte(text, i) != '%' && !(in_query && string_byte(text, i) == '+') {
+        i += 1
+    }
+    let mut out = string_slice(text, 0, i)
     while i < end {
         let byte = string_byte(text, i)
         if byte == '%' {
@@ -587,11 +627,20 @@ fn is_token(byte: i32) -> bool {
 /// an earlier look stopped.
 pub fn head_end(buffer: &String, from: i32) -> i32 {
     let len = string_len(buffer)
-    let start = if from > 3 { from - 3 } else { 0 }
-    for i in start..len - 3 {
-        let first = string_byte(buffer, i) == '\r' && string_byte(buffer, i + 1) == '\n'
-        if first && string_byte(buffer, i + 2) == '\r' && string_byte(buffer, i + 3) == '\n' {
-            return i + 4
+    // `i` is where the last of the four bytes may be. A byte that is none
+    // of them rules out the three places after it as well.
+    let mut i = if from > 3 { from } else { 3 }
+    while i < len {
+        let byte = string_byte(buffer, i)
+        if byte == '\n' {
+            if string_byte(buffer, i - 1) == '\r' && string_byte(buffer, i - 2) == '\n' && string_byte(buffer, i - 3) == '\r' {
+                return i + 1
+            }
+            i += 2
+        } else if byte == '\r' {
+            i += 1
+        } else {
+            i += 4
         }
     }
     0 - 1
@@ -961,7 +1010,11 @@ pub fn take_chunks(chunks: &mut Chunks, buffer: &String, most: i32) -> i32 {
 // Reads more into `buffer`: the count, 0 if the other side is done,
 // -1 if the time is over, -2 for another error.
 fn more(conn: &mut net.Conn, buffer: &mut String) -> i32 {
-    match conn.read(buffer, 4096) {
+    more_of(conn, buffer, 4096)
+}
+
+fn more_of(conn: &mut net.Conn, buffer: &mut String, most: i32) -> i32 {
+    match conn.read(buffer, most) {
         Result.Ok(count) => count,
         Result.Err(error) => if net.timed_out(&error) { -1 } else { -2 },
     }
@@ -1421,6 +1474,84 @@ fn stream_on(conn: &mut net.Conn, progress: &mut Progress, limits: &Limits, pati
     Option.Some(net.Turn.WaitUntil(if progress.beat { progress.beat_at } else { 9223372036854775807 }))
 }
 
+// Calls the handler for a request that is whole and puts its answer
+// behind what is to be sent.
+fn answer(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut Request) -> Response>, limits: &Limits, patience: &Patience, request: Request, date: &String) {
+    let mut request = request
+    if string_len(&progress.remote) == 0 {
+        progress.remote = net.peer(conn).host
+    }
+    request.remote = string_clone(&progress.remote)
+    request.secure = net.encrypted(conn)
+    let keep = keeps_open(&request)
+    let with_body = !same_bytes(&request.method, "HEAD")
+    let mut response = answer_to(handler, &mut request)
+    let stream = exchange(&mut response.stream, Option.None)
+    let switched = exchange(&mut response.switched, Option.None)
+    if is_none(&stream) && is_none(&switched) {
+        push_response(&mut progress.out, &response, keep, with_body, date)
+        progress.closing = !keep
+        return
+    }
+    // These two begin an answer of their own, behind the others.
+    let mut before = exchange(&mut progress.out, string_new())
+    match switched {
+        Option.Some(protocol) => begin_switch(progress, &response, protocol, request.minor == 0 || patience.alone, keep),
+        Option.None => match stream {
+            Option.Some(box) => begin_stream(conn, progress, &response, box, keep, with_body, request.minor, limits),
+            Option.None => {},
+        },
+    }
+    string_append(&mut before, &progress.out)
+    progress.out = before
+}
+
+fn is_none<T>(value: &Option<T>) -> bool {
+    match value {
+        Option.Some(_) => false,
+        Option.None => true,
+    }
+}
+
+// How long the first of several answers waits for the others, beside
+// the handler that runs when the time is over.
+const HELD: i64 = 1000000
+
+// Answers the requests that are in the buffer whole, for as long as
+// their answers may be kept. One that is not whole, is wrong, or has its
+// body in chunks is left for `turn`.
+fn answer_more(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut Request) -> Response>, limits: &Limits, patience: &Patience, date: &String) {
+    let until = time.steady() + HELD
+    // Taken out, so that it is read while the rest of `progress` changes.
+    let buffer = exchange(&mut progress.buffer, string_new())
+    let mut at = 0
+    // Room for the answers, so that it does not grow step by step: an
+    // answer is a few times as long as a short request.
+    let room = if limits.batch / 4 > string_len(&buffer) { string_len(&buffer) * 4 } else { limits.batch }
+    let _ = unsafe { string_spare(&mut progress.out, room) }
+    while !progress.closing && !progress.streaming && !switched_to(progress) && string_len(&progress.out) < limits.batch && time.steady() < until {
+        let end = head_end(&buffer[at..], 0)
+        if end < 0 || end > limits.head {
+            break
+        }
+        let mut request = match parse_head(&buffer[at..at + end]) {
+            Result.Ok(request) => request,
+            Result.Err(_) => break,
+        }
+        let length = match body_length(&request, limits.body) {
+            Result.Ok(length) => length,
+            Result.Err(_) => break,
+        }
+        if length < 0 || length > string_len(&buffer) - at - end {
+            break
+        }
+        request.body = string_slice(&buffer, at + end, at + end + length)
+        at += end + length
+        answer(conn, progress, handler, limits, patience, request, date)
+    }
+    progress.buffer = if at == 0 { buffer } else { string_slice(&buffer, at, string_len(&buffer)) }
+}
+
 // Serves the requests of a connection for as long as they come and go,
 // from where `progress` says the last turn got.
 fn turn(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut Request) -> Response>, limits: &Limits, patience: Patience) -> net.Turn {
@@ -1451,7 +1582,9 @@ fn turn(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut Re
                     progress.by = 0
                     progress.looked = 0
                     net.read_within(conn, patience.next)
-                    let count = more(conn, &mut progress.buffer)
+                    // Many requests at once are read at once, if they are
+                    // to be answered together.
+                    let count = more_of(conn, &mut progress.buffer, if limits.batch > 0 && !patience.on_loop { 16384 } else { 4096 })
                     if count <= 0 {
                         // Quiet, or done, between two requests.
                         return if count == -1 { net.Turn.Wait } else { net.Turn.Close }
@@ -1544,25 +1677,10 @@ fn turn(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut Re
         exchange(&mut progress.buffer, rest)
         progress.looked = 0
         progress.by = 0
-
-        if string_len(&progress.remote) == 0 {
-            progress.remote = net.peer(conn).host
-        }
-        request.remote = string_clone(&progress.remote)
-        request.secure = net.encrypted(conn)
-        let keep = keeps_open(&request)
-        let with_body = !same_bytes(&request.method, "HEAD")
-        let mut response = answer_to(handler, &mut request)
-        let stream = exchange(&mut response.stream, Option.None)
-        match exchange(&mut response.switched, Option.None) {
-            Option.Some(protocol) => begin_switch(progress, &response, protocol, request.minor == 0 || patience.alone, keep),
-            Option.None => match stream {
-                Option.Some(box) => begin_stream(conn, progress, &response, box, keep, with_body, request.minor, limits),
-                Option.None => {
-                    progress.out = write_response(&response, keep, with_body)
-                    progress.closing = !keep
-                },
-            },
+        let date = time.http_date(time.unix())
+        answer(conn, progress, handler, limits, &patience, request, &date)
+        if limits.batch > 0 && string_len(&progress.buffer) > 0 {
+            answer_more(conn, progress, handler, limits, &patience, &date)
         }
         match deliver(conn, progress, limits, patience.room) {
             Option.Some(turn) => return turn,
@@ -1624,49 +1742,55 @@ pub fn route(router: &mut Router, method: str, pattern: str, handler: Bound<fn(&
     list_push(&mut router.routes, Route { method: string_from(method), parts: parts_of(&string_from(pattern)), handler: handler })
 }
 
-// Whether the parts of a path fit a route, and if `into` is given, the
-// parts it names.
-fn fits(route: &Route, parts: &List<String>, params: &mut List<Header>) -> bool {
-    let wanted = list_len(&route.parts)
-    let have = list_len(parts)
-    for i in 0..wanted {
-        let part = &route.parts[i]
+// Where the part of a path that starts at `from` ends: at the next `/`,
+// or with the path.
+fn part_end(path: &String, from: i32) -> i32 {
+    let mut end = from
+    while end < string_len(path) && string_byte(path, end) != '/' {
+        end += 1
+    }
+    end
+}
+
+// Whether a path fits a route, and the parts of it that the route names.
+// The parts are those of `parts_of`, looked at where they are.
+fn fits(route: &Route, path: &String, params: &mut List<Header>) -> bool {
+    let length = string_len(path)
+    // Where the next part starts, or more than `length` when there is no
+    // other. A path that ends with `/` has an empty last part, at `length`.
+    let mut at = if length <= 1 { length + 1 } else { 1 }
+    for part in &route.parts {
         let first = if string_len(part) > 0 { string_byte(part, 0) } else { 0 }
         if first == '*' {
             // The rest, which may be nothing.
-            let mut rest = string_new()
-            for j in i..have {
-                if j > i {
-                    string_push(&mut rest, '/')
-                }
-                string_append(&mut rest, &parts[j])
-            }
+            let rest = if at <= length { string_slice(path, at, length) } else { string_new() }
             list_push(params, Header { name: string_slice(part, 1, string_len(part)), value: rest })
             return true
         }
-        if i >= have {
+        if at > length {
             return false
         }
+        let end = part_end(path, at)
         if first == ':' {
-            if string_len(&parts[i]) == 0 {
+            if end == at {
                 return false
             }
-            list_push(params, Header { name: string_slice(part, 1, string_len(part)), value: string_clone(&parts[i]) })
-        } else if !string_eq(part, &parts[i]) {
+            list_push(params, Header { name: string_slice(part, 1, string_len(part)), value: string_slice(path, at, end) })
+        } else if !string_eq(part, &path[at..end]) {
             return false
         }
+        at = end + 1
     }
-    wanted == have
+    at > length
 }
 
 fn dispatch(router: &Router, request: &mut Request) -> Response {
-    let parts = parts_of(&request.path)
     let head = same_bytes(&request.method, "HEAD")
     // The methods of the routes that fit the path but not the method.
     let mut allowed = string_new()
     for route in &router.routes {
         let mut params = list_new()
-        if !fits(route, &parts, &mut params) {
+        if !fits(route, &request.path, &mut params) {
             continue
         }
         if string_eq(&route.method, &request.method) || head && same_bytes(&route.method, "GET") {

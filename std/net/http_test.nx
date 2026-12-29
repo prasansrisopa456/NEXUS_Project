@@ -483,6 +483,7 @@ struct Serving {
     // For the head of a request, and again for its body.
     request_time: i64,
     write_time: i64,
+    batch: i32,
 }
 
 // The task of the server.
@@ -503,6 +504,7 @@ fn serve(state: &Serving) {
     limits.idle_time = state.idle_time
     limits.park_after = state.park_after
     limits.write_time = state.write_time
+    limits.batch = state.batch
     match sync.receive(&*state.listener) {
         Option.Some(listener) => http.run(listener, http.handler(router), limits),
         Option.None => assert(false),
@@ -523,6 +525,10 @@ fn start_with_times(park_after: i64, idle_time: i64, request_time: i64) -> Runni
 }
 
 fn start_writing(park_after: i64, idle_time: i64, request_time: i64, write_time: i64) -> Running {
+    start_with_all(park_after, idle_time, request_time, write_time, http.limits().batch)
+}
+
+fn start_with_all(park_after: i64, idle_time: i64, request_time: i64, write_time: i64, batch: i32) -> Running {
     match net.listen(&string_from("127.0.0.1"), 0) {
         Result.Err(_) => {
             assert(false)
@@ -533,7 +539,7 @@ fn start_writing(park_after: i64, idle_time: i64, request_time: i64, write_time:
             let hand: Shared<sync.Channel<net.Listener>> = shared_new(sync.channel(1))
             assert(sync.send(&*hand, listener))
             let group = task.group()
-            assert(task.start(&group, bind(Serving { listener: hand, park_after: park_after, idle_time: idle_time, request_time: request_time, write_time: write_time }, serve)))
+            assert(task.start(&group, bind(Serving { listener: hand, park_after: park_after, idle_time: idle_time, request_time: request_time, write_time: write_time, batch: batch }, serve)))
             Running { port: port, group: group }
         }
     }
@@ -1511,4 +1517,81 @@ fn test_a_connection_is_handed_to_another_protocol() {
     raw(port, "GET /stop HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
     task.wait(&group)
     assert(net.open_connections() == 0)
+}
+
+// Answers that are kept to be sent together are the same answers, in
+// the same order, whatever stands between them.
+fn test_answers_that_are_sent_together() {
+    let server = start_with_all(http.limits().park_after, 2 * time.SECOND, 300 * time.MILLISECOND, 5 * time.SECOND, 4096)
+    let port = server.port
+
+    // More of them than are kept at once.
+    let mut many = string_new()
+    for i in 0..200 {
+        string_push_str(&mut many, "GET /n")
+        string_push_int(&mut many, i as i64)
+        string_push_str(&mut many, " HTTP/1.1\r\nHost: a\r\n\r\n")
+    }
+    let mut conn = match net.connect(&string_from("127.0.0.1"), port, 5 * time.SECOND) {
+        Result.Ok(conn) => conn,
+        Result.Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    net.read_within(&mut conn, 10 * time.SECOND)
+    match conn.write(&many) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    match net.end_writing(&mut conn) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+    let answers = match io.read_all(&mut conn) {
+        Result.Ok(all) => all,
+        Result.Err(_) => string_new(),
+    }
+    assert(count(&answers, "HTTP/1.1 200 OK") == 200)
+    let mut at = 0
+    for i in 0..200 {
+        let mut wanted = string_from("GET /n")
+        string_push_int(&mut wanted, i as i64)
+        string_push(&mut wanted, ' ')
+        while at + string_len(&wanted) <= string_len(&answers) && !string_eq(&answers[at..at + string_len(&wanted)], &wanted) {
+            at += 1
+        }
+        assert(at + string_len(&wanted) <= string_len(&answers))
+    }
+
+    // Bodies of both kinds, a large answer, one without a body, and
+    // nothing after the one that asks to close.
+    let mixed = raw(port, "GET /one HTTP/1.1\r\nHost: a\r\n\r\nPOST /two HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabcPOST /c HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\nGET /big HTTP/1.1\r\nHost: a\r\n\r\nGET /empty HTTP/1.1\r\nHost: a\r\n\r\nGET /three HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\nGET /four HTTP/1.1\r\nHost: a\r\n\r\n")
+    assert(count(&mixed, "HTTP/1.1 200 OK") == 5 && count(&mixed, "HTTP/1.1 204 ") == 1)
+    assert(has(&mixed, "GET /one ") && has(&mixed, "POST /two abc") && has(&mixed, "POST /c hello") && has(&mixed, "GET /three "))
+    assert(!has(&mixed, "GET /four "))
+
+    // One that is wrong is refused behind the answers before it, and an
+    // end of line in front of a request is wrong here as elsewhere.
+    let wrong = raw(port, "GET /one HTTP/1.1\r\nHost: a\r\n\r\nGET /two HTTP/1.1\r\nHost: a\r\n\r\nnonsense\r\n\r\nGET /three HTTP/1.1\r\nHost: a\r\n\r\n")
+    assert(count(&wrong, "HTTP/1.1 200 OK") == 2 && count(&wrong, "HTTP/1.1 400 ") == 1 && !has(&wrong, "GET /three "))
+    assert(count(&raw(port, "GET /one HTTP/1.1\r\nHost: a\r\n\r\n\r\nGET /two HTTP/1.1\r\nHost: a\r\n\r\n"), "HTTP/1.1 400 ") == 1)
+
+    // One that comes only in part does not hold the answers before it.
+    let part = raw_open(port, "GET /one HTTP/1.1\r\nHost: a\r\n\r\nGET /two HTTP/1.1\r\nHost: a\r\n\r\nPOST /slow HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\nabc")
+    assert(count(&part, "HTTP/1.1 200 OK") == 2 && count(&part, "HTTP/1.1 408 ") == 1)
+
+    // A handler that runs long holds what is in front of it, and what
+    // is behind it does not wait for the next as well.
+    let mut slow = match net.connect(&string_from("127.0.0.1"), port, 5 * time.SECOND) {
+        Result.Ok(conn) => conn,
+        Result.Err(_) => {
+            assert(false)
+            return
+        }
+    }
+    let began = time.steady()
+    assert(asked(&mut slow, "GET /one HTTP/1.1\r\nHost: a\r\n\r\nGET /nap HTTP/1.1\r\nHost: a\r\n\r\nGET /nap HTTP/1.1\r\nHost: a\r\n\r\n", "rested"))
+    assert(time.steady() - began < 1800 * time.MILLISECOND)
+    stop_server(&server)
 }
