@@ -1205,9 +1205,15 @@ impl Service<'_> {
 
     /// The process of the version that was started last.
     fn newest(&self) -> u32 {
-        let log = self.log();
-        let last = log.rsplit("the new version is started pid=").next().unwrap();
-        last.split_whitespace().next().unwrap().parse().unwrap()
+        // A line may be there in part while it is written.
+        let started = || {
+            let log = self.log();
+            let whole = &log[..log.rfind('\n').map_or(0, |end| end + 1)];
+            let (_, last) = whole.rsplit_once("the new version is started pid=")?;
+            last.split_whitespace().next()?.parse().ok()
+        };
+        self.until("the line of the new version", || started().is_some());
+        started().unwrap()
     }
 }
 
@@ -1234,6 +1240,7 @@ fn ask_service(port: u16, path: &str) -> std::net::TcpStream {
 }
 
 #[cfg(unix)]
+#[track_caller]
 fn version_of(mut stream: std::net::TcpStream) -> String {
     let answer = read_answer(&mut stream, true).expect("an answer");
     String::from_utf8_lossy(&answer.body).into_owned()
