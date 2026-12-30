@@ -34,6 +34,7 @@ import "std/io"
 import "std/sync"
 import "std/task"
 import "std/time"
+import "std/trace"
 import "std/encoding/json"
 
 extern "../task.c" "pthread" fn nxtask_report(what: Ptr, message: Ptr)
@@ -1625,17 +1626,90 @@ fn call_handler(handler: &Bound<fn(&mut Request) -> Response>, request: &mut Req
 /// What the handler answers to `request`, or 500 if it failed: how a
 /// server calls it. The reason goes to stderr and not to the client.
 pub fn answer_to(handler: &Bound<fn(&mut Request) -> Response>, request: &mut Request) -> Response {
-    let mut out: List<Response> = list_new()
     // For who looks at the program meanwhile (`std/inspect`). Without the
     // query: it is where tokens and names end up.
     let said = unsafe { nxtask_label_request(string_ptr(&request.method), string_len(&request.method), string_ptr(&request.path), string_len(&request.path)) }
-    let why = catch_call_with(handler, request, call_handler, &mut out)
-    if said {
-        unsafe { nxtask_label(string_ptr(&why), 0) }
+    let span = if trace.on() { Option.Some(span_for(request)) } else { Option.None }
+    let response = guarded(handler, request)
+    let part = &span
+    match part {
+        Option.Some(span) => tell(span, request, &response),
+        Option.None => {},
     }
+    if said {
+        unsafe { nxtask_label(string_ptr(&request.path), 0) }
+    }
+    response
+}
+
+// The names of spans are few, so a method that nobody knows is not one.
+fn known_method(method: &String) -> String {
+    let known = same_bytes(method, "GET") || same_bytes(method, "HEAD") || same_bytes(method, "POST") || same_bytes(method, "PUT") || same_bytes(method, "PATCH") || same_bytes(method, "DELETE") || same_bytes(method, "OPTIONS") || same_bytes(method, "CONNECT") || same_bytes(method, "TRACE")
+    if known { string_clone(method) } else { string_from("HTTP") }
+}
+
+// The span of a request, which goes on with the trace that it brings. One
+// that brings two has none (W3C Trace Context, 3.2).
+fn span_for(request: &Request) -> trace.Span {
+    let mut parent = string_new()
+    let mut state = string_new()
+    let mut parents = 0
+    for header in &request.headers {
+        if same_name(&header.name, "traceparent") {
+            parents += 1
+            parent = string_clone(&header.value)
+        } else if same_name(&header.name, "tracestate") {
+            if string_len(&state) > 0 {
+                string_push(&mut state, ',')
+            }
+            string_append(&mut state, &header.value)
+        }
+    }
+    if parents != 1 {
+        parent = string_new()
+    }
+    let method = known_method(&request.method)
+    let span = trace.received(trace.Kind.Server, &method, &parent, &state)
+    if trace.is_kept(&span) {
+        trace.text_of(&span, "http.request.method", &request.method)
+        // Without the query: it is where tokens and names end up.
+        trace.text_of(&span, "url.path", &request.path)
+    }
+    span
+}
+
+// What is known only after the handler.
+fn tell(span: &trace.Span, request: &Request, response: &Response) {
+    if !trace.is_kept(span) {
+        return
+    }
+    match value(request, ROUTE) {
+        Option.Some(pattern) => {
+            let mut name = known_method(&request.method)
+            string_push(&mut name, ' ')
+            string_append(&mut name, pattern)
+            trace.rename(span, &name)
+            trace.text_of(span, "http.route", pattern)
+        },
+        Option.None => {},
+    }
+    trace.int_of(span, "http.response.status_code", response.status as i64)
+    if response.status >= 500 {
+        trace.fail_of(span, &string_from(reason(response.status)))
+    }
+}
+
+// Where the router leaves the pattern of the route that it took, for the
+// span of the request.
+const ROUTE: str = "http.route"
+
+fn guarded(handler: &Bound<fn(&mut Request) -> Response>, request: &mut Request) -> Response {
+    let mut out: List<Response> = list_new()
+    let why = catch_call_with(handler, request, call_handler, &mut out)
     if list_len(&out) == 0 {
         let what = string_from("handler")
         unsafe { nxtask_report(string_cstr(&what), string_cstr(&why)) }
+        trace.fail(&why)
         return status_only(500)
     }
     let response = list_pop(&mut out)
@@ -2134,6 +2208,7 @@ fn turn(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut Re
 
 struct Route {
     method: String,
+    pattern: String,
     // The parts of the pattern between its `/`.
     parts: List<String>,
     handler: Bound<fn(&mut Request) -> Response>,
@@ -2180,7 +2255,7 @@ fn parts_of(path: &String) -> List<String> {
 /// stops for a pattern that does not start with `/`.
 pub fn route(router: &mut Router, method: str, pattern: str, handler: Bound<fn(&mut Request) -> Response>) {
     assert(str_len(pattern) > 0 && str_byte(pattern, 0) == '/')
-    list_push(&mut router.routes, Route { method: string_from(method), parts: parts_of(&string_from(pattern)), handler: handler })
+    list_push(&mut router.routes, Route { method: string_from(method), pattern: string_from(pattern), parts: parts_of(&string_from(pattern)), handler: handler })
 }
 
 // Where the part of a path that starts at `from` ends: at the next `/`,
@@ -2238,7 +2313,10 @@ fn dispatch(router: &Router, request: &mut Request) -> Response {
             request.params = params
             // A boundary here as well, so that the 500 of a route that
             // failed goes out through the middleware around the router.
-            return answer_to(&route.handler, request)
+            if trace.on() {
+                set_value(request, ROUTE, string_clone(&route.pattern))
+            }
+            return guarded(&route.handler, request)
         }
         if string_len(&allowed) > 0 {
             string_push_str(&mut allowed, ", ")
@@ -2419,12 +2497,71 @@ pub fn fetch(client: &Client, method: str, url: &String, headers: &List<Header>,
         Option.Some(url) => url,
         Option.None => return Result.Err(failed("the URL is not one of `http://`")),
     }
+    let span = asked_span(method, &url)
+    told(&span, fetch_plain(client, method, &url, headers, body))
+}
+
+/// The span of a request to another server, inside the one that the task is
+/// in, for a module that sends it in its own way.
+pub fn asked_span(method: str, url: &Url) -> trace.Span {
+    let span = trace.asked(&string_from(method))
+    describe(&span, method, url)
+    span
+}
+
+/// What a span says of a request to another server. Not the path: with
+/// some services it has a password in it.
+pub fn describe(span: &trace.Span, method: str, url: &Url) {
+    if trace.is_kept(span) {
+        trace.text_of(span, "http.request.method", &string_from(method))
+        trace.text_of(span, "server.address", &url.host)
+        trace.int_of(span, "server.port", url.port as i64)
+    }
+}
+
+/// Puts what became of a request into its span, and gives it back.
+pub fn told(span: &trace.Span, result: Result<Response, io.Error>) -> Result<Response, io.Error> {
+    if trace.is_kept(span) {
+        let became = &result
+        match became {
+            Result.Ok(response) => {
+                trace.int_of(span, "http.response.status_code", response.status as i64)
+                if response.status >= 400 {
+                    trace.fail_of(span, &string_from(reason(response.status)))
+                }
+            },
+            Result.Err(error) => trace.fail_of(span, &error.message),
+        }
+    }
+    result
+}
+
+/// The headers that carry a trace on (`trace.headers`), or none if there is
+/// no trace, or if `headers`, those of the program, have one.
+pub fn trace_headers(sent: &trace.Sent, headers: &List<Header>) -> List<Header> {
+    let mut all: List<Header> = list_new()
+    if string_len(&sent.parent) == 0 {
+        return all
+    }
+    for header in &headers {
+        if same_name(&header.name, "traceparent") {
+            return all
+        }
+    }
+    list_push(&mut all, Header { name: string_from("traceparent"), value: string_clone(&sent.parent) })
+    if string_len(&sent.state) > 0 {
+        list_push(&mut all, Header { name: string_from("tracestate"), value: string_clone(&sent.state) })
+    }
+    all
+}
+
+fn fetch_plain(client: &Client, method: str, url: &Url, headers: &List<Header>, body: &String) -> Result<Response, io.Error> {
     // Never sent in the clear what was to be sent encrypted.
     if url.secure {
         return Result.Err(failed("a URL of `https://` is fetched with `std/net/https`"))
     }
     let mut conn = net.connect(&url.host, url.port, client.wait)?
-    send_over(&mut conn, client, method, &url, headers, body)
+    send_over(&mut conn, client, method, url, headers, body)
 }
 
 /// Sends one request on a connection that is already to the host of
@@ -2442,6 +2579,9 @@ pub fn send_over(conn: &mut net.Conn, client: &Client, method: str, url: &Url, h
         if !same_name(&header.name, "Host") && !same_name(&header.name, "Content-Length") && !same_name(&header.name, "Connection") && !same_name(&header.name, "Transfer-Encoding") {
             push_header(&mut out, &header.name, &header.value)
         }
+    }
+    for header in &trace_headers(&trace.headers(), headers) {
+        push_header(&mut out, &header.name, &header.value)
     }
     if string_len(body) > 0 || !same_bytes(&string_from(method), "GET") && !same_bytes(&string_from(method), "HEAD") {
         string_push_str(&mut out, "Content-Length: ")

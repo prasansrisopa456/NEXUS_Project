@@ -147,6 +147,15 @@ TASK    FROM    AGE         DOES              STATE
 2049    1027    1.00 s                        waits 1.00 s to read from 127.0.0.1 64654
 2050    1027    1.00 s                        waits 951 ms for a lock that task 2049 had`, 'text')}
 <p>${t('Only the user of the program and the administrator can connect to the file, and it is not on the network.', 'เฉพาะผู้ใช้ที่รันโปรแกรมและผู้ดูแลเครื่องเท่านั้นที่ต่อกับไฟล์นี้ได้ และไฟล์นี้ไม่ได้อยู่บนเครือข่าย')} (<a href="${href(lang, 'docs/34-running-it/')}">${t('the design', 'เอกสารออกแบบ')}</a>)</p>
+<h2 id="trace">${t('One request followed', 'ตามรอย request เดียว')}</h2>
+<p>${t('After <code>trace.open</code>, each request is a trace: the server, the statements, and the requests to other programs are parts of it, through every task that was started for it, and with the header <code>traceparent</code> on to the next service. The lines of the log have the same number. <code>std/trace/otlp</code> sends it to Jaeger, Tempo, or a collector of OpenTelemetry.', 'หลังเรียก <code>trace.open</code> แต่ละ request จะเป็น trace หนึ่งชุด มีทั้งส่วนของ server คำสั่ง SQL และ request ที่ส่งไปยังโปรแกรมอื่น ตามไปได้ทุก task ที่ถูกเริ่มเพื่อ request นั้น และต่อไปยัง service ถัดไปผ่าน header <code>traceparent</code> บรรทัดใน log มีหมายเลขเดียวกัน ส่วน <code>std/trace/otlp</code> ส่งข้อมูลไปยัง Jaeger, Tempo หรือ collector ของ OpenTelemetry')}</p>
+${block(`let tracer = trace.open(otlp.sender("shop", &string_from("http://127.0.0.1:4318")))?
+
+fn price(order: &Order) -> i64 {
+    let part = trace.begin("price")    // ends where the function ends
+    ...
+}`)}
+<p>${t('No header, no body, no parameter of a statement, and nothing after the <code>?</code> of a path goes out. A program that opens no tracer pays nothing that could be measured.', 'header, body, พารามิเตอร์ของคำสั่ง SQL และส่วนหลัง <code>?</code> ของ path ไม่ถูกส่งออกไป โปรแกรมที่ไม่เปิด tracer ไม่เสียต้นทุนเท่าที่วัดได้')} (<a href="${href(lang, 'docs/34-running-it/')}">${t('the design', 'เอกสารออกแบบ')}</a>)</p>
 <h2 id="limits">${t('Limits', 'ข้อจำกัด')}</h2>
 <ul>
 <li>${t('Tasks share a few system threads. Starting one from another task and waiting for it took about 1.2 µs on an Apple M4 Max. A task that computes without waiting keeps its thread; the others go on on another one after 10 to 15 ms.', 'task ใช้ thread ของระบบร่วมกันไม่กี่ตัว การเริ่ม task จากอีก task และรอผลใช้เวลาราว 1.2 µs บน Apple M4 Max task ที่คำนวณโดยไม่รออะไรจะครอง thread ของมันไว้ ส่วนตัวอื่นไปทำงานต่อบน thread อื่นหลัง 10 ถึง 15 ms')}</li>

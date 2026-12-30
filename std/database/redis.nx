@@ -17,6 +17,7 @@ import "std/os"
 import "std/fs"
 import "std/sync"
 import "std/time"
+import "std/trace"
 import "std/crypto/tls"
 import "std/collections/map"
 
@@ -510,6 +511,25 @@ fn changes_connection(name: &String) -> bool {
     false
 }
 
+// Why a command failed, for its span. Of what the server says only the
+// first word, `WRONGTYPE` or `ERR`: the rest may repeat what the command
+// was given.
+fn why(error: &Error) -> String {
+    let kind = &error.kind
+    match kind {
+        Kind.Lost => string_from("connection lost"),
+        Kind.Busy => string_from("busy"),
+        Kind.Other => string_from("error"),
+        Kind.Server => {
+            let mut end = 0
+            while end < string_len(&error.message) && string_byte(&error.message, end) > ' ' {
+                end += 1
+            }
+            string_slice(&error.message, 0, end)
+        },
+    }
+}
+
 /// Sends one command and gives the reply, for what has no function
 /// here: `args("ZADD")`, then `arg` for each word. A refusal of the
 /// server is an error. `SUBSCRIBE`, `MULTI`, `SELECT`, and the others
@@ -524,7 +544,16 @@ pub fn command(client: &mut Client, all: &List<String>) -> Result<Reply, Error> 
             if changes_connection(&all[0]) {
                 link.changed = true
             }
-            exchange_with(link, all)
+            // The name of the command, and not what it is given.
+            let span = trace.asked(&all[0])
+            trace.text_of(&span, "db.system.name", &string_from("redis"))
+            let result = exchange_with(link, all)
+            let became = &result
+            match became {
+                Result.Ok(_) => {},
+                Result.Err(error) => trace.fail_of(&span, &why(error)),
+            }
+            result
         },
         Option.None => Result.Err(gone("the connection is closed")),
     }

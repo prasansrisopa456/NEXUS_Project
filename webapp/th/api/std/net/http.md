@@ -1,4 +1,4 @@
-<!-- source: d571ad1b41d70f54 -->
+<!-- source: 1dfc2abc614e8a40 -->
 ### ชนิดข้อมูล
 
 #### Body
@@ -131,6 +131,13 @@ server เรียก handler เหตุผลไปที่ stderr ไม�
 คำตอบที่มี header ตามนี้พอดี: สำหรับ client ของ HTTP version อื่น
 ซึ่งส่งต่อสิ่งที่ server ส่งมา
 
+#### asked_span
+
+@@code@@
+
+span ของ request ที่ไปหา server อื่น ภายในตัวที่ task อยู่ สำหรับ module
+ที่ส่ง request ด้วยวิธีของตัวเอง
+
 #### authority
 
 @@code@@
@@ -215,6 +222,13 @@ body ด้วยวิธีนี้จึงใช้ได้กับทั
 
 request อีกหนึ่งชุด สำหรับผู้ที่ต้องดูมันหลังจาก handler
 return ไปแล้ว body ที่ยังเข้ามาอยู่ (`body`) อยู่กับตัวแรก
+
+#### describe
+
+@@code@@
+
+สิ่งที่ span บอกเกี่ยวกับ request ที่ไปหา server อื่น ไม่รวม path: กับบาง
+service ในนั้นมีรหัสผ่านอยู่
 
 #### drained
 
@@ -565,6 +579,19 @@ turn หนึ่งของ `net.serve_turns` สำหรับ connection �
 @@code@@
 
 response ที่เป็นข้อความธรรมดาหนึ่งบรรทัด
+
+#### told
+
+@@code@@
+
+ใส่ผลของ request ลงใน span ของมัน แล้วคืนผลนั้นกลับมา
+
+#### trace_headers
+
+@@code@@
+
+header ที่พา trace ต่อไป (`trace.headers`) หรือไม่มีเลยถ้าไม่มี trace หรือถ้า
+`headers` ซึ่งเป็นของโปรแกรม มีมันอยู่แล้ว
 
 #### trailer_fields
 

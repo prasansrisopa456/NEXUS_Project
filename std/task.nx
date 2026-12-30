@@ -48,6 +48,9 @@ extern "task.c" "pthread" fn nxtask_for_group(stop: Ptr)
 extern "task.c" "pthread" fn nxtask_for_result()
 extern "task.c" "pthread" fn nxtask_for_nothing()
 extern "task.c" "pthread" fn nxtask_label(text: Ptr, count: i32)
+extern "task.c" "pthread" fn nxtask_traced() -> Ptr
+extern "task.c" "pthread" fn nxtask_traced_enter(traced: Ptr)
+extern "task.c" "pthread" fn nxtask_traced_release(traced: Ptr)
 
 // The request to stop, which the runtime keeps so that every wait can
 // see it.
@@ -155,11 +158,23 @@ pub fn group() -> Group {
     Group { core: shared_new(Core { tally: tally, stop: Stop { handle: unsafe { nxtask_stop_new() } } }) }
 }
 
+// The trace that a task was started in (`std/trace`), which it is in too.
+struct Traced {
+    handle: Ptr,
+}
+
+impl Drop for Traced {
+    fn drop(self: &mut Traced) {
+        unsafe { nxtask_traced_release(self.handle) }
+    }
+}
+
 // What the thread of a task owns: the work, and what it shares with
 // its group.
 struct Job {
     work: Bound<fn()>,
     core: Shared<Core>,
+    traced: Traced,
 }
 
 fn change(tally: &mut Tally, by: i32) -> i32 {
@@ -210,7 +225,10 @@ fn call_work(work: &Bound<fn()>) -> bool {
 fn run(job: &Job) -> Shared<Core> {
     // From here on the waits of this thread see the request to stop.
     // The job owns the group's core, so the request outlives the work.
-    unsafe { nxtask_stop_enter(job.core.stop.handle) }
+    unsafe {
+        nxtask_stop_enter(job.core.stop.handle)
+        nxtask_traced_enter(job.traced.handle)
+    }
     // The boundary of the task.
     match attempt(&job.work, call_work) {
         Result.Ok(_) => {},
@@ -241,7 +259,7 @@ fn enter(context: Ptr) {
 /// tells the group.
 pub fn start(group: &Group, work: Bound<fn()>) -> bool {
     sync.with(&group.core.tally, 1, change)
-    let job = bind(Job { work: work, core: clone(&group.core) }, run)
+    let job = bind(Job { work: work, core: clone(&group.core), traced: Traced { handle: unsafe { nxtask_traced() } } }, run)
     let context = unsafe { bound_into_ptr(job) }
     if unsafe { nxtask_start(fn_ptr(enter), context) } {
         return true

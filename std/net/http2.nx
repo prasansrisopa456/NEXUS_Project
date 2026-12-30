@@ -45,6 +45,7 @@ import "std/net/http"
 import "std/sync"
 import "std/task"
 import "std/time"
+import "std/trace"
 
 extern "../task.c" "pthread" fn nxtask_report(what: Ptr, message: Ptr)
 extern "../net.c" "pthread" fn nxnet_let_others()
@@ -1873,14 +1874,19 @@ pub fn get(client: &Client, url: &String) -> Result<http.Response, io.Error> {
 /// on it.
 pub fn fetch(client: &Client, method: str, url: &String, headers: &List<http.Header>, body: &String) -> Result<http.Response, io.Error> {
     let to = target_of(client, method, url)?
-    let head = asked_head(method, &to, headers, if string_len(body) > 0 || takes_body(method) { string_len(body) as i64 } else { -1 })
+    let span = http.asked_span(method, &to)
+    http.told(&span, fetch_from(client, method, &to, headers, body))
+}
+
+fn fetch_from(client: &Client, method: str, to: &http.Url, headers: &List<http.Header>, body: &String) -> Result<http.Response, io.Error> {
+    let head = asked_head(method, to, headers, &trace.headers(), if string_len(body) > 0 || takes_body(method) { string_len(body) as i64 } else { -1 })
     let by = due(client.options.wait)
     let mut tries = 0
     loop {
         tries += 1
-        let line = match line_to(client, &to)? {
+        let line = match line_to(client, to)? {
             Option.Some(line) => line,
-            Option.None => match by_http_1(client, method, &to, headers, body)? {
+            Option.None => match by_http_1(client, method, to, headers, body)? {
                 Option.Some(response) => return Result.Ok(response),
                 // It has HTTP/2 now.
                 Option.None => if tries < TRIES {
@@ -1938,6 +1944,7 @@ pub struct Call {
     private reply: Shared<sync.Mutex<Reply>>,
     private wait: i64,
     private done: bool,
+    private span: trace.Span,
 }
 
 impl Drop for Call {
@@ -1972,7 +1979,10 @@ impl Drop for Call {
 pub fn open(client: &Client, method: str, url: &String, headers: &List<http.Header>, box: net.Mailbox) -> Result<Call, io.Error> {
     let to = target_of(client, method, url)?
     let reply = new_reply()
-    let mut order = Order { head: asked_head(method, &to, headers, -1), body: string_new(), box: Option.Some(box), whole: false, most: 0, wait: client.options.wait, reply: clone(&reply) }
+    // The caller goes on with other work, so it is not in this one.
+    let span = trace.asked_beside(&string_from(method))
+    http.describe(&span, method, &to)
+    let mut order = Order { head: asked_head(method, &to, headers, &trace.headers_of(&span), -1), body: string_new(), box: Option.Some(box), whole: false, most: 0, wait: client.options.wait, reply: clone(&reply) }
     for i in 0..TRIES {
         let line = match line_to(client, &to)? {
             Option.Some(line) => line,
@@ -1980,7 +1990,7 @@ pub fn open(client: &Client, method: str, url: &String, headers: &List<http.Head
         }
         match give_order(&*line, order) {
             Option.Some(back) => order = back,
-            Option.None => return Result.Ok(Call { line: line, reply: reply, wait: client.options.wait, done: false }),
+            Option.None => return Result.Ok(Call { line: line, reply: reply, wait: client.options.wait, done: false, span: span }),
         }
     }
     Result.Err(untouched_error("the connection has closed"))
@@ -1993,7 +2003,7 @@ pub fn open(client: &Client, method: str, url: &String, headers: &List<http.Head
 pub fn answer(call: Call) -> Result<http.Response, io.Error> {
     let mut call = call
     call.done = true
-    wait_for(&call.line, &call.reply, call.wait)
+    http.told(&call.span, wait_for(&call.line, &call.reply, call.wait))
 }
 
 // ---- what is sent ----
@@ -2036,7 +2046,7 @@ fn target_of(client: &Client, method: str, url: &String) -> Result<http.Url, io.
     Result.Ok(to)
 }
 
-fn asked_head(method: str, to: &http.Url, headers: &List<http.Header>, length: i64) -> String {
+fn asked_head(method: str, to: &http.Url, headers: &List<http.Header>, sent: &trace.Sent, length: i64) -> String {
     let mut out = string_new()
     push_field(&mut out, ":method", &string_from(method))
     push_field(&mut out, ":scheme", &string_from(if to.secure { "https" } else { "http" }))
@@ -2048,6 +2058,9 @@ fn asked_head(method: str, to: &http.Url, headers: &List<http.Header>, length: i
         if is(&name, "host") || is(&name, "te") && !is(&header.value, "trailers") {
             continue
         }
+        push_header(&mut out, header)
+    }
+    for header in &http.trace_headers(sent, headers) {
         push_header(&mut out, header)
     }
     if length >= 0 {
@@ -2322,6 +2335,8 @@ fn connect(client: &Client, to: &http.Url) -> Result<Option<Shared<Line>>, io.Er
     }
     let now = time.steady()
     let talk = Talk { handle: handle, line: clone(&line), waiting: list_new(), next: list_new(), flights: list_new(), free: list_new(), busy: 0, posting: 0, idle_time: options.idle_time, ping_after: options.ping_after, quiet_since: now, heard_at: now, pinged_at: 0, out: string_new(), sent: 0, out_by: 0, why: string_new(), retired: false }
+    // Many will use it: it is not a part of the request that needs it first.
+    let away = trace.outside()
     if !task.start_with(&client.group, Driving { conn: dialed.conn, box: box, talk: talk }, drive_line) {
         return Result.Err(failed("the system has no thread for a connection"))
     }

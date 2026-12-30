@@ -1,0 +1,63 @@
+// What the tests of W3C Trace Context ask (scripts/test-tracecontext.sh):
+// a request to it has a list of addresses, each with the body to send
+// there, and it asks them one after the other. The tests then look which
+// `traceparent` and `tracestate` came with that.
+
+import "std/encoding/json"
+import "std/net"
+import "std/net/http"
+import "std/os"
+import "std/trace"
+
+fn ask(client: &http.Client, one: &json.Value) {
+    let url = match json.at(one, "url") {
+        Option.Some(url) => match url {
+            json.Value.Text(url) => string_clone(url),
+            _ => return,
+        },
+        Option.None => return,
+    }
+    let arguments = match json.at(one, "arguments") {
+        Option.Some(arguments) => clone(arguments),
+        Option.None => json.Value.Null,
+    }
+    match http.post_json(client, &url, &arguments) {
+        Result.Ok(_) => {},
+        Result.Err(error) => print(&error.message),
+    }
+}
+
+fn relay(client: &http.Client, request: &mut http.Request) -> http.Response {
+    match json.parse(&request.body) {
+        Result.Ok(value) => match value {
+            json.Value.Array(all) => for one in &all {
+                ask(client, one)
+            },
+            _ => return http.status_only(400),
+        },
+        Result.Err(_) => return http.status_only(400),
+    }
+    http.text(200, "ok")
+}
+
+fn leave(unused: &i32, batch: &trace.Batch) {}
+
+fn main() -> i32 {
+    let port = match string_to_int(&os.env_or("PORT", "8574")) {
+        Option.Some(port) => port as i32,
+        Option.None => return 1,
+    }
+    match trace.open(bind(0, leave)) {
+        Result.Ok(tracer) => match net.listen(&string_from("127.0.0.1"), port) {
+            Result.Ok(listener) => {
+                http.run(listener, bind(http.client(), relay), http.limits())
+                0
+            },
+            Result.Err(error) => {
+                print(&error.message)
+                1
+            },
+        },
+        Result.Err(_) => 1,
+    }
+}

@@ -26,7 +26,7 @@ const GROUPS = [
     ['30-websocket-pubsub', 'WebSocket และ publish/subscribe: ค่าเริ่มต้นด้านความปลอดภัย สิ่งที่ตรวจแล้ว และผลวัด'],
     ['31-light-tasks', 'task ที่ใช้ thread ร่วมกัน: เอกสารออกแบบ ผลวัด เงื่อนไขหยุด และสี่ขั้นที่สร้างแล้ว'],
     ['33-http2', 'HTTP/2: server และ client บนไลบรารี nghttp2 ทั้งแบบมีและไม่มี TLS ขีดจำกัดและที่มา ผลของ h2spec และการวัดเทียบกับ Go'],
-    ['34-running-it', 'การดูแลระบบ: มองเข้าไปในโปรแกรมที่กำลังรันตามที่สร้างจริง และแบบของการตามรอย request กับการเปลี่ยนรุ่นโดยไม่ตัดการเชื่อมต่อ'],
+    ['34-running-it', 'การดูแลระบบ: มองเข้าไปในโปรแกรมที่กำลังรันและตามรอย request ตามที่สร้างจริง และแบบของการเปลี่ยนรุ่นโดยไม่ตัดการเชื่อมต่อ'],
   ]],
   ['Compiler and runtime', 'Compiler และ runtime', [
     ['06-compiler-and-ir', 'frontend, IR, การ optimize และ backend'],
@@ -68,7 +68,7 @@ const STD_TH = {
   'crypto/sha256': 'SHA-256, SHA-512, SHA-384, SHA-1', 'crypto/sha3': 'SHA-3 และ SHAKE', 'crypto/hmac': 'ลายเซ็นแบบใช้กุญแจร่วม และการเปรียบเทียบอย่างปลอดภัย', 'crypto/pbkdf2': 'สร้างกุญแจจากรหัสผ่าน สำหรับเก็บรหัสผ่าน',
   'crypto/mldsa': 'ML-DSA ลายเซ็นยุคหลังควอนตัม', 'crypto/rand': 'ตัวเลขและ bytes สุ่มสำหรับกุญแจ', 'crypto/tls': 'TLS 1.2 และ 1.3 ทั้งฝั่ง client และ server', 'crypto/pkey': 'กุญแจ ลายเซ็น และใบรับรอง (RSA, ECDSA, Ed25519, X.509)',
   io: 'Reader และ Writer', fs: 'ไฟล์และโฟลเดอร์', os: 'argument, environment, ไฟล์ .env และการจบโปรแกรม', time: 'นาฬิกา ระยะเวลา และวันที่', log: 'บันทึก log แบบข้อความหรือ JSON',
-  sync: 'mutex, atomic และ channel', task: 'งานบน thread อื่น โดยมี group เป็นเจ้าของ', inspect: 'มองเข้าไปในโปรแกรมที่กำลังรัน ว่ามี task อะไรและแต่ละตัวรออะไร', 'database/sql': 'คำสั่ง พารามิเตอร์ แถวผลลัพธ์ และ transaction สำหรับฐานข้อมูล SQL', 'database/mysql': 'MySQL พร้อม TLS และ pool',
+  sync: 'mutex, atomic และ channel', task: 'งานบน thread อื่น โดยมี group เป็นเจ้าของ', inspect: 'มองเข้าไปในโปรแกรมที่กำลังรัน ว่ามี task อะไรและแต่ละตัวรออะไร', trace: 'ตามรอย request เดียวผ่านทุก task และต่อไปยังโปรแกรมอื่น', 'trace/otlp': 'ส่งรอยนั้นไปยัง Jaeger, Tempo หรือ OpenTelemetry', 'database/sql': 'คำสั่ง พารามิเตอร์ แถวผลลัพธ์ และ transaction สำหรับฐานข้อมูล SQL', 'database/mysql': 'MySQL พร้อม TLS และ pool',
   'database/redis': 'Redis และ Valkey', aws: 'S3, SQS, SNS, SES, DynamoDB, Secrets Manager, Parameter Store, Lambda', net: 'TCP, UDP และการค้นหาชื่อโดเมน', 'net/http': 'HTTP/1.1 server, router และ client',
   'net/https': 'server และ client ของ HTTP ผ่าน TLS', 'net/http2': 'server ที่ตอบ HTTP/2 และ HTTP/1.1 บนพอร์ตเดียว ใช้ handler ชุดเดียวกัน และ client', 'net/https2': 'server และ client ของ net/http2 ผ่าน TLS', 'net/websocket': 'WebSocket ทั้งฝั่ง server และ client ตาม RFC 6455', 'compress/gzip': 'บีบอัดและคลายข้อมูลแบบ gzip', 'net/http/compress': 'บีบอัดคำตอบ HTTP ด้วย gzip', 'net/pubsub': 'ห้องสำหรับส่งข้อความถึงหลายคน พร้อมการตรวจสิทธิ์', 'net/http/middleware': 'request id, log, CORS, security header, token และ rate limit',
 };

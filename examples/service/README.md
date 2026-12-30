@@ -63,6 +63,7 @@ curl -s -X DELETE localhost:8080/notes/1 -H "Authorization: Bearer <token>"
 | `JWT_SEED` | in place of `JWT_KEY`: 64 digits of base 16, and tokens are signed with ML-DSA-65 |
 | `CORS_ORIGIN` | a site whose pages may call the service from a browser |
 | `LOOK` | a file on which the running service tells what its tasks do and wait for (`std/inspect`): `curl --unix-socket <file> http://service/`. Not made if not set |
+| `TRACES` | a collector of traces that takes OTLP over HTTP, such as `http://127.0.0.1:4318` for Jaeger: each request goes there with its statements (`std/trace`). Nothing is traced if not set |
 | `LOG` | `text` for lines a person reads; anything else gives JSON lines |
 
 ## How it is put together

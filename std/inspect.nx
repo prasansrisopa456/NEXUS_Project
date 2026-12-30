@@ -94,6 +94,8 @@ pub struct Task {
     /// nothing.
     label: String,
     state: State,
+    /// The number of the trace it is in (`std/trace`), or nothing.
+    trace: String,
     /// The other side of what it waits for: of a connection, as address and
     /// port, or the name that is looked up. Empty if there is none.
     other: String,
@@ -227,6 +229,7 @@ fn task_at(found: &Found, count: i32, at: i32) -> Task {
         group: part_of(found, at, 2),
         label: unsafe { string_from_ptr(nxinspect_text(found.handle, at, 0)) },
         state: state,
+        trace: unsafe { string_from_ptr(nxinspect_text(found.handle, at, 2)) },
         other: unsafe { string_from_ptr(nxinspect_text(found.handle, at, 1)) },
         waits_for: if doing == 1 && why == 6 { part_of(found, at, 7) } else { 0 },
         holder: if doing == 1 && why == 4 { holder_of(found, count, part_of(found, at, 7)) } else { Option.None },
@@ -428,6 +431,10 @@ fn push_task(out: &mut String, look: &Look, one: &Task) {
             push_wait(out, look, one, &wait)
         },
     }
+    if string_len(&one.trace) > 0 {
+        string_push_str(out, "; trace ")
+        string_append(out, &one.trace)
+    }
     string_push(out, '\n')
 }
 
@@ -540,6 +547,9 @@ fn json_task(one: &Task) -> json.Value {
     put_time(&mut value, "since_ms", one.since)
     if string_len(&one.other) > 0 {
         json.set(&mut value, "other", json.Value.Text(string_clone(&one.other)))
+    }
+    if string_len(&one.trace) > 0 {
+        json.set(&mut value, "trace", json.Value.Text(string_clone(&one.trace)))
     }
     if one.waits_for != 0 {
         put(&mut value, "waits_for_group", one.waits_for)

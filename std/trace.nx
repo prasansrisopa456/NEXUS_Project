@@ -1,0 +1,473 @@
+// Follows one request through the program and on to the next: which parts
+// it had, how long each took, and what went wrong in which.
+//
+//     let tracer = trace.open(otlp.sender("shop", &string_from("http://127.0.0.1:4318")))?
+//
+// From then on, until `tracer` ends, a server of `std/net/http` begins a
+// span for each request, and what the handler asks others with
+// `http.fetch`, `sql.query`, and `redis.command` is a span inside it. A
+// program adds its own:
+//
+//     fn price(order: &Order) -> i64 {
+//         let part = trace.begin("price")
+//         trace.int("lines", list_len(&order.lines) as i64)
+//         ...
+//     }                       // the span ends here, with `part`
+//
+// A task is in the span that it was started in, so nothing has to be
+// handed on. The lines of `std/log` have the number of the trace, and so
+// has a look into the running program (`std/inspect`). To another server
+// it goes in the header `traceparent` (W3C Trace Context).
+//
+// While no tracer is open, all of this does nothing.
+
+import "std/io"
+import "std/sync"
+import "std/task"
+import "std/time"
+
+extern "trace.c" "pthread" fn nxtrace_begin(kind: i32, name: Ptr, name_count: i32, outer: bool, alone: bool, beside: bool, parent: Ptr, parent_count: i32, state: Ptr, state_count: i32) -> Ptr
+extern "trace.c" "pthread" fn nxtrace_end(span: Ptr)
+extern "trace.c" "pthread" fn nxtrace_on() -> bool
+extern "trace.c" "pthread" fn nxtrace_enter_none()
+extern "trace.c" "pthread" fn nxtrace_leave_none()
+extern "trace.c" "pthread" fn nxtrace_kept(span: Ptr) -> bool
+extern "trace.c" "pthread" fn nxtrace_put(span: Ptr, name: Ptr, name_count: i32, type: i32, number: i64, text: Ptr, text_count: i32)
+extern "trace.c" "pthread" fn nxtrace_name(span: Ptr, name: Ptr, count: i32)
+extern "trace.c" "pthread" fn nxtrace_fail(span: Ptr, reason: Ptr, count: i32)
+extern "trace.c" "pthread" fn nxtrace_text(span: Ptr, which: i32, into: Ptr) -> i32
+extern "trace.c" "pthread" fn nxtrace_state(span: Ptr) -> Ptr
+extern "trace.c" "pthread" fn nxtrace_open(of: i64, follow: bool, room: i64) -> bool
+extern "trace.c" "pthread" fn nxtrace_close()
+extern "trace.c" "pthread" fn nxtrace_take() -> Ptr
+extern "trace.c" "pthread" fn nxtrace_lost() -> i64
+extern "trace.c" "pthread" fn nxtrace_next(span: Ptr) -> Ptr
+extern "trace.c" "pthread" fn nxtrace_number(span: Ptr, which: i32) -> i64
+extern "trace.c" "pthread" fn nxtrace_words(span: Ptr, which: i32) -> Ptr
+extern "trace.c" "pthread" fn nxtrace_value(span: Ptr, at: i32, which: i32) -> i64
+extern "trace.c" "pthread" fn nxtrace_value_text(span: Ptr, at: i32, which: i32) -> Ptr
+
+/// What a span is a part of.
+pub enum Kind {
+    /// Work of the program itself.
+    Inside,
+    /// A request that the program answers.
+    Server,
+    /// A request that the program makes.
+    Client,
+}
+
+/// A part of a trace that is open. It ends where its owner ends, on every
+/// way out of a function; one that a failure ends is marked as failed.
+pub struct Span {
+    private handle: Ptr,
+}
+
+impl Drop for Span {
+    fn drop(self: &mut Span) {
+        unsafe { nxtrace_end(self.handle) }
+    }
+}
+
+/// While its owner holds it, the task is in no trace: see `outside`.
+pub struct Outside {}
+
+impl Drop for Outside {
+    fn drop(self: &mut Outside) {
+        unsafe { nxtrace_leave_none() }
+    }
+}
+
+// ---- in a program ----
+
+/// Begins a span inside the one that the task is in, or, if it is in none,
+/// a trace of its own, as for work that a clock starts. What the task does
+/// and starts until the span ends is inside it. `name` says what kind of
+/// work it is, and not which: `price`, and not `price of order 17`, which
+/// goes into a value.
+pub fn begin(name: str) -> Span {
+    if !unsafe { nxtrace_on() } {
+        return Span { handle: ptr_null() }
+    }
+    let name = string_from(name)
+    Span { handle: unsafe { nxtrace_begin(0, string_ptr(&name), string_len(&name), false, true, false, ptr_null(), 0, ptr_null(), 0) } }
+}
+
+fn put(name: str, type: i32, number: i64, value: &String) {
+    if !unsafe { nxtrace_kept(ptr_null()) } {
+        return
+    }
+    let name = string_from(name)
+    unsafe { nxtrace_put(ptr_null(), string_ptr(&name), string_len(&name), type, number, string_ptr(value), string_len(value)) }
+}
+
+/// Adds a value to the span that the task is in; the same name again
+/// changes it. A span takes 64 values, and the first 2,048 bytes of a
+/// text. It goes to whoever may read the traces: no passwords and no
+/// tokens, and nothing about people that has no place there.
+pub fn text(name: str, value: &String) {
+    put(name, 0, 0, value)
+}
+
+/// `text`, for a whole number.
+pub fn int(name: str, value: i64) {
+    put(name, 1, value, &string_new())
+}
+
+/// `text`, for what is true or false.
+pub fn flag(name: str, value: bool) {
+    put(name, 2, if value { 1 } else { 0 }, &string_new())
+}
+
+/// Marks the span that the task is in as failed, for a failure that is a
+/// value and ends nothing.
+pub fn fail(reason: &String) {
+    unsafe { nxtrace_fail(ptr_null(), string_ptr(reason), string_len(reason)) }
+}
+
+fn number_text(which: i32) -> Option<String> {
+    let mut out = string_new()
+    unsafe {
+        let count = nxtrace_text(ptr_null(), which, string_spare(&mut out, 64))
+        string_added(&mut out, count)
+    }
+    if string_len(&out) == 0 { Option.None } else { Option.Some(out) }
+}
+
+/// The number of the trace that the task is in, 32 digits, or nothing:
+/// what an answer can name so that a user can report it.
+pub fn id() -> Option<String> {
+    number_text(0)
+}
+
+/// The number of the span that the task is in, 16 digits, or nothing.
+pub fn span_id() -> Option<String> {
+    number_text(1)
+}
+
+/// Where the task is, as the header `traceparent` says it, or nothing. The
+/// clients of `std/net/http` and `http2` send it by themselves; this is for
+/// other ways, such as a message in a queue, whose reader goes on with
+/// `follow`.
+pub fn parent() -> Option<String> {
+    number_text(3)
+}
+
+/// `begin`, for work that another program asked for: the span goes on with
+/// the trace that `parent` names, a `traceparent`. If that is not right, or
+/// the tracer does not follow others, it begins one.
+pub fn follow(name: str, parent: &String) -> Span {
+    received(Kind.Server, &string_from(name), parent, &string_new())
+}
+
+/// The task is in no trace until what this returns ends. For what is
+/// started inside a request and outlives it, as a connection that many
+/// will use.
+pub fn outside() -> Outside {
+    unsafe { nxtrace_enter_none() }
+    Outside {}
+}
+
+// ---- for a module that asks or answers others ----
+
+/// Whether a tracer is open. Ask before work that is done only for a span.
+pub fn on() -> bool {
+    unsafe { nxtrace_on() }
+}
+
+fn kind_number(kind: &Kind) -> i32 {
+    match kind {
+        Kind.Inside => 0,
+        Kind.Server => 1,
+        Kind.Client => 2,
+    }
+}
+
+/// Begins a span for something that came from outside, with the headers
+/// `traceparent` and `tracestate` that came with it, or empty texts.
+pub fn received(kind: Kind, name: &String, parent: &String, state: &String) -> Span {
+    Span { handle: unsafe { nxtrace_begin(kind_number(&kind), string_ptr(name), string_len(name), true, true, false, string_ptr(parent), string_len(parent), string_ptr(state), string_len(state)) } }
+}
+
+/// Begins a span for something that is asked of another program, inside the
+/// one that the task is in. It is nothing, if the task is in none.
+pub fn asked(name: &String) -> Span {
+    Span { handle: unsafe { nxtrace_begin(2, string_ptr(name), string_len(name), false, false, false, ptr_null(), 0, ptr_null(), 0) } }
+}
+
+/// `asked`, for what goes on when the caller has left: the task is not in
+/// the span, whose values are put with `text_of` and `int_of`.
+pub fn asked_beside(name: &String) -> Span {
+    Span { handle: unsafe { nxtrace_begin(2, string_ptr(name), string_len(name), false, false, true, ptr_null(), 0, ptr_null(), 0) } }
+}
+
+/// Whether what is put into the span goes anywhere.
+pub fn is_kept(span: &Span) -> bool {
+    span.handle != ptr_null() && unsafe { nxtrace_kept(span.handle) }
+}
+
+/// Gives the span another name, for one that is known only later.
+pub fn rename(span: &Span, name: &String) {
+    if is_kept(span) {
+        unsafe { nxtrace_name(span.handle, string_ptr(name), string_len(name)) }
+    }
+}
+
+fn put_into(span: &Span, name: str, type: i32, number: i64, value: &String) {
+    if is_kept(span) {
+        let name = string_from(name)
+        unsafe { nxtrace_put(span.handle, string_ptr(&name), string_len(&name), type, number, string_ptr(value), string_len(value)) }
+    }
+}
+
+/// `text`, for this span.
+pub fn text_of(span: &Span, name: str, value: &String) {
+    put_into(span, name, 0, 0, value)
+}
+
+/// `int`, for this span.
+pub fn int_of(span: &Span, name: str, value: i64) {
+    put_into(span, name, 1, value, &string_new())
+}
+
+/// `fail`, for this span.
+pub fn fail_of(span: &Span, reason: &String) {
+    if is_kept(span) {
+        unsafe { nxtrace_fail(span.handle, string_ptr(reason), string_len(reason)) }
+    }
+}
+
+/// What to send with a request to another program: the headers
+/// `traceparent` and `tracestate` of this span, or, if it is nothing, of
+/// what the task is in. Empty texts for what there is not.
+pub fn headers_of(span: &Span) -> Sent {
+    let mut parent = string_new()
+    unsafe {
+        let count = nxtrace_text(span.handle, 3, string_spare(&mut parent, 64))
+        string_added(&mut parent, count)
+    }
+    Sent { parent: parent, state: unsafe { string_from_ptr(nxtrace_state(span.handle)) } }
+}
+
+/// `headers_of`, for what the task is in.
+pub fn headers() -> Sent {
+    headers_of(&Span { handle: ptr_null() })
+}
+
+/// The two headers that carry a trace.
+pub struct Sent {
+    parent: String,
+    state: String,
+}
+
+// ---- who collects ----
+
+/// A value of a span.
+pub enum Value {
+    Text(String),
+    Int(i64),
+    Flag(bool),
+}
+
+pub struct Pair {
+    name: String,
+    value: Value,
+}
+
+/// A span that has ended.
+pub struct Ended {
+    /// The numbers of the trace (32 digits), of the span, and of the span
+    /// that it is a part of (16 each), which may be of another program. A
+    /// span that begins a trace has no parent.
+    trace: String,
+    id: String,
+    parent: String,
+    /// What others added to the trace (`tracestate`), or nothing.
+    state: String,
+    kind: Kind,
+    name: String,
+    /// When it began, in nanoseconds since 1970, and how long it took.
+    began: i64,
+    took: i64,
+    /// Why it failed, if it did.
+    failed: Option<String>,
+    values: List<Pair>,
+}
+
+/// Spans that have ended since the last batch, in the order in which they
+/// did. A span is there before the one that it is a part of.
+pub struct Batch {
+    spans: List<Ended>,
+    /// How many more there were, for which there was no room.
+    lost: i64,
+}
+
+/// How a tracer traces.
+pub struct Options {
+    /// Of the traces that begin here, one in so many is kept: 1 keeps all,
+    /// and 0 none. The others have numbers too, for the log.
+    one_in: i64,
+    /// Whether a request that brings a `traceparent` goes on with that
+    /// trace, and is kept if that says so. False for a server that anyone
+    /// can reach: whoever sends the header chooses the number and has
+    /// every request kept.
+    follow: bool,
+    /// How many spans wait for the next batch at most.
+    room: i64,
+    /// How long, in nanoseconds, before a batch is given on.
+    wait: i64,
+}
+
+/// All traces, those of others among them; 10,000 spans, and a batch each
+/// second.
+pub fn options() -> Options {
+    Options { one_in: 1, follow: true, room: 10000, wait: time.SECOND }
+}
+
+/// Traces until it ends. Then it gives on what is left, and waits for it.
+pub struct Tracer {
+    private ending: Shared<sync.Mutex<bool>>,
+    private group: task.Group,
+}
+
+fn end_now(ending: &mut bool, unused: i32) -> bool {
+    ending = true
+    true
+}
+
+impl Drop for Tracer {
+    fn drop(self: &mut Tracer) {
+        unsafe { nxtrace_close() }
+        sync.with(&*self.ending, 0, end_now)
+    }
+}
+
+struct Collecting {
+    ending: Shared<sync.Mutex<bool>>,
+    sink: Bound<fn(&Batch)>,
+    options: Options,
+}
+
+fn ended_at(handle: Ptr) -> Ended {
+    let mut trace = string_new()
+    let mut id = string_new()
+    let mut parent = string_new()
+    let mut values: List<Pair> = list_new()
+    unsafe {
+        let count = nxtrace_text(handle, 0, string_spare(&mut trace, 32))
+        string_added(&mut trace, count)
+        let count = nxtrace_text(handle, 1, string_spare(&mut id, 16))
+        string_added(&mut id, count)
+        let count = nxtrace_text(handle, 2, string_spare(&mut parent, 16))
+        string_added(&mut parent, count)
+    }
+    for at in 0..unsafe { nxtrace_number(handle, 4) } as i32 {
+        let type = unsafe { nxtrace_value(handle, at, 0) }
+        let number = unsafe { nxtrace_value(handle, at, 1) }
+        let value = if type == 0 {
+            Value.Text(unsafe { string_from_ptr(nxtrace_value_text(handle, at, 1)) })
+        } else if type == 1 {
+            Value.Int(number)
+        } else {
+            Value.Flag(number != 0)
+        }
+        list_push(&mut values, Pair { name: unsafe { string_from_ptr(nxtrace_value_text(handle, at, 0)) }, value: value })
+    }
+    let kind = unsafe { nxtrace_number(handle, 0) }
+    Ended {
+        trace: trace,
+        id: id,
+        parent: parent,
+        state: unsafe { string_from_ptr(nxtrace_state(handle)) },
+        kind: if kind == 0 { Kind.Inside } else if kind == 1 { Kind.Server } else { Kind.Client },
+        name: unsafe { string_from_ptr(nxtrace_words(handle, 0)) },
+        began: unsafe { nxtrace_number(handle, 1) },
+        took: unsafe { nxtrace_number(handle, 2) },
+        failed: if unsafe { nxtrace_number(handle, 3) } == 0 { Option.None } else { Option.Some(unsafe { string_from_ptr(nxtrace_words(handle, 1)) }) },
+        values: values,
+    }
+}
+
+fn taken() -> Batch {
+    let mut batch = Batch { spans: list_new(), lost: unsafe { nxtrace_lost() } }
+    let mut at = unsafe { nxtrace_take() }
+    while at != ptr_null() {
+        list_push(&mut batch.spans, ended_at(at))
+        at = unsafe { nxtrace_next(at) }
+    }
+    batch
+}
+
+fn is_ending(ending: &bool) -> bool {
+    ending
+}
+
+fn seen(ending: &mut bool, unused: i32) -> bool {
+    ending
+}
+
+fn give(sink: &Bound<fn(&Batch)>, batch: &Batch) -> bool {
+    sink(batch)
+    true
+}
+
+struct Giving {
+    sink: Bound<fn(&Batch)>,
+    batch: Batch,
+}
+
+fn give_on(giving: &Giving) -> bool {
+    give(&giving.sink, &giving.batch)
+}
+
+fn collect(collecting: Collecting) {
+    task.label(&string_from("collects spans"))
+    loop {
+        // What is asked for in a stop is the last batch, not an end of it.
+        let ending = match sync.when_within(&*collecting.ending, is_ending, collecting.options.wait, 0, seen) {
+            Option.Some(_) => true,
+            Option.None => task.stopped(),
+        }
+        let batch = taken()
+        if list_len(&batch.spans) > 0 || batch.lost > 0 {
+            // A failure of the program's function costs its batch. It has
+            // written its line, and the next batch is another try.
+            match task.attempt(&Giving { sink: clone(&collecting.sink), batch: batch }, give_on) {
+                _ => {},
+            }
+        }
+        if ending {
+            return
+        }
+    }
+}
+
+/// Traces until what it returns ends, and gives the spans that have ended
+/// to `sink`, in a task of its own: `otlp.sender` of `std/trace/otlp`, or a
+/// function of the program. An error if a tracer is open already.
+pub fn open(sink: Bound<fn(&Batch)>) -> Result<Tracer, io.Error> {
+    open_with(sink, options())
+}
+
+/// `open`, with what `options` says.
+pub fn open_with(sink: Bound<fn(&Batch)>, options: Options) -> Result<Tracer, io.Error> {
+    let mut options = options
+    if options.wait < time.MILLISECOND {
+        options.wait = time.MILLISECOND
+    }
+    // The spans of one before that ended after it.
+    if !unsafe { nxtrace_on() } {
+        taken()
+    }
+    if !unsafe { nxtrace_open(options.one_in, options.follow, options.room) } {
+        return Result.Err(io.Error { code: 0, message: string_from("a tracer is open already") })
+    }
+    let ending = shared_new(sync.mutex(false))
+    let group = task.group()
+    let away = outside()
+    if !task.start_with(&group, Collecting { ending: clone(&ending), sink: sink, options: options }, collect) {
+        unsafe { nxtrace_close() }
+        return Result.Err(io.Error { code: 0, message: string_from("the system gave no room for a task") })
+    }
+    Result.Ok(Tracer { ending: ending, group: group })
+}

@@ -29,6 +29,8 @@ import "std/os"
 import "std/fs"
 import "std/log"
 import "std/time"
+import "std/trace"
+import "std/trace/otlp"
 import "std/encoding/json"
 import "std/encoding/hex"
 import "std/crypto/hmac"
@@ -456,6 +458,18 @@ fn main() -> i32 {
         Option.None => {},
     }
     handler = middleware.request_id(middleware.access_log(handler, if as_text { log.new() } else { log.json() }))
+
+    // Where the spans of each request go.
+    let traces = os.env_or("TRACES", "")
+    let tracer = if string_len(&traces) == 0 { Option.None } else {
+        match trace.open(otlp.sender("service", &traces)) {
+            Result.Ok(tracer) => Option.Some(tracer),
+            Result.Err(error) => {
+                log.error(&logger, "cannot trace")
+                return 1
+            }
+        }
+    }
 
     // A look into the running service, for who may use its file.
     let look = os.env_or("LOOK", "")

@@ -1,4 +1,4 @@
-<!-- source: 11cbd0d7ad3ad80b -->
+<!-- source: 1bc28a8166fb5c68 -->
 # ไลบรารีมาตรฐาน
 
 `std` มาพร้อมกับ compiler โปรแกรม import module ด้วย path ของมัน และไม่ต้องมีทั้ง `require` และ `nexus.mod`:
@@ -13,7 +13,7 @@ compiler หาไลบรารีใน directory ที่ `NEXUS_STD` ร�
 
 - **ข้อมูลแบบ byte คือ `String`** `String` เก็บ byte อะไรก็ได้ เหมือน string ใน Go; ข้อความเป็น UTF-8 ตามข้อตกลง `string_byte` อ่านหนึ่ง byte และ `string_push` เพิ่มหนึ่ง byte
 - **สิ่งที่ fail ได้จะคืน `Option` หรือ `Result`** และ `?` ส่งความผิดพลาดต่อขึ้นไป ไม่มีอะไรในนี้ทำให้โปรแกรมหยุดเพราะ input ที่ไม่ดีจากภายนอก function จะหยุดโปรแกรมเฉพาะเมื่อผู้เรียกทำผิดเท่านั้น และ comment ของ function นั้นบอกไว้
-- **`unsafe` มีเฉพาะจุดที่ module ต่อกับ C**: `fs`, `os`, `time`, `net`, `net/http2`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `inspect`, `task` และ `sync` ในจำนวนนี้มีสองตัวที่มีมากกว่านั้น: `sync` เป็นจุดที่ lock ซึ่งถืออยู่คือสิ่งที่ทำให้การยืมแบบ `&mut` ถูกต้อง และ `task` ส่งงานของมัน รวมถึง element ของ list ใน `each` ไปให้ thread อื่นด้วย address ส่วน `database/sql`, `net/http` และ middleware ของมัน, `net/websocket` และ `net/pubsub` ใช้ `unsafe` เพื่อเรียก task runtime เท่านั้น: เพื่อรายงานหรือส่งต่อความผิดพลาด และเพื่อจำกัดเวลาของ handler ที่เหลือทั้งหมดเป็น NEXUS ที่ compiler ตรวจ
+- **`unsafe` มีเฉพาะจุดที่ module ต่อกับ C**: `fs`, `os`, `time`, `net`, `net/http2`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `inspect`, `trace`, `task` และ `sync` ในจำนวนนี้มีสองตัวที่มีมากกว่านั้น: `sync` เป็นจุดที่ lock ซึ่งถืออยู่คือสิ่งที่ทำให้การยืมแบบ `&mut` ถูกต้อง และ `task` ส่งงานของมัน รวมถึง element ของ list ใน `each` ไปให้ thread อื่นด้วย address ส่วน `database/sql`, `net/http` และ middleware ของมัน, `net/websocket` และ `net/pubsub` ใช้ `unsafe` เพื่อเรียก task runtime เท่านั้น: เพื่อรายงานหรือส่งต่อความผิดพลาด และเพื่อจำกัดเวลาของ handler ที่เหลือทั้งหมดเป็น NEXUS ที่ compiler ตรวจ
 - **มีแค่ TLS, public key, gzip และ HTTP/2 ที่ต้องใช้ library ของระบบ** สองอย่างแรกต้องใช้ OpenSSL 3.0 ขึ้นไป พร้อม header และ `pkg-config`: โปรแกรมที่ไม่ได้ import ทั้ง `crypto/tls`, `crypto/pkey` และสิ่งที่สร้างบนสองตัวนี้ (`net/https`, `net/https2`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) จะถูก build โดยไม่ใช้ OpenSSL ส่วน `compress/gzip` และ `net/http/compress` ต้องใช้ zlib พร้อม header ของมัน (`zlib1g-dev` บน Debian) และ `net/http2` กับ `net/https2` ต้องใช้ nghttp2 พร้อม header และ `pkg-config` (`libnghttp2-dev`)
 - **สิ่งที่ถือของของระบบอยู่จะคืนให้เอง** file, connection และ listener ถูกปิดเมื่อเจ้าของจบ ในทุกทางที่ออกจาก function นี่คือ trait `Drop` ของภาษา ซึ่งโปรแกรมใช้กับชนิดข้อมูลของตัวเองได้ (ดู `docs/20-v0.1-scope.md`)
 
@@ -44,6 +44,8 @@ compiler หาไลบรารีใน directory ที่ `NEXUS_STD` ร�
 | [`std/sync`](#stdsync) | mutex ที่เป็นเจ้าของสิ่งที่มันป้องกัน, ตัวเลข atomic, channel |
 | [`std/task`](#stdtask) | task ที่ทำงานไปพร้อมกัน ซึ่งมี group เป็นเจ้าของและคอยรอพวกมัน |
 | [`std/inspect`](#stdinspect) | การมองเข้าไปในโปรแกรมที่กำลังรัน: task ของมัน และแต่ละตัวรออะไร |
+| [`std/trace`](#stdtrace) | ตาม request หนึ่งตัวผ่าน task ของมัน และต่อไปยังโปรแกรมอื่น |
+| [`std/trace/otlp`](#stdtraceotlp) | ส่งสิ่งนั้นไปยังตัวรวบรวม trace: Jaeger, Tempo, OpenTelemetry |
 | [`std/database/sql`](#stddatabasesql) | statement, parameter, แถว และ transaction สำหรับฐานข้อมูล SQL ทุกตัว |
 | [`std/database/mysql`](#stddatabasemysql) | MySQL: มี TLS, pool และ prepared statement |
 | [`std/database/redis`](#stddatabaseredis) | Redis และ Valkey: key, hash, list, set, ข้อความ, pool |
@@ -247,6 +249,8 @@ file ถูกปิดเมื่อเจ้าของจบ รวมถ�
 
 `log.new()` ให้ logger ที่เขียนบรรทัดสำหรับให้คนอ่าน ส่วน `log.json()` ให้ logger ที่เขียนบรรทัดเป็น JSON สำหรับโปรแกรมที่รวบรวม log `info(logger, message)` เขียนหนึ่งบรรทัด และ `debug`, `warn`, `error` ก็เช่นกัน สำหรับบรรทัดที่มี field, `fields()` เริ่มชุดของ field, `text`, `int`, `number` และ `flag` เพิ่มลงในชุด แล้ว `info_with(logger, message, fields)` เขียนบรรทัดนั้น logger เขียนบรรทัดของ level `least` ของมันและที่สูงกว่า: ค่าแรกคือ `Info`
 
+บรรทัดที่ task เขียนภายใน trace (`std/trace`) จบด้วย `trace_id` และ `span_id` เพื่อให้หาบรรทัดของ request เดียวกันพบพร้อมกันได้
+
 บรรทัด log ออกไปที่ standard error บรรทัดละหนึ่งการเขียน ดังนั้นบรรทัดของสอง thread จะไม่ปนกัน ค่าที่มีช่องว่าง เครื่องหมายคำพูด หรือการจบบรรทัด จะถูกเขียนในเครื่องหมายคำพูดโดย escape ตัวเหล่านั้นไว้: สิ่งที่ client ส่งมาจึงขึ้นบรรทัดใหม่เองไม่ได้
 
 @@code@@
@@ -353,7 +357,7 @@ group ที่จบเพราะการเรียกซึ่งเป�
 
 @@code@@
 
-`FROM` คือ task ที่สร้าง group ของ task นั้น จึงเป็นตัวที่เริ่มมัน หมายเลขไม่มีวันซ้ำ และหมายเลขที่สูงกว่าไม่ได้แปลว่าใหม่กว่าเสมอไป server ของ `std/net/http` และดังนั้นของ `http2`, `https` และ `https2` ด้วย บอกว่าแต่ละ request คืออะไร คือ method กับ path โดยไม่มีส่วนที่ตามหลัง `?` task อื่นบอกเองด้วย `task.label`
+`FROM` คือ task ที่สร้าง group ของ task นั้น จึงเป็นตัวที่เริ่มมัน หมายเลขไม่มีวันซ้ำ และหมายเลขที่สูงกว่าไม่ได้แปลว่าใหม่กว่าเสมอไป server ของ `std/net/http` และดังนั้นของ `http2`, `https` และ `https2` ด้วย บอกว่าแต่ละ request คืออะไร คือ method กับ path โดยไม่มีส่วนที่ตามหลัง `?` task อื่นบอกเองด้วย `task.label` ขณะที่มี tracer ของ `std/trace` เปิดอยู่ บรรทัดหนึ่งจบด้วยหมายเลขของ trace ที่ task นั้นอยู่
 
 | Function | ทำอะไร |
 |---|---|
@@ -368,9 +372,59 @@ group ที่จบเพราะการเรียกซึ่งเป�
 
 **ใครมองได้** ไฟล์นี้เป็น socket ที่เฉพาะผู้ใช้ที่รันโปรแกรมและผู้ดูแลเครื่องเท่านั้นที่ต่อได้ (mode 0600) มันไม่อยู่บนเครือข่าย และต้องไม่ให้ proxy เอามันขึ้นไป: การมองบอก path และใน path มีชื่อกับหมายเลขของคนอยู่ มันไม่บอก header, body และสิ่งใดที่ตามหลัง `?` ของ path สิ่งที่ client เขียนลงใน path ของมันสั่ง terminal ไม่ได้: control character และ byte ที่ไม่ใช่ UTF-8 แสดงเป็น `?` ไฟล์ที่โปรแกรมทิ้งไว้ตอนถูก kill จะถูกตัวถัดไปแทนที่; ถ้ายังมีโปรแกรม listen อยู่บนไฟล์นั้นถือเป็น error และไฟล์อื่นใดที่ path นั้นก็เช่นกัน
 
-**สิ่งที่มันมองไม่เห็น** task ที่รออยู่ใน C หรือรอไฟล์ แสดงว่ากำลังรัน; thread ที่รอ disk ก็เช่นกัน task ที่ยังไม่เริ่มมีอยู่แค่ในตัวเลขของคิว `that task 2049 had` คือตัวที่ถือ lock ตอนที่การรอเริ่มขึ้น; เมื่อใช้ `NEXUS_TASKS=0` จะไม่รู้ว่าเป็นตัวไหน task ถูกมองทีละตัวต่อกันไป สองบรรทัดจึงอาจมาจากคนละช่วงเวลาที่ต่างกันเล็กน้อย `Inspector` ไม่บอกอะไรเรื่องอดีต: request หนึ่งทำอะไรไปบ้าง ดูได้จาก log
+**สิ่งที่มันมองไม่เห็น** task ที่รออยู่ใน C หรือรอไฟล์ แสดงว่ากำลังรัน; thread ที่รอ disk ก็เช่นกัน task ที่ยังไม่เริ่มมีอยู่แค่ในตัวเลขของคิว `that task 2049 had` คือตัวที่ถือ lock ตอนที่การรอเริ่มขึ้น; เมื่อใช้ `NEXUS_TASKS=0` จะไม่รู้ว่าเป็นตัวไหน task ถูกมองทีละตัวต่อกันไป สองบรรทัดจึงอาจมาจากคนละช่วงเวลาที่ต่างกันเล็กน้อย `Inspector` ไม่บอกอะไรเรื่องอดีต: request หนึ่งทำอะไรไปบ้าง ดูได้จาก `std/trace` และ log
 
 **ต้นทุนของมัน** ทุกการรอจดไว้ว่ารอเพราะอะไรและตั้งแต่เมื่อไร ไม่ว่าจะมีใครมองหรือไม่ เทียบกับ version ก่อนหน้า server บน Linux ตอบ request ได้น้อยลงไม่เกิน 2% ซึ่งใกล้เคียงกับที่โปรแกรมเดียวกันรันสองครั้งแล้วต่างกัน และน้อยลง 5% ผ่าน HTTP/1.1 ที่มี 32 request พร้อมกัน ซึ่งแต่ละรอบต่างกัน 10% การมอง task 1,000 ตัวใช้เวลาราว 0.1 millisecond และ 100,000 ตัวราว 13 ซึ่งระหว่างนั้น task ใน group เดียวกันเริ่มหรือจบไม่ได้ วิธีที่มันถูกสร้างอยู่ใน `docs/34-running-it.md`
+
+## `std/trace`
+
+ตาม request หนึ่งตัวผ่านโปรแกรมและต่อไปยังโปรแกรมถัดไป: มันมีส่วนใดบ้าง แต่ละส่วนใช้เวลาเท่าไร และอะไรผิดพลาดที่ส่วนไหน ส่วนหนึ่งเรียกว่า *span* และ span ทั้งหมดของ request หนึ่งเรียกว่า *trace* โปรแกรมเปิด tracer และบอกว่า span ไปที่ไหน ในที่นี้คือ collector เช่น Jaeger:
+
+@@code@@
+
+ตั้งแต่นั้นไป จนกว่า `tracer` จะจบ สิ่งเหล่านี้เกิดขึ้นโดยไม่ต้องเขียนเพิ่มอีกบรรทัด:
+
+- server ของ `std/net/http` และดังนั้นของ `https`, `http2` และ `https2` ด้วย เริ่ม span ให้แต่ละ request เช่น `GET /order/:id` พร้อม status;
+- สิ่งที่ handler ขอจากผู้อื่นเป็น span ภายในนั้น: request ของ client ใน module เหล่านี้, statement ของ `std/database/sql`, คำสั่งของ `std/database/redis`;
+- task ที่ถูกเริ่มอยู่ใน span ที่มันถูกเริ่ม ผ่าน task กี่ชั้นก็ได้;
+- request ที่ไปหาโปรแกรมอื่นมี header `traceparent` (W3C Trace Context) ไปด้วย และตัวที่เข้ามาพร้อม header นี้จะต่อจาก trace นั้น;
+- บรรทัดของ `std/log` จบด้วย `trace_id` และ `span_id` และ `std/inspect` แสดง trace ของแต่ละ task
+
+โปรแกรมเพิ่ม span ของตัวเองด้วย `begin` span จบเมื่อเจ้าของของมันจบ ในทุกทางที่ออกจาก function
+
+@@code@@
+
+@@code@@
+
+span หนึ่งมาก่อนตัวที่มันเป็นส่วนหนึ่งอยู่ เพราะมันจบก่อน
+
+| Function | ทำอะไร |
+|---|---|
+| `open(sink)`, `open_with(sink, options)` | เก็บ trace จนกว่า `Tracer` ที่มันคืนมาจะจบ ซึ่งตอนจบจะส่งสิ่งที่เหลือออกไป; เป็น error ถ้ามีตัวหนึ่งเปิดอยู่แล้ว |
+| `begin(name)` | `Span` ภายในตัวที่ task อยู่ หรือตัวที่เริ่ม trace ใหม่ |
+| `text(name, &value)`, `int`, `flag` | ค่าของ span ที่ task อยู่; ไม่เกิน 64 ค่า และข้อความไม่เกิน 2,048 bytes |
+| `fail(&reason)` | ทำเครื่องหมายว่า span นั้น fail; ความผิดพลาดที่ทำให้ span จบทำเครื่องหมายให้เอง |
+| `id()`, `span_id()` | หมายเลขของ trace และของ span สำหรับคำตอบที่ผู้ใช้แจ้งกลับมาได้ |
+| `parent()`, `follow(name, &parent)` | สำหรับทางที่ไม่มี module ใดที่นี่รู้จัก เช่นข้อความใน queue: ข้อความที่ส่งไปด้วย และ span ที่อีกฝั่งซึ่งทำต่อจากมัน |
+| `outside()` | ให้ task อยู่นอกทุก trace ตราบที่เจ้าของยังถือสิ่งที่มันคืนมา สำหรับงานที่อยู่นานกว่า request ซึ่งเริ่มมัน |
+
+`Options` มี `one_in` คือเก็บหนึ่ง trace จากกี่ตัวที่เริ่มที่นี่ (1 เก็บทั้งหมด, 0 ไม่เก็บเลย); `follow` คือ request ที่พา trace มาจะทำต่อจาก trace นั้นหรือไม่; `room` คือ span รอได้มากที่สุดกี่ตัว (10,000; ส่วนที่เกินถูกนับและหายไป); และ `wait` คือรอนานเท่าไรก่อนส่ง batch ออกไป (หนึ่งวินาที) span ของ trace หนึ่งถูกเก็บทั้งหมดหรือไม่ถูกเก็บเลย และ `traceparent` บอกโปรแกรมถัดไปว่าเป็นแบบไหน
+
+**สิ่งที่ออกไป** span มีรูปแบบของ route และ path ของ request โดยไม่มีส่วนที่ตามหลัง `?`; ของ statement มีข้อความของมันแต่ไม่มี parameter และของความผิดพลาดมีเฉพาะชนิดกับหมายเลข; ของคำสั่งที่ไปหา Redis มีชื่อของมัน; ของ request ที่ไปหาโปรแกรมอื่นมี method, host และ port ข้อความที่โปรแกรมเขียนลงใน statement แทนการใช้ parameter จะออกไปด้วย header และ body ไม่ออกไปเลย สิ่งที่ `text` ใส่ไว้ไปถึงใครก็ตามที่อ่าน trace
+
+**server ที่ใครก็เข้าถึงได้** ให้ตั้ง `follow` เป็น false ไม่อย่างนั้นใครก็ตามที่ส่ง `traceparent` มาจะเลือกหมายเลขของ trace ได้ และทำให้ทุก request ถูกเก็บ ไม่ว่า `one_in` จะบอกอย่างไร
+
+**สิ่งที่มันไม่ได้ทำ** span ของ server จบเมื่อ handler return: คำตอบที่ถูกส่งทีละส่วนหลังจากนั้นไม่อยู่ในนั้น span ไม่มี event และไม่มี link ไปยัง trace อื่น และไม่มี metrics span ของ statement ไม่บอกว่าไปที่ฐานข้อมูลชนิดใด
+
+**ต้นทุน** ถ้าไม่มี tracer request หนึ่งมีต้นทุนเท่าเดิม ถ้ามีจะเสียเท่าไร และมันถูกสร้างอย่างไร อยู่ใน `docs/34-running-it.md`
+
+## `std/trace/otlp`
+
+ส่ง span ในรูป OTLP ซึ่งเป็น protocol ของ OpenTelemetry เป็น JSON ผ่าน HTTP Jaeger, Tempo, collector ของ OpenTelemetry และ service ส่วนใหญ่ที่แสดง trace รับรูปแบบนี้ ลองได้ด้วย:
+
+@@code@@
+
+`sender(service, &url)` คือสิ่งที่ `trace.open` รับ: มันส่งแต่ละ batch ไปที่ `/v1/traces` ที่ `url` และรอไม่เกิน 5 วินาที batch ที่ส่งไม่ได้จะหายไป และมีหนึ่งบรรทัดบน standard error บอกไว้ มันไม่พูด TLS และไม่ส่ง token ซึ่ง collector ที่อยู่ข้างโปรแกรมไม่ต้องใช้ทั้งสองอย่าง สำหรับตัวอื่น `encode(service, &batch)` ให้ JSON แล้ว function ของโปรแกรมส่งมันด้วย `std/net/https`
 
 ## `std/database/sql`
 
@@ -849,4 +903,4 @@ middleware รับ handler แล้วให้ handler ที่ทำบา
 
 ## สิ่งที่ไม่มีในนี้
 
-แผนใน `docs/24-production-plan.md` บอกว่าอะไรจะมาต่อไป: การตาม request หนึ่งตัวผ่าน task ของมัน, version ใหม่ของ server โดยไม่มี connection หลุด, หลายเครื่อง (M12) และ HTTP/3 (M7) ในบรรดาสิ่งที่ผู้อ่านอาจมองหาในวันนี้: ไม่มีการพิมพ์แบบจัดรูปแบบนอกเหนือจาก `print` และ function กลุ่ม `string_push_...`, ไม่มี time zone แบบเรียกตามชื่อ, ไม่มีการ sort, ไม่มีวิธีจบ task ที่ไม่ดูว่าตัวเองถูกขอให้หยุดหรือไม่ ไม่มีวิธีเริ่มโปรแกรมอื่น ไม่มี gzip แบบทีละส่วน และไม่มี zstd หรือ brotli
+แผนใน `docs/24-production-plan.md` บอกว่าอะไรจะมาต่อไป: version ใหม่ของ server โดยไม่มี connection หลุด, หลายเครื่อง (M12) และ HTTP/3 (M7) ในบรรดาสิ่งที่ผู้อ่านอาจมองหาในวันนี้: ไม่มีการพิมพ์แบบจัดรูปแบบนอกเหนือจาก `print` และ function กลุ่ม `string_push_...`, ไม่มี time zone แบบเรียกตามชื่อ, ไม่มีการ sort, ไม่มีวิธีจบ task ที่ไม่ดูว่าตัวเองถูกขอให้หยุดหรือไม่ ไม่มีวิธีเริ่มโปรแกรมอื่น ไม่มี gzip แบบทีละส่วน และไม่มี zstd หรือ brotli

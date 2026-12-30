@@ -11,6 +11,8 @@
 // is a `Statement`: pieces of source text, put together in an order
 // the program chooses.
 
+import "std/trace"
+
 extern "../task.c" "pthread" fn nxtask_fail(message: Ptr)
 
 /// One value of a row, or one parameter of a statement.
@@ -171,6 +173,49 @@ pub trait Connection {
     fn end(self: &mut Self, cursor: Cursor) -> Done
 }
 
+// The span of a statement (`std/trace`): its first word, and its text,
+// which is that of the source. The parameters are what people sent, and are
+// not in it.
+fn span_of(statement: &Statement) -> trace.Span {
+    if !trace.on() {
+        return trace.asked(&string_new())
+    }
+    let text = text_of(statement)
+    let mut end = 0
+    while end < string_len(&text) && is_letter(string_byte(&text, end)) {
+        end += 1
+    }
+    let span = trace.asked(&if end == 0 { string_from("SQL") } else { string_slice(&text, 0, end) })
+    trace.text_of(&span, "db.query.text", &text)
+    span
+}
+
+fn is_letter(byte: i32) -> bool {
+    byte >= 'A' && byte <= 'Z' || byte >= 'a' && byte <= 'z'
+}
+
+// Why it failed, by kind and number. The message of a database may have
+// what people sent in it: `Duplicate entry 'ann@example.com'`.
+fn told<T>(span: &trace.Span, result: Result<T, Error>) -> Result<T, Error> {
+    let became = &result
+    match became {
+        Result.Ok(_) => {},
+        Result.Err(error) => if trace.is_kept(span) {
+            let kind = &error.kind
+            let mut reason = string_from(match kind {
+                Kind.Constraint => "constraint",
+                Kind.Busy => "busy",
+                Kind.Lost => "connection lost",
+                Kind.Other => "error",
+            })
+            string_push(&mut reason, ' ')
+            string_push_int(&mut reason, error.code as i64)
+            trace.fail_of(span, &reason)
+        },
+    }
+    result
+}
+
 // What reading the rows of `each` only reads.
 struct Reading<S> {
     cursor: Cursor,
@@ -206,6 +251,11 @@ fn read_each<C: Connection, S>(reading: &Reading<S>, on: &mut C, state: &mut S) 
 /// It returns false to stop early. The result is how many rows `row`
 /// got. If `row` fails, the statement is ended and the failure goes on.
 pub fn each<C: Connection, S>(on: &mut C, statement: &Statement, with: &Params, state: &mut S, row: fn(&mut S, &Rows) -> bool) -> Result<i64, Error> {
+    let span = span_of(statement)
+    told(&span, each_row(on, statement, with, state, row))
+}
+
+fn each_row<C: Connection, S>(on: &mut C, statement: &Statement, with: &Params, state: &mut S, row: fn(&mut S, &Rows) -> bool) -> Result<i64, Error> {
     let reading = Reading { cursor: on.start(statement, with)?, row: row }
     // One boundary for all the rows: one for each would cost each. The
     // statement is ended also when the reading of them failed, which
@@ -221,6 +271,11 @@ pub fn each<C: Connection, S>(on: &mut C, statement: &Statement, with: &Params, 
 
 /// `execute` for a `Statement`.
 pub fn run<C: Connection>(on: &mut C, statement: &Statement, with: &Params) -> Result<Done, Error> {
+    let span = span_of(statement)
+    told(&span, run_all(on, statement, with))
+}
+
+fn run_all<C: Connection>(on: &mut C, statement: &Statement, with: &Params) -> Result<Done, Error> {
     let cursor = on.start(statement, with)?
     let mut row: List<Value> = list_new()
     loop {
@@ -239,6 +294,11 @@ pub fn run<C: Connection>(on: &mut C, statement: &Statement, with: &Params) -> R
 
 /// `query` for a `Statement`.
 pub fn rows<C: Connection>(on: &mut C, statement: &Statement, with: &Params) -> Result<Rows, Error> {
+    let span = span_of(statement)
+    told(&span, all_rows(on, statement, with))
+}
+
+fn all_rows<C: Connection>(on: &mut C, statement: &Statement, with: &Params) -> Result<Rows, Error> {
     let cursor = on.start(statement, with)?
     let mut all = Rows { columns: list_new(), rows: list_new() }
     loop {

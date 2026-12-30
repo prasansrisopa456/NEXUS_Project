@@ -21,7 +21,7 @@ Five things hold for the library:
 
 - **Bytes are a `String`.** A `String` holds any bytes, as a string does in Go; text is UTF-8 by convention. `string_byte` reads one byte and `string_push` adds one.
 - **What can fail returns an `Option` or a `Result`**, and `?` passes the failure on. Nothing here stops the program for bad input from outside. A function stops the program only for a mistake of the caller, and its comment says so.
-- **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `net/http2`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `inspect`, `task`, and `sync`. Two of these have more: `sync` is where a lock that is held is what makes a `&mut` borrow right, and `task` hands its work, and in `each` the elements of a list, to other threads by address. `database/sql`, `net/http` and its middleware, `net/websocket`, and `net/pubsub` use it only for calls of the task runtime: to report or pass on a failure, and to limit the time of a handler. Everything else is NEXUS that the compiler checks.
+- **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `net/http2`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `inspect`, `trace`, `task`, and `sync`. Two of these have more: `sync` is where a lock that is held is what makes a `&mut` borrow right, and `task` hands its work, and in `each` the elements of a list, to other threads by address. `database/sql`, `net/http` and its middleware, `net/websocket`, and `net/pubsub` use it only for calls of the task runtime: to report or pass on a failure, and to limit the time of a handler. Everything else is NEXUS that the compiler checks.
 - **Only TLS, the public keys, gzip, and HTTP/2 need a library of the system.** The first two need OpenSSL 3.0 or later with its header and `pkg-config`: a program that imports neither `crypto/tls`, `crypto/pkey`, nor what is built on them (`net/https`, `net/https2`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) is built without it. `compress/gzip` and `net/http/compress` need zlib and its header (`zlib1g-dev` on Debian), and `net/http2` and `net/https2` need nghttp2 with its header and `pkg-config` (`libnghttp2-dev`).
 - **What holds something of the system gives it back by itself.** A file, a connection, and a listener are closed when their owner ends, on every way out of a function. This is the `Drop` trait of the language, which a program can use for its own types (see `docs/20-v0.1-scope.md`).
 
@@ -52,6 +52,8 @@ Every example on this page that has its output under it is run by the test suite
 | [`std/sync`](#stdsync) | a mutex that owns what it guards, an atomic number, a channel |
 | [`std/task`](#stdtask) | tasks that run beside each other, owned by a group that waits for them |
 | [`std/inspect`](#stdinspect) | a look into the running program: its tasks, and what each waits for |
+| [`std/trace`](#stdtrace) | follows one request through its tasks and on to other programs |
+| [`std/trace/otlp`](#stdtraceotlp) | sends that to what collects traces: Jaeger, Tempo, OpenTelemetry |
 | [`std/database/sql`](#stddatabasesql) | statements, parameters, rows, and transactions, for any SQL database |
 | [`std/database/mysql`](#stddatabasemysql) | MySQL: TLS, a pool, prepared statements |
 | [`std/database/redis`](#stddatabaseredis) | Redis and Valkey: keys, hashes, lists, sets, messages, a pool |
@@ -755,6 +757,8 @@ true
 
 `log.new()` gives a logger that writes lines a person reads, `log.json()` one that writes JSON lines for a program that collects them. `info(logger, message)` writes a line, and so do `debug`, `warn`, and `error`. For a line with fields, `fields()` starts a set, `text`, `int`, `number`, and `flag` add to it, and `info_with(logger, message, fields)` writes it. A logger writes the lines of its level `least` and above: `Info` at first.
 
+A line that a task writes inside a trace (`std/trace`) ends with `trace_id` and `span_id`, so that the lines of one request can be found together.
+
 Lines go to standard error, each in one write, so the lines of two threads do not mix. A value that holds a space, a quote, or an end of line is written in quotes with those escaped: what a client sends cannot start a line of its own.
 
 ```nexus
@@ -1077,7 +1081,7 @@ TASK    FROM    AGE         DOES                           STATE
 5121    1025    24.0 us     GET /                          runs for 27.0 us
 ```
 
-`FROM` is the task that made the group of a task, and so started it. The numbers never come twice, and one that is higher is not always younger. A server of `std/net/http`, and so of `http2`, `https`, and `https2`, says of each request what it is, its method and its path without what follows a `?`. Any other task says it with `task.label`.
+`FROM` is the task that made the group of a task, and so started it. The numbers never come twice, and one that is higher is not always younger. A server of `std/net/http`, and so of `http2`, `https`, and `https2`, says of each request what it is, its method and its path without what follows a `?`. Any other task says it with `task.label`. While a tracer of `std/trace` is open, a line ends with the number of the trace that the task is in.
 
 | Function | What it does |
 |---|---|
@@ -1132,9 +1136,115 @@ waits for a value from a channel
 
 **Who may look.** The file is a socket that only the user of the program, and the administrator, can connect to (mode 0600). It is not on the network and is not to be put there by a proxy: a look names paths, and paths have names and numbers of people in them. It names no header, no body, and nothing after the `?` of a path. What a client can write into its path cannot steer a terminal: control characters, and bytes that are not UTF-8, are shown as `?`. A file that a program left when it was killed is replaced by the next; one on which a program still listens is an error, and so is any other file at that path.
 
-**What it does not see.** A task that waits inside C, or for a file, is shown as one that runs; so is a thread that waits for the disk. A task that has not begun is only in the number of the queues. `that task 2049 had` is who had the lock when the wait began; with `NEXUS_TASKS=0` it is not known. The tasks are seen one after the other, so two lines may be from moments apart. An `Inspector` says nothing of the past: for what one request did, there is the log.
+**What it does not see.** A task that waits inside C, or for a file, is shown as one that runs; so is a thread that waits for the disk. A task that has not begun is only in the number of the queues. `that task 2049 had` is who had the lock when the wait began; with `NEXUS_TASKS=0` it is not known. The tasks are seen one after the other, so two lines may be from moments apart. An `Inspector` says nothing of the past: for what one request did, there are `std/trace` and the log.
 
 **What it costs.** Every wait notes why and since when, whether anybody looks or not. Beside the version before it, a server on Linux answered up to 2% fewer requests, about as much as two runs of the same program differ, and 5% fewer over HTTP/1.1 with 32 requests at once, where runs differ by 10%. A look at 1,000 tasks takes about 0.1 milliseconds and one at 100,000 about 13, during which no task of the same group can begin or end. How it is made is in `docs/34-running-it.md`.
+
+## `std/trace`
+
+Follows one request through the program and on to the next one: which parts it had, how long each took, and what went wrong in which. A part is a *span*, and the spans of one request are a *trace*. A program opens a tracer and says where the spans go, here to a collector such as Jaeger:
+
+```
+let tracer = trace.open(otlp.sender("shop", &string_from("http://127.0.0.1:4318")))?
+```
+
+From then on, until `tracer` ends, this happens without another line:
+
+- a server of `std/net/http`, and so of `https`, `http2`, and `https2`, begins a span for each request, `GET /order/:id`, with the status;
+- what the handler asks others is a span inside it: a request of the clients of these modules, a statement of `std/database/sql`, a command of `std/database/redis`;
+- a task that is started is in the span in which it was started, through any number of tasks;
+- a request to another program carries the header `traceparent` (W3C Trace Context), and one that comes with it goes on with that trace;
+- a line of `std/log` ends with `trace_id` and `span_id`, and `std/inspect` shows the trace of each task.
+
+A program adds spans of its own with `begin`. A span ends where its owner ends, on every way out of the function.
+
+```nexus
+import "std/task"
+import "std/trace"
+
+fn price(lines: i64) -> i64 {
+    let part = trace.begin("price")
+    trace.int("lines", lines)
+    lines * 250
+}
+
+fn stock(item: String) {
+    let part = trace.begin("stock")
+    trace.text("item", &item)
+    trace.fail(&string_from("sold out"))
+}
+
+fn show(unused: &i32, batch: &trace.Batch) {
+    for span in &batch.spans {
+        print(&span.name)
+        for pair in &span.values {
+            let value = &pair.value
+            match value {
+                trace.Value.Text(text) => print(text),
+                trace.Value.Int(number) => print(number),
+                trace.Value.Flag(is) => print(is),
+            }
+        }
+        let failed = &span.failed
+        match failed {
+            Option.Some(reason) => print(reason),
+            Option.None => {},
+        }
+    }
+}
+
+fn main() {
+    let tracer = trace.open(bind(0, show))
+    let order = trace.begin("order")
+    print(price(3))
+    {
+        let group = task.group()
+        task.start_with(&group, string_from("tea"), stock)
+    }
+}
+```
+
+```text
+750
+price
+3
+stock
+tea
+sold out
+order
+```
+
+A span comes before the one that it is a part of, since it ends first.
+
+| Function | What it does |
+|---|---|
+| `open(sink)`, `open_with(sink, options)` | traces until the `Tracer` that it returns ends, which gives on what is left; an error if one is open already |
+| `begin(name)` | a `Span` inside the one the task is in, or one that begins a trace |
+| `text(name, &value)`, `int`, `flag` | a value of the span the task is in; 64 at most, and 2,048 bytes of a text |
+| `fail(&reason)` | marks that span as failed; a failure that ends the span does it by itself |
+| `id()`, `span_id()` | the numbers of the trace and the span, for an answer that a user can report |
+| `parent()`, `follow(name, &parent)` | for a way that no module here knows, such as a message in a queue: the text to send with it, and a span on the other side that goes on with it |
+| `outside()` | puts the task outside every trace while its owner holds what it returns, for work that outlives the request which starts it |
+
+`Options` has `one_in`, of how many traces that begin here one is kept (1 keeps all, 0 none); `follow`, whether a request that brings a trace goes on with it; `room`, how many spans wait at most (10,000; what is more is counted and lost); and `wait`, how long before a batch is given on (a second). The spans of a trace are kept all or not at all, and a `traceparent` says to the next program which it is.
+
+**What goes out.** A span has the pattern of a route and the path of a request without what follows its `?`; of a statement its text and not its parameters, and of its failure only the kind and the number; of a command to Redis its name; of a request to another program its method, host, and port. Text that a program writes into a statement in place of a parameter does go out. No header and no body does. What `text` puts there goes to whoever reads the traces.
+
+**A server that anyone can reach** sets `follow` to false. Whoever sends a `traceparent` otherwise chooses the number of the trace and has every request kept, whatever `one_in` says.
+
+**What it does not do.** The span of a server ends when the handler returns: an answer that is sent piece by piece after that is not in it. A span has no events and no links to other traces, and there are no metrics. The span of a statement does not say which kind of database it went to.
+
+**What it costs.** Without a tracer a request costs what it did. How much one costs, and how it is made, is in `docs/34-running-it.md`.
+
+## `std/trace/otlp`
+
+Sends spans as OTLP, the protocol of OpenTelemetry, in JSON over HTTP. Jaeger, Tempo, the collector of OpenTelemetry, and most services that show traces take it. To try it:
+
+```sh
+docker run --rm -p 16686:16686 -p 4318:4318 jaegertracing/jaeger:latest
+```
+
+`sender(service, &url)` is what `trace.open` takes: it sends each batch to `/v1/traces` at `url`, and waits 5 seconds at most. A batch that cannot be sent is lost, and a line on standard error says so. It speaks no TLS and sends no token, which a collector beside the program needs neither of. For another, `encode(service, &batch)` gives the JSON, and a function of the program sends it with `std/net/https`.
 
 ## `std/database/sql`
 
@@ -2345,4 +2455,4 @@ Text, JSON, XML, JavaScript, YAML, and WebAssembly are compressed. An answer is 
 
 ## What is not here
 
-The plan in `docs/24-production-plan.md` has what comes next: following one request through its tasks, a new version of a server without a dropped connection, several machines (M12), and HTTP/3 (M7). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, no way to start another program, no gzip piece by piece, and no zstd or brotli.
+The plan in `docs/24-production-plan.md` has what comes next: a new version of a server without a dropped connection, several machines (M12), and HTTP/3 (M7). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, no way to start another program, no gzip piece by piece, and no zstd or brotli.

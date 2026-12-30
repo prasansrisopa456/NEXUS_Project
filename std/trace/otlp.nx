@@ -1,0 +1,156 @@
+// Gives the spans of `std/trace` to what collects traces: Jaeger, Tempo,
+// the collector of OpenTelemetry, and most services that show traces take
+// OTLP, the protocol of OpenTelemetry, as JSON over HTTP.
+//
+//     let tracer = trace.open(otlp.sender("shop", &string_from("http://127.0.0.1:4318")))?
+//
+// A collector beside the program or on its own network needs no TLS. For
+// one that is reached with `https://`, or that wants a token, a function of
+// the program sends what `encode` gives, with `std/net/https`.
+
+import "std/encoding/json"
+import "std/log"
+import "std/net/http"
+import "std/time"
+import "std/trace"
+
+fn text(value: &String) -> json.Value {
+    json.Value.Text(string_clone(value))
+}
+
+// A whole number of 64 bits, which OTLP has as text in its JSON.
+fn long(value: i64) -> json.Value {
+    let mut digits = string_new()
+    string_push_int(&mut digits, value)
+    json.Value.Text(digits)
+}
+
+fn list_of(one: json.Value) -> json.Value {
+    let mut all: List<json.Value> = list_new()
+    list_push(&mut all, one)
+    json.Value.Array(all)
+}
+
+fn pair(name: &String, kind: str, value: json.Value) -> json.Value {
+    let mut inner = json.object()
+    json.set(&mut inner, kind, value)
+    let mut one = json.object()
+    json.set(&mut one, "key", text(name))
+    json.set(&mut one, "value", inner)
+    one
+}
+
+fn values_of(pairs: &List<trace.Pair>) -> json.Value {
+    let mut all: List<json.Value> = list_new()
+    for one in &pairs {
+        let value = &one.value
+        list_push(&mut all, match value {
+            trace.Value.Text(value) => pair(&one.name, "stringValue", text(value)),
+            trace.Value.Int(value) => pair(&one.name, "intValue", long(value)),
+            trace.Value.Flag(value) => pair(&one.name, "boolValue", json.Value.Bool(value)),
+        })
+    }
+    json.Value.Array(all)
+}
+
+fn span_of(ended: &trace.Ended) -> json.Value {
+    let mut one = json.object()
+    json.set(&mut one, "traceId", text(&ended.trace))
+    json.set(&mut one, "spanId", text(&ended.id))
+    if string_len(&ended.parent) > 0 {
+        json.set(&mut one, "parentSpanId", text(&ended.parent))
+    }
+    if string_len(&ended.state) > 0 {
+        json.set(&mut one, "traceState", text(&ended.state))
+    }
+    json.set(&mut one, "name", text(&ended.name))
+    let kind = &ended.kind
+    json.set(&mut one, "kind", json.Value.Number(match kind {
+        trace.Kind.Inside => 1.0,
+        trace.Kind.Server => 2.0,
+        trace.Kind.Client => 3.0,
+    }))
+    json.set(&mut one, "startTimeUnixNano", long(ended.began))
+    json.set(&mut one, "endTimeUnixNano", long(ended.began + ended.took))
+    json.set(&mut one, "attributes", values_of(&ended.values))
+    let failed = &ended.failed
+    match failed {
+        Option.Some(reason) => {
+            let mut status = json.object()
+            json.set(&mut status, "code", json.Value.Number(2.0))
+            json.set(&mut status, "message", text(reason))
+            json.set(&mut one, "status", status)
+        },
+        Option.None => {},
+    }
+    one
+}
+
+/// A batch as the JSON that OTLP wants at `/v1/traces`, with the header
+/// `Content-Type: application/json`. `service` is the name under which the
+/// spans are shown.
+pub fn encode(service: str, batch: &trace.Batch) -> json.Value {
+    let mut spans: List<json.Value> = list_new()
+    for ended in &batch.spans {
+        list_push(&mut spans, span_of(ended))
+    }
+    let mut scope = json.object()
+    json.set(&mut scope, "name", json.text("nexus"))
+    let mut part = json.object()
+    json.set(&mut part, "scope", scope)
+    json.set(&mut part, "spans", json.Value.Array(spans))
+    let mut resource = json.object()
+    json.set(&mut resource, "attributes", list_of(pair(&string_from("service.name"), "stringValue", json.text(service))))
+    let mut from = json.object()
+    json.set(&mut from, "resource", resource)
+    json.set(&mut from, "scopeSpans", list_of(part))
+    let mut whole = json.object()
+    json.set(&mut whole, "resourceSpans", list_of(from))
+    whole
+}
+
+struct Sender {
+    service: str,
+    url: String,
+}
+
+fn complain(reason: &String, batch: &trace.Batch) {
+    let mut fields = log.fields()
+    log.text(&mut fields, "reason", reason)
+    log.int(&mut fields, "spans", list_len(&batch.spans) as i64)
+    log.warn_with(&log.new(), "spans could not be sent", &fields)
+}
+
+fn send(sender: &Sender, batch: &trace.Batch) {
+    if batch.lost > 0 {
+        let mut fields = log.fields()
+        log.int(&mut fields, "spans", batch.lost)
+        log.warn_with(&log.new(), "no room for spans", &fields)
+    }
+    if list_len(&batch.spans) == 0 {
+        return
+    }
+    let mut client = http.client()
+    client.wait = 5 * time.SECOND
+    match http.post_json(&client, &sender.url, &encode(sender.service, batch)) {
+        Result.Ok(response) => if response.status < 200 || response.status >= 300 {
+            let mut reason = string_from("status ")
+            string_push_int(&mut reason, response.status as i64)
+            complain(&reason, batch)
+        },
+        Result.Err(error) => complain(&error.message, batch),
+    }
+}
+
+/// What `trace.open` takes, for a collector at `url`, such as
+/// `http://127.0.0.1:4318`: each batch goes to `/v1/traces` there. One that
+/// cannot be sent is not sent again; a line on stderr says so.
+pub fn sender(service: str, url: &String) -> Bound<fn(&trace.Batch)> {
+    let mut end = string_len(url)
+    while end > 0 && string_byte(url, end - 1) == '/' {
+        end -= 1
+    }
+    let mut to = string_slice(url, 0, end)
+    string_push_str(&mut to, "/v1/traces")
+    bind(Sender { service: service, url: to }, send)
+}

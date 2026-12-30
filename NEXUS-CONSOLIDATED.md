@@ -927,7 +927,7 @@ Built so far, in `std/` of this repository; `std/README.md` is the guide, with a
 | `encoding` | `std/encoding/hex`, `base64`, `json` |
 | `process` | `std/os`: arguments, environment, `.env` files, exit. No child processes |
 | `testing` | `nexus test` runs `fn test_...`; there is no module of assertions |
-| not in the list | `std/log`; `std/database/sql`, the interface of a SQL database, with drivers for SQLite and PostgreSQL in `packages/`; `std/database/mysql`, `std/database/redis`, and `std/aws` |
+| not in the list | `std/log`; `std/database/sql`, the interface of a SQL database, with drivers for SQLite and PostgreSQL in `packages/`; `std/database/mysql`, `std/database/redis`, and `std/aws`; `std/inspect` and `std/trace` |
 
 Not started: `string` beyond what the compiler has, `math`, `actor`, `reflect`.
 
@@ -2964,7 +2964,7 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M6 and M8 to M11 are built, and the first of four stages of M12; M7 is not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M6 and M8 to M11 are built, and two of four stages of M12; M7 is not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -2986,11 +2986,11 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 | M9 | A connection another task can write to | built, four stages, the measurement among them (`29-waiting-connections.md`) | a review from outside |
 | M10 | WebSocket, publish and subscribe | built, four stages, the measurement among them (`30-websocket-pubsub.md`) | a review from outside |
 | M11 | Tasks that cost little | built: tasks that share threads are the default, in four stages, and the kill criterion is met; `NEXUS_TASKS=0` gives each task a thread again (`31-light-tasks.md`) | a review from outside; a borrow held by any task of a group, and closures |
-| M12 | Running it, several machines | built, the first of four stages: a look into the running program (`34-running-it.md`) | tracing of one request; a new version of a server without a dropped connection; several machines |
+| M12 | Running it, several machines | built, two of four stages: a look into the running program, and tracing of one request (`34-running-it.md`) | a new version of a server without a dropped connection; several machines |
 
 **Next, in the order that the owner gave on 2026-12-30:**
 
-1. M12, stages 2 and 3.
+1. M12, stage 3.
 2. M7, once a user needs it.
 
 Stage 4 of M12, several machines, waits for the owner's decision whether it comes before 1.0.
@@ -3021,9 +3021,10 @@ Until M7 is there, a proxy in front speaks HTTP/3 to browsers. The owner put the
 | `examples/service`: a REST service with JSON, JWT, and its data in SQLite, PostgreSQL, or MySQL, measured against Go on SQLite | A cache or a session in the service; what its threads change together so far is the rate limit and the pools |
 | A test runner (`nexus test`), and guides whose examples the suite runs | |
 | A failure that ends one task and not the program, an answer of 500 for a handler that failed, and `task.supervise` (`26-failure-isolation.md`) | |
-| A message from any task to a waiting connection, server-sent events, WebSocket as server and client, and publish and subscribe (`29-waiting-connections.md`, `30-websocket-pubsub.md`) | What else Erlang/Elixir have for a server that runs for long: one request followed through its tasks, a new version without a dropped connection, several machines (M12) |
+| A look into the running program, and one request followed through its tasks and on to other programs (`34-running-it.md`) | Metrics |
+| A message from any task to a waiting connection, server-sent events, WebSocket as server and client, and publish and subscribe (`29-waiting-connections.md`, `30-websocket-pubsub.md`) | What else Erlang/Elixir have for a server that runs for long: a new version without a dropped connection, several machines (M12) |
 
-This table was written with the plan and brought up to date after the first stage of M12.
+This table was written with the plan and brought up to date after the second stage of M12.
 
 ## 2. The target
 
@@ -3175,7 +3176,7 @@ Plan: wrap a C library (`ngtcp2` with `nghttp3`, or `quiche`, or `msquic`), afte
 
 ### M8 to M12 — Beside Erlang/Elixir
 
-A server on the BEAM outlives the failure of one request, holds very many connections that all take part, and can be looked into while it runs. NEXUS holds quiet connections without a thread (`25-concurrency-threads.md`, section 7) and has the compiler against data races. The rest of that list it does not have. These five milestones are the rest. They need M4 and M5, and neither M6 nor M7. (This was written before M8. M8 to M11 and the first stage of M12 are built since.)
+A server on the BEAM outlives the failure of one request, holds very many connections that all take part, and can be looked into while it runs. NEXUS holds quiet connections without a thread (`25-concurrency-threads.md`, section 7) and has the compiler against data races. The rest of that list it does not have. These five milestones are the rest. They need M4 and M5, and neither M6 nor M7. (This was written before M8. M8 to M11 and two stages of M12 are built since.)
 
 **Before them, a baseline.** Measured 2026-12-27 by `benchmarks/beam.py`: the server of the HTTP benchmark in NEXUS, one in Elixir on Bandit, and those in Rust and Go, on Linux arm64 in Docker with 16 processors. The first of two runs:
 
@@ -3247,7 +3248,7 @@ Done when: 100,000 tasks that each wait on a connection run in one program, and 
 ### M12 — Running it, and several machines
 
 - a look into the running program: the tasks, what each waits for, how long the queues are, memory, asked for over a socket (the `observer` of Erlang). Built: `std/inspect`;
-- tracing of one request through the tasks it passes;
+- tracing of one request through the tasks it passes, and on to other programs. Built: `std/trace`, with OTLP in `std/trace/otlp`;
 - a new version of a server without a dropped connection. The BEAM replaces code in the running program; compiled ahead of time, NEXUS starts the new program, hands it the listener (M9), and lets the old one finish its connections. Replacing code in place is not planned;
 - several machines: membership, messages between them, and publish and subscribe across them. `08-distributed-systems.md` puts this after 1.0, and this plan does not move it.
 
@@ -3300,7 +3301,7 @@ In their own repositories, in the rough order that services ask for them:
 | `migrate` for database schemas | `database/sql` | write |
 | `socketio` (the server side of Socket.IO) | `websocket` (M10) | write |
 | `html/template`, `text/template` | — | write |
-| metrics (Prometheus text), tracing (OpenTelemetry over HTTP) | `http` | write |
+| metrics (Prometheus text); tracing (OpenTelemetry over HTTP) is `std/trace` since 2026-12-30 | `http` | write |
 | `smtp` | `net`, `tls` | write |
 | `oauth2`, OpenID Connect client | `http` client, `jwt` | write |
 | `s3` and other signed HTTP APIs (since 2026-12-27 those of AWS are `std/aws`) | `http` client, `hmac` | write |
@@ -5400,7 +5401,7 @@ Stage 3 was not in the plan by name. The plan has "gRPC becomes possible" as par
 
 # NEXUS — Running it
 
-Status: stage 1 of four is built, 2026-12-30: `std/inspect`, a look into the running program. The other three are a design: following one request through its tasks, a new version of a server without a dropped connection, and several machines. This is M12 in `24-production-plan.md`. Sections 1 to 5 are the look, as it is built; sections 6 to 8 what the other stages are to be and what stands in their way today; section 9 the stages; section 10 what is not done.
+Status: stages 1 and 2 of four are built, 2026-12-30: `std/inspect`, a look into the running program, and `std/trace`, which follows one request through its tasks and on to other programs. The other two are a design: a new version of a server without a dropped connection, and several machines. This is M12 in `24-production-plan.md`. Sections 1 to 5 are the look, and section 6 is tracing, as they are built; sections 7 and 8 what the other stages are to be and what stands in their way today; section 9 the stages; sections 10 and 11 what is not done.
 
 ## 1. What is missing without it
 
@@ -5470,17 +5471,65 @@ A look, the best of five, in microseconds:
 
 The lines of 1,000 tasks take 0.1 to 0.2 milliseconds more, their JSON 0.4 to 0.5.
 
-## 6. Stage 2, a design: one request through its tasks
+## 6. Following one request
 
-The look says what is slow now. What was slow an hour ago, and in which of five services, is what tracing is for. The form is settled outside: the header `traceparent` of W3C Trace Context carries the number of the trace and of the span that asked.
+The look says what is slow now. What was slow an hour ago, and in which of five services, is what tracing is for. A request has a trace, with a number of 32 digits; each part of it is a span, with a name, a beginning, a length, values, and the span that it is a part of.
 
-- A flow carries the two numbers, as it carries its group and its limit of time, and a task that is started takes them over. No function gets a parameter more.
-- The server takes them from the header or makes them, and starts a span for the request; the clients of `std/net/http` and `http2` write the header; the drivers of the databases start a span for a statement, with its text and never its values.
-- `task.attempt`-like in form: `trace.span("name", &state, work)` for a part of the program's own.
-- Every line of `std/log` has the number of the trace, which alone makes a log readable.
-- A span that ends is given to a function of the program, and one that writes the JSON form of OpenTelemetry (OTLP) comes with it. One in how many is kept is decided where the trace begins.
+### What a program writes
 
-To settle: whether the look shows the trace of a task (it should), and what a span costs that is not kept (nothing but the two numbers, or it will be switched off).
+```
+let tracer = trace.open(otlp.sender("shop", &string_from("http://127.0.0.1:4318")))?
+```
+
+`std/README.md` has the chapter. `examples/service` opens a tracer if `TRACES` is set. The rest comes by itself: the server begins a span for each request, the clients and the statements begin theirs inside it, and tasks take over where they were started. A program adds its own with `let part = trace.begin("price")`, which ends with its owner.
+
+The design had `trace.span("name", &state, work)`, with a function for the part. A value that ends with its owner says the same with less: the language ends it on every way out, `?` and a failure among them.
+
+### How it works
+
+**The task knows its span.** `NxFlow` in `runtime.c` has a stack of the spans that the task is in, and a task that is started begins with the one on top of the starter's stack. No function has a parameter more. A span is counted by those who are in it, so a task may outlive the span that it was started in, and what it begins then is still a part of it.
+
+**Not kept is not free, and cheap.** Whether a trace is kept is decided where it begins, for all of it: `one_in` of the options, or the flag in the `traceparent` that came. One that is not kept has numbers all the same, because the log shows them and the next program is told them; its spans have no name and no values.
+
+**Without a tracer** each place asks one number in memory whether one is open, and goes on.
+
+**Spans that end wait in a list** with room for 10,000. A task of the tracer takes them once a second and gives them to a function of the program. If that function fails, it costs its batch. If the room is full, spans are lost and counted: a collector that does not answer must not make the service slow or its memory grow. When the tracer ends, the last batch is given on, and waited for.
+
+**Others are read with care.** `traceparent` is taken only as the standard writes it, and `tracestate` member by member, 32 at most and 512 bytes. A header that is wrong begins a new trace. The numbers come from a fast generator that each thread begins with random bytes of the system, so that two traces with the same one are not to be expected. They are no secrets: whoever has seen one can work out the next, so a program must not use them as a key or a password.
+
+**The numbers of what is asked outside.** A request that the program sends has `traceparent` with the number of its own span, so what the next service does hangs below it. A header that the program set itself stays as it is. The connection that a client of HTTP/2 keeps for all is in no trace.
+
+### What goes out
+
+A trace leaves the program, for a place that more people can read than its database. So:
+
+| From | In the span | Not in it |
+|---|---|---|
+| a request that is answered | method, pattern of the route, path, status | what follows `?`, headers, bodies, the address of who asks |
+| a request that is made | method, host, port, status | the path, which may carry a password or a token, and what follows it |
+| a statement | its text as the program wrote it | its parameters; the message of a failure, which repeats values: kind and number stand for it |
+| a command to Redis | its name | keys and values |
+
+What a program puts into a span with `trace.text`, and what it writes into the text of a statement in place of a parameter, goes out.
+
+A server that anyone can reach sets `follow` to false. Else whoever sends the header has every request kept, and may join traces that are not theirs.
+
+### What was checked and measured
+
+- `std/trace_test.nx`, 15 tests: spans in tasks, over a failure, over HTTP/1.1 and HTTP/2 from client to server; what is kept; what is lost; the tracer that ends; headers that are wrong. A test of `std/database/sql` has that no value of a statement is in its span.
+- **The tests that the W3C keeps beside the standard** (`scripts/test-tracecontext.sh`): all 41 for level 2 of Trace Context, and 40 for level 1, where one is only for level 2; with tasks that share threads and with a thread for each.
+- The traces of `examples/service` in Jaeger 1.76: names, statements below their request, and a trace that began in another program.
+- A program in which eight tasks begin spans, fail in them, start tasks that outlive them, and hand on headers, while tracers open and end and two others look: no report under AddressSanitizer and ThreadSanitizer, and none from the tests of `std/trace`, HTTP, tasks, and the log, but for the race inside OpenSSL that `31-light-tasks.md` describes, which the version before has too.
+
+Cost, measured as in section 5, with a handler that answers a short text and does nothing else. Medians of five turns, thousands of requests a second:
+
+| Asked | Before | Now | A tracer that keeps none | One that keeps all |
+|---|---:|---:|---:|---:|
+| HTTP/1.1, 256 connections | 436 | 440 | 418 | 311 |
+| HTTP/1.1, 256 connections, 32 at once | 1289 | 1338 | 1200 | 590 |
+| HTTP/2, 256 connections | 278 | 278 | 267 | 225 |
+
+So a program that opens no tracer pays nothing that can be seen, one that keeps none 4 to 7%, and a span that is kept takes 2 to 3.5 microseconds of a processor, the program's function that receives it not counted. For a request that asks a database that is little; for one that does nothing it is up to half, and `one_in` is there for it. Starting a task costs the same as before.
 
 ## 7. Stage 3, a design: a new version without a dropped connection
 
@@ -5503,7 +5552,7 @@ Membership, messages between machines, and publish and subscribe across them. `0
 | Stage | What | State |
 |---:|---|---|
 | 1 | A look into the running program | built |
-| 2 | Tracing of one request through its tasks | not started; section 6 |
+| 2 | Tracing of one request through its tasks | built; section 6 |
 | 3 | A new version of a server without a dropped connection | not started; section 7 |
 | 4 | Several machines | not started; the owner decides whether before 1.0 |
 
@@ -5512,7 +5561,19 @@ Membership, messages between machines, and publish and subscribe across them. `0
 - **It does not see a wait inside C, or for a file.** Such a task runs, for all that the runtime knows. How long it has run without a wait is shown, and is the hint.
 - **It has no stack of calls.** Which line a task waits at is not shown. The reason and the label take its place.
 - **It does not know the holder of a lock between threads**, with `NEXUS_TASKS=0`; nor of any lock whose holder was not among the tasks it named.
-- **It says nothing of the past**: no counts of waits, no times by path. The access log has the time of each request.
+- **It says nothing of the past**: no counts of waits, no times by path. The access log has the time of each request, and tracing what it was spent on.
 - **A task that was started and has not begun** is only counted, in the queues.
 - **It is not there unless the program opened it.** A signal that opens one would be a way in that nobody asked for.
+- **Nobody outside the project has reviewed it.**
+
+## 11. What tracing does not do
+
+- **The span of a server ends when its handler returns.** An answer that is sent piece by piece after that, or a connection that becomes a WebSocket, is not in it. A client of HTTP/2 that reads the body as it comes (`http2.answer`) has a span that ends with the header fields.
+- **A batch that cannot be sent is lost**, with a line on standard error. It is not kept and not sent again. A collector beside the program is the usual answer.
+- **`otlp.sender` speaks no TLS and sends no token.** `otlp.encode` and a function of the program do.
+- **A statement does not name its kind of database**, and the calls inside a driver, such as a wait for a connection of its pool, are not shown apart.
+- **The status of gRPC is not looked at**: a call that failed with a status in its trailers is shown as answered.
+- **The choice is made at the beginning.** To keep only what was slow or failed, all has to go to a collector that chooses.
+- **There are no metrics**, no events in a span, and no links between traces.
+- **One tracer at a time** in a program.
 - **Nobody outside the project has reviewed it.**

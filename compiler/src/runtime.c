@@ -91,6 +91,21 @@ struct NxReleasing {
 // The room for what a task says that it does, with a zero byte.
 #define LABEL 128
 
+// The part of a trace that a flow is in (`std/trace.c`), of which the
+// runtime knows the number of the trace and how to let go of it.
+typedef struct NxTraced {
+    _Atomic int64_t refs;
+    void (*end)(struct NxTraced *);
+    uint64_t high, low;
+} NxTraced;
+
+// What the flow is in now, and behind it what it is in again after that.
+// With NULL it is in no trace.
+typedef struct NxFrame {
+    NxTraced *traced;
+    struct NxFrame *behind;
+} NxFrame;
+
 // What follows one line of calls: a thread, or a task that has a stack
 // of its own (`tasks.c`) and shares its thread with others.
 typedef struct NxFlow {
@@ -137,6 +152,8 @@ typedef struct NxFlow {
     char label[LABEL];
     // The name that it asks the system for, or where it connects to.
     char at[80];
+    // The trace it is in. The flow alone changes this, under `labelling`.
+    NxFrame *frame;
 } NxFlow;
 
 static _Thread_local NxFlow flow_of_thread;
@@ -178,6 +195,7 @@ NX_OF_THREAD void nxrt_flow_use(void *flow) { flow_of_task = flow; }
 enum { WAITS_READ = 1, WAITS_WRITE, WAITS_TIME, WAITS_LOCK, WAITS_CHANGE, WAITS_GROUP, WAITS_RESULT, WAITS_RECEIVE, WAITS_SEND, WAITS_NAME, WAITS_CONNECT, WAITS_SOCKETS };
 
 static int64_t steady_nanos(void);
+_Noreturn void nxrt_die(const char *message, int32_t line);
 
 static void label_lock(NxFlow *flow) {
     while (atomic_exchange_explicit(&flow->labelling, true, memory_order_acquire)) sched_yield();
@@ -276,6 +294,74 @@ void nxrt_label(const char *a, int32_t a_count, const char *b, int32_t b_count) 
 
 // Whether the caller has said what it does.
 int32_t nxrt_labelled(void) { return here()->labelled != 0; }
+
+// ---- the trace that a flow is in ----
+
+// What the caller is in, or NULL. It is the caller's to use until it
+// leaves it.
+void *nxrt_traced(void) {
+    NxFrame *frame = here()->frame;
+    return frame != NULL ? frame->traced : NULL;
+}
+
+void *nxrt_traced_retain(void *handle) {
+    NxTraced *traced = handle;
+    if (traced != NULL) atomic_fetch_add_explicit(&traced->refs, 1, memory_order_relaxed);
+    return handle;
+}
+
+void nxrt_traced_release(void *handle) {
+    NxTraced *traced = handle;
+    if (traced != NULL && atomic_fetch_sub_explicit(&traced->refs, 1, memory_order_acq_rel) == 1) traced->end(traced);
+}
+
+// The caller is in this from here on, or, with NULL, in no trace.
+void nxrt_traced_enter(void *handle) {
+    NxFlow *flow = here();
+    if (handle == NULL && flow->frame == NULL) return;
+    NxFrame *frame = malloc(sizeof *frame);
+    if (frame == NULL) nxrt_die("out of memory", 0);
+    frame->traced = nxrt_traced_retain(handle);
+    frame->behind = flow->frame;
+    label_lock(flow);
+    flow->frame = frame;
+    label_unlock(flow);
+}
+
+// The caller leaves this, and everything that it went into after it and
+// has not left. Nothing, if it is not in it: another task has ended it.
+void nxrt_traced_leave(void *handle) {
+    NxFlow *flow = here();
+    NxFrame *last = flow->frame;
+    while (last != NULL && last->traced != handle) last = last->behind;
+    if (last == NULL) return;
+    NxFrame *frame = flow->frame;
+    label_lock(flow);
+    flow->frame = last->behind;
+    label_unlock(flow);
+    for (;;) {
+        NxFrame *behind = frame->behind;
+        bool done = frame == last;
+        nxrt_traced_release(frame->traced);
+        free(frame);
+        if (done) return;
+        frame = behind;
+    }
+}
+
+// The caller is a task that has ended: it is in nothing.
+static void leave_all(NxFlow *flow) {
+    label_lock(flow);
+    NxFrame *frame = flow->frame;
+    flow->frame = NULL;
+    label_unlock(flow);
+    while (frame != NULL) {
+        NxFrame *behind = frame->behind;
+        nxrt_traced_release(frame->traced);
+        free(frame);
+        frame = behind;
+    }
+}
 
 // Numbers for tasks and groups, never the same twice. A thread takes many
 // at once, so that those that start tasks do not all write to one place.
@@ -1842,6 +1928,7 @@ void nxrt_stop_enter(void *handle) {
     }
     // The thread goes on to another task, or to none.
     if (flow->labelled != 0) nxrt_label("", 0, "", 0);
+    if (flow->frame != NULL) leave_all(flow);
     atomic_store_explicit(&flow->number, stop != NULL ? new_number() : 0, memory_order_relaxed);
     if (stop == NULL) return;
     atomic_store_explicit(&flow->begun, steady_nanos(), memory_order_relaxed);
@@ -2117,6 +2204,8 @@ typedef struct {
     char label[LABEL];
     // The other side of the connection that it waits for.
     char peer[80];
+    // The number of the trace it is in, or nothing.
+    char trace[33];
 } NxSeen;
 
 typedef struct {
@@ -2186,8 +2275,14 @@ __attribute__((noinline)) static void look_at(NxLook *look, NxFlow *flow, const 
     one.labelled = flow->labelled;
     memcpy(one.label, flow->label, sizeof one.label);
     if (one.why == WAITS_NAME || one.why == WAITS_CONNECT) memcpy(one.peer, flow->at, sizeof one.peer);
+    uint64_t high = 0, low = 0;
+    if (flow->frame != NULL && flow->frame->traced != NULL) {
+        high = flow->frame->traced->high;
+        low = flow->frame->traced->low;
+    }
     label_unlock(flow);
     if (look->count == look->most && (look->most == 0 || !younger(&look->seen[0], &one))) return;
+    if ((high | low) != 0) snprintf(one.trace, sizeof one.trace, "%016llx%016llx", (unsigned long long)high, (unsigned long long)low);
     if (one.doing == 1 && (one.why == WAITS_READ || one.why == WAITS_WRITE)) {
         int32_t length = look->peer((int32_t)one.on, one.peer, sizeof one.peer - 1);
         one.peer[length > 0 && length < (int32_t)sizeof one.peer ? length : 0] = 0;
@@ -2238,7 +2333,7 @@ int64_t nxrt_look_task(void *handle, int32_t at, int32_t which) {
 
 const char *nxrt_look_text(void *handle, int32_t at, int32_t which) {
     NxSeen *one = &((NxLook *)handle)->seen[at];
-    return which == 0 ? one->label : one->peer;
+    return which == 0 ? one->label : which == 1 ? one->peer : one->trace;
 }
 
 void nxrt_look_free(void *handle) {

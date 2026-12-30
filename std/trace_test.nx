@@ -1,0 +1,736 @@
+// Spans that are collected in the program itself: of its own work, of
+// servers and clients in it, and of what is sent to a collector.
+
+import "std/encoding/json"
+import "std/inspect"
+import "std/io"
+import "std/log"
+import "std/net"
+import "std/net/http"
+import "std/net/http2"
+import "std/sync"
+import "std/task"
+import "std/time"
+import "std/trace"
+import "std/trace/otlp"
+
+struct Kept {
+    all: sync.Mutex<List<trace.Ended>>,
+    lost: sync.Atomic,
+}
+
+fn copy_all(batch: &trace.Batch) -> List<trace.Ended> {
+    clone(&batch.spans)
+}
+
+fn add_all(all: &mut List<trace.Ended>, more: List<trace.Ended>) -> i32 {
+    for one in &more {
+        list_push(all, clone(one))
+    }
+    0
+}
+
+fn keep(kept: &Shared<Kept>, batch: &trace.Batch) {
+    sync.with(&kept.all, copy_all(batch), add_all)
+    sync.add(&kept.lost, batch.lost)
+}
+
+fn kept() -> Shared<Kept> {
+    shared_new(Kept { all: sync.mutex(list_new()), lost: sync.atomic(0) })
+}
+
+fn opened(kept: &Shared<Kept>, options: trace.Options) -> trace.Tracer {
+    match trace.open_with(bind(clone(kept), keep), options) {
+        Result.Ok(tracer) => tracer,
+        Result.Err(e) => {
+            print(&e.message)
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn end(tracer: trace.Tracer) {}
+
+fn see(all: &mut List<trace.Ended>, unused: i32) -> List<trace.Ended> {
+    clone(all)
+}
+
+fn spans(kept: &Shared<Kept>) -> List<trace.Ended> {
+    sync.with(&kept.all, 0, see)
+}
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+fn has(text: &String, part: &String) -> bool {
+    for at in 0..string_len(text) - string_len(part) + 1 {
+        if string_eq(&string_slice(text, at, at + string_len(part)), part) {
+            return true
+        }
+    }
+    false
+}
+
+// The one span with this name.
+fn named(all: &List<trace.Ended>, name: str) -> trace.Ended {
+    let mut found: Option<trace.Ended> = Option.None
+    for one in &all {
+        if is(&one.name, name) {
+            found = Option.Some(clone(one))
+        }
+    }
+    match found {
+        Option.Some(one) => one,
+        Option.None => {
+            print(name)
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn value_of(one: &trace.Ended, name: str) -> String {
+    for pair in &one.values {
+        if is(&pair.name, name) {
+            let value = &pair.value
+            return match value {
+                trace.Value.Text(text) => string_clone(text),
+                trace.Value.Int(number) => {
+                    let mut out = string_new()
+                    string_push_int(&mut out, number)
+                    out
+                },
+                trace.Value.Flag(yes) => string_from(if yes { "true" } else { "false" }),
+            }
+        }
+    }
+    string_new()
+}
+
+fn why(one: &trace.Ended) -> String {
+    let failed = &one.failed
+    match failed {
+        Option.Some(reason) => string_clone(reason),
+        Option.None => string_new(),
+    }
+}
+
+fn some(text: Option<String>) -> String {
+    match text {
+        Option.Some(text) => text,
+        Option.None => string_new(),
+    }
+}
+
+// ---- in a program ----
+
+fn test_without_a_tracer_nothing_is_traced() {
+    let part = trace.begin("part")
+    trace.text("name", &string_from("value"))
+    trace.fail(&string_from("why"))
+    assert(!trace.on() && !trace.is_kept(&part))
+    assert(string_len(&some(trace.id())) == 0 && string_len(&some(trace.parent())) == 0)
+}
+
+fn leaf(number: i32) {
+    let part = trace.begin("leaf")
+    trace.int("number", number as i64)
+}
+
+fn branch(number: i32) {
+    let part = trace.begin("branch")
+    let group = task.group()
+    task.start_with(&group, number, leaf)
+}
+
+fn test_a_task_is_in_the_span_that_started_it() {
+    let kept = kept()
+    let tracer = opened(&kept, trace.options())
+    {
+        let whole = trace.begin("whole")
+        trace.text("who", &string_from("ann"))
+        trace.text("who", &string_from("bob"))
+        trace.flag("new", true)
+        {
+            let group = task.group()
+            task.start_with(&group, 7, branch)
+        }
+        // Back in it, after what was inside.
+        trace.int("after", 1)
+    }
+    {
+        let other = trace.begin("other")
+    }
+    assert(string_len(&some(trace.id())) == 0)
+    end(tracer)
+    let all = spans(&kept)
+    assert(list_len(&all) == 4)
+    let whole = named(&all, "whole")
+    let branch = named(&all, "branch")
+    let leaf = named(&all, "leaf")
+    let other = named(&all, "other")
+    assert(string_len(&whole.trace) == 32 && string_len(&whole.id) == 16 && string_len(&whole.parent) == 0)
+    assert(string_eq(&branch.parent, &whole.id) && string_eq(&leaf.parent, &branch.id))
+    assert(string_eq(&branch.trace, &whole.trace) && string_eq(&leaf.trace, &whole.trace))
+    assert(!string_eq(&other.trace, &whole.trace))
+    assert(is(&value_of(&whole, "who"), "bob") && is(&value_of(&whole, "new"), "true") && is(&value_of(&whole, "after"), "1"))
+    assert(is(&value_of(&leaf, "number"), "7") && list_len(&whole.values) == 3)
+    assert(whole.took >= branch.took && whole.began > 1700000000 * time.SECOND)
+}
+
+fn breaks(unused: &i32) -> i32 {
+    let part = trace.begin("breaks")
+    let empty: List<i32> = list_new()
+    let first = empty[unused]
+    first
+}
+
+fn test_a_failure_marks_the_spans_that_it_ends() {
+    let kept = kept()
+    let tracer = opened(&kept, trace.options())
+    {
+        let outer = trace.begin("outer")
+        match task.attempt(&0, breaks) {
+            Result.Ok(_) => assert(false),
+            Result.Err(_) => {},
+        }
+        // It is over, and the caller is where it was.
+        trace.text("still", &string_from("here"))
+    }
+    {
+        let said = trace.begin("said")
+        trace.fail(&string_from("no stock"))
+    }
+    end(tracer)
+    let all = spans(&kept)
+    assert(string_len(&why(&named(&all, "breaks"))) > 0)
+    assert(string_len(&why(&named(&all, "outer"))) == 0)
+    assert(is(&value_of(&named(&all, "outer"), "still"), "here"))
+    assert(is(&why(&named(&all, "said")), "no stock"))
+}
+
+struct Handed {
+    line: sync.Channel<trace.Span>,
+}
+
+fn ends_it(handed: Shared<Handed>) {
+    match sync.receive(&handed.line) {
+        Option.Some(span) => {},
+        Option.None => assert(false),
+    }
+}
+
+fn hand_on(handed: &Shared<Handed>) {
+    let span = trace.begin("handed")
+    sync.send(&handed.line, span)
+}
+
+// A span may end elsewhere, or after the one around it.
+fn test_a_span_that_another_task_ends() {
+    let kept = kept()
+    let tracer = opened(&kept, trace.options())
+    let handed = shared_new(Handed { line: sync.channel(1) })
+    {
+        let around = trace.begin("around")
+        let id = some(trace.span_id())
+        hand_on(&handed)
+        {
+            let group = task.group()
+            task.start_with(&group, clone(&handed), ends_it)
+        }
+        let around = around
+    }
+    assert(string_len(&some(trace.id())) == 0)
+    end(tracer)
+    let all = spans(&kept)
+    assert(list_len(&all) == 2)
+    assert(string_eq(&named(&all, "handed").parent, &named(&all, "around").id))
+}
+
+fn test_values_are_cleaned_and_bounded() {
+    let kept = kept()
+    let tracer = opened(&kept, trace.options())
+    {
+        let part = trace.begin("part")
+        let mut bad = string_from("a")
+        string_push(&mut bad, 255)
+        string_push(&mut bad, 0)
+        string_push_str(&mut bad, "\nไ")
+        trace.text("bad", &bad)
+        let mut long = string_new()
+        for _ in 0..3000 {
+            string_push_str(&mut long, "ไ")
+        }
+        trace.text("long", &long)
+        for number in 0..100 {
+            let mut name = string_from("n")
+            string_push_int(&mut name, number as i64)
+            trace.text_of(&part, "last", &name)
+        }
+    }
+    end(tracer)
+    let part = named(&spans(&kept), "part")
+    assert(is(&value_of(&part, "bad"), "a??\nไ"))
+    assert(string_len(&value_of(&part, "long")) == 2046)
+    assert(is(&value_of(&part, "last"), "n99") && list_len(&part.values) == 3)
+    match json.parse(&json.write(&otlp.encode("test", &trace.Batch { spans: spans(&kept), lost: 0 }))) {
+        Result.Ok(_) => {},
+        Result.Err(_) => assert(false),
+    }
+}
+
+fn test_a_full_queue_counts_what_it_leaves_out() {
+    let kept = kept()
+    let mut options = trace.options()
+    options.room = 10
+    options.wait = time.HOUR
+    let tracer = opened(&kept, options)
+    // There is one tracer at a time.
+    match trace.open(bind(clone(&kept), keep)) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    for _ in 0..25 {
+        let part = trace.begin("part")
+    }
+    let before = time.steady()
+    end(tracer)
+    assert(time.steady() - before < 5 * time.SECOND)
+    assert(list_len(&spans(&kept)) == 10 && sync.load(&kept.lost) == 15)
+}
+
+fn test_one_trace_in_so_many() {
+    let kept = kept()
+    let mut options = trace.options()
+    options.one_in = 0
+    let tracer = opened(&kept, options)
+    {
+        let part = trace.begin("part")
+        // It has a number for the log, and says that nobody keeps it.
+        let parent = some(trace.parent())
+        assert(string_len(&parent) == 55 && is(&string_slice(&parent, 52, 55), "-02"))
+        let id = some(trace.id())
+        let inner = trace.begin("inner")
+        assert(string_eq(&some(trace.id()), &id) && string_eq(&some(trace.parent()), &parent))
+    }
+    end(tracer)
+    assert(list_len(&spans(&kept)) == 0)
+
+    options = trace.options()
+    options.one_in = 4
+    let tracer = opened(&kept, options)
+    for _ in 0..2000 {
+        let part = trace.begin("part")
+        let inner = trace.begin("inner")
+    }
+    end(tracer)
+    // Whole or not at all; about 500 of each.
+    let count = list_len(&spans(&kept))
+    assert(count % 2 == 0 && count > 700 && count < 1300)
+}
+
+fn quits(unused: &i32, batch: &trace.Batch) {
+    assert(unused == 1)
+}
+
+fn test_a_sink_that_fails_does_not_end_the_tracer() {
+    match trace.open(bind(0, quits)) {
+        Result.Ok(tracer) => {
+            let part = trace.begin("part")
+        },
+        Result.Err(_) => assert(false),
+    }
+    let kept = kept()
+    end(opened(&kept, trace.options()))
+}
+
+fn waits(line: Shared<sync.Channel<i32>>) {
+    sync.receive(&*line)
+}
+
+fn traces_of(count: i32) -> i32 {
+    let mut found = 0
+    for one in &inspect.look(100).tasks {
+        if string_len(&one.trace) > 0 {
+            found += 1
+        }
+    }
+    found
+}
+
+fn test_a_look_and_a_log_name_the_trace() {
+    let kept = kept()
+    let tracer = opened(&kept, trace.options())
+    let line: Shared<sync.Channel<i32>> = shared_new(sync.channel(1))
+    let logger = log.new()
+    let group = task.group()
+    {
+        let part = trace.begin("part")
+        task.start_with(&group, clone(&line), waits)
+        {
+            // Not for what outlives it.
+            let away = trace.outside()
+            assert(string_len(&some(trace.id())) == 0)
+            task.start_with(&group, clone(&line), waits)
+        }
+        while inspect.look(0).waiting < 3 {
+            time.sleep(time.MILLISECOND)
+        }
+        // This task and one of the two.
+        assert(traces_of(0) == 2)
+        let mut wanted = string_from("1970-01-01T00:00:00Z INFO hello n=1 trace_id=")
+        string_append(&mut wanted, &some(trace.id()))
+        string_push_str(&mut wanted, " span_id=")
+        string_append(&mut wanted, &some(trace.span_id()))
+        string_push(&mut wanted, '\n')
+        let mut fields = log.fields()
+        log.int(&mut fields, "n", 1)
+        assert(string_eq(&log.format(&logger, 0, log.Level.Info, "hello", &fields), &wanted))
+        match json.parse(&log.format(&log.json(), 0, log.Level.Info, "hello", &fields)) {
+            Result.Ok(value) => assert(match json.at(&value, "trace_id") {
+                Option.Some(_) => true,
+                Option.None => false,
+            }),
+            Result.Err(_) => assert(false),
+        }
+    }
+    assert(is(&log.format(&logger, 0, log.Level.Info, "hello", &log.fields()), "1970-01-01T00:00:00Z INFO hello\n"))
+    task.stop(&group)
+}
+
+// ---- from others ----
+
+const PARENT: str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+
+fn follows(parent: str) -> bool {
+    let part = trace.follow("part", &string_from(parent))
+    is(&some(trace.id()), "4bf92f3577b34da6a3ce929d0e0e4736")
+}
+
+fn state_of(state: &String) -> String {
+    let part = trace.received(trace.Kind.Server, &string_from("part"), &string_from(PARENT), state)
+    trace.headers().state
+}
+
+fn goes_on(state: str) -> String {
+    state_of(&string_from(state))
+}
+
+fn test_the_header_that_a_request_brings() {
+    let kept = kept()
+    let tracer = opened(&kept, trace.options())
+    assert(follows(PARENT))
+    // Not kept there, so not here.
+    assert(follows("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00"))
+    // A later version, with more behind.
+    assert(follows("cc-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-what-comes"))
+    assert(follows("cc-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"))
+    // Each of these is wrong, and a new trace begins.
+    assert(!follows(""))
+    assert(!follows("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-more"))
+    assert(!follows("cc-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01.more"))
+    assert(!follows("ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"))
+    assert(!follows("00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01"))
+    assert(!follows("00-00000000000000000000000000000000-00f067aa0ba902b7-01"))
+    assert(!follows("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"))
+    assert(!follows("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0x"))
+    assert(!follows("00_4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"))
+    assert(!follows("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7"))
+    // What comes beside it for others goes on without its spaces, or, if a
+    // part of it is wrong, not at all.
+    assert(is(&goes_on("a=1 ,\tb@c=x y,,2=3"), "a=1,b@c=x y,2=3"))
+    assert(is(&goes_on("a=1,B=2"), "") && is(&goes_on("a=1=2"), "") && is(&goes_on("a="), "") && is(&goes_on("@a=1"), "") && is(&goes_on("a"), ""))
+    let mut many = string_new()
+    for number in 0..33 {
+        string_push(&mut many, 'k')
+        string_push_int(&mut many, number as i64)
+        string_push_str(&mut many, "=1,")
+    }
+    assert(is(&state_of(&many), "") && string_len(&state_of(&string_slice(&many, 0, 10))) > 0)
+    end(tracer)
+    let all = spans(&kept)
+    assert(list_len(&all) == 21)
+    assert(is(&all[0].parent, "00f067aa0ba902b7") && string_len(&all[3].parent) == 0)
+
+    // A server for everyone does not let them choose.
+    let mut options = trace.options()
+    options.follow = false
+    let tracer = opened(&kept, options)
+    assert(!follows(PARENT))
+}
+
+// ---- servers and clients ----
+
+fn listener() -> net.Listener {
+    match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn at(port: i32, target: str) -> String {
+    let mut url = string_from("http://127.0.0.1:")
+    string_push_int(&mut url, port as i64)
+    string_push_str(&mut url, target)
+    url
+}
+
+struct Shop {
+    port: i32,
+    two: Option<http2.Client>,
+}
+
+// Asks the same server for the price.
+fn order(shop: &Shop, request: &mut http.Request) -> http.Response {
+    let url = at(shop.port, "/price/7?token=secret")
+    let two = &shop.two
+    let result = match two {
+        Option.Some(client) => http2.get(client, &url),
+        Option.None => http.get(&http.client(), &url),
+    }
+    match result {
+        Result.Ok(response) => http.text(200, "ordered"),
+        Result.Err(e) => {
+            print(&e.message)
+            http.status_only(502)
+        },
+    }
+}
+
+// Gives back what it was sent.
+fn price(unused: &i32, request: &mut http.Request) -> http.Response {
+    let mut out = string_new()
+    for header in &request.headers {
+        if is(&header.name, "traceparent") || is(&header.name, "tracestate") {
+            string_append(&mut out, &header.value)
+            string_push(&mut out, ' ')
+        }
+    }
+    http.respond(200, "text/plain", out)
+}
+
+fn broken(unused: &i32, request: &mut http.Request) -> http.Response {
+    assert(unused == 1)
+    http.status_only(200)
+}
+
+struct Serving {
+    listener: net.Listener,
+    shop: Shop,
+    two: bool,
+}
+
+fn serve(serving: Serving) {
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/order/:id", bind(serving.shop, order))
+    http.route(&mut router, "GET", "/price/:id", bind(0, price))
+    http.route(&mut router, "GET", "/broken", bind(0, broken))
+    if serving.two {
+        http2.run(serving.listener, http.handler(router), http2.limits())
+    } else {
+        http.run(serving.listener, http.handler(router), http.limits())
+    }
+}
+
+fn got(result: Result<http.Response, io.Error>) -> http.Response {
+    match result {
+        Result.Ok(response) => response,
+        Result.Err(e) => {
+            print(&e.message)
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn through(two: bool) {
+    let kept = kept()
+    let tracer = opened(&kept, trace.options())
+    let listener = listener()
+    let port = net.port(&listener)
+    let group = task.group()
+    let shop = Shop { port: port, two: if two { Option.Some(http2.client(http2.client_options())) } else { Option.None } }
+    task.start_with(&group, Serving { listener: listener, shop: shop, two: two }, serve)
+    let client = http.client()
+    let mut headers: List<http.Header> = list_new()
+    list_push(&mut headers, http.Header { name: string_from("traceparent"), value: string_from(PARENT) })
+    list_push(&mut headers, http.Header { name: string_from("tracestate"), value: string_from("other=1") })
+    let ordered = got(http.fetch(&client, "GET", &at(port, "/order/12?name=ann"), &headers, &string_new()))
+    assert(ordered.status == 200)
+    // The caller is in no trace here, and what it says itself is sent.
+    let sent = got(http.fetch(&client, "GET", &at(port, "/price/1"), &headers, &string_new()))
+    assert(string_eq(&sent.body, &string_from("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01 other=1 ")))
+    assert(got(http.get(&client, &at(port, "/broken"))).status == 500)
+    assert(got(http.get(&client, &at(port, "/nothing/here"))).status == 404)
+    task.stop(&group)
+    task.wait(&group)
+    end(tracer)
+
+    let all = spans(&kept)
+    let order = named(&all, "GET /order/:id")
+    assert(is(&order.trace, "4bf92f3577b34da6a3ce929d0e0e4736") && is(&order.parent, "00f067aa0ba902b7") && is(&order.state, "other=1"))
+    assert(is(&value_of(&order, "http.route"), "/order/:id") && is(&value_of(&order, "url.path"), "/order/12"))
+    assert(is(&value_of(&order, "http.response.status_code"), "200") && is(&value_of(&order, "http.request.method"), "GET"))
+    let mut asked = 0
+    let mut priced = 0
+    let mut lost = 0
+    for one in &all {
+        if string_eq(&one.parent, &order.id) {
+            // The client in the handler, and then the server that it asked.
+            asked += 1
+            assert(is(&one.name, "GET") && is(&value_of(one, "server.address"), "127.0.0.1") && is(&one.state, "other=1"))
+            for other in &all {
+                if string_eq(&other.parent, &one.id) {
+                    priced += 1
+                    assert(is(&other.name, "GET /price/:id") && string_eq(&other.trace, &order.trace))
+                }
+            }
+        }
+        if is(&one.name, "GET") && string_len(&one.parent) == 0 {
+            // No route: the name does not have the path in it.
+            lost += 1
+            assert(is(&value_of(one, "url.path"), "/nothing/here"))
+        }
+        for pair in &one.values {
+            let text = value_of(one, "url.path")
+            assert(!has(&text, &string_from("secret")) && !has(&text, &string_from("ann")))
+        }
+    }
+    assert(asked == 1 && priced == 1 && lost == 1)
+    let broken = named(&all, "GET /broken")
+    assert(is(&value_of(&broken, "http.response.status_code"), "500") && string_len(&why(&broken)) > 0)
+}
+
+fn test_a_request_through_two_servers() {
+    through(false)
+}
+
+fn test_a_request_through_two_servers_over_http2() {
+    through(true)
+}
+
+// The client that a server keeps is not a part of the first request.
+fn test_the_connection_of_a_client_is_in_no_trace() {
+    let listener = listener()
+    let port = net.port(&listener)
+    let kept = kept()
+    let tracer = opened(&kept, trace.options())
+    let group = task.group()
+    task.start_with(&group, Serving { listener: listener, shop: Shop { port: port, two: Option.None }, two: true }, serve)
+    let client = http2.client(http2.client_options())
+    {
+        let part = trace.begin("part")
+        let sent = got(http2.get(&client, &at(port, "/price/1")))
+        assert(has(&sent.body, &some(trace.id())) && !has(&sent.body, &some(trace.span_id())))
+        // Only this task is in it.
+        assert(traces_of(0) == 1)
+        let box = net.mailbox(10)
+        let to = net.sender(&box)
+        let call = match http2.open(&client, "GET", &at(port, "/price/2"), &list_new(), box) {
+            Result.Ok(call) => call,
+            Result.Err(_) => {
+                assert(false)
+                loop {}
+            }
+        }
+        net.finish(&to)
+        // The caller is not in what it has only begun.
+        trace.text("own", &string_from("yes"))
+        let mut response = got(http2.answer(call))
+        assert(response.status == 200)
+    }
+    task.stop(&group)
+    task.wait(&group)
+    end(tracer)
+    let all = spans(&kept)
+    let part = named(&all, "part")
+    assert(is(&value_of(&part, "own"), "yes"))
+    let mut asked = 0
+    for one in &all {
+        if string_eq(&one.parent, &part.id) {
+            asked += 1
+            assert(is(&value_of(one, "http.response.status_code"), "200"))
+        }
+    }
+    assert(asked == 2)
+}
+
+// ---- to a collector ----
+
+struct Collected {
+    bodies: sync.Channel<String>,
+    paths: sync.Channel<String>,
+}
+
+fn take_in(collected: &Shared<Collected>, request: &mut http.Request) -> http.Response {
+    sync.send(&collected.paths, string_clone(&request.path))
+    sync.send(&collected.bodies, string_clone(&request.body))
+    http.text(200, "{}")
+}
+
+struct Collector {
+    listener: net.Listener,
+    collected: Shared<Collected>,
+}
+
+fn collect(collector: Collector) {
+    http.run(collector.listener, bind(collector.collected, take_in), http.limits())
+}
+
+fn test_what_a_collector_is_sent() {
+    let listener = listener()
+    let port = net.port(&listener)
+    let collected = shared_new(Collected { bodies: sync.channel(10), paths: sync.channel(10) })
+    let group = task.group()
+    task.start_with(&group, Collector { listener: listener, collected: clone(&collected) }, collect)
+    match trace.open(otlp.sender("shop", &at(port, "/"))) {
+        Result.Ok(tracer) => {
+            let part = trace.follow("part", &string_from(PARENT))
+            trace.int("count", 9007199254740993)
+            trace.fail(&string_from("why"))
+        },
+        Result.Err(_) => assert(false),
+    }
+    assert(is(&some(sync.receive(&collected.paths)), "/v1/traces"))
+    let body = some(sync.receive(&collected.bodies))
+    for part in &parts() {
+        if !has(&body, part) {
+            print(part)
+            print(&body)
+            assert(false)
+        }
+    }
+    task.stop(&group)
+}
+
+fn parts() -> List<String> {
+    let mut all: List<String> = list_new()
+    list_push(&mut all, string_from("{\"key\":\"service.name\",\"value\":{\"stringValue\":\"shop\"}}"))
+    list_push(&mut all, string_from("\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\""))
+    list_push(&mut all, string_from("\"parentSpanId\":\"00f067aa0ba902b7\""))
+    list_push(&mut all, string_from("\"kind\":2"))
+    list_push(&mut all, string_from("{\"key\":\"count\",\"value\":{\"intValue\":\"9007199254740993\"}}"))
+    list_push(&mut all, string_from("\"status\":{\"code\":2,\"message\":\"why\"}"))
+    all
+}
+
+// A collector that is away costs its batch and holds nothing up for long.
+fn test_a_collector_that_is_away() {
+    let port = {
+        let gone = listener()
+        net.port(&gone)
+    }
+    let before = time.steady()
+    match trace.open(otlp.sender("shop", &at(port, ""))) {
+        Result.Ok(tracer) => {
+            let part = trace.begin("part")
+        },
+        Result.Err(_) => assert(false),
+    }
+    assert(time.steady() - before < 6 * time.SECOND)
+}

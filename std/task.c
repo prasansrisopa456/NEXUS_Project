@@ -27,6 +27,10 @@ int32_t nxrt_task_start(void (*entry)(void *), void *context);
 void nxrt_task_yield(void);
 void nxrt_purpose(int32_t why, int64_t on);
 int64_t nxrt_stop_number(void *stop);
+void *nxrt_traced(void);
+void *nxrt_traced_retain(void *traced);
+void nxrt_traced_release(void *traced);
+void nxrt_traced_enter(void *traced);
 void nxrt_label(const char *a, int32_t a_count, const char *b, int32_t b_count);
 int32_t nxrt_labelled(void);
 int32_t nxrt_watched(void);
@@ -78,6 +82,14 @@ int32_t nxtask_label_request(const char *method, int32_t method_count, const cha
     nxrt_label(method, method_count, path, path_count);
     return 1;
 }
+
+// The trace that the caller is in (`std/trace`), or NULL: a task that it
+// starts is in it too, and holds a share of it from the start on.
+void *nxtask_traced(void) { return nxrt_traced_retain(nxrt_traced()); }
+void nxtask_traced_enter(void *traced) {
+    if (traced != NULL) nxrt_traced_enter(traced);
+}
+void nxtask_traced_release(void *traced) { nxrt_traced_release(traced); }
 
 // The limit on the time of one call, which the runtime keeps.
 int64_t nxtask_limit_enter(int64_t wait) { return nxrt_limit_enter(wait); }

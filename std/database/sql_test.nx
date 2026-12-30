@@ -2,6 +2,8 @@
 // what it was asked. A real database is tested in `packages/sqlite`.
 
 import "std/database/sql"
+import "std/sync"
+import "std/trace"
 
 struct Written {
     statements: List<String>,
@@ -324,4 +326,56 @@ fn test_run_and_rows_end_the_statement_too() {
         Result.Err(error) => {},
     }
     assert(on.started == 4 && on.ended == 4)
+}
+
+struct Told {
+    spans: sync.Channel<List<trace.Ended>>,
+}
+
+fn hear(told: &Shared<Told>, batch: &trace.Batch) {
+    sync.send(&told.spans, clone(&batch.spans))
+}
+
+fn end(tracer: trace.Tracer) {}
+
+// The text of the source is in the span. What was given to it is not, and
+// neither is the message, in which a database may repeat it.
+fn test_a_statement_is_a_span_without_its_values() {
+    let told = shared_new(Told { spans: sync.channel(4) })
+    let tracer = match trace.open(bind(clone(&told), hear)) {
+        Result.Ok(tracer) => tracer,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+    {
+        let whole = trace.begin("whole")
+        let mut on = written("")
+        let mut with = sql.params()
+        sql.text(&mut with, &string_from("ann"))
+        sql.rows(&mut on, &sql.statement("SELECT n FROM t WHERE name = ?"), &with)
+        on.fails_at = 1
+        sql.run(&mut on, &sql.statement("insert INTO t VALUES (?)"), &with)
+    }
+    end(tracer)
+    let spans = match sync.receive(&told.spans) {
+        Option.Some(spans) => spans,
+        Option.None => list_new(),
+    }
+    assert(list_len(&spans) == 3)
+    let read = &spans[0]
+    let wrote = &spans[1]
+    assert(string_eq(&read.name, &string_from("SELECT")) && string_eq(&wrote.name, &string_from("insert")))
+    assert(string_eq(&read.parent, &spans[2].id) && list_len(&read.values) == 1)
+    let text = &read.values[0].value
+    match text {
+        trace.Value.Text(text) => assert(string_eq(text, &string_from("SELECT n FROM t WHERE name = ?"))),
+        _ => assert(false),
+    }
+    let failed = &wrote.failed
+    match failed {
+        Option.Some(reason) => assert(string_eq(reason, &string_from("constraint 19"))),
+        Option.None => assert(false),
+    }
 }

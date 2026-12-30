@@ -1,4 +1,4 @@
-<!-- source: 549bb1aaa3c478bc -->
+<!-- source: 0eb50ae0f3659eaf -->
 ### ชนิดข้อมูล
 
 #### Inspector

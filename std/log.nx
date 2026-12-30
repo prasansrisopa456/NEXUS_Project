@@ -15,6 +15,9 @@
 //
 //     {"time":"2026-12-26T09:30:01Z","level":"info","msg":"request","path":"/users","status":200}
 //
+// A line that is written inside a trace (`std/trace`) ends with its number
+// and that of the span, `trace_id` and `span_id`.
+//
 // Lines go to standard error, each in one write, so the lines of two
 // threads do not mix. A `Logger` holds nothing that changes, so every
 // thread can have it.
@@ -22,6 +25,8 @@
 import "std/encoding/json"
 import "std/os"
 import "std/time"
+
+extern "trace.c" "pthread" fn nxtrace_text(span: Ptr, which: i32, into: Ptr) -> i32
 
 /// How much a line matters.
 pub enum Level {
@@ -125,11 +130,30 @@ pub fn writes(logger: &Logger, level: Level) -> bool {
     rank(&level) >= rank(&logger.least)
 }
 
+// What a line has when nobody gave it more: the numbers of the trace that
+// the task is in.
+fn traced() -> Fields {
+    let mut all = fields()
+    for which in 0..2 {
+        let mut digits = string_new()
+        unsafe {
+            let count = nxtrace_text(ptr_null(), which, string_spare(&mut digits, 32))
+            string_added(&mut digits, count)
+        }
+        if string_len(&digits) == 0 {
+            return all
+        }
+        text(&mut all, if which == 0 { "trace_id" } else { "span_id" }, &digits)
+    }
+    all
+}
+
 /// The line as it would be written, with its end of line, for the time
 /// `unix`. This is what the other functions write; it is here for
 /// tests and for a program that sends its lines elsewhere.
 pub fn format(logger: &Logger, unix: i64, level: Level, message: str, fields: &Fields) -> String {
     let stamp = time.rfc3339(unix)
+    let traced = traced()
     let mut line = string_new()
     if logger.json {
         string_push_str(&mut line, "{\"time\":\"")
@@ -144,6 +168,12 @@ pub fn format(logger: &Logger, unix: i64, level: Level, message: str, fields: &F
         string_push_str(&mut line, "\",\"msg\":")
         string_append(&mut line, &quoted(&string_from(message)))
         for field in &fields.all {
+            string_push(&mut line, ',')
+            string_append(&mut line, &quoted(&field.name))
+            string_push(&mut line, ':')
+            string_append(&mut line, &field.encoded)
+        }
+        for field in &traced.all {
             string_push(&mut line, ',')
             string_append(&mut line, &quoted(&field.name))
             string_push(&mut line, ':')
@@ -164,6 +194,12 @@ pub fn format(logger: &Logger, unix: i64, level: Level, message: str, fields: &F
             string_push(&mut line, if byte == '\n' || byte == '\r' { ' ' } else { byte })
         }
         for field in &fields.all {
+            string_push(&mut line, ' ')
+            string_append(&mut line, &field.name)
+            string_push(&mut line, '=')
+            string_append(&mut line, &field.plain)
+        }
+        for field in &traced.all {
             string_push(&mut line, ' ')
             string_append(&mut line, &field.name)
             string_push(&mut line, '=')
