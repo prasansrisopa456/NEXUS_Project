@@ -1,0 +1,65 @@
+// Asks for several pages at once: those of one server go over one
+// connection, which is opened by the first and shared by all.
+//
+//     nexus build examples/http2/client.nx -o client
+//     ./client https://www.example.com/ https://nghttp2.org/
+//
+// And with `nexus run examples/http2/server.nx` in another terminal:
+//
+//     ./client http://localhost:8080/slow http://localhost:8080/hello
+//
+// A URL of `https://` is asked in the version that the server speaks; one
+// of `http://` is asked in HTTP/2 without TLS, which only a server that is
+// known to speak it understands.
+
+import "std/io"
+import "std/net/http2"
+import "std/net/https2"
+import "std/os"
+import "std/task"
+import "std/time"
+
+struct Page {
+    client: Shared<http2.Client>,
+    url: String,
+    begun: i64,
+}
+
+// The status, the size, and the time that it took, or why there is none.
+fn ask(page: Page) {
+    let mut line = clone(&page.url)
+    match http2.get(&*page.client, &page.url) {
+        Result.Ok(answer) => {
+            string_push_str(&mut line, ": ")
+            string_push_int(&mut line, answer.status as i64)
+            string_push_str(&mut line, ", ")
+            string_push_int(&mut line, string_len(&answer.body) as i64)
+            string_push_str(&mut line, " bytes, after ")
+            string_push_int(&mut line, (time.steady() - page.begun) / time.MILLISECOND)
+            string_push_str(&mut line, " ms\n")
+        },
+        Result.Err(error) => {
+            string_push_str(&mut line, ": ")
+            string_append(&mut line, &error.message)
+            string_push(&mut line, '\n')
+        },
+    }
+    os.write_out(&line)
+}
+
+fn main() -> i32 {
+    let urls = os.args()
+    // The first is the name of the program.
+    if list_len(&urls) < 2 {
+        print("name one or more URLs")
+        return 1
+    }
+    let client = shared_new(https2.client(http2.client_options()))
+    let begun = time.steady()
+    let group = task.group()
+    for i in 1..list_len(&urls) {
+        task.start_with(&group, Page { client: clone(&client), url: clone(&urls[i]), begun: begun }, ask)
+    }
+    task.wait(&group)
+    0
+}

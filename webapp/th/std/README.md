@@ -1,4 +1,4 @@
-<!-- source: 51efda21445f574e -->
+<!-- source: 53ec20601e7755b4 -->
 # ไลบรารีมาตรฐาน
 
 `std` มาพร้อมกับ compiler โปรแกรม import module ด้วย path ของมัน และไม่ต้องมีทั้ง `require` และ `nexus.mod`:
@@ -50,8 +50,8 @@ compiler หาไลบรารีใน directory ที่ `NEXUS_STD` ร�
 | [`std/net`](#stdnet) | TCP, UDP และ address ของชื่อ |
 | [`std/net/http`](#stdnethttp) | server HTTP/1.1, router และ client |
 | [`std/net/https`](#stdnethttps) | server และ client ตัวนั้นบน TLS |
-| [`std/net/http2`](#stdnethttp2) | handler ชุดเดียวกันบน HTTP/2 และ HTTP/1.1 พอร์ตเดียวกัน |
-| [`std/net/https2`](#stdnethttps2) | server ตัวนั้นบน TLS สำหรับ browser |
+| [`std/net/http2`](#stdnethttp2) | handler ชุดเดียวกันบน HTTP/2 และ HTTP/1.1 พอร์ตเดียวกัน และ client |
+| [`std/net/https2`](#stdnethttps2) | server และ client ตัวนั้นบน TLS สำหรับ browser และเว็บ |
 | [`std/net/websocket`](#stdnetwebsocket-stdnetwss) | WebSocket บน server ตัวนั้น และ client |
 | [`std/net/wss`](#stdnetwebsocket-stdnetwss) | client ของ WebSocket บน TLS |
 | [`std/net/pubsub`](#stdnetpubsub) | ห้องตามชื่อ ส่งหนึ่งข้อความถึงหลายคน |
@@ -533,6 +533,8 @@ item ของ DynamoDB คือ `json.Value` ในรูปแบบที่
 
 protocol ที่ส่งข้อความของหลาย mailbox บน connection เดียว อย่าง HTTP/2 ต้องเก็บ mailbox ตัวอื่นไว้เอง: `also_wake(conn, &box)` ทำให้การ post เข้า `box` ปลุก connection ด้วย, `take_from(&box)` หยิบสิ่งที่ถูก post เข้าไป และ `box_ended(&box)` คือ `mail_ended` ของมัน `also_wake` ให้ false ถ้า connection ไม่มี mailbox จาก `attach`
 
+**connection ที่โปรแกรมเปิดเอง** มี turn ได้เหมือนกัน: `drive(conn, kept, turn)` รัน turn บน task ที่เรียกมัน จนกว่าตัวใดตัวหนึ่งจะบอก `Turn.Close` หรือ task ถูกขอให้หยุด `turn` ได้ connection กับ `kept` แล้วบอกว่าต่อไปเป็นอะไร เหมือน turn ของ `serve_turns` ถ้ามี mailbox task อื่นก็ปลุกมันได้ ตัวนี้จึงมีไว้สำหรับ client ของ protocol ที่ส่ง request ของ task หลายตัวบน connection เดียว
+
 มีกฎสองข้อสำหรับ turn ของ connection ที่มี mailbox turn บน loop ที่เกิดจากข้อความจะไม่มีอะไรให้อ่าน จึงต้องอ่านแบบมีเวลากำกับ (`read_within`) และมันต้องหยิบ mail ของมันก่อนคืน `Turn.Wait`; ขณะที่มันยังมีของของตัวเองที่ต้องเขียนอยู่ จะปล่อย mail ไว้หยิบทีหลังก็ได้
 
 @@code@@
@@ -637,7 +639,41 @@ request ของ connection เดียวกันได้รับคำต
 
 **gRPC** ต้องใช้สิ่งนี้กับ `http.trailers` เพราะ status ของการเรียกไปหลังคำตอบ `examples/http2/grpc.nx` ตอบการเรียกทั้งสี่แบบด้วยโค้ดที่เขียนเอง ที่นี่ไม่มี protobuf
 
-**สิ่งที่มันไม่ทำ** client, ลำดับความสำคัญ (priority) และ push `docs/33-http2.md` บอกว่าขีดจำกัดแต่ละตัวมาจากไหน ตรวจอะไรไปแล้ว และเหลือขั้นไหนบ้าง
+**client** มี connection เดียวต่อหนึ่ง server และ request ของทุก task วิ่งเคียงกันบน connection นี้ ใส่มันใน `Shared` เพื่อส่งให้หลาย task:
+
+    let client = http2.client(http2.client_options())
+    let answer = http2.get(&client, &string_from("http://10.0.0.7:8080/hello"))?
+
+`get(client, url)` และ `fetch(client, method, url, headers, body)` ให้คำตอบทั้งก้อน เหมือนของ `std/net/http` client ตัวนี้ใช้กับ server ที่ไม่มี TLS ซึ่งรู้อยู่แล้วว่าพูด HTTP/2; สำหรับ `https://` มี `https2.client` อยู่ด้านล่าง server เป็นคนบอกเองว่ารับ request พร้อมกันได้กี่ตัว ตัวที่เกินรอคิว เมื่อ client จบ connection ของมันถูกปิด และสิ่งที่ยังรออยู่ได้ error
+
+error ที่ `untouched(&error)` เป็น true บอกว่า server ยังไม่ได้ทำอะไรกับ request จึงส่งซ้ำได้ไม่ว่ามันจะขออะไร `fetch` ทำให้แล้ว ได้ถึงเก้าครั้งในหนึ่งถึงสามวินาที; request อื่นถูกส่งครั้งเดียว
+
+`client_options()` ให้ค่าเหล่านี้:
+
+| Field | ค่า | คืออะไร |
+|---|---|---|
+| `wait` | 30 วินาที | สำหรับการเชื่อมต่อ และอีกเท่ากันสำหรับ request พร้อมคำตอบ; 0 คือไม่จำกัด |
+| `most` | 16 MiB | body ของคำตอบที่ `get` และ `fetch` ให้ |
+| `head` | 64 KiB | header ของคำตอบ นับเพิ่ม 32 byte ต่อตัว |
+| `idle_time` | 45 วินาที | connection ที่ไม่มี request อยู่ถูกเก็บไว้นานเท่าไร |
+| `ping_after` | 0 คือไม่ใช้ | เมื่อ server ที่ยังมี request ต้องตอบเงียบไปนานเท่านี้ มันถูกถามว่ายังอยู่หรือไม่ และเมื่อเงียบอีกเท่ากัน connection ถูกเลิกใช้ |
+
+**body ที่ส่งไปพร้อมกับที่สร้าง และคำตอบที่อ่านไปพร้อมกับที่มันเข้ามา**: `open` เริ่ม call แบบนี้ และทั้งสองฝั่งเดินพร้อมกันได้
+
+    let box = net.mailbox(65536)
+    let to = net.sender(&box)
+    let call = http2.open(&client, "POST", &url, &headers, box)?
+    net.post_within(&to, message, 10 * time.SECOND)
+    net.finish(&to)
+    let mut response = http2.answer(call)?
+    let after = http.trailers(&mut response)
+    let mut body = http.answer_body(&mut response)
+    // read `body` to its end, and then
+    let fields = http.trailer_fields(&after)
+
+request จบด้วย `net.finish` แม้ตัวที่ไม่มี body ก็ตาม server ส่งได้เร็วเท่าที่มีการอ่าน body เท่านั้น โดยล่วงหน้าได้ 4 MiB ใครที่ปล่อย call, คำตอบ หรือ body ก่อนถึงจุดจบ ถือว่าจบ call นั้น และ server ได้รับแจ้ง นี่คือสิ่งที่การเรียกแบบ gRPC ต้องใช้; `tests/grpc/client.nx` ทำทั้งสี่แบบด้วยโค้ดที่เขียนเอง
+
+**สิ่งที่มันไม่ทำ** ลำดับความสำคัญ (priority) และ push; client ไม่ตาม redirect และเปิด connection เดียวต่อหนึ่ง server `docs/33-http2.md` บอกว่าขีดจำกัดแต่ละตัวมาจากไหน ตรวจอะไรไปแล้ว และเหลือขั้นไหน
 
 ## `std/net/https2`
 
@@ -647,6 +683,13 @@ server ตัวเดียวกันบน TLS ซึ่งเป็นท�
     https2.run(listener, http.handler(router), http2.limits(), config)
 
 handshake เป็นตัวตัดสิน version (ALPN): client ที่เสนอ `h2` ได้คำตอบเป็น HTTP/2 ส่วนตัวที่เสนอ HTTP/1.1 หรือไม่เสนออะไรได้ HTTP/1.1 บนพอร์ตเดียวกัน ถ้า cipher เป็นของ TLS 1.2 ที่ RFC 9113 ห้ามใช้กับ HTTP/2 client จะได้ HTTP/1.1 handshake ต้องเสร็จภายใน `each.head_time` WebSocket ใช้ได้ เพราะ browser เปิด connection แบบ HTTP/1.1 ให้มัน `examples/http2/tls.nx` เป็น server ที่ครบทั้งตัว พร้อมคำสั่งสร้าง certificate สำหรับเครื่องนี้
+
+client คือตัวของ `std/net/http2` สำหรับ URL แบบ `https://` และใช้กับ function ของ module นั้น มันเสนอทั้งสอง version ใน handshake server ที่มีแค่ HTTP/1.1 ถูกถามด้วยแบบนั้นโดย `get` และ `fetch` โดยใช้ connection ใหม่ทุก request:
+
+    let client = https2.client(http2.client_options())
+    let answer = http2.get(&client, &string_from("https://example.com/"))?
+
+`client()` เชื่อ root ของระบบ; `client_with(options, config)` รับค่าที่ `tls.client` สร้าง พร้อม root ของตัวเองหรือ certificate ที่จะแสดง `examples/http2/client.nx` ขอหลายหน้าพร้อมกัน
 
 ## `std/net/websocket`, `std/net/wss`
 
@@ -767,4 +810,4 @@ middleware รับ handler แล้วให้ handler ที่ทำบา
 
 ## สิ่งที่ไม่มีในนี้
 
-แผนใน `docs/24-production-plan.md` บอกว่าอะไรจะมาต่อไป: client ของ HTTP/2, HTTP/3, task ที่มีต้นทุนต่ำ และการทำงานหลายเครื่อง (M6, M7, M11 และ M12) ในบรรดาสิ่งที่ผู้อ่านอาจมองหาในวันนี้: ไม่มีการพิมพ์แบบจัดรูปแบบนอกเหนือจาก `print` และ function กลุ่ม `string_push_...`, ไม่มี time zone แบบเรียกตามชื่อ, ไม่มีการ sort, ไม่มีวิธีจบ task ที่ไม่ดูว่าตัวเองถูกขอให้หยุดหรือไม่ ไม่มีวิธีเริ่มโปรแกรมอื่น ไม่มี gzip แบบทีละส่วน และไม่มี zstd หรือ brotli
+แผนใน `docs/24-production-plan.md` บอกว่าอะไรจะมาต่อไป: HTTP/3, task ที่มีต้นทุนต่ำ และการทำงานหลายเครื่อง (M6, M7, M11 และ M12) ในบรรดาสิ่งที่ผู้อ่านอาจมองหาในวันนี้: ไม่มีการพิมพ์แบบจัดรูปแบบนอกเหนือจาก `print` และ function กลุ่ม `string_push_...`, ไม่มี time zone แบบเรียกตามชื่อ, ไม่มีการ sort, ไม่มีวิธีจบ task ที่ไม่ดูว่าตัวเองถูกขอให้หยุดหรือไม่ ไม่มีวิธีเริ่มโปรแกรมอื่น ไม่มี gzip แบบทีละส่วน และไม่มี zstd หรือ brotli

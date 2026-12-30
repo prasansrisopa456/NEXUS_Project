@@ -41,6 +41,7 @@ extern "net.c" "pthread" fn nxnet_send_to(fd: i32, from: Ptr, count: i32, host: 
 extern "net.c" "pthread" fn nxnet_receive(fd: i32, into: Ptr, room: i32, wait: i64, from: Ptr, from_room: i32) -> i32
 extern "net.c" "pthread" fn nxnet_poller_new() -> i32
 extern "net.c" "pthread" fn nxnet_poller_add(poller: i32, fd: i32, once: bool, writing: bool) -> i32
+extern "net.c" "pthread" fn nxnet_poller_add_both(poller: i32, fd: i32) -> i32
 extern "net.c" "pthread" fn nxnet_poller_next(poller: i32, wait: i64) -> i32
 extern "net.c" "pthread" fn nxnet_poller_remove(poller: i32, fd: i32)
 extern "net.c" "pthread" fn nxnet_woken_code() -> i32
@@ -1798,6 +1799,98 @@ pub fn serve_turns<S>(listener: Listener, turn: Bound<fn(&mut Conn, &mut S, On) 
     let_go(&group, sync.with(&turns.parked, false, end_waiting).gone)
     task.wait(&group)
     unsafe { nxnet_served() }
+}
+
+// The longest wait of `drive`, so that it sees that its task was asked to
+// stop.
+const DRIVE_WAIT: i64 = 100 * time.MILLISECOND
+
+/// The turns of one connection that the program opened, on the task that
+/// calls this: for the client of a protocol that sends for many tasks on
+/// one connection, as HTTP/2 does. `turn` gets the connection and `kept`,
+/// does what can be done now, and says what comes next as a turn of
+/// `serve_turns` on `On.Thread` does. The connection can have a mailbox
+/// (`attach`, `also_wake`), which wakes it for a turn, and one that waits
+/// to write has a turn also when there is something to read.
+///
+/// Returns when a turn says `Turn.Close`, or after the first turn that ran
+/// when the task had been asked to stop. The connection is closed then,
+/// and after it `kept` ends. False, with no turn, if the system has no
+/// room for what the waiting needs.
+pub fn drive<S>(conn: Conn, kept: S, turn: fn(&mut Conn, &mut S) -> Turn) -> bool {
+    let mut kept = kept
+    let mut conn = conn
+    let poller = Poller { fd: unsafe { nxnet_poller_new() } }
+    if poller.fd < 0 {
+        return false
+    }
+    let waker = unsafe { nxnet_waker_new(poller.fd) }
+    if waker < 0 {
+        return false
+    }
+    let bell: Shared<sync.Mutex<Bell>> = shared_new(sync.mutex(Bell { rung: list_new(), waker: waker }))
+    // Closed before the set is, and the connection before both.
+    let ringing = Ringing { bell: clone(&bell) }
+    conn.bell = Option.Some(clone(&bell))
+    let mut asked = false
+    loop {
+        match mail_of(&conn) {
+            Option.Some(mail) => sync.with(&*mail, 0, look),
+            Option.None => {},
+        }
+        let held = unsafe { nxnet_pending(conn.fd) }
+        let mut until: i64 = 0
+        let mut writing = false
+        match turn(&mut conn, &mut kept) {
+            Turn.Close => return true,
+            Turn.Wait => {},
+            Turn.Thread => {},
+            Turn.WaitUntil(time) => until = time,
+            Turn.WaitOrStop(time) => until = time,
+            Turn.WaitToWrite(time) => {
+                until = time
+                writing = true
+            },
+            Turn.Beside(work) => {
+                work()
+                continue
+            },
+        }
+        if asked {
+            return true
+        }
+        // What a layer has read and not given out wakes nobody. As in
+        // `run_turn`, there is another turn while they take some of it.
+        let left = unsafe { nxnet_pending(conn.fd) }
+        if left > 0 && left != held {
+            continue
+        }
+        ring_missed(mail_of(&conn))
+        if writing || unsafe { nxnet_wants_write(conn.fd) != 0 } {
+            unsafe { nxnet_poller_add_both(poller.fd, conn.fd) }
+        } else {
+            unsafe { nxnet_poller_add(poller.fd, conn.fd, true, false) }
+        }
+        loop {
+            let now = time.steady()
+            if until != 0 && now >= until {
+                break
+            }
+            let wait = if until == 0 || until - now > DRIVE_WAIT { DRIVE_WAIT } else { until - now }
+            let came = unsafe { nxnet_poller_next(poller.fd, wait) }
+            if task.stopped() {
+                asked = true
+                break
+            }
+            if came >= 0 {
+                break
+            }
+            if came == unsafe { nxnet_woken_code() } {
+                sync.with(&*bell, 0, take_rung)
+                break
+            }
+        }
+    }
 }
 
 /// Makes `serve` and `serve_turns` return, once the connections that

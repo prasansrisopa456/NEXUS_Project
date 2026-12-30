@@ -1,0 +1,1250 @@
+// The client of HTTP/2: against the server of `std/net/http2`, and against
+// one that is written here frame by frame, so that it can also be a bad
+// one. Over TLS it is in `https2_test.nx`.
+//
+// Every wait has an end, and every test has one too: a client that hangs
+// fails.
+
+import "std/net/http2"
+import "std/net/http"
+import "std/net"
+import "std/io"
+import "std/sync"
+import "std/task"
+import "std/time"
+
+extern "http2_test.c" "pkg:libnghttp2" fn nxh2t_inflater() -> Ptr
+extern "http2_test.c" "pkg:libnghttp2" fn nxh2t_free(inflater: Ptr)
+extern "http2_test.c" "pkg:libnghttp2" fn nxh2t_inflate(inflater: Ptr, from: Ptr, count: i32, into: Ptr, room: i32) -> i32
+extern "http2_test.c" "pkg:libnghttp2" fn nxh2t_end_after(seconds: i32)
+
+const DATA: i32 = 0
+const HEADERS: i32 = 1
+const RST_STREAM: i32 = 3
+const SETTINGS: i32 = 4
+const PUSH_PROMISE: i32 = 5
+const PING: i32 = 6
+const GOAWAY: i32 = 7
+const WINDOW_UPDATE: i32 = 8
+const CONTINUATION: i32 = 9
+const CLOSED: i32 = -1
+
+const END_STREAM: i32 = 1
+const ACK: i32 = 1
+const END_HEADERS: i32 = 4
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+fn has(text: &String, part: str) -> bool {
+    has_all(text, &string_from(part))
+}
+
+fn has_all(text: &String, part: &String) -> bool {
+    let size = string_len(part)
+    for start in 0..string_len(text) - size + 1 {
+        if string_eq(&string_slice(text, start, start + size), part) {
+            return true
+        }
+    }
+    false
+}
+
+// The value ends here.
+fn let_go<T>(value: T) {}
+
+fn filled(count: i32) -> String {
+    let mut bytes = string_new()
+    for i in 0..count {
+        string_push(&mut bytes, 'a' + i % 26)
+    }
+    bytes
+}
+
+fn good(result: Result<http.Response, io.Error>) -> http.Response {
+    match result {
+        Result.Ok(response) => response,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+fn bad(result: Result<http.Response, io.Error>) -> io.Error {
+    match result {
+        Result.Ok(response) => {
+            print(response.status)
+            assert(false)
+            loop {}
+        },
+        Result.Err(error) => error,
+    }
+}
+
+fn header_is(response: &http.Response, name: str, value: str) -> bool {
+    match http.response_header(response, name) {
+        Option.Some(found) => is(found, value),
+        Option.None => false,
+    }
+}
+
+fn local() -> String {
+    string_from("127.0.0.1")
+}
+
+fn listening(port: i32) -> net.Listener {
+    unsafe { nxh2t_end_after(60) }
+    match net.listen(&local(), port) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+fn at(port: i32, target: str) -> String {
+    let mut url = string_from("http://127.0.0.1:")
+    string_push_int(&mut url, port as i64)
+    string_push_str(&mut url, target)
+    url
+}
+
+// ---- the server of `std/net/http2` ----
+
+struct Hall {
+    calls: sync.Atomic,
+    gate: sync.Atomic,
+    waiting: sync.Atomic,
+}
+
+fn hello(request: &mut http.Request) -> http.Response {
+    let mut response = http.text(200, "hello")
+    http.add_header(&mut response, "X-One", "1")
+    response
+}
+
+fn echo(request: &mut http.Request) -> http.Response {
+    http.respond(200, "application/octet-stream", clone(&request.body))
+}
+
+fn tell(request: &mut http.Request) -> http.Response {
+    let mut body = clone(&request.method)
+    string_push(&mut body, ' ')
+    string_append(&mut body, &request.path)
+    string_push(&mut body, '?')
+    string_append(&mut body, &request.query)
+    string_push(&mut body, '\n')
+    for header in &request.headers {
+        string_append(&mut body, &header.name)
+        string_push(&mut body, '=')
+        string_append(&mut body, &header.value)
+        string_push(&mut body, '\n')
+    }
+    http.respond(200, "text/plain", body)
+}
+
+fn empty(request: &mut http.Request) -> http.Response {
+    http.respond(204, "text/plain", string_new())
+}
+
+fn big(request: &mut http.Request) -> http.Response {
+    http.respond(200, "text/plain", filled(3000000))
+}
+
+fn after(request: &mut http.Request) -> http.Response {
+    let mut response = http.respond(200, "text/plain", string_from("body"))
+    http.add_trailer(&http.trailers(&mut response), "x-sum", &string_from("42"))
+    response
+}
+
+fn counted(hall: &Shared<Hall>, request: &mut http.Request) -> http.Response {
+    sync.add(&hall.calls, 1)
+    http.text(200, "counted")
+}
+
+fn wait_here(hall: &Shared<Hall>, request: &mut http.Request) -> http.Response {
+    sync.add(&hall.waiting, 1)
+    while sync.load(&hall.gate) == 0 && !task.stopped() {
+        time.sleep(time.MILLISECOND)
+    }
+    sync.add(&hall.waiting, -1)
+    http.text(200, "waited")
+}
+
+fn is_early(request: &http.Request) -> bool {
+    is(&request.path, "/talk")
+}
+
+struct Talk {
+    body: http.Body,
+    to: net.Sender,
+    after: http.Trailers,
+}
+
+// Says every piece again, until there are no more.
+fn repeat(talk: Talk) {
+    let mut talk = talk
+    loop {
+        let mut piece = string_new()
+        match talk.body.read(&mut piece, 65536) {
+            Result.Ok(read) => if read == 0 {
+                http.add_trailer(&talk.after, "grpc-status", &string_from("0"))
+                break
+            },
+            Result.Err(_) => break,
+        }
+        if !net.post_within(&talk.to, piece, 10 * time.SECOND) {
+            return
+        }
+    }
+    net.finish(&talk.to)
+}
+
+fn talks(group: &Shared<task.Group>, request: &mut http.Request) -> http.Response {
+    let box = net.mailbox(65536)
+    let to = net.sender(&box)
+    let mut response = http.streamed(200, "application/grpc", box)
+    let after = http.trailers(&mut response)
+    assert(task.start_with(&*group, Talk { body: http.body(request), to: to, after: after }, repeat))
+    response
+}
+
+struct Serving {
+    listener: net.Listener,
+    limits: http2.Limits,
+    hall: Shared<Hall>,
+}
+
+fn serve(serving: Serving) {
+    let serving = serving
+    let hall = serving.hall
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/hello", bound(hello))
+    http.route(&mut router, "HEAD", "/hello", bound(hello))
+    http.route(&mut router, "POST", "/echo", bound(echo))
+    http.route(&mut router, "GET", "/tell/*rest", bound(tell))
+    http.route(&mut router, "POST", "/tell/*rest", bound(tell))
+    http.route(&mut router, "GET", "/empty", bound(empty))
+    http.route(&mut router, "GET", "/big", bound(big))
+    http.route(&mut router, "GET", "/after", bound(after))
+    http.route(&mut router, "GET", "/count", bind(clone(&hall), counted))
+    http.route(&mut router, "GET", "/wait", bind(hall, wait_here))
+    http.route(&mut router, "POST", "/talk", bind(shared_new(task.group()), talks))
+    http2.run(serving.listener, http.handler(router), serving.limits)
+}
+
+struct Running {
+    port: i32,
+    group: task.Group,
+    hall: Shared<Hall>,
+}
+
+fn limits() -> http2.Limits {
+    let mut limits = http2.limits()
+    limits.handlers = 16
+    limits.each.connections = 16
+    limits.each.body = 16 * 1024 * 1024
+    limits.bodies = 32 * 1024 * 1024
+    limits.early = Option.Some(bound(is_early))
+    limits
+}
+
+fn start_at(port: i32, limits: http2.Limits) -> Running {
+    let listener = listening(port)
+    let port = net.port(&listener)
+    let hall = shared_new(Hall { calls: sync.atomic(0), gate: sync.atomic(0), waiting: sync.atomic(0) })
+    let group = task.group()
+    assert(task.start_with(&group, Serving { listener: listener, limits: limits, hall: clone(&hall) }, serve))
+    Running { port: port, group: group, hall: hall }
+}
+
+fn start() -> Running {
+    start_at(0, limits())
+}
+
+fn finish(server: Running) {
+    net.stop()
+    task.wait(&server.group)
+    match task.failed(&server.group) {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+    assert(net.open_connections() == 0)
+    unsafe { nxh2t_end_after(0) }
+}
+
+// Waits until `number` is `value`.
+fn until(number: &sync.Atomic, value: i64) {
+    let by = time.steady() + 10 * time.SECOND
+    while sync.load(number) != value {
+        assert(time.steady() < by)
+        time.sleep(time.MILLISECOND)
+    }
+}
+
+fn until_connections(count: i32) {
+    let by = time.steady() + 10 * time.SECOND
+    while net.open_connections() != count {
+        assert(time.steady() < by)
+        time.sleep(time.MILLISECOND)
+    }
+}
+
+// ---- tests with it ----
+
+fn test_an_answer_is_as_the_server_gave_it() {
+    let server = start()
+    let client = http2.client(http2.client_options())
+    let answer = good(http2.get(&client, &at(server.port, "/hello")))
+    assert(answer.status == 200 && is(&answer.body, "hello\n"))
+    assert(header_is(&answer, "x-one", "1") && header_is(&answer, "content-length", "6"))
+
+    let answer = good(http2.get(&client, &at(server.port, "/nowhere")))
+    assert(answer.status == 404)
+
+    let answer = good(http2.get(&client, &at(server.port, "/empty")))
+    assert(answer.status == 204 && string_len(&answer.body) == 0)
+
+    // The length is that of a body that does not come.
+    let answer = good(http2.fetch(&client, "HEAD", &at(server.port, "/hello"), &list_new(), &string_new()))
+    assert(answer.status == 200 && string_len(&answer.body) == 0 && header_is(&answer, "content-length", "6"))
+
+    let mut answer = good(http2.get(&client, &at(server.port, "/after")))
+    assert(is(&answer.body, "body"))
+    let fields = http.trailer_fields(&http.trailers(&mut answer))
+    assert(list_len(&fields) == 1 && is(&fields[0].name, "x-sum") && is(&fields[0].value, "42"))
+
+    assert(net.open_connections() == 1)
+    let_go(client)
+    finish(server)
+}
+
+fn test_a_request_is_as_it_was_asked() {
+    let server = start()
+    let client = http2.client(http2.client_options())
+    let mut headers: List<http.Header> = list_new()
+    list_push(&mut headers, http.Header { name: string_from("X-Two"), value: string_from("a\nb") })
+    // How a message is sent is not for the program to say.
+    list_push(&mut headers, http.Header { name: string_from("Host"), value: string_from("other") })
+    list_push(&mut headers, http.Header { name: string_from("ho\r\nst"), value: string_from("other") })
+    list_push(&mut headers, http.Header { name: string_from("Connection"), value: string_from("close") })
+    list_push(&mut headers, http.Header { name: string_from("Content-Length"), value: string_from("7") })
+    list_push(&mut headers, http.Header { name: string_from("TE"), value: string_from("gzip") })
+    list_push(&mut headers, http.Header { name: string_from("te"), value: string_from("trailers") })
+    let answer = good(http2.fetch(&client, "POST", &at(server.port, "/tell/a%20b?c=d&e"), &headers, &string_from("xyz")))
+    let mut expected = string_from("POST /tell/a b?c=d&e\n")
+    string_push_str(&mut expected, "host=127.0.0.1:")
+    string_push_int(&mut expected, server.port as i64)
+    string_push_str(&mut expected, "\nx-two=a b\nte=trailers\ncontent-length=3\n")
+    if !string_eq(&answer.body, &expected) {
+        print(&answer.body)
+        assert(false)
+    }
+    // A method that sends a body says also that there is none.
+    assert(has(&good(http2.fetch(&client, "POST", &at(server.port, "/tell/"), &list_new(), &string_new())).body, "content-length=0\n"))
+    assert(!has(&good(http2.get(&client, &at(server.port, "/tell/"))).body, "content-length"))
+    let_go(client)
+    finish(server)
+}
+
+fn test_what_cannot_be_asked() {
+    let client = http2.client(http2.client_options())
+    assert(has(&bad(http2.get(&client, &string_from("https://127.0.0.1/"))).message, "std/net/https2"))
+    bad(http2.get(&client, &string_from("ftp://127.0.0.1/")))
+    bad(http2.get(&client, &string_from("")))
+    let mut methods: List<str> = list_new()
+    list_push(&mut methods, "CONNECT")
+    list_push(&mut methods, "GET /")
+    list_push(&mut methods, "")
+    list_push(&mut methods, "A\r\nB")
+    for method in &methods {
+        bad(http2.fetch(&client, method, &string_from("http://127.0.0.1:1/"), &list_new(), &string_new()))
+    }
+}
+
+fn test_large_bodies_go_both_ways() {
+    let server = start()
+    let client = http2.client(http2.client_options())
+    let body = filled(5000000)
+    for i in 0..2 {
+        let answer = good(http2.fetch(&client, "POST", &at(server.port, "/echo"), &list_new(), &body))
+        assert(answer.status == 200 && string_eq(&answer.body, &body))
+    }
+    assert(string_eq(&good(http2.get(&client, &at(server.port, "/big"))).body, &filled(3000000)))
+    let_go(client)
+
+    // An answer that is longer than it may be costs nobody else anything.
+    let mut options = http2.client_options()
+    options.most = 2999999
+    let client = http2.client(options)
+    assert(has(&bad(http2.get(&client, &at(server.port, "/big"))).message, "too long"))
+    assert(is(&good(http2.get(&client, &at(server.port, "/hello"))).body, "hello\n"))
+    assert(net.open_connections() <= 2)
+    let_go(client)
+    finish(server)
+}
+
+struct Asking {
+    client: Shared<http2.Client>,
+    url: String,
+    count: i32,
+}
+
+fn ask_often(asking: Asking) {
+    for i in 0..asking.count {
+        assert(is(&good(http2.get(&*asking.client, &asking.url)).body, "counted\n"))
+    }
+}
+
+fn test_many_tasks_share_a_connection() {
+    // More tasks than the server takes at once.
+    let mut limits = limits()
+    limits.streams = 8
+    let server = start_at(0, limits)
+    let client = shared_new(http2.client(http2.client_options()))
+    let group = task.group()
+    for i in 0..40 {
+        assert(task.start_with(&group, Asking { client: clone(&client), url: at(server.port, "/count"), count: 25 }, ask_often))
+    }
+    task.wait(&group)
+    match task.failed(&group) {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+    assert(sync.load(&server.hall.calls) == 1000)
+    // They all connected at once, and only one of them did.
+    assert(net.open_connections() == 1)
+    let_go(client)
+    finish(server)
+}
+
+fn read_some(body: &mut http.Body) -> String {
+    let mut piece = string_new()
+    match body.read(&mut piece, 65536) {
+        Result.Ok(_) => piece,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            piece
+        },
+    }
+}
+
+fn read_all(body: &mut http.Body) -> String {
+    let mut all = string_new()
+    loop {
+        let piece = read_some(body)
+        if string_len(&piece) == 0 {
+            return all
+        }
+        string_append(&mut all, &piece)
+    }
+}
+
+fn opened(client: &http2.Client, url: &String, box: net.Mailbox) -> http2.Call {
+    match http2.open(client, "POST", url, &list_new(), box) {
+        Result.Ok(call) => call,
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+fn test_both_sides_talk_at_once() {
+    let server = start()
+    let client = http2.client(http2.client_options())
+    let box = net.mailbox(1000000)
+    let to = net.sender(&box)
+    let call = opened(&client, &at(server.port, "/talk"), box)
+    let mut response = good(http2.answer(call))
+    assert(response.status == 200 && header_is(&response, "content-type", "application/grpc"))
+    let after = http.trailers(&mut response)
+    let mut body = http.answer_body(&mut response)
+    for i in 0..100 {
+        let mut message = string_from("message ")
+        string_push_int(&mut message, i as i64)
+        assert(net.post(&to, clone(&message)))
+        assert(string_eq(&read_some(&mut body), &message))
+    }
+    assert(net.post(&to, filled(900000)))
+    net.finish(&to)
+    assert(string_eq(&read_all(&mut body), &filled(900000)))
+    let fields = http.trailer_fields(&after)
+    assert(list_len(&fields) == 1 && is(&fields[0].name, "grpc-status") && is(&fields[0].value, "0"))
+    // It is over, and nothing more is taken for it.
+    assert(!net.post_within(&to, string_from("more"), time.SECOND))
+    let_go(client)
+    finish(server)
+}
+
+fn test_a_request_has_a_time() {
+    let server = start()
+    let mut options = http2.client_options()
+    options.wait = 200 * time.MILLISECOND
+    let client = http2.client(options)
+    let begun = time.steady()
+    let error = bad(http2.get(&client, &at(server.port, "/wait")))
+    let took = time.steady() - begun
+    assert(net.timed_out(&error) && !http2.untouched(&error))
+    assert(took >= 200 * time.MILLISECOND && took < 5 * time.SECOND)
+    sync.store(&server.hall.gate, 1)
+    assert(is(&good(http2.get(&client, &at(server.port, "/hello"))).body, "hello\n"))
+    let_go(client)
+    finish(server)
+}
+
+fn test_a_quiet_connection_is_closed_and_opened_again() {
+    let server = start()
+    let mut options = http2.client_options()
+    options.idle_time = 50 * time.MILLISECOND
+    let client = http2.client(options)
+    for i in 0..3 {
+        assert(is(&good(http2.get(&client, &at(server.port, "/hello"))).body, "hello\n"))
+        until_connections(0)
+    }
+    let_go(client)
+    finish(server)
+}
+
+fn test_a_server_that_stops_and_starts_again() {
+    let server = start()
+    let port = server.port
+    let client = http2.client(http2.client_options())
+    assert(good(http2.get(&client, &at(port, "/hello"))).status == 200)
+    finish(server)
+    let error = bad(http2.get(&client, &at(port, "/hello")))
+    assert(!net.timed_out(&error))
+    // That it was not there is not remembered.
+    let server = start_at(port, limits())
+    assert(good(http2.get(&client, &at(port, "/hello"))).status == 200)
+    let_go(client)
+    finish(server)
+}
+
+fn test_a_call_ends_with_its_client() {
+    let server = start()
+    let client = http2.client(http2.client_options())
+    let box = net.mailbox(100)
+    let to = net.sender(&box)
+    let mut talking = good(http2.answer(opened(&client, &at(server.port, "/talk"), box)))
+    let box = net.mailbox(100)
+    // A request without a body has an end too.
+    net.finish(&net.sender(&box))
+    let waits = match http2.open(&client, "GET", &at(server.port, "/wait"), &list_new(), box) {
+        Result.Ok(call) => call,
+        Result.Err(_) => {
+            assert(false)
+            return
+        },
+    }
+    until(&server.hall.waiting, 1)
+    let_go(client)
+    bad(http2.answer(waits))
+    let mut piece = string_new()
+    match http.answer_body(&mut talking).read(&mut piece, 100) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(!net.timed_out(&error)),
+    }
+    assert(!net.post(&to, string_from("x")))
+    sync.store(&server.hall.gate, 1)
+    finish(server)
+}
+
+// ---- a server that is written here ----
+
+struct Inflater {
+    handle: Ptr,
+}
+
+impl Drop for Inflater {
+    fn drop(self: &mut Inflater) {
+        unsafe { nxh2t_free(self.handle) }
+    }
+}
+
+struct Peer {
+    conn: net.Conn,
+    buffer: String,
+    inflater: Inflater,
+}
+
+struct Frame {
+    kind: i32,
+    flags: i32,
+    stream: i32,
+    payload: String,
+}
+
+struct Told {
+    result: Result<http.Response, io.Error>,
+}
+
+// The client asks from tasks, and the test is the server.
+struct Stage {
+    listener: net.Listener,
+    client: Shared<http2.Client>,
+    group: task.Group,
+    told: Shared<sync.Channel<Told>>,
+}
+
+fn stage(options: http2.ClientOptions) -> Stage {
+    let told: sync.Channel<Told> = sync.channel(8)
+    Stage { listener: listening(0), client: shared_new(http2.client(options)), group: task.group(), told: shared_new(told) }
+}
+
+struct Question {
+    client: Shared<http2.Client>,
+    url: String,
+    body: String,
+    told: Shared<sync.Channel<Told>>,
+}
+
+fn ask_and_tell(question: Question) {
+    let method = if string_len(&question.body) > 0 { "POST" } else { "GET" }
+    let result = http2.fetch(&*question.client, method, &question.url, &list_new(), &question.body)
+    assert(sync.send(&*question.told, Told { result: result }))
+}
+
+fn ask_with(stage: &Stage, target: str, body: String) {
+    assert(task.start_with(&stage.group, Question { client: clone(&stage.client), url: at(net.port(&stage.listener), target), body: body, told: clone(&stage.told) }, ask_and_tell))
+}
+
+fn ask(stage: &Stage, target: str) {
+    ask_with(stage, target, string_new())
+}
+
+fn told(stage: &Stage) -> Result<http.Response, io.Error> {
+    match sync.receive_within(&*stage.told, 10 * time.SECOND) {
+        Option.Some(told) => told.result,
+        Option.None => {
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+fn end(stage: Stage) {
+    task.wait(&stage.group)
+    let_go(stage)
+    unsafe { nxh2t_end_after(0) }
+}
+
+fn push_number(out: &mut String, value: i64, bytes: i32) {
+    let mut shift: i64 = (bytes as i64 - 1) * 8
+    while shift >= 0 {
+        string_push(out, ((value >> shift) & 255) as i32)
+        shift -= 8
+    }
+}
+
+fn number_at(text: &String, at: i32) -> i64 {
+    let mut value: i64 = 0
+    for i in at..at + 4 {
+        value = value * 256 + string_byte(text, i) as i64
+    }
+    value
+}
+
+fn number(value: i64) -> String {
+    let mut out = string_new()
+    push_number(&mut out, value, 4)
+    out
+}
+
+fn setting(name: i32, value: i64) -> String {
+    let mut out = string_new()
+    push_number(&mut out, name as i64, 2)
+    push_number(&mut out, value, 4)
+    out
+}
+
+fn push_frame(out: &mut String, kind: i32, flags: i32, stream: i32, payload: &String) {
+    push_number(out, string_len(payload) as i64, 3)
+    string_push(out, kind)
+    string_push(out, flags)
+    push_number(out, stream as i64, 4)
+    string_append(out, payload)
+}
+
+// False if the client has gone.
+fn send_bytes(peer: &mut Peer, bytes: &String) -> bool {
+    net.write_within(&mut peer.conn, 10 * time.SECOND)
+    match peer.conn.write(bytes) {
+        Result.Ok(_) => true,
+        Result.Err(error) => {
+            assert(!net.timed_out(&error))
+            false
+        },
+    }
+}
+
+fn send(peer: &mut Peer, kind: i32, flags: i32, stream: i32, payload: &String) {
+    let mut out = string_new()
+    push_frame(&mut out, kind, flags, stream, payload)
+    assert(send_bytes(peer, &out))
+}
+
+fn cut(text: &mut String, count: i32) -> String {
+    let first = string_slice(text, 0, count)
+    let rest = string_slice(text, count, string_len(text))
+    exchange(text, rest)
+    first
+}
+
+// Reads until the buffer has `count` bytes. False if the client closed.
+fn fill(peer: &mut Peer, count: i32) -> bool {
+    net.read_within(&mut peer.conn, 10 * time.SECOND)
+    while string_len(&peer.buffer) < count {
+        match peer.conn.read(&mut peer.buffer, 65536) {
+            Result.Ok(read) => if read == 0 {
+                return false
+            },
+            Result.Err(error) => {
+                assert(!net.timed_out(&error))
+                return false
+            },
+        }
+    }
+    true
+}
+
+// The next connection of the client, which begins as RFC 9113 says.
+fn accept_with(stage: &Stage, settings: &String) -> Peer {
+    let mut peer = match net.accept(&stage.listener, 10 * time.SECOND) {
+        Result.Ok(conn) => Peer { conn: conn, buffer: string_new(), inflater: Inflater { handle: unsafe { nxh2t_inflater() } } },
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        },
+    }
+    assert(fill(&mut peer, 24) && is(&cut(&mut peer.buffer, 24), "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"))
+    let first = next(&mut peer)
+    assert(first.kind == SETTINGS && first.flags == 0)
+    let mut out = string_new()
+    push_frame(&mut out, SETTINGS, 0, 0, settings)
+    push_frame(&mut out, SETTINGS, ACK, 0, &string_new())
+    assert(send_bytes(&mut peer, &out))
+    peer
+}
+
+fn accept(stage: &Stage) -> Peer {
+    accept_with(stage, &string_new())
+}
+
+fn next(peer: &mut Peer) -> Frame {
+    if !fill(peer, 9) {
+        return Frame { kind: CLOSED, flags: 0, stream: 0, payload: string_new() }
+    }
+    let head = cut(&mut peer.buffer, 9)
+    let length = string_byte(&head, 0) * 65536 + string_byte(&head, 1) * 256 + string_byte(&head, 2)
+    if !fill(peer, length) {
+        return Frame { kind: CLOSED, flags: 0, stream: 0, payload: string_new() }
+    }
+    let kind = string_byte(&head, 3)
+    let mut payload = cut(&mut peer.buffer, length)
+    if kind == HEADERS {
+        payload = fields(peer, &payload)
+    }
+    Frame { kind: kind, flags: string_byte(&head, 4), stream: number_at(&head, 5) as i32, payload: payload }
+}
+
+fn fields(peer: &Peer, block: &String) -> String {
+    let mut text = string_new()
+    unsafe {
+        let length = nxh2t_inflate(peer.inflater.handle, string_ptr(block), string_len(block), string_spare(&mut text, 65536), 65536)
+        assert(length >= 0)
+        string_added(&mut text, length)
+    }
+    text
+}
+
+// The next frame of `kind`, passing over the others.
+fn next_of(peer: &mut Peer, kind: i32) -> Frame {
+    loop {
+        let frame = next(peer)
+        if frame.kind == kind {
+            return frame
+        }
+        assert(frame.kind != CLOSED)
+    }
+}
+
+// The next request is `stream`, for `target`.
+fn asked(peer: &mut Peer, stream: i32, target: str) {
+    let frame = next_of(peer, HEADERS)
+    let mut line = string_from(":path: ")
+    string_push_str(&mut line, target)
+    string_push(&mut line, '\n')
+    assert(frame.stream == stream && has_all(&frame.payload, &line))
+}
+
+// Reads to the `GOAWAY` and the end after it. The error code.
+fn sent_away(peer: &mut Peer) -> i64 {
+    let frame = next_of(peer, GOAWAY)
+    let code = number_at(&frame.payload, 4)
+    assert(next(peer).kind == CLOSED)
+    code
+}
+
+fn push_length(out: &mut String, length: i32) {
+    if length < 127 {
+        string_push(out, length)
+        return
+    }
+    string_push(out, 127)
+    let mut rest = length - 127
+    while rest >= 128 {
+        string_push(out, rest % 128 + 128)
+        rest = rest / 128
+    }
+    string_push(out, rest)
+}
+
+// A header field that neither side is to remember.
+fn field(out: &mut String, name: str, value: &String) {
+    string_push(out, 0)
+    push_length(out, str_len(name))
+    string_push_str(out, name)
+    push_length(out, string_len(value))
+    string_append(out, value)
+}
+
+fn status(value: str) -> String {
+    let mut out = string_new()
+    field(&mut out, ":status", &string_from(value))
+    out
+}
+
+fn reply(peer: &mut Peer, stream: i32, body: str) {
+    send(peer, HEADERS, END_HEADERS, stream, &status("200"))
+    send(peer, DATA, END_STREAM, stream, &string_from(body))
+}
+
+// Whether the next request is answered, on a connection of its own.
+fn asks_again(stage: &Stage) {
+    ask(stage, "/again")
+    let mut peer = accept(stage)
+    asked(&mut peer, 1, "/again")
+    reply(&mut peer, 1, "again")
+    assert(is(&good(told(stage)).body, "again"))
+}
+
+// ---- tests with that ----
+
+fn test_what_a_server_refused_is_sent_again() {
+    let stage = stage(http2.client_options())
+    ask(&stage, "/one")
+    let mut peer = accept(&stage)
+    asked(&mut peer, 1, "/one")
+    send(&mut peer, RST_STREAM, 0, 1, &number(7))
+    asked(&mut peer, 3, "/one")
+    reply(&mut peer, 3, "one")
+    assert(is(&good(told(&stage)).body, "one"))
+
+    // But not for ever.
+    ask_with(&stage, "/two", string_from("body"))
+    for i in 0..10 {
+        asked(&mut peer, 5 + 2 * i, "/two")
+        assert(is(&next_of(&mut peer, DATA).payload, "body"))
+        send(&mut peer, RST_STREAM, 0, 5 + 2 * i, &number(7))
+    }
+    assert(http2.untouched(&bad(told(&stage))))
+    let_go(peer)
+    end(stage)
+}
+
+fn test_what_a_server_may_have_done_is_not_sent_again() {
+    let stage = stage(http2.client_options())
+    ask(&stage, "/one")
+    let mut peer = accept(&stage)
+    asked(&mut peer, 1, "/one")
+    send(&mut peer, RST_STREAM, 0, 1, &number(2))
+    let error = bad(told(&stage))
+    assert(!http2.untouched(&error) && has(&error.message, "INTERNAL_ERROR"))
+
+    // The next frame is of the next request. This time the connection ends.
+    ask(&stage, "/two")
+    asked(&mut peer, 3, "/two")
+    let_go(peer)
+    let error = bad(told(&stage))
+    assert(!http2.untouched(&error) && !net.timed_out(&error))
+    asks_again(&stage)
+    end(stage)
+}
+
+fn test_a_server_that_says_goodbye() {
+    let stage = stage(http2.client_options())
+    ask(&stage, "/one")
+    let mut peer = accept(&stage)
+    asked(&mut peer, 1, "/one")
+    ask(&stage, "/two")
+    asked(&mut peer, 3, "/two")
+    // It has done nothing with the second, and finishes the first.
+    let mut goodbye = number(1)
+    string_append(&mut goodbye, &number(0))
+    send(&mut peer, GOAWAY, 0, 0, &goodbye)
+    let mut other = accept(&stage)
+    asked(&mut other, 1, "/two")
+    reply(&mut other, 1, "two")
+    assert(is(&good(told(&stage)).body, "two"))
+    reply(&mut peer, 1, "one")
+    assert(is(&good(told(&stage)).body, "one"))
+    // And with that the first connection has no more use.
+    sent_away(&mut peer)
+    ask(&stage, "/three")
+    asked(&mut other, 3, "/three")
+    reply(&mut other, 3, "three")
+    assert(is(&good(told(&stage)).body, "three"))
+    let_go(other)
+    end(stage)
+}
+
+fn test_no_more_requests_than_the_server_takes() {
+    let stage = stage(http2.client_options())
+    ask(&stage, "/one")
+    // One at a time.
+    let mut peer = accept_with(&stage, &setting(3, 1))
+    asked(&mut peer, 1, "/one")
+    // The client knows that now.
+    until_pong(&mut peer, DATA, 1)
+    ask(&stage, "/two")
+    // The answer to this comes when the client has had time to be wrong.
+    time.sleep(50 * time.MILLISECOND)
+    send(&mut peer, PING, 0, 0, &filled(8))
+    loop {
+        let frame = next(&mut peer)
+        assert(frame.kind != HEADERS && frame.kind != CLOSED)
+        if frame.kind == PING {
+            assert(frame.flags == ACK)
+            break
+        }
+    }
+    reply(&mut peer, 1, "one")
+    assert(is(&good(told(&stage)).body, "one"))
+    asked(&mut peer, 3, "/two")
+    reply(&mut peer, 3, "two")
+    assert(is(&good(told(&stage)).body, "two"))
+    let_go(peer)
+    end(stage)
+}
+
+fn test_header_fields_have_a_size() {
+    let mut options = http2.client_options()
+    options.head = 1000
+    let stage = stage(options)
+    ask(&stage, "/one")
+    let mut peer = accept(&stage)
+    asked(&mut peer, 1, "/one")
+    let mut long = status("200")
+    field(&mut long, "x-long", &filled(2000))
+    send(&mut peer, HEADERS, END_HEADERS + END_STREAM, 1, &long)
+    assert(has(&bad(told(&stage)).message, "too long"))
+    // The connection goes on, unless it is by far.
+    ask(&stage, "/two")
+    asked(&mut peer, 3, "/two")
+    let mut long = status("200")
+    field(&mut long, "x-long", &filled(9000))
+    send(&mut peer, HEADERS, END_HEADERS + END_STREAM, 3, &long)
+    bad(told(&stage))
+    assert(sent_away(&mut peer) == 11)
+    asks_again(&stage)
+    end(stage)
+}
+
+fn test_floods_end_the_connection() {
+    let stage = stage(http2.client_options())
+    ask(&stage, "/one")
+    let mut peer = accept(&stage)
+    asked(&mut peer, 1, "/one")
+    let mut out = string_new()
+    push_frame(&mut out, HEADERS, 0, 1, &status("200"))
+    for i in 0..20 {
+        push_frame(&mut out, CONTINUATION, 0, 1, &string_new())
+    }
+    send_bytes(&mut peer, &out)
+    bad(told(&stage))
+    assert(sent_away(&mut peer) == 11)
+
+    ask(&stage, "/two")
+    let mut peer = accept(&stage)
+    asked(&mut peer, 1, "/two")
+    let mut out = string_new()
+    for i in 0..2000 {
+        push_frame(&mut out, PING, ACK, 0, &filled(8))
+    }
+    // 34 kB at a time, of which 8 MiB are allowed.
+    for i in 0..400 {
+        if !send_bytes(&mut peer, &out) {
+            break
+        }
+    }
+    bad(told(&stage))
+    let_go(peer)
+    asks_again(&stage)
+    end(stage)
+}
+
+fn test_a_server_that_breaks_the_protocol() {
+    let stage = stage(http2.client_options())
+    for case in 0..7 {
+        ask(&stage, "/one")
+        let mut peer = accept(&stage)
+        asked(&mut peer, 1, "/one")
+        let mut out = string_new()
+        let mut head = status("200")
+        if case == 0 {
+            // It was told not to.
+            let mut promise = number(2)
+            string_append(&mut promise, &head)
+            push_frame(&mut out, PUSH_PROMISE, END_HEADERS, 1, &promise)
+        } else if case == 1 {
+            push_frame(&mut out, DATA, END_STREAM, 1, &string_from("no head"))
+        } else if case == 2 {
+            let mut none = string_new()
+            field(&mut none, "x-no", &string_from("status"))
+            push_frame(&mut out, HEADERS, END_HEADERS + END_STREAM, 1, &none)
+        } else if case == 3 {
+            field(&mut head, "X-Large", &string_from("letters"))
+            push_frame(&mut out, HEADERS, END_HEADERS + END_STREAM, 1, &head)
+        } else if case == 4 {
+            field(&mut head, "content-length", &string_from("9"))
+            push_frame(&mut out, HEADERS, END_HEADERS, 1, &head)
+            push_frame(&mut out, DATA, END_STREAM, 1, &string_from("less"))
+        } else if case == 5 {
+            string_push_str(&mut out, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+        } else {
+            // A stream that nobody has opened.
+            push_frame(&mut out, HEADERS, END_HEADERS + END_STREAM, 7, &head)
+        }
+        assert(send_bytes(&mut peer, &out))
+        let error = bad(told(&stage))
+        assert(!net.timed_out(&error) && !http2.untouched(&error))
+        send_bytes(&mut peer, &string_new())
+        let_go(peer)
+        // The client may not have seen yet that it is closed.
+        time.sleep(20 * time.MILLISECOND)
+    }
+    asks_again(&stage)
+    end(stage)
+}
+
+fn test_early_hints_are_passed_over() {
+    let stage = stage(http2.client_options())
+    ask(&stage, "/one")
+    let mut peer = accept(&stage)
+    asked(&mut peer, 1, "/one")
+    let mut hints = status("103")
+    field(&mut hints, "link", &string_from("</a.css>"))
+    send(&mut peer, HEADERS, END_HEADERS, 1, &hints)
+    send(&mut peer, HEADERS, END_HEADERS, 1, &status("100"))
+    reply(&mut peer, 1, "one")
+    let answer = good(told(&stage))
+    assert(answer.status == 200 && is(&answer.body, "one") && list_len(&answer.headers) == 0)
+    let_go(peer)
+    end(stage)
+}
+
+fn test_an_answer_may_come_before_the_body_is_sent() {
+    let stage = stage(http2.client_options())
+    ask_with(&stage, "/one", filled(1000000))
+    let mut peer = accept(&stage)
+    asked(&mut peer, 1, "/one")
+    send(&mut peer, HEADERS, END_HEADERS + END_STREAM, 1, &status("413"))
+    send(&mut peer, RST_STREAM, 0, 1, &number(0))
+    assert(good(told(&stage)).status == 413)
+
+    // Also without a word on the rest, which then is not sent.
+    ask_with(&stage, "/two", filled(1000000))
+    asked(&mut peer, 3, "/two")
+    send(&mut peer, HEADERS, END_HEADERS + END_STREAM, 3, &status("413"))
+    assert(good(told(&stage)).status == 413)
+    let reset = next_of(&mut peer, RST_STREAM)
+    assert(reset.stream == 3)
+    let_go(peer)
+    end(stage)
+}
+
+fn test_a_silent_server_gets_no_more_requests() {
+    let mut options = http2.client_options()
+    options.wait = 200 * time.MILLISECOND
+    let stage = stage(options)
+    ask(&stage, "/zero")
+    let mut peer = accept(&stage)
+    asked(&mut peer, 1, "/zero")
+    reply(&mut peer, 1, "zero")
+    assert(good(told(&stage)).status == 200)
+    // From here on it says nothing.
+    ask(&stage, "/one")
+    asked(&mut peer, 3, "/one")
+    assert(net.timed_out(&bad(told(&stage))))
+    // It is told that the answer is not wanted any more.
+    let reset = next_of(&mut peer, RST_STREAM)
+    assert(reset.stream == 3 && number_at(&reset.payload, 0) == 8)
+    asks_again(&stage)
+    let_go(peer)
+    end(stage)
+}
+
+fn test_a_server_is_asked_for_a_sign_of_life() {
+    let mut options = http2.client_options()
+    options.ping_after = 50 * time.MILLISECOND
+    let stage = stage(options)
+    ask(&stage, "/one")
+    let mut peer = accept(&stage)
+    asked(&mut peer, 1, "/one")
+    for i in 0..3 {
+        let ping = next_of(&mut peer, PING)
+        assert(ping.flags == 0)
+        send(&mut peer, PING, ACK, 0, &ping.payload)
+    }
+    reply(&mut peer, 1, "one")
+    assert(is(&good(told(&stage)).body, "one"))
+    ask(&stage, "/two")
+    asked(&mut peer, 3, "/two")
+    let begun = time.steady()
+    let error = bad(told(&stage))
+    assert(has(&error.message, "does not say anything") && !http2.untouched(&error))
+    assert(time.steady() - begun < 5 * time.SECOND)
+    let_go(peer)
+    end(stage)
+}
+
+fn test_whoever_lets_go_ends_the_call() {
+    let stage = stage(http2.client_options())
+    let url = at(net.port(&stage.listener), "/one")
+    ask(&stage, "/zero")
+    let mut peer = accept(&stage)
+    asked(&mut peer, 1, "/zero")
+    reply(&mut peer, 1, "zero")
+    assert(good(told(&stage)).status == 200)
+    for case in 0..3 {
+        let stream = 3 + 2 * case
+        let box = net.mailbox(100)
+        let to = net.sender(&box)
+        let call = opened(&*stage.client, &url, box)
+        asked(&mut peer, stream, "/one")
+        if case == 0 {
+            // Before there is an answer.
+            let_go(call)
+        } else {
+            send(&mut peer, HEADERS, END_HEADERS, stream, &status("200"))
+            send(&mut peer, DATA, 0, stream, &string_from("some"))
+            let mut response = good(http2.answer(call))
+            if case == 1 {
+                let_go(response)
+            } else {
+                let mut body = http.answer_body(&mut response)
+                assert(is(&read_some(&mut body), "some"))
+                let_go(body)
+            }
+        }
+        let reset = next_of(&mut peer, RST_STREAM)
+        assert(reset.stream == stream && number_at(&reset.payload, 0) == 8)
+        assert(!net.post_within(&to, string_from("x"), time.SECOND))
+    }
+    let_go(peer)
+    end(stage)
+}
+
+// Everything that the client sends until it answers a `PING`.
+fn until_pong(peer: &mut Peer, kind: i32, stream: i32) -> i32 {
+    send(peer, PING, 0, 0, &filled(8))
+    let mut found = 0
+    loop {
+        let frame = next(peer)
+        assert(frame.kind != CLOSED)
+        if frame.kind == PING {
+            return found
+        }
+        if frame.kind == kind && frame.stream == stream {
+            found += 1
+        }
+    }
+}
+
+fn test_a_server_sends_only_as_fast_as_it_is_read() {
+    let stage = stage(http2.client_options())
+    let box = net.mailbox(100)
+    let call = opened(&*stage.client, &at(net.port(&stage.listener), "/one"), box)
+    let mut peer = accept(&stage)
+    asked(&mut peer, 1, "/one")
+    send(&mut peer, HEADERS, END_HEADERS, 1, &status("200"))
+    let piece = filled(16000)
+    let mut out = string_new()
+    for i in 0..200 {
+        push_frame(&mut out, DATA, 0, 1, &piece)
+    }
+    assert(send_bytes(&mut peer, &out))
+    let mut response = good(http2.answer(call))
+    assert(until_pong(&mut peer, WINDOW_UPDATE, 1) == 0)
+    let mut body = http.answer_body(&mut response)
+    let mut count = 0
+    while count < 200 * 16000 {
+        count += string_len(&read_some(&mut body))
+    }
+    // A read has a time of its own.
+    http.body_within(&mut body, 50 * time.MILLISECOND)
+    let mut more = string_new()
+    match body.read(&mut more, 100) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(net.timed_out(&error)),
+    }
+    // Who asks for more is done with what there was.
+    let room = next_of(&mut peer, WINDOW_UPDATE)
+    assert(room.stream == 1 && number_at(&room.payload, 0) == 200 * 16000)
+    send(&mut peer, RST_STREAM, 0, 1, &number(2))
+    http.body_within(&mut body, 5 * time.SECOND)
+    match body.read(&mut more, 100) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(!net.timed_out(&error)),
+    }
+    let_go(peer)
+    end(stage)
+}
+
+fn test_a_body_is_sent_only_as_fast_as_the_server_takes_it() {
+    let stage = stage(http2.client_options())
+    let box = net.mailbox(100)
+    let to = net.sender(&box)
+    let call = opened(&*stage.client, &at(net.port(&stage.listener), "/one"), box)
+    // Windows of 10 bytes.
+    let mut peer = accept_with(&stage, &setting(4, 10))
+    asked(&mut peer, 1, "/one")
+    // The client knows of them now.
+    until_pong(&mut peer, DATA, 1)
+    assert(net.post(&to, filled(100)))
+    let mut got = 0
+    while got < 100 {
+        let piece = next_of(&mut peer, DATA)
+        got += string_len(&piece.payload)
+        if got < 100 && got >= 10 && got % 10 == 0 {
+            // The rest of the first waits, so a second fills the box.
+            if got == 90 {
+                assert(net.post(&to, filled(100)))
+                assert(!net.post(&to, string_from("x")))
+            }
+            send(&mut peer, WINDOW_UPDATE, 0, 1, &number(10))
+        }
+    }
+    send(&mut peer, WINDOW_UPDATE, 0, 1, &number(1000))
+    net.finish(&to)
+    loop {
+        let piece = next_of(&mut peer, DATA)
+        got += string_len(&piece.payload)
+        if piece.flags % 2 == 1 {
+            break
+        }
+    }
+    assert(got == 200)
+    reply(&mut peer, 1, "thanks")
+    let mut response = good(http2.answer(call))
+    assert(is(&read_all(&mut http.answer_body(&mut response)), "thanks"))
+    let_go(peer)
+    end(stage)
+}

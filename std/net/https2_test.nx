@@ -395,6 +395,111 @@ fn test_the_times_and_a_stop() {
     finish(&server)
 }
 
+// ---- the client ----
+
+fn at(port: i32, target: str) -> String {
+    let mut url = string_from("https://127.0.0.1:")
+    string_push_int(&mut url, port as i64)
+    string_push_str(&mut url, target)
+    url
+}
+
+fn body_of(result: Result<http.Response, io.Error>) -> String {
+    match result {
+        Result.Ok(response) => {
+            assert(response.status == 200)
+            response.body
+        },
+        Result.Err(error) => {
+            print(&error.message)
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+fn error_of(result: Result<http.Response, io.Error>) -> String {
+    match result {
+        Result.Ok(_) => {
+            assert(false)
+            string_new()
+        },
+        Result.Err(error) => {
+            assert(!net.timed_out(&error))
+            error.message
+        },
+    }
+}
+
+// The value ends here.
+fn let_go<T>(value: T) {}
+
+fn test_the_client_asks_over_tls() {
+    let server = start(limits())
+    let client = https2.client_with(http2.client_options(), trusting())
+    let mut body = string_new()
+    for i in 0..100000 {
+        string_push_str(&mut body, "0123456789")
+    }
+    for i in 0..3 {
+        assert(is(&body_of(http2.get(&client, &at(server.port, "/secure"))), "secure\n"))
+        assert(string_eq(&body_of(http2.fetch(&client, "POST", &at(server.port, "/echo"), &list_new(), &body)), &body))
+        assert(string_len(&body_of(http2.get(&client, &at(server.port, "/big")))) == 300000)
+    }
+    // All of it on one connection, which is of HTTP/2.
+    assert(net.open_connections() == 1)
+    let_go(client)
+    finish(&server)
+}
+
+fn test_the_client_accepts_only_whom_it_trusts() {
+    let server = start(limits())
+    // A certificate that the system does not know.
+    let client = https2.client(http2.client_options())
+    for i in 0..2 {
+        assert(has(&error_of(http2.get(&client, &at(server.port, "/secure"))), "certificate"))
+    }
+    let_go(client)
+    finish(&server)
+}
+
+fn only_one(listener: net.Listener) {
+    let config = match tls.server(&server_certificate(), &server_key()) {
+        Result.Ok(config) => config,
+        Result.Err(_) => {
+            assert(false)
+            return
+        },
+    }
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/secure", bound(secure))
+    http.route(&mut router, "POST", "/echo", bound(echo))
+    https.run(listener, http.handler(router), http.limits(), config)
+}
+
+fn test_the_client_and_a_server_of_http_1() {
+    let listener = match net.listen(&local(), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            return
+        },
+    }
+    let server = Running { port: net.port(&listener), group: task.group() }
+    assert(task.start_with(&server.group, listener, only_one))
+    let client = https2.client_with(http2.client_options(), trusting())
+    for i in 0..3 {
+        assert(is(&body_of(http2.get(&client, &at(server.port, "/secure"))), "secure\n"))
+        assert(is(&body_of(http2.fetch(&client, "POST", &at(server.port, "/echo"), &list_new(), &string_from("abc"))), "abc"))
+    }
+    match http2.open(&client, "POST", &at(server.port, "/echo"), &list_new(), net.mailbox(100)) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(has(&error.message, "does not speak HTTP/2")),
+    }
+    let_go(client)
+    finish(&server)
+}
+
 fn root() -> String {
     let mut pem = string_new()
     string_push_str(&mut pem, "-----BEGIN CERTIFICATE-----\n")

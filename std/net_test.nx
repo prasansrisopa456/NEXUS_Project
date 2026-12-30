@@ -1122,3 +1122,128 @@ fn test_work_beside_a_connection() {
 
 fn drop_conn(conn: net.Conn) {
 }
+
+// ---- the turns of one connection that the program opened ----
+
+struct Driven {
+    box: Option<net.Mailbox>,
+    // What came, and the turns that had nothing to read.
+    heard: net.Sender,
+    ticks: Shared<sync.Atomic>,
+    ended: Shared<sync.Atomic>,
+}
+
+impl Drop for Driven {
+    fn drop(self: &mut Driven) {
+        sync.add(&*self.ended, 1)
+    }
+}
+
+// Sends what is posted to it, and posts what it reads. `q` is its end.
+fn driven_turn(conn: &mut net.Conn, kept: &mut Driven) -> net.Turn {
+    match exchange(&mut kept.box, Option.None) {
+        Option.Some(box) => assert(net.attach(conn, box)),
+        Option.None => {},
+    }
+    for message in &net.take_mail(conn) {
+        match conn.write(&*message) {
+            Result.Ok(_) => {},
+            Result.Err(_) => return net.Turn.Close,
+        }
+    }
+    net.read_within(conn, 1)
+    let mut bytes = string_new()
+    match conn.read(&mut bytes, 100) {
+        Result.Ok(count) => {
+            if count == 0 || is(&bytes, "q") {
+                return net.Turn.Close
+            }
+            assert(net.post(&kept.heard, bytes))
+        },
+        Result.Err(error) => {
+            assert(net.timed_out(&error))
+            sync.add(&*kept.ticks, 1)
+        },
+    }
+    net.Turn.WaitUntil(time.steady() + 50 * time.MILLISECOND)
+}
+
+struct Drive {
+    conn: net.Conn,
+    kept: Driven,
+}
+
+fn drives(drive: Drive) {
+    assert(net.drive(drive.conn, drive.kept, driven_turn))
+}
+
+fn count_is(count: &sync.Atomic, least: i64) {
+    let by = time.steady() + 10 * time.SECOND
+    while sync.load(count) < least {
+        assert(time.steady() < by)
+        time.sleep(time.MILLISECOND)
+    }
+}
+
+fn hears_all(box: &net.Mailbox, expected: str) {
+    let by = time.steady() + 10 * time.SECOND
+    let mut all = string_new()
+    while string_len(&all) < str_len(expected) {
+        assert(time.steady() < by)
+        for message in &net.take_from(box) {
+            string_append(&mut all, &*message)
+        }
+        time.sleep(time.MILLISECOND)
+    }
+    assert(is(&all, expected))
+}
+
+fn test_a_connection_is_driven_by_its_task() {
+    let listener = listener()
+    let ended = shared_new(sync.atomic(0))
+    // How it ends: by a word of the other side, by its closing, and
+    // because the task is to stop.
+    for way in 0..3 {
+        let conn = connected(net.port(&listener))
+        let mut other = match net.accept(&listener, 5 * time.SECOND) {
+            Result.Ok(conn) => conn,
+            Result.Err(_) => {
+                assert(false)
+                return
+            },
+        }
+        let box = net.mailbox(1000)
+        let to = net.sender(&box)
+        let heard = net.mailbox(1000)
+        let ticks = shared_new(sync.atomic(0))
+        let group = task.group()
+        assert(task.start_with(&group, Drive { conn: conn, kept: Driven { box: Option.Some(box), heard: net.sender(&heard), ticks: clone(&ticks), ended: clone(&ended) } }, drives))
+        // It has turns at the times that it asks for.
+        count_is(&*ticks, 3)
+        assert(net.post_within(&to, string_from("one"), time.SECOND))
+        hears(&mut other, "one")
+        say(&mut other, "two")
+        hears_all(&heard, "two")
+        for i in 0..100 {
+            assert(net.post_within(&to, string_from("a"), time.SECOND))
+            hears(&mut other, "a")
+        }
+        assert(sync.load(&*ended) == way as i64)
+        let begun = time.steady()
+        if way == 0 {
+            say(&mut other, "q")
+        } else if way == 1 {
+            drop_conn(other)
+        } else {
+            task.stop(&group)
+        }
+        task.wait(&group)
+        assert(time.steady() - begun < 2 * time.SECOND)
+        assert(sync.load(&*ended) == way as i64 + 1)
+        assert(!net.post(&to, string_from("late")))
+        match task.failed(&group) {
+            Option.Some(_) => assert(false),
+            Option.None => {},
+        }
+    }
+}

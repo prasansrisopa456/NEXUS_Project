@@ -1,10 +1,10 @@
 # NEXUS — HTTP/2
 
-Status: stages 1 to 3 of 5 built, 2026-12-29 and 2026-12-30: `std/net/http2`, a server that takes the handlers of `std/net/http` and answers HTTP/2 and HTTP/1.1 on one port; `std/net/https2`, the same over TLS, which browsers speak; and what gRPC needs of a server, a body that is read as it comes and header fields after the body of an answer. This is M6 in `24-production-plan.md`. The frames are read and written by the C library nghttp2, which the owner chose over writing the protocol. Sections 1 to 6 say what it is and why; section 7 what was checked, with the result of h2spec; section 8 its speed beside HTTP/1.1, and where the time goes; section 9 the stages that are left; section 10 what it does not do.
+Status: stages 1 to 4 of 5 built, 2026-12-29 and 2026-12-30: `std/net/http2`, a server that takes the handlers of `std/net/http` and answers HTTP/2 and HTTP/1.1 on one port; `std/net/https2`, the same over TLS, which browsers speak; what gRPC needs of a server, a body that is read as it comes and header fields after the body of an answer; and a client, over TLS and without it. This is M6 in `24-production-plan.md`. The frames are read and written by the C library nghttp2, which the owner chose over writing the protocol. Sections 1 to 6 say what it is and why; section 7 what was checked, with the result of h2spec; section 8 its speed beside HTTP/1.1, and where the time goes; section 9 the stages that are left; section 10 what it does not do.
 
 ## 1. What is missing without it
 
-A proxy in front of a NEXUS service speaks HTTP/2 to browsers, and HTTP/1.1 to the service. That is enough for a site. It is not enough for a service that is asked by other services over HTTP/2 without a proxy, for gRPC, which has no other form, or for a program that is to be reached by browsers with nothing in front of it. In HTTP/1.1 one connection answers one request at a time; in HTTP/2 it answers many beside one another.
+A proxy in front of a NEXUS service speaks HTTP/2 to browsers, and HTTP/1.1 to the service. That is enough for a site. It is not enough for a service that is asked by other services over HTTP/2 without a proxy, for gRPC, which has no other form, or for a program that is to be reached by browsers with nothing in front of it. In HTTP/1.1 one connection answers one request at a time; in HTTP/2 it answers many beside one another. The same holds for a program that asks others: `http.get` opens a connection for every request, and a service that has only HTTP/2, as every gRPC service, could not be asked at all.
 
 ## 2. What a program writes
 
@@ -86,6 +86,37 @@ Over HTTP/1.1 the body then goes in chunks and the fields after the last one, wh
 
 **gRPC** is these two together. `examples/http2/grpc.nx` answers its four kinds of calls. It gives messages back as they came: there is no protobuf in the standard library and no code made from a `.proto` file, so a real service has to read and write its messages itself.
 
+**The client.** One `Client` for a program, shared by its tasks:
+
+```
+import "std/net/http2"
+import "std/net/https2"
+
+let client = shared_new(https2.client(http2.client_options()))
+let answer = http2.get(&*client, &string_from("https://example.com/"))?
+```
+
+It keeps one connection to each server, opened when first needed, and the requests of all tasks go beside one another on it. `get` and `fetch` take and give what `http.get` and `http.fetch` do, with the whole answer. `https2.client` offers both versions in the handshake, and a server that has only HTTP/1.1 is asked in that, with a connection for each request. `http2.client` is for servers without TLS, which have to be known to speak HTTP/2; it needs no OpenSSL, and refuses a URL of `https://`. `https2.client_with` takes a `tls.Config`, for a root of one's own or a certificate to show. `examples/http2/client.nx` asks for several pages at once.
+
+For a body that is sent as it is made and an answer that is read as it comes there is `open`:
+
+```
+let box = net.mailbox(65536)
+let to = net.sender(&box)
+let call = http2.open(&*client, "POST", &url, &headers, box)?
+net.post_within(&to, message, 10 * time.SECOND)
+net.finish(&to)
+let mut response = http2.answer(call)?
+let after = http.trailers(&mut response)
+let mut body = http.answer_body(&mut response)
+// read `body` to its end, and then
+let fields = http.trailer_fields(&after)
+```
+
+Both sides can go on at once, which is what a call of gRPC is. Even a request without a body is sent whole only with `net.finish`. Whoever lets go of the call, of its answer, or of the body before the end ends it, and the server is told. `tests/grpc/client.nx` makes the four kinds of calls of gRPC this way, by hand as the server above.
+
+An error says whether the server has done nothing with the request (`http2.untouched`): it was refused, or came after the last one that the server took before it closed the connection. Such a request may be sent again whatever it asks for. `fetch` does so by itself, up to nine times: at once, and then after pauses that grow from 5 milliseconds, together one to three seconds. Any other request is sent once.
+
 ## 3. Why a library, and how it is held
 
 nghttp2 is the library that curl and the HTTP/2 of Apache use. It keeps the states of the streams, HPACK, and flow control, which is where a first version of our own would have its faults. What it costs is a library to install: a program that imports `std/net/http2` needs nghttp2 with its header and `pkg-config` to build, and no other program does.
@@ -94,9 +125,11 @@ It is used in memory: bytes go in (`nghttp2_session_mem_recv`) and bytes come ou
 
 | Where | What |
 |---|---|
-| `std/net/http2.c`, about 970 lines | what nghttp2 leaves to its user: the header fields and the body of each request, what is still to be sent of each answer, and the limits of section 5 |
-| `std/net/http2.nx`, about 1,600 lines | the version of a connection, its turns, the handlers and their queue, requests and answers |
-| `std/net/https2.nx`, about 40 lines | TLS on the connections. It is a module of its own so that only a program that uses both needs OpenSSL and nghttp2 |
+| `std/net/http2.c`, about 880 lines | what nghttp2 leaves to a server: the header fields and the body of each request, what is still to be sent of each answer, and the limits of section 5 |
+| `std/net/http2_client.c`, about 450 lines | the same for a client: requests, answers, and what is new of them |
+| `std/net/http2.h`, about 100 lines | what both use: a buffer that grows, a list of header fields, and frames as bytes to send |
+| `std/net/http2.nx`, about 3,000 lines | the server: the version of a connection, its turns, the handlers and their queue, requests and answers; and from line 1,670 on the client: its connections, the tasks that carry them, and those who wait |
+| `std/net/https2.nx`, about 70 lines | TLS on the connections. It is a module of its own so that only a program that uses both needs OpenSSL and nghttp2 |
 
 nghttp2 lets pass a frame for a stream that has closed, because it does not keep who closed it. `http2.c` reads the head of each frame as well and remembers the last 128 streams, so that a client that goes on after its own end is told `STREAM_CLOSED`, one that uses a stream it has passed over `PROTOCOL_ERROR`, and one that has not yet seen the server's end of a stream nothing. The same place counts `CONTINUATION` frames, which nghttp2 before 1.61 does not.
 
@@ -131,7 +164,18 @@ What comes of an early body goes into a buffer between the connection and the re
 
 **The end.** After `net.stop` each connection sends `GOAWAY` with the last stream that it serves. The handlers that run finish, and their answers are sent. A request that had not come whole is refused with `REFUSED_STREAM`, which tells the client that it may send it again; an answer of `streamed` or `events` is cut with `CANCEL`, and so is an early request whose body has not ended, since its handler may have done a part of the work. A request that comes while `GOAWAY` is on its way is not read, since the client will send it to another server. Then the server ends its side and reads what still comes until the client has closed, for one second at most: to close at once with bytes unread would reset the connection, and `GOAWAY` could be lost. For this `std/net` has `Turn.WaitOrStop`: a connection that `net.stop` does not close but gives a turn. A server that ends because its task was asked to stop (`task.stop`) closes its connections at once, as that of HTTP/1.1 does.
 
+**The client** has one task for each connection, and that task alone touches the socket and nghttp2. It has to be one: OpenSSL does not let one task read a connection while another writes it, and nghttp2 is not made for two either. Whoever asks puts an order on a list, wakes the task by its mailbox, and waits for a reply of its own. No lock is held while anybody waits for the network. The task is `net.drive`, the turns of `serve_turns` for a connection that the program opened. It reads also while the server takes nothing of what it is sent, because a server may wait for that before it takes more.
+
+- *Tasks that ask a new server at the same moment* open one connection: the first connects, the others wait for it, and if it fails all of them get its error. The next request tries anew.
+- *More requests than the server takes at once* (`SETTINGS_MAX_CONCURRENT_STREAMS`) wait in the client, in their order. nghttp2 would take them and keep them for itself, where they could not be told that they were never sent.
+- *The first request goes out with the first bytes* and does not wait for the settings of the server. One that the server has no place for is then refused, and sent again.
+- *When the server says `GOAWAY`*, the requests that it still answers go on, those after the last one that it names are sent again on a new connection, and the old one is closed after its last answer.
+- *When the time of a request is over* and the server has said nothing at all since it was sent, the connection may lead nowhere, as after a firewall has forgotten it. New requests get a new connection, and those that are on the old one may still be answered.
+- *`100 Continue`, `103 Early Hints`*, and other answers before the answer are passed over.
+
 ## 5. The limits, and where they come from
+
+### Of the server
 
 Every value is a field of `http2.Limits`, except where the table says "fixed". `streams` and `handlers` below 1 are 1. Those of `http.Limits` are in the field `each` and mean the same as for HTTP/1.1.
 
@@ -164,6 +208,24 @@ The windows of flow control are 1 MiB for the connection and as much as a body m
 
 **What one connection can hold in memory** at the defaults: 8 MiB of bodies, 100 heads of 8 KiB, and the answers that its client has asked for and not taken. The size of an answer is the program's: a handler that gives 10 MiB lets one connection hold 1,000 MiB. A client that takes nothing holds them for 30 seconds. One that takes 1 MiB in each 30 seconds, on purpose, holds them for as long as that lasts, about 8 hours for these 1,000 MiB: that is the price of not cutting a client that reads steadily, of whom 100 answers of 1 MB at 3 MB in a second used to be reset. After `net.stop` nobody gets more time, so that the server ends. A program with large answers lowers `streams` or sends them with `http.streamed`.
 
+### Of the client
+
+A client chooses whom it asks, but a server may be broken, or not the one that was meant. The first five are fields of `http2.ClientOptions`.
+
+| Against | Limit | Value | What happens |
+|---|---|---|---|
+| A server that does not answer | `wait` | 30 s for connecting with the handshake, and again for a request with its answer; with `open` for the header fields, and then for each read | an error (`net.timed_out`), and the server is told that the answer is not wanted (`CANCEL`) |
+| An answer that is too long | `most` | 16 MiB, for `get` and `fetch` | an error; the other requests go on |
+| Header fields that are too long | `head` | 64 KiB, with 32 bytes for each field, those before and after the body together; the server is told | an error; with 8 times as much the connection ends |
+| A connection that nobody uses | `idle_time` | 45 s, less than the 60 s of our server and the 75 s of nginx, so that the client closes first as a rule | closed |
+| A server that is gone while calls stay open | `ping_after` | off | `PING` after so long without a word, and without an answer in the same time again the connection ends |
+| An answer that is not read | fixed | 4 MiB for each call of `open`, the window of its stream, as in Go | the server has to wait. The connection has a window of 1 GiB, given back at once, so a call that nobody reads holds no other |
+| A server that takes nothing of what it is sent | fixed | 30 s | the connection ends |
+| `CONTINUATION` without end, and frames of no use | fixed | 8 frames; 8 times what was of use and 1 MiB together | the connection ends, as in the server |
+| A push | fixed | not allowed (`SETTINGS_ENABLE_PUSH` 0) | the connection ends, with `PROTOCOL_ERROR` |
+
+What one connection can hold in memory is so 16 MiB for each `fetch` that runs and 4 MiB for each call of `open`.
+
 ## 6. Changes to `std/net` and `std/net/http`
 
 - `net.also_wake`, `take_from`, `box_ended`: more than one mailbox for a connection.
@@ -174,6 +236,9 @@ The windows of flow control are 1 MiB for the connection and as much as a body m
 - `http.talk`, `talk_on`: a connection of HTTP/1.1 in a server that speaks another version too.
 - `net.post_within(&to, message, wait)`: a `post` that waits for room, for a task that makes messages faster than its client reads them.
 - `http.body`, `body_within`, `trailers`, `add_trailer`: section 2. For a server of another version of HTTP: `inflow`, `comes_by`, `pour`, `break_off`, `drained`, the end of a body that the server fills, and `take_trailers`, `trailer_fields`.
+- `net.drive`: the turns of one connection that the program opened, for a client that carries the requests of many tasks.
+- `http.answer_body`: the body of an answer that comes as it is read. For a client of another version of HTTP: `answered`, `answer_comes_by`, `put_trailers`, `is_method`, and `authority`, the host of a URL as a request names it. `http.fetch` uses the last one now too: it named an address of version 6 without its brackets.
+- A handler that gives on an answer of the client that is still coming is answered with 502, and stderr says why: its body has to be read and sent.
 - `nxnet_arrived`, inside the module: how many bytes wait unread, by which the loop leaves a connection to a thread (section 8).
 
 The server of HTTP/1.1 does what it did, and its speed did not change: 306,000 requests a second at 16 connections, 308,000 before.
@@ -206,9 +271,15 @@ Over TLS (`std/net/https2_test.nx`, 5): each list of protocols that a client may
 
 One more test is in `cargo test` (`connections_get_their_turn_when_handlers_share_a_thread`): clients that never stop asking a server with `NEXUS_TASKS`, where a task that did not let go of its thread once left 62 of 64 connections without an answer.
 
-They pass with the leak check, with AddressSanitizer, and with ThreadSanitizer, each with threads and with `NEXUS_TASKS`, on Linux arm64 (with TLS, ThreadSanitizer now and then reports a race inside `libcrypto`, which is not built with it, and none in this code); on macOS arm64 the sanitizers ran for stage 1, and the leak check for both. nghttp2 itself is not built with the sanitizers. On x86-64 they had not run when this was written; CI does.
+**The tests of the client** (`std/net/http2_client_test.nx`, 24) ask the server of this module and one that is written there frame by frame, so that it can be a bad one. With the first: whole answers and what a request has in it; bodies of 5 MB both ways; 1,000 requests of 40 tasks on one connection that takes 8 at once; a call where both sides talk; times; a connection that goes quiet, a server that stops and starts again, and a client that ends while calls wait. With the second: requests that are refused, reset, or cut, and which of them are sent again; `GOAWAY` with a request before and one after the last; header fields that are too long; floods; seven answers that break the protocol; `103`; an answer before the body is sent; a server that says nothing; `PING`; calls that are let go; and the windows in both directions. Three more are over TLS (`https2_test.nx`): one connection for all, a certificate that nobody has signed, and a server that has only HTTP/1.1.
+
+They found three faults: requests that waited to the end of their time after the client itself had ended the connection, because the server broke the protocol; a silent server that was now and then taken for one that had answered, because the clock was read twice; and requests that were refused together and came back together, until their tries were used up.
+
+They pass with the leak check, with AddressSanitizer, and with ThreadSanitizer, each with threads and with `NEXUS_TASKS`, on Linux arm64 (with TLS, ThreadSanitizer reports a race inside `libcrypto`, which is not built with it, when two threads make TLS contexts at the same time; with what OpenSSL itself does left out it reported nothing in 8 runs of 8); on macOS arm64 the sanitizers ran for stage 1, and the leak check for both. nghttp2 itself is not built with the sanitizers. On x86-64 they had not run when this was written; CI does.
 
 **gRPC** (`scripts/test-grpc.sh`, which CI runs on Linux, with threads and with `NEXUS_TASKS`): `examples/http2/grpc.nx` against version 1.86.0 of the gRPC library of Go, which nobody of this project wrote. The four kinds of calls, empty messages and one of 3 MB; one of 5 MB, which is refused with its status; a method that is not there; 10,000 messages one way, 100 MB each way in one call, 360 calls at once on 4 connections; calls that are given up and calls with a deadline; a call that is not read beside others that are; and a server that stops while calls run. All of it is as the library expects. h2spec has the same result with every request early as with none.
+
+**The client against servers of Go** (the same script; `tests/grpc/client.nx` and `tests/grpc/server`): the gRPC library, with the four kinds of calls and what is said above of the server, 300 calls at once on one connection, 200 that are let go, and one that is not read beside others; and `net/http` over TLS and without it, with bodies of 5 and 10 MB, header fields after a body, `HEAD`, an answer before the body is sent, `103`, an answer that is cut, 400 requests at once where Go takes 250, and 400 to a server that ends its connection after every answer. In that last one, with 20 tasks at once, one request of 8,000 used up its ten tries and got the error that says that it may be sent again; the script has 8 tasks. Four sites of the web, with OpenSSL and the roots of the system, answered over HTTP/2 too.
 
 **Other clients.** Chrome: a page and 30 requests of its script over `h2` on one connection, and a WebSocket on the same port. `curl` over TLS in both versions, and with TLS 1.2 and a cipher that is ruled out, where it gets HTTP/1.1. `curl --http2-prior-knowledge`, alone and with 20 requests of a second each on one connection, which were answered in 2 seconds; `h2load`, 1,800,000 requests with no failure.
 
@@ -287,6 +358,19 @@ With 32 at once it is 1 to 2% less, and the rest is within the noise. The cause 
 
 **gRPC**, the client of Go in Docker and the server on macOS on the same machine, 64 calls at once on 8 connections, 2 seconds, one run: a call with one message each way 102,000 to 105,000 times a second with threads and 159,000 with `NEXUS_TASKS`; messages there and back in calls that stay open 186,000 and 269,000 a second. The medians were 0.2 to 0.6 ms and the longest 2 to 4 ms. One call carried 100 MB each way at 372 to 400 MB a second. The client has a part in all of these, and there is no other server beside them yet: that is stage 5.
 
+**The client**, on macOS on the same machine, one connection to the gRPC server of Go, 2 seconds, one run each:
+
+| Thousands a second | 1 task | 64 tasks |
+|---|---:|---:|
+| Calls with one message each way, threads | 20 | 91 to 94 |
+| The same, `NEXUS_TASKS` | 20 | 96 |
+| Messages there and back in calls that stay open, threads | 26 | 292 |
+| The same, `NEXUS_TASKS` | 25 | 492 to 505 |
+
+One call carried 100 MB each way at 304 to 321 MB a second. The server has a part in all of these. No other client was measured beside this one: that is stage 5. One connection has one task that reads and writes, so a program that has to ask for more makes more clients.
+
+**What stage 4 cost the server**, whose C code now shares a file with the client: nothing that was seen. In turns with the version before it, 307,000 beside 306,000 requests a second at 16 connections with one request at a time (medians of 14 runs), and within 3% at 64 connections and with 32 at once.
+
 **What did not help.** Fewer locks, fewer looks at the clock, and a `date` that is made once a second gave nothing that can be told from the noise with one request at a time, and about 7% with 32; they stayed.
 
 ## 9. The stages
@@ -296,10 +380,10 @@ With 32 at once it is 1 to 2% less, and the rest is within the noise. The cause 
 | 1 | A server without TLS, the limits, h2spec | built |
 | 2 | Over TLS with ALPN, one server that speaks HTTP/1.1 or HTTP/2 as the client asks; without TLS, the two told apart by the first bytes | built |
 | 3 | What gRPC needs of a server: header fields after the body of an answer, and a body that a handler reads as it comes | built |
-| 4 | The client | not started |
+| 4 | The client: requests of many tasks on one connection, over TLS and without it, with the calls of gRPC | built |
 | 5 | The measurement, beside Go, and the tuning that it names | not started |
 
-Stage 3 was not in the plan by name. The plan has "gRPC becomes possible" as part of being done, and a `http.Response` had no place for the status of a gRPC answer, which comes after its body. With stage 3 that part is met for a server; to call a gRPC service a program needs the client, stage 4.
+Stage 3 was not in the plan by name. The plan has "gRPC becomes possible" as part of being done, and a `http.Response` had no place for the status of a gRPC answer, which comes after its body. With stage 3 that part is met for a server, and with stage 4 for a client.
 
 ## 10. What it does not do
 
@@ -313,5 +397,8 @@ Stage 3 was not in the plan by name. The plan has "gRPC becomes possible" as par
 - **A body is kept whole** before the handler is called, as in HTTP/1.1, unless `early` says otherwise. Over HTTP/1.1 there is no `early`.
 - **An early request holds a task**, and one of `handlers`, for as long as its handler runs. A handler that gives its answer at once and leaves the rest to a task of its own, as the gRPC example does, is out of that count, and only `streams` and `connections` bound those tasks.
 - **No protobuf** and no code from `.proto` files, no gRPC compression, and no health or reflection service.
+- **The client opens one connection to a server**, whatever the server takes at once, and none ahead of time. It does not spread requests over the addresses of a name: it takes the first that answers.
+- **The client follows no redirect** and keeps no cookies, as `http.fetch`. It knows no proxy.
+- **A server that has only HTTP/1.1 costs a connection for each request**, as with `http.fetch`: none is kept for the next.
 - **No push**, which browsers have dropped; no WebSocket over a stream (RFC 8441); no priorities; no `CONNECT`, which is answered with 400.
-- **Nobody outside the project has reviewed it**, and `http2.c` is not among the targets of `scripts/fuzz.sh`.
+- **Nobody outside the project has reviewed it**, and neither `http2.c` nor `http2_client.c` is among the targets of `scripts/fuzz.sh`.

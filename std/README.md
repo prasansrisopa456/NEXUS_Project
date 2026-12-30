@@ -58,8 +58,8 @@ Every example on this page that has its output under it is run by the test suite
 | [`std/net`](#stdnet) | TCP, UDP, and the addresses of a name |
 | [`std/net/http`](#stdnethttp) | an HTTP/1.1 server, a router, and a client |
 | [`std/net/https`](#stdnethttps) | that server and client over TLS |
-| [`std/net/http2`](#stdnethttp2) | the same handlers over HTTP/2 and HTTP/1.1 on one port |
-| [`std/net/https2`](#stdnethttps2) | that server over TLS, for browsers |
+| [`std/net/http2`](#stdnethttp2) | the same handlers over HTTP/2 and HTTP/1.1 on one port, and a client |
+| [`std/net/https2`](#stdnethttps2) | that server and client over TLS, for browsers and the web |
 | [`std/net/websocket`](#stdnetwebsocket-stdnetwss) | WebSocket on that server, and a client |
 | [`std/net/wss`](#stdnetwebsocket-stdnetwss) | the client of WebSocket over TLS |
 | [`std/net/pubsub`](#stdnetpubsub) | rooms by name, one message to many |
@@ -1440,6 +1440,8 @@ no such host
 
 A protocol that sends the messages of several mailboxes on one connection, as HTTP/2 does, keeps the others itself: `also_wake(conn, &box)` lets a post to `box` wake the connection too, `take_from(&box)` takes what was posted to it, and `box_ended(&box)` is `mail_ended` for it. `also_wake` is false if the connection has no mailbox by `attach`.
 
+**A connection that the program opened** can have turns too: `drive(conn, kept, turn)` runs them on the task that calls it, until one says `Turn.Close` or the task is asked to stop. `turn` gets the connection and `kept`, and says what comes next as a turn of `serve_turns` does. With a mailbox other tasks can wake it, so this is for the client of a protocol that carries the requests of many tasks on one connection.
+
 Two rules for a turn of a connection with a mailbox. A turn on the loop for a message has nothing to read, so it reads within a time (`read_within`). And it takes its mail before it returns `Turn.Wait`; while it has something of its own still to write it may leave the mail for later.
 
 ```nexus
@@ -1772,7 +1774,41 @@ A read waits for `each.body_time` at most, or as `http.body_within(&mut body, ti
 
 **gRPC** needs this and `http.trailers`, for the status of a call goes after its answer. `examples/http2/grpc.nx` answers the four kinds of calls by hand. There is no protobuf here.
 
-**What it does not do.** A client, priorities, and push. `docs/33-http2.md` has where each limit comes from, what was checked, and the stages that are left.
+**The client** keeps one connection to each server, and the requests of all tasks go beside one another on it. Put it into a `Shared` to give it to several:
+
+    let client = http2.client(http2.client_options())
+    let answer = http2.get(&client, &string_from("http://10.0.0.7:8080/hello"))?
+
+`get(client, url)` and `fetch(client, method, url, headers, body)` give the whole answer, as those of `std/net/http` do. This client is for servers without TLS that are known to speak HTTP/2; for `https://` there is `https2.client` below. A server says itself how many requests it takes at once, and the next ones wait for their turn. When the client ends, its connections are closed, and what still waits gets an error.
+
+An error for which `untouched(&error)` is true says that the server has done nothing with the request, so that it may be sent again whatever it asks for. `fetch` has done that already, up to nine times over one to three seconds; any other request is sent once.
+
+`client_options()` gives:
+
+| Field | Value | What it is |
+|---|---|---|
+| `wait` | 30 s | for connecting, and again for a request with its answer; 0 is no limit |
+| `most` | 16 MiB | the body of an answer that `get` and `fetch` give |
+| `head` | 64 KiB | the header fields of an answer, 32 bytes more for each |
+| `idle_time` | 45 s | how long a connection with no request on it is kept |
+| `ping_after` | 0, none | after so long without a word from a server that has requests to answer, it is asked for a sign of life, and after as long again the connection is given up |
+
+**A body that is sent as it is made, and an answer that is read as it comes**: `open` starts such a call, and both sides may go on at once.
+
+    let box = net.mailbox(65536)
+    let to = net.sender(&box)
+    let call = http2.open(&client, "POST", &url, &headers, box)?
+    net.post_within(&to, message, 10 * time.SECOND)
+    net.finish(&to)
+    let mut response = http2.answer(call)?
+    let after = http.trailers(&mut response)
+    let mut body = http.answer_body(&mut response)
+    // read `body` to its end, and then
+    let fields = http.trailer_fields(&after)
+
+The request ends with `net.finish`, also one without a body. The server sends only as fast as the body is read, but for 4 MiB. Whoever lets go of the call, the answer, or the body before its end ends the call, and the server is told. This is what a call of gRPC needs; `tests/grpc/client.nx` makes the four kinds by hand.
+
+**What it does not do.** Priorities and push; the client follows no redirect and opens one connection to a server. `docs/33-http2.md` has where each limit comes from, what was checked, and the stage that is left.
 
 ## `std/net/https2`
 
@@ -1782,6 +1818,13 @@ The same server over TLS, which is how browsers speak HTTP/2. It takes the setti
     https2.run(listener, http.handler(router), http2.limits(), config)
 
 The handshake settles the version (ALPN): a client that offers `h2` is answered in HTTP/2, and one that offers HTTP/1.1 or nothing in HTTP/1.1, on the same port. With a cipher of TLS 1.2 that RFC 9113 rules out for HTTP/2 the client gets HTTP/1.1. A handshake must be done within `each.head_time`. A WebSocket works, since a browser opens a connection of HTTP/1.1 for it. `examples/http2/tls.nx` is a whole server, with the command that makes a certificate for this machine.
+
+The client is that of `std/net/http2` for URLs of `https://`, and its functions are called with it. It offers both versions in the handshake. A server that has only HTTP/1.1 is asked in that by `get` and `fetch`, with a connection for each request:
+
+    let client = https2.client(http2.client_options())
+    let answer = http2.get(&client, &string_from("https://example.com/"))?
+
+`client()` trusts the roots of the system; `client_with(options, config)` takes settings that `tls.client` made, with a root of one's own or a certificate to show. `examples/http2/client.nx` asks for several pages at once.
 
 ## `std/net/websocket`, `std/net/wss`
 
@@ -2199,4 +2242,4 @@ Text, JSON, XML, JavaScript, YAML, and WebAssembly are compressed. An answer is 
 
 ## What is not here
 
-The plan in `docs/24-production-plan.md` has what comes next: a client of HTTP/2, HTTP/3, tasks that cost little, and several machines (M6, M7, M11, and M12). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, no way to start another program, no gzip piece by piece, and no zstd or brotli.
+The plan in `docs/24-production-plan.md` has what comes next: HTTP/3, tasks that cost little, and several machines (M6, M7, M11, and M12). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, no way to start another program, no gzip piece by piece, and no zstd or brotli.

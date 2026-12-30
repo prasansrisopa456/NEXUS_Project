@@ -417,6 +417,22 @@ fn test_urls() {
     assert(is(&url("http://example.com/a\r\nX: y"), "(none)"))
 }
 
+fn host_of(text: str) -> String {
+    match http.parse_url(&string_from(text)) {
+        Option.None => string_from("(none)"),
+        Option.Some(url) => http.authority(&url),
+    }
+}
+
+fn test_the_host_as_a_request_names_it() {
+    assert(is(&host_of("http://example.com/a"), "example.com"))
+    assert(is(&host_of("http://example.com:443/"), "example.com:443"))
+    assert(is(&host_of("https://example.com:443/"), "example.com"))
+    assert(is(&host_of("https://example.com:80/"), "example.com:80"))
+    assert(is(&host_of("http://[::1]/"), "[::1]"))
+    assert(is(&host_of("https://[2001:db8::7]:8443/"), "[2001:db8::7]:8443"))
+}
+
 // ---- a server and a client ----
 
 fn echo(request: &mut http.Request) -> http.Response {

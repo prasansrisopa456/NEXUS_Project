@@ -1236,9 +1236,10 @@ fn chat_server_carries_messages() {
     let _ = std::fs::remove_file(&exe);
 }
 
-/// The HTTP/2 server of `examples/http2`: two requests on one connection,
-/// the second of which does not wait for the first. The rest is in
-/// `std/net/http2_test.nx` and `scripts/test-h2spec.sh`.
+/// The HTTP/2 server and client of `examples/http2`: two requests on one
+/// connection, the second of which does not wait for the first. The rest is
+/// in `std/net/http2_test.nx`, `std/net/http2_client_test.nx`, and
+/// `scripts/test-h2spec.sh`.
 #[test]
 fn http2_server_answers_requests_beside_each_other() {
     use std::io::{BufRead, BufReader, Read, Write};
@@ -1297,6 +1298,18 @@ fn http2_server_answers_requests_beside_each_other() {
         }
     }
     assert_eq!(bodies, [(3, "Hello, two!\n".to_string()), (1, "done\n".to_string())]);
+
+    // The same by the client beside it, which prints each page as it comes.
+    let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
+    let client = exe.with_extension("client");
+    let status = Command::new(env!("CARGO_BIN_EXE_nexus")).args(["build", "examples/http2/client.nx", "-o"]).arg(&client).current_dir(root).status().unwrap();
+    assert!(status.success(), "the client did not build");
+    let output = Command::new(&client).args([url("/slow"), url("/hello?name=two")]).output().unwrap();
+    let _ = std::fs::remove_file(&client);
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(output.status.success() && lines.len() == 2, "{text}{}", String::from_utf8_lossy(&output.stderr));
+    assert!(lines[0].starts_with(&format!("{}: 200, 12 bytes", url("/hello?name=two"))) && lines[1].starts_with(&format!("{}: 200, 5 bytes", url("/slow"))), "{text}");
     let _ = std::fs::remove_file(&exe);
 }
 

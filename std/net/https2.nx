@@ -1,11 +1,15 @@
-// HTTP/2 and HTTP/1.1 over TLS: the server of `std/net/http2` with
-// `std/crypto/tls` on its connections, which is what browsers speak. It is
-// apart from `std/net/http2` and `std/net/https` so that only a program
+// HTTP/2 and HTTP/1.1 over TLS: the server and the client of
+// `std/net/http2` with `std/crypto/tls` on their connections, which is what
+// browsers and the servers of the web speak. It is apart from `std/net/http2` and `std/net/https` so that only a program
 // that uses both needs OpenSSL and nghttp2 to build.
 //
 //     let config = tls.server(&certificate, &key)?
 //     https2.run(listener, http.handler(router), http2.limits(), config)
+//
+//     let client = https2.client(http2.client_options())
+//     let answer = http2.get(&client, &string_from("https://example.com/"))?
 
+import "std/io"
 import "std/net"
 import "std/net/http"
 import "std/net/http2"
@@ -34,4 +38,29 @@ pub fn run(listener: net.Listener, handler: Bound<fn(&mut http.Request) -> http.
     let mut config = config
     tls.protocols(&mut config, &string_from("h2,http/1.1,http/1.0"))
     http2.run_over(listener, handler, limits, bind(config, start), Option.Some(bound(asked)))
+}
+
+fn begin(config: &tls.Config, conn: &mut net.Conn, name: &String, wait: i64) -> Result<bool, io.Error> {
+    tls.connect(conn, name, config, wait)?
+    Result.Ok(asked(conn))
+}
+
+/// A client for `http2.get`, `http2.fetch`, and `http2.open` that takes
+/// URLs of `https://`, for servers with a certificate that the system
+/// knows. In the handshake it offers HTTP/2 and HTTP/1.1; a server that has
+/// only the second is asked in that by `get` and `fetch`, on a connection
+/// for each request, and `open` gives an error.
+///
+/// A URL of `http://` is asked in HTTP/2 without TLS, as by `http2.client`.
+pub fn client(options: http2.ClientOptions) -> http2.Client {
+    client_with(options, tls.client())
+}
+
+/// `client` with settings of its own, which `tls.client` made: a root that
+/// the system does not know, or a certificate to show. The protocols that
+/// `config` had are replaced.
+pub fn client_with(options: http2.ClientOptions, config: tls.Config) -> http2.Client {
+    let mut config = config
+    tls.protocols(&mut config, &string_from("h2,http/1.1"))
+    http2.client_over(options, Option.Some(bind(config, begin)))
 }

@@ -1,6 +1,6 @@
-// HTTP/2 (RFC 9113) for a server, by nghttp2: the handlers of
+// HTTP/2 (RFC 9113) by nghttp2: a server for the handlers of
 // `std/net/http`, called with the same requests and giving the same
-// answers.
+// answers, and a client.
 //
 //     fn hello(request: &mut http.Request) -> http.Response {
 //         http.text(200, "hello")
@@ -28,9 +28,18 @@
 // `http.body`), and give header fields that go after the body of its
 // answer (`http.trailers`). Together they are what gRPC needs of a server.
 //
-// Not here: a client, a push of the server, WebSocket over a stream, and
-// the priorities that a client gives its requests.
+// The client asks from any number of tasks on one connection to a server:
+//
+//     let client = http2.client(http2.client_options())
+//     let answer = http2.get(&client, &string_from("http://10.0.0.7:8080/hello"))?
+//
+// `open` is for a request whose body is sent as it is made and whose answer
+// is read as it comes. For `https://` the client is of `std/net/https2`.
+//
+// Not here: a push of the server, WebSocket over a stream, and the
+// priorities that a client gives its requests.
 
+import "std/io"
 import "std/net"
 import "std/net/http"
 import "std/sync"
@@ -40,6 +49,9 @@ import "std/time"
 extern "../task.c" "pthread" fn nxtask_report(what: Ptr, message: Ptr)
 extern "../net.c" "pthread" fn nxnet_let_others()
 extern "../net.c" "pthread" fn nxnet_arrived(fd: i32) -> i32
+extern "../net.c" "pthread" fn nxnet_timeout_code() -> i32
+extern "../net.c" "pthread" fn nxnet_stopped_code() -> i32
+extern "../net.c" "pthread" fn nxnet_reset_code() -> i32
 extern "http2.c" "pkg:libnghttp2" fn nxh2_new(now: i64, streams: i32, most_head: i64, most_body: i64, most_bodies: i64, head_time: i64, body_time: i64, idle_time: i64, write_time: i64, overhead: i64, resets: i32, resets_second: i32, asks: bool) -> Ptr
 extern "http2.c" "pkg:libnghttp2" fn nxh2_free(h: Ptr)
 extern "http2.c" "pkg:libnghttp2" fn nxh2_take(h: Ptr, now: i64, from: Ptr, count: i32) -> bool
@@ -69,6 +81,30 @@ extern "http2.c" "pkg:libnghttp2" fn nxh2_reset(h: Ptr, id: i32, code: i32)
 extern "http2.c" "pkg:libnghttp2" fn nxh2_add(h: Ptr, id: i32, from: Ptr, count: i32, last: bool)
 extern "http2.c" "pkg:libnghttp2" fn nxh2_waiting(h: Ptr, id: i32) -> i32
 extern "http2.c" "pkg:libnghttp2" fn nxh2_answer(h: Ptr, id: i32, head: Ptr, length: i32, with_body: bool)
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_new(most_head: i64, overhead: i64) -> Ptr
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_free(h: Ptr)
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_take(h: Ptr, from: Ptr, count: i32) -> bool
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_give(h: Ptr, into: Ptr, room: i32) -> i32
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_has_more(h: Ptr) -> bool
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_broken(h: Ptr) -> i32
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_may_ask(h: Ptr) -> i32
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_ask(h: Ptr, head: Ptr, length: i32, with_body: bool, most: i64, number: i32) -> Ptr
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_next(h: Ptr) -> Ptr
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_number(call: Ptr) -> i32
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_status(call: Ptr) -> i32
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_whole(call: Ptr) -> bool
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_too_long(call: Ptr) -> bool
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_closed(call: Ptr) -> bool
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_untouched(call: Ptr) -> bool
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_reason(call: Ptr, into: Ptr, room: i32) -> i32
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_length(call: Ptr, which: i32) -> i32
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_part(call: Ptr, which: i32, into: Ptr)
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_used(h: Ptr, call: Ptr, bytes: i64)
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_add(h: Ptr, call: Ptr, from: Ptr, count: i32, last: bool) -> bool
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_taken(call: Ptr) -> bool
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_end(h: Ptr, call: Ptr)
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_ping(h: Ptr)
+extern "http2_client.c" "pkg:libnghttp2" fn nxh2c_leave(h: Ptr)
 
 /// What clients can make a server use, and how long it waits for them.
 pub struct Limits {
@@ -1281,7 +1317,7 @@ fn start_requests(server: &Server, session: &mut Session) -> bool {
         }
         let wrong = unsafe { nxh2_wrong(session.handle, id) }
         if wrong != 0 {
-            answer(session, id, http.status_only(wrong), false)
+            send_whole(session, id, http.status_only(wrong), false)
             continue
         }
         // As many handlers as streams may be open run already, for
@@ -1296,7 +1332,7 @@ fn start_requests(server: &Server, session: &mut Session) -> bool {
         match request_of(&head, body, &session.remote, session.secure) {
             Result.Err(status) => {
                 unsafe { nxh2_let_go(session.handle, bytes) }
-                answer(session, id, http.status_only(status), false)
+                send_whole(session, id, http.status_only(status), false)
             },
             Result.Ok(request) => start_one(session, id, request, bytes),
         }
@@ -1423,7 +1459,7 @@ fn send_answers(conn: &mut net.Conn, session: &mut Session, limits: &Limits) -> 
         let mut response = given.response
         match http.take_stream(&mut response) {
             Option.Some(box) => begin_live(conn, session, given.stream, &mut response, box, flight.head_only, limits),
-            Option.None => answer(session, given.stream, response, flight.head_only),
+            Option.None => send_whole(session, given.stream, response, flight.head_only),
         }
     }
     any
@@ -1449,17 +1485,23 @@ fn push_field(out: &mut String, name: str, value: &String) {
     string_push(out, 0)
 }
 
-// A header of the program. The name in small letters, as HTTP/2 has them;
-// a byte that a name or a value may not have is left out, or a space.
-fn push_header(out: &mut String, header: &http.Header) {
+// The name of a header of the program: in small letters, as HTTP/2 has
+// them, and without the bytes that a name may not have.
+fn clean_name(given: &String) -> String {
     let mut name = string_new()
-    for i in 0..string_len(&header.name) {
-        let byte = string_byte(&header.name, i)
+    for i in 0..string_len(given) {
+        let byte = string_byte(given, i)
         let small = if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }
         if is_name(small) {
             string_push(&mut name, small)
         }
     }
+    name
+}
+
+// A header of the program. A byte that a value may not have is a space.
+fn push_header(out: &mut String, header: &http.Header) {
+    let name = clean_name(&header.name)
     if string_len(&name) == 0 || is_ours(&name) {
         return
     }
@@ -1539,7 +1581,7 @@ fn give_trailers(handle: Ptr, id: i32, trailers: &Option<http.Trailers>) {
     }
 }
 
-fn answer(session: &mut Session, id: i32, response: http.Response, head_only: bool) {
+fn send_whole(session: &mut Session, id: i32, response: http.Response, head_only: bool) {
     let mut response = if !http.is_whole(&response) {
         unfit("an answer that switches the protocol needs HTTP/1.1")
     } else if !is_status(response.status) {
@@ -1570,7 +1612,7 @@ fn answer(session: &mut Session, id: i32, response: http.Response, head_only: bo
 // with no body, the mailbox ends here.
 fn begin_live(conn: &mut net.Conn, session: &mut Session, id: i32, response: &mut http.Response, box: net.Mailbox, head_only: bool, limits: &Limits) {
     if !is_status(response.status) {
-        answer(session, id, unfit("an answer has a status from 200 to 999"), head_only)
+        send_whole(session, id, unfit("an answer has a status from 200 to 999"), head_only)
         return
     }
     let with_body = !head_only && !bodiless(response.status)
@@ -1622,4 +1664,1333 @@ fn feed(session: &mut Session, beat_time: i64) -> bool {
         }
     }
     any
+}
+
+// ---- a client ----
+//
+// One connection to a server carries the requests of all tasks. It has a
+// task of its own (`net.drive`), which alone touches the connection and
+// nghttp2. Who asks puts an order on the line to that task and waits for
+// the reply; no lock is held while anybody waits for the network.
+
+/// How a client asks, and what it takes. Times are in nanoseconds.
+pub struct ClientOptions {
+    /// The time for connecting with the handshake of TLS, and again for
+    /// sending a request and for its answer. For an answer that is read as
+    /// it comes (`open`) it is for the header fields, and then for each
+    /// read. 0 or less is no limit.
+    wait: i64,
+    /// The most bytes of the body of an answer that `get` and `fetch` give.
+    most: i32,
+    /// The most bytes of the header fields of an answer, with 32 more for
+    /// each, as RFC 9113 counts them.
+    head: i32,
+    /// How long a connection with no request on it is kept for the next
+    /// one; 0 or less is no limit.
+    idle_time: i64,
+    /// After so long without a word from a server that has requests to
+    /// answer, it is asked for a sign of life (`PING`), and if none comes in
+    /// the same time again, the connection is given up: for calls that stay
+    /// open for long, whose server could be gone without anybody noticing.
+    /// 0 or less asks for none, which is the default: a server that is
+    /// asked too often may end the connection.
+    ping_after: i64,
+}
+
+/// 30 seconds, answers of up to 16 MiB with header fields of up to 64 KiB,
+/// connections that are kept for 45 seconds, which is less than servers
+/// keep them, and no `PING`.
+pub fn client_options() -> ClientOptions {
+    ClientOptions { wait: 30 * time.SECOND, most: 16 * 1024 * 1024, head: 64 * 1024, idle_time: 45 * time.SECOND, ping_after: 0 }
+}
+
+/// Asks servers over HTTP/2, from any number of tasks at once: put it into
+/// a `Shared` to give it to them. It keeps one connection to each server,
+/// opened when first needed, and all requests to that server go beside one
+/// another on it. A server takes a number of them at once, which it says
+/// itself, 100 or more as a rule; the next ones wait for their turn.
+///
+/// When its owner ends, the connections are closed, and what still waits
+/// for an answer gets an error.
+pub struct Client {
+    private options: ClientOptions,
+    private start: Option<Bound<fn(&mut net.Conn, &String, i64) -> Result<bool, io.Error>>>,
+    private places: sync.Mutex<Places>,
+    private group: task.Group,
+}
+
+impl Drop for Client {
+    fn drop(self: &mut Client) {
+        // The group waits for them after this.
+        task.stop(&self.group)
+        for line in &sync.with(&self.places, 0, all_lines) {
+            ring_line(&*line)
+        }
+    }
+}
+
+// Where a client has or makes its connections, one place for each server.
+struct Places {
+    list: List<Place>,
+    // The number of the next place.
+    next: i64,
+}
+
+struct Place {
+    // The scheme, host, and port.
+    name: String,
+    number: i64,
+    door: Shared<sync.Mutex<Door>>,
+}
+
+// What is known of a server.
+enum Door {
+    // Somebody is connecting.
+    Opening,
+    // It speaks HTTP/2, on this line.
+    Open(Shared<Line>),
+    // It has HTTP/1.1 only.
+    Old,
+    // It could not be reached.
+    Shut(io.Error),
+}
+
+// Between those who ask and the task of a connection.
+struct Line {
+    papers: sync.Mutex<Orders>,
+    // Wakes that task.
+    bell: net.Sender,
+}
+
+struct Orders {
+    fresh: List<Order>,
+    // The connection takes no more.
+    closed: bool,
+    // Somebody has let go of an order before its reply came, and one of
+    // them because the time was over.
+    left: bool,
+    late: bool,
+    // A reader of an answer has something to say.
+    drained: bool,
+}
+
+// A request on its way to its connection.
+struct Order {
+    // As `nxh2c_ask` takes it.
+    head: String,
+    // The body, whole or as it is posted.
+    body: String,
+    box: Option<net.Mailbox>,
+    // Whether the answer is given when all of it is here, with the most
+    // bytes that its body may have, or as it comes, with the time for each
+    // read.
+    whole: bool,
+    most: i32,
+    wait: i64,
+    reply: Shared<sync.Mutex<Reply>>,
+}
+
+// Where the answer is put.
+struct Reply {
+    answer: Option<Result<http.Response, io.Error>>,
+    // Nobody waits for it any more.
+    left: bool,
+}
+
+fn failed(message: str) -> io.Error {
+    io.Error { code: 0, message: string_from(message) }
+}
+
+// The code of an error that says that nothing was done with a request.
+const UNTOUCHED: i32 = 23001
+
+fn untouched_error(message: str) -> io.Error {
+    io.Error { code: UNTOUCHED, message: string_from(message) }
+}
+
+fn copy_error(error: &io.Error) -> io.Error {
+    io.Error { code: error.code, message: clone(&error.message) }
+}
+
+/// Whether an error of a request says that the server has done nothing
+/// with it, so that it can be sent again whatever it asks for: the server
+/// refused it, or was about to close the connection. `get` and `fetch` have
+/// tried again already.
+pub fn untouched(error: &io.Error) -> bool {
+    error.code == UNTOUCHED
+}
+
+/// A client for servers without TLS, which have to be known to speak
+/// HTTP/2 (`h2c` with prior knowledge). For `https://` there is
+/// `https2.client` of `std/net/https2`, which gives a `Client` for the
+/// functions here.
+pub fn client(options: ClientOptions) -> Client {
+    client_over(options, Option.None)
+}
+
+/// A client whose connections for `https://` get a layer such as TLS:
+/// `start` is called with a connection, the name of its server, and the
+/// time that it may take, and says whether the server speaks HTTP/2. If not,
+/// `get` and `fetch` ask it in HTTP/1.1, with a connection for each request.
+pub fn client_over(options: ClientOptions, start: Option<Bound<fn(&mut net.Conn, &String, i64) -> Result<bool, io.Error>>>) -> Client {
+    Client { options: options, start: start, places: sync.mutex(Places { list: list_new(), next: 0 }), group: task.group() }
+}
+
+/// The answer to `GET url`.
+pub fn get(client: &Client, url: &String) -> Result<http.Response, io.Error> {
+    fetch(client, "GET", url, &list_new(), &string_new())
+}
+
+/// Sends one request and gives the answer when all of it is here. `headers`
+/// are what else to send; the names go in small letters, and those that say
+/// how a message is sent (`Host`, `Content-Length`, `Connection`, and their
+/// like) are not taken from the program. An answer with any status is an
+/// answer, and a redirect is not followed. Header fields after the body are
+/// in `http.trailers`.
+///
+/// The error is for a URL that is wrong, a server that cannot be reached or
+/// that ends the request, time that ran out, and an answer that is not HTTP
+/// or is too long. A request that the server has not touched (`untouched`)
+/// is sent again, up to nine times, the first at once and the rest over one
+/// to three seconds; any other is sent once, since the server may have acted
+/// on it.
+pub fn fetch(client: &Client, method: str, url: &String, headers: &List<http.Header>, body: &String) -> Result<http.Response, io.Error> {
+    let to = target_of(client, method, url)?
+    let head = asked_head(method, &to, headers, if string_len(body) > 0 || takes_body(method) { string_len(body) as i64 } else { -1 })
+    let by = due(client.options.wait)
+    let mut tries = 0
+    loop {
+        tries += 1
+        let line = match line_to(client, &to)? {
+            Option.Some(line) => line,
+            Option.None => match by_http_1(client, method, &to, headers, body)? {
+                Option.Some(response) => return Result.Ok(response),
+                // It has HTTP/2 now.
+                Option.None => if tries < TRIES {
+                    continue
+                } else {
+                    return Result.Err(failed("the server does not say which version of HTTP it speaks"))
+                },
+            },
+        }
+        let reply = new_reply()
+        let order = Order { head: clone(&head), body: clone(body), box: Option.None, whole: true, most: client.options.most, wait: 0, reply: clone(&reply) }
+        let error = match give_order(&*line, order) {
+            // The connection has closed since it was looked for.
+            Option.Some(_) => untouched_error("the connection has closed"),
+            Option.None => match wait_for(&line, &reply, time_to(by)) {
+                Result.Ok(response) => return Result.Ok(response),
+                Result.Err(error) => error,
+            },
+        }
+        if !untouched(&error) || tries >= TRIES || time.steady() >= by {
+            return Result.Err(error)
+        }
+        rest_before(tries + 1, by)
+    }
+}
+
+// How often a request is sent that nobody has touched.
+const TRIES: i32 = 10
+
+// The second try is at once, as a rule on a new connection. If that does
+// not help either, there is a pause, from 5 milliseconds on, each time
+// about twice as long, and not the same for all who were refused together.
+fn rest_before(tries: i32, by: i64) {
+    if tries < 3 {
+        return
+    }
+    let mut pause = 5 * time.MILLISECOND
+    for i in 3..tries {
+        pause = pause * 2
+    }
+    let now = time.steady()
+    // A microsecond more or less makes 8 milliseconds here.
+    pause = pause + now % 1000003 * 7919 % pause
+    if by != FOREVER && pause > by - now {
+        pause = by - now
+    }
+    if pause > 0 {
+        time.sleep(pause)
+    }
+}
+
+/// A request whose answer has not come yet.
+pub struct Call {
+    private line: Shared<Line>,
+    private reply: Shared<sync.Mutex<Reply>>,
+    private wait: i64,
+    private done: bool,
+}
+
+impl Drop for Call {
+    fn drop(self: &mut Call) {
+        if !self.done {
+            give_up(&*self.line, &self.reply, false)
+        }
+    }
+}
+
+/// Starts a request whose body is sent as it is posted to `box`, as
+/// `http.streamed` does for an answer, until `net.finish`, and whose answer
+/// is read as it comes. Both can go on at once, so this is for the calls of
+/// gRPC, and for bodies that are too large to be held.
+///
+///     let box = net.mailbox(65536)
+///     let to = net.sender(&box)
+///     let call = http2.open(&client, "POST", &url, &headers, box)?
+///     net.post_within(&to, message, 10 * time.SECOND)
+///     net.finish(&to)
+///     let mut response = http2.answer(call)?
+///     let after = http.trailers(&mut response)
+///     let mut body = http.answer_body(&mut response)
+///     // read `body` to its end, and then
+///     let fields = http.trailer_fields(&after)
+///
+/// The mailbox is emptied only when the server has room for what it had, so
+/// `net.post` is false when it is full, and `net.post_within` waits. Both
+/// are false once the call is over: when the answer is whole, whatever is
+/// left to send, when the server has ended the call, and when nobody reads
+/// the answer any more. It needs a server that speaks HTTP/2.
+pub fn open(client: &Client, method: str, url: &String, headers: &List<http.Header>, box: net.Mailbox) -> Result<Call, io.Error> {
+    let to = target_of(client, method, url)?
+    let reply = new_reply()
+    let mut order = Order { head: asked_head(method, &to, headers, -1), body: string_new(), box: Option.Some(box), whole: false, most: 0, wait: client.options.wait, reply: clone(&reply) }
+    for i in 0..TRIES {
+        let line = match line_to(client, &to)? {
+            Option.Some(line) => line,
+            Option.None => return Result.Err(failed("the server does not speak HTTP/2")),
+        }
+        match give_order(&*line, order) {
+            Option.Some(back) => order = back,
+            Option.None => return Result.Ok(Call { line: line, reply: reply, wait: client.options.wait, done: false }),
+        }
+    }
+    Result.Err(untouched_error("the connection has closed"))
+}
+
+/// Waits for the header fields of the answer. Its body is read with
+/// `http.answer_body`: the server sends only as fast as that is done, but
+/// for 4 MiB. Whoever lets go of a call, or of its answer before the end,
+/// ends the call.
+pub fn answer(call: Call) -> Result<http.Response, io.Error> {
+    let mut call = call
+    call.done = true
+    wait_for(&call.line, &call.reply, call.wait)
+}
+
+// ---- what is sent ----
+
+// The time that is left, as `wait_for` takes it.
+fn time_to(by: i64) -> i64 {
+    let left = by - time.steady()
+    if by == FOREVER {
+        0
+    } else if left < 1 {
+        1
+    } else {
+        left
+    }
+}
+
+fn takes_body(method: str) -> bool {
+    let method = string_from(method)
+    !is(&method, "GET") && !is(&method, "HEAD")
+}
+
+// Where a request goes, or why it cannot.
+fn target_of(client: &Client, method: str, url: &String) -> Result<http.Url, io.Error> {
+    if !http.is_method(method) || is(&string_from(method), "CONNECT") {
+        return Result.Err(failed("the method is not one that can be sent"))
+    }
+    let to = match http.parse_url(url) {
+        Option.Some(to) => to,
+        Option.None => return Result.Err(failed("the URL is not one of `http://` or `https://`")),
+    }
+    let start = &client.start
+    let has_layer = match start {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+    // Never sent in the clear what was to be sent encrypted.
+    if to.secure && !has_layer {
+        return Result.Err(failed("a URL of `https://` needs a client of `std/net/https2`"))
+    }
+    Result.Ok(to)
+}
+
+fn asked_head(method: str, to: &http.Url, headers: &List<http.Header>, length: i64) -> String {
+    let mut out = string_new()
+    push_field(&mut out, ":method", &string_from(method))
+    push_field(&mut out, ":scheme", &string_from(if to.secure { "https" } else { "http" }))
+    push_field(&mut out, ":authority", &http.authority(to))
+    push_field(&mut out, ":path", &to.target)
+    for header in &headers {
+        // The only value that `te` may have (RFC 9113, 8.2.2).
+        let name = clean_name(&header.name)
+        if is(&name, "host") || is(&name, "te") && !is(&header.value, "trailers") {
+            continue
+        }
+        push_header(&mut out, header)
+    }
+    if length >= 0 {
+        push_field(&mut out, "content-length", &number(length))
+    }
+    out
+}
+
+// ---- orders and replies ----
+
+fn new_reply() -> Shared<sync.Mutex<Reply>> {
+    shared_new(sync.mutex(Reply { answer: Option.None, left: false }))
+}
+
+fn put_order(orders: &mut Orders, order: Order) -> Option<Order> {
+    if orders.closed {
+        return Option.Some(order)
+    }
+    list_push(&mut orders.fresh, order)
+    Option.None
+}
+
+fn ring_line(line: &Line) {
+    net.post(&line.bell, string_new())
+}
+
+// Puts an order on the line, or gives it back if the line is closed.
+fn give_order(line: &Line, order: Order) -> Option<Order> {
+    let back = sync.with(&line.papers, order, put_order)
+    ring_line(line)
+    back
+}
+
+fn has_answer(reply: &Reply) -> bool {
+    let answer = &reply.answer
+    match answer {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+}
+
+fn take_answer(reply: &mut Reply, unused: i32) -> Option<Result<http.Response, io.Error>> {
+    exchange(&mut reply.answer, Option.None)
+}
+
+fn leave_reply(reply: &mut Reply, unused: i32) -> Option<Result<http.Response, io.Error>> {
+    reply.left = true
+    exchange(&mut reply.answer, Option.None)
+}
+
+fn note_left(orders: &mut Orders, late: bool) {
+    orders.left = true
+    orders.late = orders.late || late
+}
+
+// Lets go of an order. What had come for it meanwhile.
+fn give_up(line: &Line, reply: &Shared<sync.Mutex<Reply>>, late: bool) -> Option<Result<http.Response, io.Error>> {
+    let came = sync.with(&*reply, 0, leave_reply)
+    let given = &came
+    match given {
+        Option.Some(_) => {},
+        Option.None => {
+            sync.with(&line.papers, late, note_left)
+            ring_line(line)
+        },
+    }
+    came
+}
+
+fn wait_for(line: &Shared<Line>, reply: &Shared<sync.Mutex<Reply>>, wait: i64) -> Result<http.Response, io.Error> {
+    let came = if wait <= 0 { sync.when(&*reply, has_answer, 0, take_answer) } else { sync.when_within(&*reply, has_answer, wait, 0, take_answer) }
+    let came = match came {
+        Option.Some(came) => came,
+        Option.None => give_up(&*line, reply, !task.stopped()),
+    }
+    match came {
+        Option.Some(answer) => answer,
+        Option.None => Result.Err(net.error_of(0 - unsafe { if task.stopped() { nxnet_stopped_code() } else { nxnet_timeout_code() } })),
+    }
+}
+
+fn put_reply(reply: &mut Reply, answer: Result<http.Response, io.Error>) -> bool {
+    if reply.left {
+        return false
+    }
+    reply.answer = Option.Some(answer)
+    true
+}
+
+// False if nobody waits for it any more.
+fn reply_with(reply: &Shared<sync.Mutex<Reply>>, answer: Result<http.Response, io.Error>) -> bool {
+    sync.with(&*reply, answer, put_reply)
+}
+
+fn is_left(reply: &mut Reply, unused: i32) -> bool {
+    reply.left
+}
+
+// ---- the connections of a client ----
+
+fn all_lines(places: &mut Places, unused: i32) -> List<Shared<Line>> {
+    let mut lines: List<Shared<Line>> = list_new()
+    for place in &places.list {
+        match sync.with(&*place.door, 0, line_of) {
+            Option.Some(line) => list_push(&mut lines, line),
+            Option.None => {},
+        }
+    }
+    lines
+}
+
+fn line_of(door: &mut Door, unused: i32) -> Option<Shared<Line>> {
+    match door {
+        Door.Open(line) => Option.Some(clone(line)),
+        _ => Option.None,
+    }
+}
+
+// A place, and whether whoever got it is to connect.
+struct Found {
+    number: i64,
+    door: Shared<sync.Mutex<Door>>,
+    fresh: bool,
+}
+
+fn is_closed(orders: &mut Orders, unused: i32) -> bool {
+    orders.closed
+}
+
+fn is_over(door: &mut Door, unused: i32) -> bool {
+    match door {
+        Door.Open(line) => sync.with(&line.papers, 0, is_closed),
+        Door.Shut(_) => true,
+        _ => false,
+    }
+}
+
+fn find_place(places: &mut Places, name: String) -> Found {
+    let mut at = 0
+    while at < list_len(&places.list) {
+        // Those whose connection has closed go, whoever they were for.
+        if sync.with(&*places.list[at].door, 0, is_over) {
+            list_remove(&mut places.list, at)
+            continue
+        }
+        let place = &places.list[at]
+        if string_eq(&place.name, &name) {
+            return Found { number: place.number, door: clone(&place.door), fresh: false }
+        }
+        at += 1
+    }
+    let door = shared_new(sync.mutex(Door.Opening))
+    let number = places.next
+    places.next += 1
+    list_push(&mut places.list, Place { name: name, number: number, door: clone(&door) })
+    Found { number: number, door: door, fresh: true }
+}
+
+fn drop_place(places: &mut Places, number: i64) {
+    for at in 0..list_len(&places.list) {
+        if places.list[at].number == number {
+            list_remove(&mut places.list, at)
+            return
+        }
+    }
+}
+
+fn set_door(door: &mut Door, now: Door) {
+    exchange(door, now)
+}
+
+fn shut_if_opening(door: &mut Door, unused: i32) {
+    let opening = match door {
+        Door.Opening => true,
+        _ => false,
+    }
+    if opening {
+        exchange(door, Door.Shut(failed("the connection was not made")))
+    }
+}
+
+// Who connects tells the others, also if that fails on the way.
+struct Opener {
+    door: Shared<sync.Mutex<Door>>,
+}
+
+impl Drop for Opener {
+    fn drop(self: &mut Opener) {
+        sync.with(&*self.door, 0, shut_if_opening)
+    }
+}
+
+fn is_settled(door: &Door) -> bool {
+    match door {
+        Door.Opening => false,
+        _ => true,
+    }
+}
+
+// What a door says to one who wants through.
+fn look_in(door: &mut Door, unused: i32) -> Result<Option<Shared<Line>>, io.Error> {
+    match door {
+        Door.Open(line) => Result.Ok(Option.Some(clone(line))),
+        Door.Shut(error) => Result.Err(copy_error(error)),
+        _ => Result.Ok(Option.None),
+    }
+}
+
+// The line to a server, connected now if there is none, or nothing for one
+// that has HTTP/1.1 only.
+fn line_to(client: &Client, to: &http.Url) -> Result<Option<Shared<Line>>, io.Error> {
+    let mut name = string_from(if to.secure { "https://" } else { "http://" })
+    string_append(&mut name, &http.authority(to))
+    let place = sync.with(&client.places, name, find_place)
+    if !place.fresh {
+        let wait = client.options.wait
+        let said = if wait <= 0 { sync.when(&*place.door, is_settled, 0, look_in) } else { sync.when_within(&*place.door, is_settled, wait, 0, look_in) }
+        return match said {
+            Option.Some(said) => said,
+            Option.None => Result.Err(net.error_of(0 - unsafe { if task.stopped() { nxnet_stopped_code() } else { nxnet_timeout_code() } })),
+        }
+    }
+    let opener = Opener { door: clone(&place.door) }
+    let opened = connect(client, to)
+    let result = &opened
+    match result {
+        Result.Ok(line) => match line {
+            Option.Some(line) => sync.with(&*place.door, Door.Open(clone(line)), set_door),
+            Option.None => sync.with(&*place.door, Door.Old, set_door),
+        },
+        Result.Err(error) => {
+            sync.with(&*place.door, Door.Shut(copy_error(error)), set_door)
+            sync.with(&client.places, place.number, drop_place)
+        },
+    }
+    opened
+}
+
+// A connection to the server, and whether it speaks HTTP/2.
+struct Dialed {
+    conn: net.Conn,
+    two: bool,
+}
+
+fn dial(client: &Client, to: &http.Url) -> Result<Dialed, io.Error> {
+    let forever: i64 = -1
+    let wait = if client.options.wait <= 0 { forever } else { client.options.wait }
+    let mut conn = net.connect(&to.host, to.port, wait)?
+    if !to.secure {
+        return Result.Ok(Dialed { conn: conn, two: true })
+    }
+    let start = &client.start
+    let two = match start {
+        Option.Some(start) => start(&mut conn, &to.host, wait)?,
+        Option.None => false,
+    }
+    Result.Ok(Dialed { conn: conn, two: two })
+}
+
+fn connect(client: &Client, to: &http.Url) -> Result<Option<Shared<Line>>, io.Error> {
+    let dialed = dial(client, to)?
+    if !dialed.two {
+        return Result.Ok(Option.None)
+    }
+    // Only empty messages are posted to it.
+    let box = net.mailbox(1)
+    let line = shared_new(Line { papers: sync.mutex(Orders { fresh: list_new(), closed: false, left: false, late: false, drained: false }), bell: net.sender(&box) })
+    let options = &client.options
+    let handle = unsafe { nxh2c_new(options.head as i64, OVERHEAD) }
+    if ptr_is_null(handle) {
+        return Result.Err(failed("there is no memory for a connection"))
+    }
+    let now = time.steady()
+    let talk = Talk { handle: handle, line: clone(&line), waiting: list_new(), next: list_new(), flights: list_new(), free: list_new(), busy: 0, posting: 0, idle_time: options.idle_time, ping_after: options.ping_after, quiet_since: now, heard_at: now, pinged_at: 0, out: string_new(), sent: 0, out_by: 0, why: string_new(), retired: false }
+    if !task.start_with(&client.group, Driving { conn: dialed.conn, box: box, talk: talk }, drive_line) {
+        return Result.Err(failed("the system has no thread for a connection"))
+    }
+    Result.Ok(Option.Some(line))
+}
+
+// Asks a server that has HTTP/1.1 only, on a connection of its own.
+// Nothing if it turns out to have HTTP/2 now, for which there is a new
+// place then.
+fn by_http_1(client: &Client, method: str, to: &http.Url, headers: &List<http.Header>, body: &String) -> Result<Option<http.Response>, io.Error> {
+    let mut dialed = dial(client, to)?
+    if dialed.two {
+        let mut name = string_from("https://")
+        string_append(&mut name, &http.authority(to))
+        let place = sync.with(&client.places, name, find_place)
+        sync.with(&client.places, place.number, drop_place)
+        return Result.Ok(Option.None)
+    }
+    let asks = http.Client { wait: client.options.wait, most: client.options.most }
+    Result.Ok(Option.Some(http.send_over(&mut dialed.conn, &asks, method, to, headers, body)?))
+}
+
+// ---- the task of a connection ----
+
+// Bytes from the server that are of no use to anybody: the default of a
+// server for what comes from its client (`Limits.overhead`).
+const OVERHEAD: i64 = 1024 * 1024
+
+// How long the server may take nothing of what it is sent.
+const TAKE_TIME: i64 = 30 * time.SECOND
+
+struct Driving {
+    conn: net.Conn,
+    box: net.Mailbox,
+    talk: Talk,
+}
+
+// A request that is being sent or answered.
+struct Asked {
+    call: Ptr,
+    whole: bool,
+    wait: i64,
+    reply: Shared<sync.Mutex<Reply>>,
+    // The body as it is posted, until its end.
+    box: Option<net.Mailbox>,
+    // The body of the answer as it is read, and the header fields after it,
+    // once those before it have been given.
+    inflow: Option<http.Inflow>,
+    after: Option<http.Trailers>,
+    sent_at: i64,
+}
+
+// What a connection keeps from turn to turn.
+struct Talk {
+    handle: Ptr,
+    line: Shared<Line>,
+    // The orders that wait for the server to have room: the last of `next`
+    // is the first, and `waiting` comes after those, in its order.
+    waiting: List<Order>,
+    next: List<Order>,
+    // The requests on the connection, by number, and the numbers that are
+    // free. How many there are, and of those the ones with a mailbox.
+    flights: List<Option<Asked>>,
+    free: List<i32>,
+    busy: i32,
+    posting: i32,
+    idle_time: i64,
+    ping_after: i64,
+    // Since when there is no request; when the server last said something;
+    // when it was asked for a sign of life, or 0.
+    quiet_since: i64,
+    heard_at: i64,
+    pinged_at: i64,
+    // What is being sent, how much of it has gone, and by when more must.
+    out: String,
+    sent: i32,
+    out_by: i64,
+    // Why the connection ends, if there is more to say than that.
+    why: String,
+    // It takes no more orders.
+    retired: bool,
+}
+
+fn close_line(orders: &mut Orders, unused: i32) -> List<Order> {
+    orders.closed = true
+    exchange(&mut orders.fresh, list_new())
+}
+
+impl Drop for Talk {
+    // Whoever still waits is told, however the task came to its end.
+    fn drop(self: &mut Talk) {
+        let late = sync.with(&self.line.papers, 0, close_line)
+        let why = if string_len(&self.why) > 0 { clone(&self.why) } else { string_from("the connection has ended") }
+        refuse_orders(&late, &why)
+        refuse_orders(&self.waiting, &why)
+        refuse_orders(&self.next, &why)
+        for at in 0..list_len(&self.flights) {
+            let flight = &self.flights[at]
+            match flight {
+                Option.Some(asked) => {
+                    let untouched = unsafe { nxh2c_untouched(asked.call) }
+                    fail_asked(asked, io.Error { code: if untouched { UNTOUCHED } else { unsafe { nxnet_reset_code() } }, message: clone(&why) })
+                },
+                Option.None => {},
+            }
+        }
+        unsafe { nxh2c_free(self.handle) }
+        self.handle = ptr_null()
+    }
+}
+
+fn refuse_orders(orders: &List<Order>, why: &String) {
+    for order in &orders {
+        reply_with(&order.reply, Result.Err(io.Error { code: UNTOUCHED, message: clone(why) }))
+    }
+}
+
+fn fail_asked(asked: &Asked, error: io.Error) {
+    let inflow = &asked.inflow
+    match inflow {
+        Option.Some(inflow) => http.break_off(inflow),
+        Option.None => {
+            reply_with(&asked.reply, Result.Err(error))
+        },
+    }
+}
+
+fn drive_line(driving: Driving) {
+    let mut driving = driving
+    net.drive(driving.conn, Riding { box: Option.Some(driving.box), talk: driving.talk }, ride)
+}
+
+// The mailbox can be attached only when `net.drive` has the connection.
+struct Riding {
+    box: Option<net.Mailbox>,
+    talk: Talk,
+}
+
+fn ride(conn: &mut net.Conn, riding: &mut Riding) -> net.Turn {
+    match exchange(&mut riding.box, Option.None) {
+        Option.Some(box) => {
+            net.attach(conn, box)
+        },
+        Option.None => {},
+    }
+    talk_turn(conn, &mut riding.talk)
+}
+
+fn end_for(talk: &mut Talk, why: str) -> net.Turn {
+    talk.why = string_from(why)
+    net.Turn.Close
+}
+
+// Everything that can be done now, in rounds. Unlike a server, a client
+// reads also while the other side takes nothing: a server may wait for
+// that before it takes more.
+fn talk_turn(conn: &mut net.Conn, talk: &mut Talk) -> net.Turn {
+    if task.stopped() {
+        return farewell(conn, talk)
+    }
+    let mut settled = false
+    for round in 0..ROUNDS {
+        let mut moved = false
+        // Before the orders are looked for, as in `session_turn`.
+        net.take_mail(conn)
+        if take_orders(talk) {
+            moved = true
+        }
+        if begin_orders(conn, talk) {
+            moved = true
+        }
+        if talk.posting > 0 && feed_posted(talk) {
+            moved = true
+        }
+        match send_out(conn, talk) {
+            Did.Nothing => {},
+            Did.Something => moved = true,
+            Did.Failed => return end_for(talk, "the server takes nothing more"),
+        }
+        match hear(conn, talk) {
+            Read.Nothing => {},
+            Read.Some => moved = true,
+            Read.Full => moved = true,
+            Read.Failed => return end_for(talk, "the server has closed the connection"),
+        }
+        if deliver(talk) {
+            moved = true
+        }
+        if !moved {
+            settled = true
+            break
+        }
+    }
+    let broken = unsafe { nxh2c_broken(talk.handle) }
+    if broken != 0 {
+        // Why is told if the server takes that now.
+        send_out(conn, talk)
+        return end_for(talk, if broken == 1 { "the server does not keep to HTTP/2" } else { "the server sends too much that is of no use" })
+    }
+    let now = time.steady()
+    if unsafe { nxh2c_may_ask(talk.handle) } < 0 {
+        retire(talk)
+    }
+    let flushed = talk.sent == string_len(&talk.out) && !unsafe { nxh2c_has_more(talk.handle) }
+    if talk.retired && talk.busy == 0 {
+        return farewell(conn, talk)
+    }
+    if !settled {
+        return net.Turn.WaitToWrite(0)
+    }
+    let mut until: i64 = 0
+    if talk.busy == 0 && list_len(&talk.next) + list_len(&talk.waiting) == 0 && talk.idle_time > 0 {
+        until = talk.quiet_since + talk.idle_time
+        if now >= until {
+            if sync.with(&talk.line.papers, 0, close_if_empty) {
+                talk.retired = true
+                return farewell(conn, talk)
+            }
+            until = 0
+        }
+    }
+    if talk.busy > 0 && talk.ping_after > 0 {
+        if talk.pinged_at == 0 && now - talk.heard_at >= talk.ping_after {
+            talk.pinged_at = now
+            unsafe { nxh2c_ping(talk.handle) }
+            return net.Turn.WaitToWrite(0)
+        }
+        until = if talk.pinged_at != 0 { talk.pinged_at } else { talk.heard_at } + talk.ping_after
+        if talk.pinged_at != 0 && now >= until {
+            return end_for(talk, "the server does not say anything any more")
+        }
+    }
+    if !flushed {
+        if now >= talk.out_by {
+            return end_for(talk, "the server takes nothing of what it is sent")
+        }
+        return net.Turn.WaitToWrite(if until == 0 || talk.out_by < until { talk.out_by } else { until })
+    }
+    net.Turn.WaitUntil(until)
+}
+
+fn close_if_empty(orders: &mut Orders, unused: i32) -> bool {
+    if list_len(&orders.fresh) == 0 {
+        orders.closed = true
+    }
+    orders.closed
+}
+
+// Tells the server, if it takes that now, and ends the connection.
+fn farewell(conn: &mut net.Conn, talk: &mut Talk) -> net.Turn {
+    unsafe { nxh2c_leave(talk.handle) }
+    send_out(conn, talk)
+    net.Turn.Close
+}
+
+// No more orders for this connection. Those that wait are for the next.
+fn retire(talk: &mut Talk) {
+    if !talk.retired {
+        talk.retired = true
+        for order in &sync.with(&talk.line.papers, 0, close_line) {
+            // `for` lends them, and they are only told.
+            tell_closed(order)
+        }
+    }
+    refuse_orders(&talk.next, &string_from("the server is closing the connection"))
+    refuse_orders(&talk.waiting, &string_from("the server is closing the connection"))
+    exchange(&mut talk.next, list_new())
+    exchange(&mut talk.waiting, list_new())
+}
+
+fn tell_closed(order: &Order) {
+    reply_with(&order.reply, Result.Err(untouched_error("the server is closing the connection")))
+}
+
+struct News {
+    fresh: List<Order>,
+    left: bool,
+    late: bool,
+    drained: bool,
+}
+
+fn take_news(orders: &mut Orders, unused: i32) -> News {
+    let news = News { fresh: if list_len(&orders.fresh) == 0 { list_new() } else { exchange(&mut orders.fresh, list_new()) }, left: orders.left, late: orders.late, drained: orders.drained }
+    orders.left = false
+    orders.late = false
+    orders.drained = false
+    news
+}
+
+fn take_orders(talk: &mut Talk) -> bool {
+    let news = sync.with(&talk.line.papers, 0, take_news)
+    if news.left {
+        end_left(talk, news.late)
+    }
+    if news.drained {
+        drain_answers(talk)
+    }
+    let mut fresh = news.fresh
+    if list_len(&fresh) == 0 {
+        return news.left || news.drained
+    }
+    if list_len(&talk.waiting) == 0 {
+        talk.waiting = fresh
+    } else {
+        let mut turned: List<Order> = list_new()
+        while list_len(&fresh) > 0 {
+            list_push(&mut turned, list_pop(&mut fresh))
+        }
+        while list_len(&turned) > 0 {
+            list_push(&mut talk.waiting, list_pop(&mut turned))
+        }
+    }
+    true
+}
+
+// Ends the requests that nobody waits for any more. If the time of one was
+// over, and the server has said nothing at all since it was sent, the
+// connection may lead nowhere: the next requests get another.
+fn end_left(talk: &mut Talk, late: bool) {
+    let mut silent = false
+    for at in 0..list_len(&talk.flights) {
+        let flight = &talk.flights[at]
+        let ends = match flight {
+            Option.Some(asked) => {
+                let inflow = &asked.inflow
+                let given = match inflow {
+                    Option.Some(_) => true,
+                    Option.None => false,
+                }
+                let left = !given && sync.with(&*asked.reply, 0, is_left)
+                silent = silent || left && talk.heard_at <= asked.sent_at
+                left
+            },
+            Option.None => false,
+        }
+        if ends {
+            land(talk, at)
+        }
+    }
+    if late && silent {
+        retire(talk)
+    }
+}
+
+// Gives the server room for what was read of its answers.
+fn drain_answers(talk: &mut Talk) {
+    for at in 0..list_len(&talk.flights) {
+        let flight = &talk.flights[at]
+        let ends = match flight {
+            Option.Some(asked) => {
+                let inflow = &asked.inflow
+                match inflow {
+                    Option.Some(inflow) => {
+                        let drained = http.drained(inflow, false)
+                        unsafe { nxh2c_used(talk.handle, asked.call, drained.bytes) }
+                        drained.left
+                    },
+                    Option.None => false,
+                }
+            },
+            Option.None => false,
+        }
+        if ends {
+            land(talk, at)
+        }
+    }
+}
+
+fn next_order(talk: &mut Talk) -> Option<Order> {
+    if list_len(&talk.next) == 0 {
+        while list_len(&talk.waiting) > 0 {
+            list_push(&mut talk.next, list_pop(&mut talk.waiting))
+        }
+    }
+    if list_len(&talk.next) == 0 { Option.None } else { Option.Some(list_pop(&mut talk.next)) }
+}
+
+// Sends the requests that the server has room for.
+fn begin_orders(conn: &mut net.Conn, talk: &mut Talk) -> bool {
+    let mut any = false
+    while list_len(&talk.next) + list_len(&talk.waiting) > 0 && unsafe { nxh2c_may_ask(talk.handle) } > 0 {
+        let order = match next_order(talk) {
+            Option.Some(order) => order,
+            Option.None => return any,
+        }
+        if !sync.with(&*order.reply, 0, is_left) {
+            begin_order(conn, talk, order)
+            any = true
+        }
+    }
+    any
+}
+
+fn begin_order(conn: &mut net.Conn, talk: &mut Talk, order: Order) {
+    let mut order = order
+    let at = if list_len(&talk.free) > 0 { list_pop(&mut talk.free) } else { list_len(&talk.flights) }
+    if at == list_len(&talk.flights) {
+        list_push(&mut talk.flights, Option.None)
+    }
+    let given = &order.box
+    let posted = match given {
+        Option.Some(box) => net.also_wake(conn, box),
+        Option.None => false,
+    }
+    let with_body = posted || string_len(&order.body) > 0
+    let as_it_comes: i64 = -1
+    let most = if order.whole { order.most as i64 } else { as_it_comes }
+    let call = unsafe { nxh2c_ask(talk.handle, string_ptr(&order.head), string_len(&order.head), with_body, most, at) }
+    if ptr_is_null(call) || with_body && !posted && !unsafe { nxh2c_add(talk.handle, call, string_ptr(&order.body), string_len(&order.body), true) } {
+        if !ptr_is_null(call) {
+            unsafe { nxh2c_end(talk.handle, call) }
+        }
+        list_push(&mut talk.free, at)
+        reply_with(&order.reply, Result.Err(failed("the request cannot be sent")))
+        return
+    }
+    let box = exchange(&mut order.box, Option.None)
+    let now = time.steady()
+    talk.flights[at] = Option.Some(Asked { call: call, whole: order.whole, wait: order.wait, reply: order.reply, box: box, inflow: Option.None, after: Option.None, sent_at: now })
+    talk.busy += 1
+    if posted {
+        talk.posting += 1
+    }
+    if talk.busy == 1 {
+        // The silence before it was nobody's. The same time as `sent_at`,
+        // so that this does not count as a word from the server.
+        talk.heard_at = now
+        talk.pinged_at = 0
+    }
+}
+
+// A request is over: its number is free, and its mailbox closes.
+fn land(talk: &mut Talk, at: i32) {
+    match exchange(&mut talk.flights[at], Option.None) {
+        Option.Some(asked) => {
+            unsafe { nxh2c_end(talk.handle, asked.call) }
+            let box = &asked.box
+            match box {
+                Option.Some(_) => talk.posting -= 1,
+                Option.None => {},
+            }
+            list_push(&mut talk.free, at)
+            talk.busy -= 1
+            if talk.busy == 0 {
+                talk.quiet_since = time.steady()
+            }
+        },
+        Option.None => {},
+    }
+}
+
+// Takes what was posted, for each request once the server has room for
+// what was posted before, as `feed` does.
+fn feed_posted(talk: &mut Talk) -> bool {
+    let mut any = false
+    for at in 0..list_len(&talk.flights) {
+        let flight = &mut talk.flights[at]
+        match flight {
+            Option.Some(asked) => {
+                let call = asked.call
+                let given = &asked.box
+                let ended = match given {
+                    Option.Some(box) => {
+                        if !unsafe { nxh2c_taken(call) } {
+                            continue
+                        }
+                        let mut out = string_new()
+                        for message in &net.take_from(box) {
+                            string_append(&mut out, &*message)
+                        }
+                        let ended = net.box_ended(box)
+                        if string_len(&out) > 0 || ended {
+                            any = true
+                            unsafe { nxh2c_add(talk.handle, call, string_ptr(&out), string_len(&out), ended) }
+                        }
+                        ended
+                    },
+                    Option.None => false,
+                }
+                if ended {
+                    asked.box = Option.None
+                    talk.posting -= 1
+                }
+            },
+            Option.None => {},
+        }
+    }
+    any
+}
+
+fn send_out(conn: &mut net.Conn, talk: &mut Talk) -> Did {
+    let mut did = Did.Nothing
+    // Not without end: what comes is to be read too.
+    for i in 0..LOOP_WRITES {
+        if talk.sent == string_len(&talk.out) {
+            exchange(&mut talk.out, string_new())
+            talk.sent = 0
+            if !unsafe { nxh2c_has_more(talk.handle) } {
+                return did
+            }
+            unsafe {
+                let count = nxh2c_give(talk.handle, string_spare(&mut talk.out, WRITE_MOST), WRITE_MOST)
+                if count < 0 {
+                    return Did.Failed
+                }
+                string_added(&mut talk.out, count)
+            }
+            talk.out_by = time.steady() + TAKE_TIME
+            if string_len(&talk.out) == 0 {
+                return did
+            }
+        }
+        match net.write_part(conn, &talk.out, talk.sent, 0) {
+            Result.Ok(count) => {
+                if count == 0 {
+                    return did
+                }
+                talk.sent += count
+                talk.out_by = time.steady() + TAKE_TIME
+                did = Did.Something
+            },
+            Result.Err(_) => return Did.Failed,
+        }
+    }
+    did
+}
+
+fn hear(conn: &mut net.Conn, talk: &mut Talk) -> Read {
+    let mut bytes = string_new()
+    net.read_within(conn, 1)
+    let count = match conn.read(&mut bytes, READ_MOST) {
+        Result.Ok(count) => count,
+        Result.Err(error) => return if net.timed_out(&error) { Read.Nothing } else { Read.Failed },
+    }
+    if count == 0 || !unsafe { nxh2c_take(talk.handle, string_ptr(&bytes), count) } {
+        return Read.Failed
+    }
+    talk.heard_at = time.steady()
+    talk.pinged_at = 0
+    Read.Some
+}
+
+const HEAD: i32 = 0
+const BODY: i32 = 1
+const AFTER: i32 = 2
+
+fn take_part(call: Ptr, which: i32) -> String {
+    let mut bytes = string_new()
+    unsafe {
+        let length = nxh2c_length(call, which)
+        if length > 0 {
+            nxh2c_part(call, which, string_spare(&mut bytes, length))
+            string_added(&mut bytes, length)
+        }
+    }
+    bytes
+}
+
+fn fields_from(block: &String) -> List<http.Header> {
+    let mut headers: List<http.Header> = list_new()
+    let mut at = 0
+    while at < string_len(block) {
+        let middle = end_of(block, at)
+        let end = end_of(block, middle + 1)
+        list_push(&mut headers, http.Header { name: string_slice(block, at, middle), value: string_slice(block, middle + 1, end) })
+        at = end + 1
+    }
+    headers
+}
+
+// Why a call has ended without all of its answer.
+fn ended_by(call: Ptr) -> io.Error {
+    if unsafe { nxh2c_untouched(call) } {
+        return untouched_error("the server has refused the request")
+    }
+    let mut message = string_from("the server has ended the request: ")
+    let mut name = string_new()
+    unsafe {
+        let length = nxh2c_reason(call, string_spare(&mut name, 64), 64)
+        string_added(&mut name, length)
+    }
+    string_append(&mut message, &name)
+    io.Error { code: unsafe { nxnet_reset_code() }, message: message }
+}
+
+// Gives what has come to those who wait for it.
+fn deliver(talk: &mut Talk) -> bool {
+    let mut any = false
+    loop {
+        let call = unsafe { nxh2c_next(talk.handle) }
+        if ptr_is_null(call) {
+            return any
+        }
+        any = true
+        let at = unsafe { nxh2c_number(call) }
+        let line = clone(&talk.line)
+        let flight = &mut talk.flights[at]
+        let over = match flight {
+            Option.Some(asked) => if asked.whole { give_whole(asked) } else { give_parts(asked, &line) },
+            Option.None => false,
+        }
+        if over {
+            land(talk, at)
+        }
+    }
+}
+
+// The answer, once all of it is here. Whether the call is over.
+fn give_whole(asked: &Asked) -> bool {
+    let call = asked.call
+    let answer = if unsafe { nxh2c_too_long(call) } {
+        Result.Err(failed("the answer is too long"))
+    } else if unsafe { nxh2c_whole(call) } {
+        let mut response = http.answered(unsafe { nxh2c_status(call) }, fields_from(&take_part(call, HEAD)), take_part(call, BODY))
+        let after = take_part(call, AFTER)
+        if string_len(&after) > 0 {
+            http.put_trailers(&http.trailers(&mut response), fields_from(&after))
+        }
+        Result.Ok(response)
+    } else if unsafe { nxh2c_closed(call) } {
+        Result.Err(ended_by(call))
+    } else {
+        return false
+    }
+    reply_with(&asked.reply, answer)
+    true
+}
+
+fn note_read(orders: &mut Orders, unused: i32) {
+    orders.drained = true
+}
+
+// What a reader of an answer calls.
+fn tell_read(line: &Shared<Line>) {
+    sync.with(&line.papers, 0, note_read)
+    ring_line(&*line)
+}
+
+// More of an answer that is read as it comes. Whether the call is over.
+fn give_parts(asked: &mut Asked, line: &Shared<Line>) -> bool {
+    let call = asked.call
+    let whole = unsafe { nxh2c_whole(call) }
+    let closed = unsafe { nxh2c_closed(call) }
+    let inflow = &asked.inflow
+    let given = match inflow {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+    if unsafe { nxh2c_too_long(call) } {
+        fail_asked(asked, failed("the header fields of the answer are too long"))
+        return true
+    }
+    let status = unsafe { nxh2c_status(call) }
+    if !given && status != 0 {
+        let mut response = http.answered(status, fields_from(&take_part(call, HEAD)), string_new())
+        let inflow = http.inflow(READ_ENOUGH)
+        let after = http.trailers(&mut response)
+        // What is here already is there for the first read.
+        give_body(call, &inflow, &after, whole)
+        http.answer_comes_by(&mut response, &inflow, bind(clone(line), tell_read), asked.wait)
+        asked.inflow = Option.Some(inflow)
+        asked.after = Option.Some(after)
+        if !reply_with(&asked.reply, Result.Ok(response)) {
+            return true
+        }
+    } else if given {
+        let inflow = &asked.inflow
+        let after = &asked.after
+        match inflow {
+            Option.Some(inflow) => match after {
+                Option.Some(after) => give_body(call, inflow, after, whole),
+                Option.None => {},
+            },
+            Option.None => {},
+        }
+    }
+    if closed && !whole {
+        fail_asked(asked, ended_by(call))
+    }
+    whole || closed
+}
+
+fn give_body(call: Ptr, inflow: &http.Inflow, after: &http.Trailers, whole: bool) {
+    if whole {
+        // Before the end of the body, after which they are looked for.
+        http.put_trailers(after, fields_from(&take_part(call, AFTER)))
+    }
+    http.pour(inflow, take_part(call, BODY), whole)
 }

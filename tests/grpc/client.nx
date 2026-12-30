@@ -1,0 +1,499 @@
+// Asks servers of Go, which nobody of this project wrote (server/main.go),
+// with the client of `std/net/http2`: the four kinds of calls of gRPC, and
+// `net/http` with HTTP/2 over TLS and without it. scripts/test-grpc.sh
+// runs it, and `PORT` and `CERT` say where the servers are.
+//
+// The messages are those of examples/http2/echo.proto, by hand.
+
+import "std/crypto/tls"
+import "std/fs"
+import "std/io"
+import "std/net"
+import "std/net/http"
+import "std/net/http2"
+import "std/net/https2"
+import "std/os"
+import "std/sync"
+import "std/task"
+import "std/time"
+
+// How long each kind of call is measured, at the end.
+const SPEED_TIME: i64 = 2 * time.SECOND
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+struct Tally {
+    wrong: sync.Atomic,
+}
+
+fn check(tally: &Tally, ok: bool, what: str) {
+    let mut line = string_from(if ok { "ok    " } else { "WRONG " })
+    string_push_str(&mut line, what)
+    print(&line)
+    if !ok {
+        sync.add(&tally.wrong, 1)
+    }
+}
+
+fn filled(count: i32) -> String {
+    let mut bytes = string_new()
+    while string_len(&bytes) < count {
+        string_push_str(&mut bytes, "0123456789")
+    }
+    bytes
+}
+
+// ---- gRPC by hand ----
+
+// A message with its head: not compressed, and its length.
+fn message(text: &String) -> String {
+    let mut body = string_new()
+    if string_len(text) > 0 {
+        string_push(&mut body, 10)
+        let mut rest = string_len(text)
+        while rest >= 128 {
+            string_push(&mut body, rest % 128 + 128)
+            rest = rest / 128
+        }
+        string_push(&mut body, rest)
+        string_append(&mut body, text)
+    }
+    let mut out = string_new()
+    string_push(&mut out, 0)
+    let length = string_len(&body)
+    string_push(&mut out, length / 16777216)
+    string_push(&mut out, length / 65536 % 256)
+    string_push(&mut out, length / 256 % 256)
+    string_push(&mut out, length % 256)
+    string_append(&mut out, &body)
+    out
+}
+
+struct Talking {
+    to: net.Sender,
+    call: Option<http2.Call>,
+    body: Option<http.Body>,
+    after: Option<http.Trailers>,
+    // The status in the first header fields, if there is no more to come.
+    early: String,
+    buffer: String,
+    at: i32,
+}
+
+fn headers() -> List<http.Header> {
+    let mut headers: List<http.Header> = list_new()
+    list_push(&mut headers, http.Header { name: string_from("content-type"), value: string_from("application/grpc") })
+    list_push(&mut headers, http.Header { name: string_from("te"), value: string_from("trailers") })
+    headers
+}
+
+fn begin(client: &http2.Client, base: &String, method: str) -> Result<Talking, io.Error> {
+    let mut url = clone(base)
+    string_push_str(&mut url, "/echo.Echo/")
+    string_push_str(&mut url, method)
+    let box = net.mailbox(8 * 1024 * 1024)
+    let to = net.sender(&box)
+    let call = http2.open(client, "POST", &url, &headers(), box)?
+    Result.Ok(Talking { to: to, call: Option.Some(call), body: Option.None, after: Option.None, early: string_new(), buffer: string_new(), at: 0 })
+}
+
+fn say(talking: &Talking, text: &String) -> bool {
+    net.post_within(&talking.to, message(text), 20 * time.SECOND)
+}
+
+fn value_of(headers: &List<http.Header>, name: str) -> String {
+    for header in &headers {
+        if is(&header.name, name) {
+            return clone(&header.value)
+        }
+    }
+    string_new()
+}
+
+// Reads until there are `count` bytes that nobody has taken. False at the
+// end of the answer.
+fn fill(talking: &mut Talking, count: i32) -> Result<bool, io.Error> {
+    match exchange(&mut talking.call, Option.None) {
+        Option.Some(call) => {
+            let mut response = http2.answer(call)?
+            talking.early = value_of(&response.headers, "grpc-status")
+            talking.after = Option.Some(http.trailers(&mut response))
+            talking.body = Option.Some(http.answer_body(&mut response))
+        },
+        Option.None => {},
+    }
+    if talking.at == string_len(&talking.buffer) {
+        talking.buffer = string_new()
+        talking.at = 0
+    }
+    let body = &mut talking.body
+    match body {
+        Option.Some(body) => while string_len(&talking.buffer) - talking.at < count {
+            if body.read(&mut talking.buffer, 1000000)? == 0 {
+                return Result.Ok(false)
+            }
+        },
+        Option.None => return Result.Ok(false),
+    }
+    Result.Ok(true)
+}
+
+// The text of the next message, or nothing after the last.
+fn hear(talking: &mut Talking) -> Result<Option<String>, io.Error> {
+    if !fill(talking, 5)? {
+        return Result.Ok(Option.None)
+    }
+    let mut length = 0
+    for i in 1..5 {
+        length = length * 256 + string_byte(&talking.buffer, talking.at + i)
+    }
+    fill(talking, 5 + length)?
+    let mut from = talking.at + 5
+    let end = from + length
+    if length > 0 {
+        from += 1
+        while string_byte(&talking.buffer, from) >= 128 {
+            from += 1
+        }
+        from += 1
+    }
+    let text = string_slice(&talking.buffer, from, end)
+    talking.at = end
+    Result.Ok(Option.Some(text))
+}
+
+fn hears(talking: &mut Talking, expected: &String) -> bool {
+    match hear(talking) {
+        Result.Ok(text) => match text {
+            Option.Some(text) => string_eq(&text, expected),
+            Option.None => false,
+        },
+        Result.Err(error) => {
+            print(&error.message)
+            false
+        },
+    }
+}
+
+// The status after the last message, or empty.
+fn status(talking: &mut Talking) -> String {
+    match hear(talking) {
+        Result.Ok(text) => match text {
+            Option.Some(_) => return string_new(),
+            Option.None => {},
+        },
+        Result.Err(error) => return error.message,
+    }
+    if string_len(&talking.early) > 0 {
+        return clone(&talking.early)
+    }
+    let after = &talking.after
+    match after {
+        Option.Some(after) => value_of(&http.trailer_fields(after), "grpc-status"),
+        Option.None => string_new(),
+    }
+}
+
+fn begun(client: &http2.Client, base: &String, method: str) -> Talking {
+    match begin(client, base, method) {
+        Result.Ok(talking) => talking,
+        Result.Err(error) => {
+            print(&error.message)
+            os.exit(1)
+            loop {}
+        },
+    }
+}
+
+// One message there, and the answer.
+fn say_one(client: &http2.Client, base: &String, text: &String) -> bool {
+    let mut talking = begun(client, base, "Say")
+    say(&talking, text) && { net.finish(&talking.to); hears(&mut talking, text) } && is(&status(&mut talking), "0")
+}
+
+// ---- the checks ----
+
+struct Asker {
+    client: Shared<http2.Client>,
+    base: String,
+    number: i32,
+    tally: Shared<Tally>,
+    count: Shared<sync.Atomic>,
+    until: i64,
+}
+
+fn talk_there_and_back(asker: Asker) {
+    let mut talking = begun(&*asker.client, &asker.base, "Talk")
+    let text = filled(asker.number * 20)
+    let mut good = true
+    for i in 0..100 {
+        let mut one = clone(&text)
+        string_push_int(&mut one, i as i64)
+        good = good && say(&talking, &one) && hears(&mut talking, &one)
+    }
+    net.finish(&talking.to)
+    if !good || !is(&status(&mut talking), "0") {
+        check(&*asker.tally, false, "one of many talks")
+    }
+}
+
+struct Pouring {
+    to: net.Sender,
+    piece: String,
+    count: i32,
+}
+
+fn pour(pouring: Pouring) {
+    for i in 0..pouring.count {
+        if !net.post_within(&pouring.to, message(&pouring.piece), 20 * time.SECOND) {
+            return
+        }
+    }
+    net.finish(&pouring.to)
+}
+
+fn say_often(asker: Asker) {
+    let text = string_from("hello")
+    while time.steady() < asker.until {
+        if !say_one(&*asker.client, &asker.base, &text) {
+            check(&*asker.tally, false, "Say, one of many")
+            return
+        }
+        sync.add(&*asker.count, 1)
+    }
+}
+
+fn talk_often(asker: Asker) {
+    let text = string_from("hello")
+    let mut talking = begun(&*asker.client, &asker.base, "Talk")
+    while time.steady() < asker.until {
+        if !say(&talking, &text) || !hears(&mut talking, &text) {
+            check(&*asker.tally, false, "Talk, one of many")
+            return
+        }
+        sync.add(&*asker.count, 1)
+    }
+}
+
+fn measure(client: &Shared<http2.Client>, base: &String, tally: &Shared<Tally>, tasks: i32, what: str, work: fn(Asker)) {
+    let count = shared_new(sync.atomic(0))
+    let group = task.group()
+    let begun = time.steady()
+    for i in 0..tasks {
+        task.start_with(&group, Asker { client: clone(client), base: clone(base), number: i, tally: clone(tally), count: clone(&count), until: begun + SPEED_TIME }, work)
+    }
+    task.wait(&group)
+    let mut line = string_from("      ")
+    string_push_str(&mut line, what)
+    string_push_str(&mut line, ", at once ")
+    string_push_int(&mut line, tasks as i64)
+    string_push_str(&mut line, " on 1 connection: ")
+    string_push_int(&mut line, sync.load(&*count) * time.SECOND / (time.steady() - begun))
+    string_push_str(&mut line, " a second")
+    print(&line)
+}
+
+fn calls(client: &Shared<http2.Client>, base: &String, tally: &Shared<Tally>) {
+    let one = &*client
+    let t = &*tally
+    check(t, say_one(one, base, &string_from("hello")), "Say")
+    check(t, say_one(one, base, &string_new()), "Say nothing")
+    check(t, say_one(one, base, &filled(3000000)), "Say 3 MB")
+    let mut much = begun(one, base, "Say")
+    say(&much, &filled(5000000))
+    net.finish(&much.to)
+    check(t, is(&status(&mut much), "8"), "Say 5 MB is refused")
+    let mut none = begun(one, base, "Nothing")
+    check(t, is(&status(&mut none), "12"), "a method that is not there")
+
+    let again = string_from("again")
+    let mut talking = begun(one, base, "Repeat")
+    say(&talking, &again)
+    net.finish(&talking.to)
+    let first = hears(&mut talking, &again)
+    let at = time.steady()
+    check(t, first && hears(&mut talking, &again) && hears(&mut talking, &again) && time.steady() - at > 150 * time.MILLISECOND && is(&status(&mut talking), "0"), "Repeat, each as it is made")
+
+    let mut talking = begun(one, base, "Last")
+    let mut last = string_new()
+    for i in 0..10000 {
+        last = string_from("message ")
+        string_push_int(&mut last, i as i64)
+        say(&talking, &last)
+    }
+    net.finish(&talking.to)
+    check(t, hears(&mut talking, &last) && is(&status(&mut talking), "0"), "Last of 10000")
+
+    // 100 MB each way, read slower than it is sent.
+    let piece = filled(100000)
+    let mut talking = begun(one, base, "Talk")
+    let group = task.group()
+    let at = time.steady()
+    task.start_with(&group, Pouring { to: net.same(&talking.to), piece: clone(&piece), count: 1000 }, pour)
+    let mut good = true
+    for i in 0..1000 {
+        good = good && hears(&mut talking, &piece)
+        if i % 100 == 0 {
+            time.sleep(20 * time.MILLISECOND)
+        }
+    }
+    check(t, good && is(&status(&mut talking), "0"), "Talk, 100 MB")
+    let mut line = string_from("      MB/s each way: ")
+    string_push_int(&mut line, 100 * time.SECOND / (time.steady() - at))
+    print(&line)
+
+    let group = task.group()
+    let before = sync.load(&t.wrong)
+    for i in 0..300 {
+        task.start_with(&group, Asker { client: clone(client), base: clone(base), number: i, tally: clone(tally), count: shared_new(sync.atomic(0)), until: 0 }, talk_there_and_back)
+    }
+    task.wait(&group)
+    check(t, sync.load(&t.wrong) == before, "300 talks at once on 1 connection")
+
+    // Those that are let go, before and after an answer.
+    let given_up = string_from("how many were given up?")
+    for i in 0..200 {
+        let mut talking = begun(one, base, "Talk")
+        say(&talking, &again)
+        if i % 2 == 0 {
+            good = good && hears(&mut talking, &again)
+        }
+    }
+    let mut heard = string_new()
+    let by = time.steady() + 5 * time.SECOND
+    while !is(&heard, "200") && time.steady() < by {
+        let mut asking = begun(one, base, "Say")
+        say(&asking, &given_up)
+        net.finish(&asking.to)
+        match hear(&mut asking) {
+            Result.Ok(text) => match text {
+                Option.Some(text) => heard = text,
+                Option.None => {},
+            },
+            Result.Err(_) => {},
+        }
+    }
+    // One that is given up at once may never have begun there.
+    match string_to_int(&heard) {
+        Option.Some(count) => check(t, good && count >= 100 && count <= 200, "200 that were given up, and one after them"),
+        Option.None => check(t, false, "200 that were given up, and one after them"),
+    }
+
+    // One that nobody reads does not hold the others of its connection.
+    let mut unread = begun(one, base, "Talk")
+    task.start_with(&group, Pouring { to: net.same(&unread.to), piece: clone(&piece), count: 200 }, pour)
+    time.sleep(300 * time.MILLISECOND)
+    let at = time.steady()
+    check(t, say_one(one, base, &again) && time.steady() - at < 5 * time.SECOND, "beside one that is not read")
+    for i in 0..200 {
+        good = good && hears(&mut unread, &piece)
+    }
+    check(t, good && is(&status(&mut unread), "0"), "and that one is read later")
+    task.wait(&group)
+
+    measure(client, base, tally, 1, "Say", say_often)
+    measure(client, base, tally, 64, "Say", say_often)
+    measure(client, base, tally, 1, "Talk", talk_often)
+    measure(client, base, tally, 64, "Talk", talk_often)
+}
+
+fn page(client: &http2.Client, method: str, base: &String, target: str, body: &String) -> http.Response {
+    let mut url = clone(base)
+    string_push_str(&mut url, target)
+    match http2.fetch(client, method, &url, &list_new(), body) {
+        Result.Ok(response) => response,
+        Result.Err(error) => http.respond(0, "text/plain", error.message),
+    }
+}
+
+fn say_bye(asker: Asker) {
+    for i in 0..50 {
+        if !is(&page(&*asker.client, "GET", &asker.base, "/bye", &string_new()).body, "bye") {
+            sync.add(&*asker.count, 1)
+        }
+    }
+}
+
+fn get_much(asker: Asker) {
+    if string_len(&page(&*asker.client, "GET", &asker.base, "/big?n=100000", &string_new()).body) != 100000 {
+        sync.add(&*asker.count, 1)
+    }
+}
+
+fn pages(client: &Shared<http2.Client>, base: &String, tally: &Shared<Tally>) {
+    let one = &*client
+    let t = &*tally
+    let none = string_new()
+    check(t, is(&page(one, "GET", base, "/proto", &none).body, "HTTP/2.0"), "the server says HTTP/2.0")
+    let much = filled(5000000)
+    let mut response = page(one, "POST", base, "/echo", &much)
+    check(t, response.status == 200 && string_eq(&response.body, &much), "5 MB there and back")
+    check(t, is(&value_of(&http.trailer_fields(&http.trailers(&mut response)), "x-count"), "5000000"), "a header field after them")
+    check(t, string_len(&page(one, "GET", base, "/big?n=10000000", &none).body) == 10000000, "10 MB")
+    let head = page(one, "HEAD", base, "/big?n=1000", &none)
+    check(t, head.status == 200 && string_len(&head.body) == 0, "HEAD")
+    check(t, page(one, "GET", base, "/nowhere", &none).status == 404, "404")
+    check(t, page(one, "POST", base, "/refuse", &much).status == 413, "an answer before the body is sent")
+    check(t, is(&page(one, "GET", base, "/hints", &none).body, "after the hints"), "103 before an answer")
+    let cut = page(one, "GET", base, "/cut", &none)
+    check(t, cut.status == 0, "an answer that is cut is an error")
+
+    // More than the 250 that Go takes at once.
+    let wrong = shared_new(sync.atomic(0))
+    let group = task.group()
+    for i in 0..400 {
+        task.start_with(&group, Asker { client: clone(client), base: clone(base), number: i, tally: clone(tally), count: clone(&wrong), until: 0 }, get_much)
+    }
+    task.wait(&group)
+    check(t, sync.load(&*wrong) == 0, "400 at once, of 100 kB")
+    // One that comes too late for a connection goes to the next.
+    for i in 0..8 {
+        task.start_with(&group, Asker { client: clone(client), base: clone(base), number: i, tally: clone(tally), count: clone(&wrong), until: 0 }, say_bye)
+    }
+    task.wait(&group)
+    check(t, sync.load(&*wrong) == 0, "400 to a server that ends its connections all the time")
+}
+
+fn address(scheme: str, port: i64) -> String {
+    let mut base = string_from(scheme)
+    string_push_str(&mut base, "://127.0.0.1:")
+    string_push_int(&mut base, port)
+    base
+}
+
+fn trusting() -> Result<tls.Config, io.Error> {
+    let mut config = tls.client()
+    tls.add_root(&mut config, &fs.read_file(&os.env_or("CERT", "cert.pem"))?)?
+    Result.Ok(config)
+}
+
+fn main() -> i32 {
+    let port = match string_to_int(&os.env_or("PORT", "55082")) {
+        Option.Some(port) => port,
+        Option.None => return 1,
+    }
+    let config = match trusting() {
+        Result.Ok(config) => config,
+        Result.Err(error) => {
+            print(&error.message)
+            return 1
+        },
+    }
+    let tally = shared_new(Tally { wrong: sync.atomic(0) })
+    let mut options = http2.client_options()
+    options.most = 20000000
+    let client = shared_new(https2.client_with(options, config))
+    print("over TLS:")
+    pages(&client, &address("https", port + 1), &tally)
+    print("without TLS:")
+    pages(&client, &address("http", port + 2), &tally)
+    print("gRPC:")
+    calls(&client, &address("http", port), &tally)
+    let wrong = sync.load(&tally.wrong)
+    let mut line = string_from("wrong: ")
+    string_push_int(&mut line, wrong)
+    print(&line)
+    if wrong == 0 { 0 } else { 1 }
+}

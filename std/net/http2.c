@@ -13,33 +13,18 @@
 // replace them are newer than the library of some systems.
 #include <stdbool.h>
 #include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
 
-#include <nghttp2/nghttp2.h>
+#include "http2.h"
 
 #define FOREVER INT64_MAX
 #define SECOND 1000000000
 
-// The bytes that a client says first, and those of the head of a frame.
+// The bytes that a client says first.
 #define PREFACE 24
-#define FRAME_HEAD 9
-// The most bytes that a frame with its head has here: the largest
-// payload that a peer takes unless it says more, which is never used,
-// and a byte for the padding.
-#define FRAME_MOST (FRAME_HEAD + 16384 + 1)
-
-// Header fields that go on after this many times the limit on them end
-// the connection, not only the request.
-#define HEAD_TOO_MUCH 8
 
 // How many of the streams that came last are remembered after they have
 // closed.
 #define KNOWN 128
-
-// The most `CONTINUATION` frames that one block of header fields may
-// have: as in nghttp2, whose versions before 1.61 have no limit.
-#define CONTINUATIONS 8
 
 // An answer that the client has not taken by its time gets as much time
 // again if the connection took this many bytes meanwhile, whoever they
@@ -49,32 +34,6 @@
 // The window of the connection: the most that can still come once no more
 // room is given.
 #define WINDOW (1 << 20)
-
-// Bytes that grow.
-struct bytes {
-    char *at;
-    size_t length;
-    size_t room;
-};
-
-static bool add(struct bytes *bytes, const void *from, size_t count) {
-    if (count > bytes->room - bytes->length) {
-        size_t room = bytes->room < 256 ? 256 : bytes->room;
-        while (room - bytes->length < count) room *= 2;
-        char *at = realloc(bytes->at, room);
-        if (at == NULL) return false;
-        bytes->at = at;
-        bytes->room = room;
-    }
-    if (count > 0) memcpy(bytes->at + bytes->length, from, count);
-    bytes->length += count;
-    return true;
-}
-
-static void drop(struct bytes *bytes) {
-    free(bytes->at);
-    *bytes = (struct bytes){0};
-}
 
 struct stream {
     int32_t id;
@@ -283,8 +242,6 @@ static int on_begin_headers(nghttp2_session *session, const nghttp2_frame *frame
     return 0;
 }
 
-static bool is(const uint8_t *name, size_t length, const char *expected) { return length == strlen(expected) && memcmp(name, expected, length) == 0; }
-
 static int on_header(nghttp2_session *session, const nghttp2_frame *frame, const uint8_t *name, size_t name_length, const uint8_t *value, size_t value_length, uint8_t flags, void *user) {
     (void)flags;
     struct nxh2 *h = user;
@@ -467,25 +424,6 @@ static int on_not_sent(nghttp2_session *session, const nghttp2_frame *frame, int
         nghttp2_submit_rst_stream(session, NGHTTP2_FLAG_NONE, frame->hd.stream_id, NGHTTP2_INTERNAL_ERROR);
     }
     return 0;
-}
-
-// The header fields in `block`: name, zero byte, value, zero byte for
-// each. NULL without memory; they point into the block.
-static nghttp2_nv *fields_of(char *block, size_t length, size_t *count) {
-    size_t zeros = 0;
-    for (size_t i = 0; i < length; i++) zeros += block[i] == 0;
-    *count = zeros / 2;
-    nghttp2_nv *fields = calloc(*count, sizeof *fields);
-    if (fields == NULL) return NULL;
-    for (size_t i = 0; i < *count; i++) {
-        fields[i].name = (uint8_t *)block;
-        fields[i].namelen = strlen(block);
-        block += fields[i].namelen + 1;
-        fields[i].value = (uint8_t *)block;
-        fields[i].valuelen = strlen(block);
-        block += fields[i].valuelen + 1;
-    }
-    return fields;
 }
 
 static bool send_trailer(nghttp2_session *session, struct stream *s) {
@@ -689,38 +627,11 @@ int32_t nxh2_take(struct nxh2 *h, int64_t now, const uint8_t *from, int32_t coun
     return 1;
 }
 
-static int32_t give(struct nxh2 *h, char *into, int32_t room) {
-    int32_t gave = 0;
-    for (;;) {
-        size_t rest = h->left.length - h->left_at;
-        if (rest > 0) {
-            if (rest > (size_t)(room - gave)) rest = (size_t)(room - gave);
-            memcpy(into + gave, h->left.at + h->left_at, rest);
-            h->left_at += rest;
-            gave += (int32_t)rest;
-            if (h->left_at < h->left.length) return gave;
-            drop(&h->left);
-            h->left_at = 0;
-        }
-        if (room - gave < FRAME_MOST) return gave;
-        const uint8_t *frame;
-        ssize_t count = nghttp2_session_mem_send(h->session, &frame);
-        if (count < 0) return -1;
-        if (count == 0) return gave;
-        if (count <= room - gave) {
-            memcpy(into + gave, frame, (size_t)count);
-            gave += (int32_t)count;
-        } else if (!add(&h->left, frame, (size_t)count)) {
-            return -1;
-        }
-    }
-}
-
 // Gives the bytes that are to be sent, as many as there are or fit.
 // Below zero if the connection cannot go on. `room` is more than a frame.
 int32_t nxh2_give(struct nxh2 *h, int64_t now, char *into, int32_t room) {
     h->now = now;
-    int32_t gave = give(h, into, room);
+    int32_t gave = give_frames(h->session, &h->left, &h->left_at, into, room);
     if (gave > 0) h->gave += gave;
     return gave;
 }

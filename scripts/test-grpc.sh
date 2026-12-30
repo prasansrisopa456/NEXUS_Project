@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# The gRPC server of examples/http2, written by hand on `std/net/http2`,
-# against the gRPC library of Go (tests/grpc). Needs Docker, which builds
-# the client, a network for the packages of Go, and nghttp2 (see
-# docs/33-http2.md).
+# `std/net/http2` against what is written in Go (tests/grpc): the gRPC
+# server of examples/http2 against the gRPC library, and the client against
+# the gRPC library and `net/http`, over TLS and without it. Needs Docker,
+# which builds the programs of Go, a network for their packages, nghttp2,
+# and OpenSSL (see docs/33-http2.md).
 #
 #   scripts/test-grpc.sh       build, serve, ask, stop
 #
@@ -30,9 +31,10 @@ if [ -z "$nexus" ]; then
     nexus="$root/target/release/nexus"
 fi
 (cd "$root" && "$nexus" build examples/http2/grpc.nx -o "$out/server")
+(cd "$root" && "$nexus" build tests/grpc/client.nx -o "$out/client")
 # For this machine, so that it is asked without the network of Docker.
 docker run --rm --name "$name" -v "$root/tests/grpc:/src:ro" -v "$out:/out" -w /src \
-    -e CGO_ENABLED=0 -e GOOS="$(uname | tr '[:upper:]' '[:lower:]')" "$image" go build -o /out/check .
+    -e CGO_ENABLED=0 -e GOOS="$(uname | tr '[:upper:]' '[:lower:]')" "$image" sh -c 'go build -o /out/check . && go build -o /out/go-server ./server'
 
 # Ends a command that hangs.
 timeout=(perl -e 'alarm shift; exec { $ARGV[0] } @ARGV or die')
@@ -51,6 +53,19 @@ for tasks in "" 1; do
     "${timeout[@]}" 180 "$out/check" "127.0.0.1:$port" || { failed=1; kill "$server" 2>/dev/null || true; }
     # With the leak check, a server that left memory behind fails here.
     wait "$server" || { echo "the server ended with an error:"; cat "$out/server.log"; failed=1; }
+    server=""
+
+    echo "== the client, NEXUS_TASKS='$tasks'"
+    rm -f "$out/go-server.log"
+    "${timeout[@]}" 200 "$out/go-server" "$((port + 1))" "$out/go-cert.pem" >"$out/go-server.log" 2>&1 &
+    server=$!
+    for _ in $(seq 1 50); do
+        grep -q listening "$out/go-server.log" 2>/dev/null && break
+        sleep 0.1
+    done
+    PORT="$((port + 1))" CERT="$out/go-cert.pem" NEXUS_LEAK_CHECK=1 "${timeout[@]}" 180 "$out/client" || failed=1
+    kill "$server" 2>/dev/null || true
+    wait "$server" 2>/dev/null || true
     server=""
 done
 exit "$failed"

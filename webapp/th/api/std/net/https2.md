@@ -1,5 +1,26 @@
-<!-- source: ec3a1587c4b8b37f -->
+<!-- source: 24986ce19cd0f7f3 -->
 ### ฟังก์ชัน
+
+#### client
+
+@@code@@
+
+client สำหรับ `http2.get`, `http2.fetch` และ `http2.open` ที่รับ
+URL แบบ `https://` สำหรับ server ที่มี certificate ซึ่งระบบรู้จัก
+ใน handshake มันเสนอทั้ง HTTP/2 และ HTTP/1.1; server ที่มีแค่แบบหลัง
+ถูกถามด้วยแบบนั้นโดย `get` และ `fetch` โดยใช้ connection ใหม่ทุก
+request ส่วน `open` ให้ error
+
+URL แบบ `http://` ถูกถามด้วย HTTP/2 โดยไม่มี TLS เหมือนที่
+`http2.client` ทำ
+
+#### client_with
+
+@@code@@
+
+`client` ที่ใช้ค่าของตัวเอง ซึ่ง `tls.client` สร้าง: root ที่ระบบไม่รู้จัก
+หรือ certificate ที่จะแสดงให้ server ดู protocol ที่ `config` มีอยู่
+ก่อนถูกแทนที่
 
 #### run
 

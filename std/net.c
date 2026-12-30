@@ -584,6 +584,24 @@ int32_t nxnet_poller_add(int32_t poller, int32_t fd, int32_t once, int32_t writi
 #endif
 }
 
+// Watches `fd` for both, once: whichever comes first is told, and the
+// other may be told of later.
+int32_t nxnet_poller_add_both(int32_t poller, int32_t fd) {
+#ifdef __linux__
+    struct epoll_event event = {0};
+    event.events = EPOLLIN | EPOLLOUT | EPOLLONESHOT;
+    event.data.fd = fd;
+    if (epoll_ctl(poller, EPOLL_CTL_ADD, fd, &event) == 0) return 0;
+    if (errno == EEXIST && epoll_ctl(poller, EPOLL_CTL_MOD, fd, &event) == 0) return 0;
+    return -errno;
+#else
+    struct kevent changes[2];
+    EV_SET(&changes[0], fd, EVFILT_READ, EV_ADD | EV_ONESHOT, 0, 0, NULL);
+    EV_SET(&changes[1], fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, 0, 0, NULL);
+    return kevent(poller, changes, 2, NULL, 0, NULL) < 0 ? -errno : 0;
+#endif
+}
+
 // Stops watching `fd` for something to read, while it stays open. Closing
 // it would not do on Linux while another process holds it too.
 void nxnet_poller_remove(int32_t poller, int32_t fd) {

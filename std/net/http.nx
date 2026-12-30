@@ -94,6 +94,8 @@ pub struct Response {
     private switched: Option<Bound<fn(&mut net.Conn, &mut String, net.On) -> net.Turn>>,
     // The header fields after the body.
     private trailers: Option<Trailers>,
+    // The body, if the server of another program is still sending it.
+    private coming: Option<Coming>,
 }
 
 /// What clients can make a server use, and how long it waits for them.
@@ -154,7 +156,13 @@ const PLAIN_TEXT: str = "text/plain; charset=utf-8"
 pub fn respond(status: i32, content_type: str, body: String) -> Response {
     let mut headers = list_new()
     list_push(&mut headers, Header { name: string_from("Content-Type"), value: string_from(content_type) })
-    Response { status: status, headers: headers, body: body, stream: Option.None, beat: false, switched: Option.None, trailers: Option.None }
+    answered(status, headers, body)
+}
+
+/// An answer with exactly these header fields: for a client of another
+/// version of HTTP, which gives what a server has sent.
+pub fn answered(status: i32, headers: List<Header>, body: String) -> Response {
+    Response { status: status, headers: headers, body: body, stream: Option.None, beat: false, switched: Option.None, trailers: Option.None, coming: Option.None }
 }
 
 /// A response with a line of plain text.
@@ -298,7 +306,20 @@ pub fn take_trailers(response: &mut Response) -> Option<Trailers> {
     exchange(&mut response.trailers, Option.None)
 }
 
-/// What was added so far.
+/// Adds header fields as a server has sent them, for a client of another
+/// version of HTTP.
+pub fn put_trailers(trailers: &Trailers, headers: List<Header>) {
+    sync.with(&*trailers.fields, headers, join_trailers)
+}
+
+fn join_trailers(fields: &mut List<Header>, headers: List<Header>) {
+    for header in &headers {
+        list_push(fields, clone(header))
+    }
+}
+
+/// What was added so far. For the answer that a client got, what came
+/// after its body once that has been read to its end.
 pub fn trailer_fields(trailers: &Trailers) -> List<Header> {
     sync.with(&*trailers.fields, 0, all_trailers)
 }
@@ -637,7 +658,8 @@ fn next_part(coming: &Coming, used: i64, wait: i64) -> Result<String, io.Error> 
     }
 }
 
-/// The body of a request, to be read piece by piece: an `io.Reader`.
+/// The body of a request or an answer, to be read piece by piece: an
+/// `io.Reader`.
 pub struct Body {
     // What was taken and is not read yet starts at `at`.
     private here: String,
@@ -669,13 +691,29 @@ pub struct Body {
 /// the rest that will not come: the client has given the request up or
 /// has gone, the server stops, or the answer was sent whole.
 pub fn body(request: &mut Request) -> Body {
-    let coming = exchange(&mut request.coming, Option.None)
+    body_from(exchange(&mut request.coming, Option.None), exchange(&mut request.body, string_new()))
+}
+
+/// The body of an answer as something to read from, in place of
+/// `response.body`: for an answer that a client gives before all of it has
+/// come (`answer` of `std/net/http2`), whose server sends only as fast as
+/// it is read, and for one that is whole. A read waits as long as the
+/// client says, or as `body_within` does. Its error is a wait that was too
+/// long, or the rest that will not come.
+///
+/// Who lets go of it, or of the answer, before its end tells the server
+/// that no more is wanted.
+pub fn answer_body(response: &mut Response) -> Body {
+    body_from(exchange(&mut response.coming, Option.None), exchange(&mut response.body, string_new()))
+}
+
+fn body_from(coming: Option<Coming>, here: String) -> Body {
     let given = &coming
     let wait = match given {
         Option.Some(given) => given.wait,
         Option.None => 0,
     }
-    Body { here: exchange(&mut request.body, string_new()), at: 0, used: 0, coming: coming, wait: wait }
+    Body { here: here, at: 0, used: 0, coming: coming, wait: wait }
 }
 
 /// How long each read of the body may wait for the client, in
@@ -732,6 +770,11 @@ pub fn inflow(enough: i64) -> Inflow {
 /// a read waits unless the program says otherwise.
 pub fn comes_by(request: &mut Request, inflow: &Inflow, tell: Bound<fn()>, wait: i64) {
     request.coming = Option.Some(Coming { flow: clone(&inflow.flow), tell: tell, wait: wait })
+}
+
+/// `comes_by` for an answer, for a client.
+pub fn answer_comes_by(response: &mut Response, inflow: &Inflow, tell: Bound<fn()>, wait: i64) {
+    response.coming = Option.Some(Coming { flow: clone(&inflow.flow), tell: tell, wait: wait })
 }
 
 struct Poured {
@@ -1587,7 +1630,18 @@ pub fn answer_to(handler: &Bound<fn(&mut Request) -> Response>, request: &mut Re
         unsafe { nxtask_report(string_cstr(&what), string_cstr(&why)) }
         return status_only(500)
     }
-    list_pop(&mut out)
+    let response = list_pop(&mut out)
+    let coming = &response.coming
+    match coming {
+        Option.Some(_) => {
+            let what = string_from("handler")
+            let why = string_from("an answer that is still coming from another server cannot be given on as it is: read its body (`http.answer_body`)")
+            unsafe { nxtask_report(string_cstr(&what), string_cstr(&why)) }
+            return status_only(502)
+        },
+        Option.None => {},
+    }
+    response
 }
 
 /// Serves the requests of one connection, one after the other, until
@@ -2300,6 +2354,35 @@ pub fn parse_url(url: &String) -> Option<Url> {
     Option.Some(Url { secure: secure, host: string_slice(url, host_start, host_end), port: port, target: target })
 }
 
+/// The host of a URL as a request names it: with the port, unless it is
+/// the one that the kind of URL has anyway, and an address of version 6 in
+/// brackets.
+pub fn authority(url: &Url) -> String {
+    let mut six = false
+    for i in 0..string_len(&url.host) {
+        six = six || string_byte(&url.host, i) == ':'
+    }
+    let mut out = string_new()
+    string_push_str(&mut out, if six { "[" } else { "" })
+    string_append(&mut out, &url.host)
+    string_push_str(&mut out, if six { "]" } else { "" })
+    if url.port != (if url.secure { 443 } else { 80 }) {
+        string_push(&mut out, ':')
+        string_push_int(&mut out, url.port as i64)
+    }
+    out
+}
+
+/// Whether a method is a word, as it has to be to be sent.
+pub fn is_method(method: str) -> bool {
+    for i in 0..str_len(method) {
+        if !is_token(str_byte(method, i)) {
+            return false
+        }
+    }
+    str_len(method) > 0
+}
+
 fn failed(message: str) -> io.Error {
     io.Error { code: 0, message: string_from(message) }
 }
@@ -2339,21 +2422,14 @@ pub fn fetch(client: &Client, method: str, url: &String, headers: &List<Header>,
 /// Sends one request on a connection that is already to the host of
 /// `url`, and reads the answer: `fetch` without the connecting.
 pub fn send_over(conn: &mut net.Conn, client: &Client, method: str, url: &Url, headers: &List<Header>, body: &String) -> Result<Response, io.Error> {
-    for i in 0..str_len(method) {
-        if !is_token(str_byte(method, i)) {
-            return Result.Err(failed("the method is not a word"))
-        }
+    if !is_method(method) {
+        return Result.Err(failed("the method is not a word"))
     }
     let mut out = string_from(method)
     string_push(&mut out, ' ')
     string_append(&mut out, &url.target)
     string_push_str(&mut out, " HTTP/1.1\r\n")
-    let mut host = string_clone(&url.host)
-    if url.port != (if url.secure { 443 } else { 80 }) {
-        string_push(&mut host, ':')
-        string_push_int(&mut host, url.port as i64)
-    }
-    push_header(&mut out, &string_from("Host"), &host)
+    push_header(&mut out, &string_from("Host"), &authority(url))
     for header in &headers {
         if !same_name(&header.name, "Host") && !same_name(&header.name, "Content-Length") && !same_name(&header.name, "Connection") && !same_name(&header.name, "Transfer-Encoding") {
             push_header(&mut out, &header.name, &header.value)
@@ -2453,6 +2529,6 @@ fn read_response(conn: &mut net.Conn, head_only: bool, most: i32) -> Result<Resp
                 body = string_slice(&buffer, end, string_len(&buffer))
             }
         }
-        return Result.Ok(Response { status: status, headers: headers, body: body, stream: Option.None, beat: false, switched: Option.None, trailers: Option.None })
+        return Result.Ok(answered(status, headers, body))
     }
 }
