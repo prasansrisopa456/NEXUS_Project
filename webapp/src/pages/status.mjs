@@ -30,7 +30,7 @@ ${table([t('Step', 'ขั้น'), t('Contents', 'เนื้อหา'), t('S
   ['M3', t('SQL interface and SQLite', 'ส่วนต่อประสาน SQL และ SQLite'), done, t('A repository of its own for the SQLite driver', 'แยกไดรเวอร์ SQLite ไปอยู่ repository ของตัวเอง')],
   ['M4', t('Concurrency', 'การทำงานพร้อมกัน'), done, t('A borrow held by any task of a group', 'ให้ task ใด ๆ ใน group ถือการยืมได้')],
   ['M5', t('TLS, PostgreSQL, MySQL', 'TLS, PostgreSQL, MySQL'), done, t('A review from outside the project; a repository of its own for the PostgreSQL driver', 'ให้คนนอกโครงการตรวจทาน และแยกไดรเวอร์ PostgreSQL ไปอยู่ repository ของตัวเอง')],
-  ['M6', 'HTTP/2', partly, t(`A server and a client are built, with and without TLS and with what gRPC needs: stages 1 to 4 of 5 of <a href="${href(lang, 'docs/33-http2/')}">the design</a>. The measurement is left`, `สร้าง server และ client แล้ว ทั้งแบบมีและไม่มี TLS และมีสิ่งที่ gRPC ต้องใช้ เป็นขั้นที่ 1 ถึง 4 จาก 5 ขั้นของ<a href="${href(lang, 'docs/33-http2/')}">เอกสารออกแบบ</a> ยังเหลือการวัดผล`)],
+  ['M6', 'HTTP/2', done, t(`A review from outside; the speed of gRPC, which <a href="${href(lang, 'docs/33-http2/')}">the measurement beside Go</a> found behind`, `ให้คนนอกโครงการตรวจทาน และความเร็วของ gRPC ซึ่ง<a href="${href(lang, 'docs/33-http2/')}">การวัดเทียบกับ Go</a> พบว่ายังตามหลัง`)],
   ['M7', 'HTTP/3', no, t('All of it, only if a user needs it', 'ทั้งหมด ทำเมื่อมีผู้ใช้ต้องการ')],
   ['M8', t('A failure that does not end the program', 'ความผิดพลาดที่ไม่ทำให้โปรแกรมหยุดทั้งตัว'), done, t('A review from outside the project; injecting failures on Linux x86-64 and in the other cases the design lists', 'ให้คนนอกโครงการตรวจทาน และการจำลองความผิดพลาดบน Linux x86-64 รวมถึงกรณีอื่นที่เอกสารออกแบบระบุไว้')],
   ['M9', t('A connection another task can write to', 'การเชื่อมต่อที่ task อื่นเขียนได้'), done, t('A review from outside', 'ให้คนนอกโครงการตรวจทาน')],
@@ -41,7 +41,6 @@ ${table([t('Step', 'ขั้น'), t('Contents', 'เนื้อหา'), t('S
 <p><a href="${href(lang, 'docs/24-production-plan/')}">${t('The full plan', 'อ่านแผนฉบับเต็ม')}</a></p>
 <h2 id="next">${t('What comes next', 'งานถัดไป')}</h2>
 <ol>
-<li>${t('M6: the measurement of HTTP/2 beside Go.', 'M6: การวัดผลของ HTTP/2 เทียบกับ Go')}</li>
 <li>${t('M7: HTTP/3.', 'M7: HTTP/3')}</li>
 <li>${t('M12: running it, and several machines.', 'M12: การดูแลระบบและหลายเครื่อง')}</li>
 </ol>

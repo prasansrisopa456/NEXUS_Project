@@ -2964,7 +2964,7 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M5 and M8 to M10 are built; of M11 the first item is built, and stages 1 to 3 of 4 of tasks that are not threads, which are off by default; of M6 stages 1 to 4 of 5 are built, a server and a client, with and without TLS, that have what gRPC needs; M7 and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M6 and M8 to M10 are built; of M11 the first item is built, and stages 1 to 3 of 4 of tasks that are not threads, which are off by default; M7 and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -2980,7 +2980,7 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 | M3 | SQL interface and SQLite | built | `sqlite` in a repository of its own |
 | M4 | Concurrency | built, three stages | a borrow held by any task of a group (sketched in `31-light-tasks.md`, section 10, not checked); tasks that are not threads are M11 |
 | M5 | TLS, PostgreSQL, MySQL | built | a review of the two protocols and of the use of OpenSSL by someone outside; `postgres` in a repository of its own |
-| M6 | HTTP/2 | stages 1 to 4 of 5 built: a server on nghttp2 that speaks HTTP/1.1 too, and a client, both with and without TLS and with what gRPC needs (`33-http2.md`) | the measurement; a review from outside |
+| M6 | HTTP/2 | built, five stages, the measurement among them: a server on nghttp2 that speaks HTTP/1.1 too, and a client, both with and without TLS and with what gRPC needs (`33-http2.md`) | a review from outside; the speed of gRPC (section 8 there) |
 | M7 | HTTP/3 | not started | all of it, and only if a user needs it |
 | M8 | A failure that does not end the program | built, reviewed inside the project | a review from outside; what `26-failure-isolation.md`, section 17, still lists as not covered, x86-64 among it |
 | M9 | A connection another task can write to | built, four stages, the measurement among them (`29-waiting-connections.md`) | a review from outside |
@@ -2990,9 +2990,8 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 
 **Next, in the order that the owner gave on 2026-12-30:**
 
-1. M6: the measurement beside Go.
-2. M7.
-3. M12.
+1. M7.
+2. M12.
 
 What is left of M11 waits for the owner's decision. Until M7 is there, a proxy in front speaks HTTP/3 to browsers. The owner put the milestones before the tuning of speed.
 
@@ -3162,7 +3161,7 @@ Needs M4, because one connection carries many requests at once, and M5, because 
 
 Write or wrap: either. Writing it is about 5,000 lines and has a public conformance tool (`h2spec`) to test against. Wrapping `nghttp2` is quicker and adds a C library to every server. (The owner chose to wrap it; only a program that imports `std/net/http2` needs the library.)
 
-Built so far: stages 1 to 4. First a server without TLS and with it (`33-http2.md`), which answers HTTP/1.1 on the same port, and what gRPC needs of it: a body that a handler reads as it comes, and header fields after the body of an answer. The gRPC library of Go gets what it expects from `examples/http2/grpc.nx`. Of the 146 cases of `h2spec`, 144 or 145 pass over TLS, by the version of nghttp2, and one fewer without it; the document says why the others do not. Then a client that sends the requests of many tasks on one connection, and that the gRPC library and `net/http` of Go answer as they answer their own. Left: the measurement.
+Built, five stages. First a server without TLS and with it (`33-http2.md`), which answers HTTP/1.1 on the same port, and what gRPC needs of it: a body that a handler reads as it comes, and header fields after the body of an answer. The gRPC library of Go gets what it expects from `examples/http2/grpc.nx`. Of the 146 cases of `h2spec`, 144 or 145 pass over TLS, by the version of nghttp2, and one fewer without it; the document says why the others do not. Then a client that sends the requests of many tasks on one connection, and that the gRPC library and `net/http` of Go answer as they answer their own. Last the measurement beside Go: the server answers 1.4 to 8.3 times as many small requests, and is behind the gRPC library of Go in most of its measurements, with threads by far.
 
 Done when: `h2spec` passes, and gRPC becomes possible (section 7).
 
@@ -4096,7 +4095,7 @@ Each ends with something that runs, and each is removed by deleting what it adde
 
 ## 10. Order against the plan, and open questions
 
-This work is not in `24-production-plan.md`. When this was written, M8 was part built. Today M8 to M10 are built, M11 has its first item and three of the four stages of its second, M6 its first four stages of five, and M7 and M12 are not started. Proposed: N0 to N2 next, which are small beside M11 and give the language a user that does numeric work.
+This work is not in `24-production-plan.md`. When this was written, M8 was part built. Today M6 and M8 to M10 are built, M11 has its first item and three of the four stages of its second, and M7 and M12 are not started. Proposed: N0 to N2 next, which are small beside M11 and give the language a user that does numeric work.
 
 1. Is the order above accepted, or does NCI come before or after the whole plan?
 2. Is the first learner to stay small and written in NEXUS (proposed), or is a neural network trained outside needed from the start?
@@ -4795,7 +4794,7 @@ Each ends with the whole suite, the address and thread sanitizers, and on both L
 1. **Built.** The switch for arm64 and x86-64, stacks with guards, what a thread keeps moved into a task, one worker, and every wait of the library putting its task down: sockets, time, locks, conditions, groups, channels. Threads stay the default; an environment variable runs the tests with tasks. The first form of this section had the waits in stage 2. With one worker, a task that waits for what a queued task is to do would then never go on, and the tests could not have been run with tasks.
 2. **Built.** What the waits cost with many tasks: the poller of the system (`kqueue` or `epoll`) in place of `poll`, times that are not searched one by one, and waking only the tasks that a request to stop or a change is for.
 3. **Built.** Several workers and the thread that watches them. The measurement of section 8 was made after it.
-4. Tasks become the default, and `serve_turns` uses them for its loop too.
+4. Tasks become the default, and `serve_turns` uses them for its loop too. The measurement of HTTP/2 (`33-http2.md`, section 8) speaks for it: with threads, a server on 4 processors let some of 1,000 connections that opened together wait for 1.5 s, and with tasks for no more than 7 ms; and a gRPC server with 512 open calls answers 3 to 5 times as much with tasks. Against it: with small requests on 4 processors, tasks answered 13 to 27% fewer in most cases.
 
 ### 7.1 Stage 1 as built
 
@@ -4925,7 +4924,7 @@ A real handler on a task, and how much stack it uses: the 5.2 KB are for 2 KB of
 
 # NEXUS — HTTP/2
 
-Status: stages 1 to 4 of 5 built, 2026-12-29 and 2026-12-30: `std/net/http2`, a server that takes the handlers of `std/net/http` and answers HTTP/2 and HTTP/1.1 on one port; `std/net/https2`, the same over TLS, which browsers speak; what gRPC needs of a server, a body that is read as it comes and header fields after the body of an answer; and a client, over TLS and without it. This is M6 in `24-production-plan.md`. The frames are read and written by the C library nghttp2, which the owner chose over writing the protocol. Sections 1 to 6 say what it is and why; section 7 what was checked, with the result of h2spec; section 8 its speed beside HTTP/1.1, and where the time goes; section 9 the stages that are left; section 10 what it does not do.
+Status: built, five stages, 2026-12-29 and 2026-12-30: `std/net/http2`, a server that takes the handlers of `std/net/http` and answers HTTP/2 and HTTP/1.1 on one port; `std/net/https2`, the same over TLS, which browsers speak; what gRPC needs of a server, a body that is read as it comes and header fields after the body of an answer; and a client, over TLS and without it. This is M6 in `24-production-plan.md`. The frames are read and written by the C library nghttp2, which the owner chose over writing the protocol. Sections 1 to 6 say what it is and why; section 7 what was checked, with the result of h2spec; section 8 its speed beside Go and beside HTTP/1.1, and where the time goes; section 9 the stages; section 10 what it does not do.
 
 ## 1. What is missing without it
 
@@ -5216,7 +5215,46 @@ What the tests found in this code, among others: a turn that ended while there w
 
 ## 8. Its speed, and where the time goes
 
-Not the measurement of the milestone, which is stage 5 and is beside Go. `h2load` and the servers of `examples/http` and `examples/http2` in one container, Linux arm64 on an Apple M4 Max with 16 processors, `GET /hello?name=NEXUS`, on a desktop with other programs open. Each number is the median of 12 runs (HTTP/2) or 8 (HTTP/1.1) of 2 seconds, each with a server of its own. "32" is 32 requests at once on a connection: streams of HTTP/2, and for HTTP/1.1 pipelining (`h2load --h1 -m 32`), which browsers do not use.
+**Beside Go**, stage 5, measured 2026-12-30 by `benchmarks/http2.py`: Go 1.27.5 with `net/http` and version 1.86 of the gRPC library, everything with the settings it has when nobody sets any, in one container on Linux arm64 (Apple M4 Max, 16 processors). Each number is the median of 5 runs of a second that take turns, after half a second to warm up. Who asks runs on the same machine. All numbers, with TLS, the slowest and fastest runs, and memory, are in `benchmarks/results/linux-arm64-docker/http2.md`.
+
+The server without TLS, asked by `h2load`:
+
+| Connections × at once on each | Threads, a second | `NEXUS_TASKS` | Go | Processor time for each: threads, Go (µs) | 99th of 100: threads, Go (ms) |
+|---|---:|---:|---:|---:|---:|
+| 1 × 1 | 57,000 | 58,000 | 36,000 | 9.1, 22 | 0.03, 0.07 |
+| 16 × 1 | 292,000 | 327,000 | 74,000 | 17, 53 | 0.17, 1.7 |
+| 256 × 1 | 704,000 | 633,000 | 312,000 | 13, 27 | 0.86, 4.8 |
+| 1,000 × 1 | 653,000 | 656,000 | 404,000 | 14, 25 | 2.1, 11 |
+| 16 × 32 | 1,539,000 | 1,669,000 | 261,000 | 3.3, 30 | 0.52, 10 |
+| 256 × 32 | 1,718,000 | 1,821,000 | 515,000 | 3.5, 23 | 4.2, 209 |
+| 16 × 1, 100 kB there and back | 113,000 | 111,000 | 7,400 | 56, 347 | 0.44, 6.0 |
+
+So it answers 1.6 to 6.4 times as many small requests as Go. Over TLS 1.3 it is 1.4 to 6.5 times, and with the server on 4 processors 1.5 to 8.3 times. With bodies of 100 kB it is 15 times without TLS, and 7 times over it. Why Go is that far behind there was not looked for.
+
+gRPC is another matter. The server of `examples/http2/grpc.nx`, asked by the client of the Go library, and the client of `std/net/http2`, asking the servers of Go, beside what Go does in its place:
+
+| Against Go (1.00x) | Server, threads | Server, `NEXUS_TASKS` | Client, threads | Client, `NEXUS_TASKS` |
+|---|---:|---:|---:|---:|
+| `GET`, 1 at once | | | 0.86x | 1.06x |
+| `GET`, 64 on 1 connection | | | 0.81x | 0.97x |
+| `GET`, 512 on 8 | | | 0.80x | 0.99x |
+| a gRPC call, 1 at once | 0.92x | 0.90x | 0.87x | 0.77x |
+| a gRPC call, 64 on 1 | 0.59x | 1.11x | 0.48x | 0.68x |
+| a gRPC call, 512 on 8 | 0.27x | 1.41x | 0.59x | 0.68x |
+| a message in an open call, 1 at once | 1.00x | 0.98x | 1.09x | 1.06x |
+| a message in an open call, 64 on 1 | 0.27x | 0.85x | 0.29x | 0.95x |
+| a message in an open call, 512 on 8 | 0.16x | 0.46x | 0.58x | 0.93x |
+
+The work is not the same: the library of Go reads and writes protobuf, and NEXUS, which has none, gives the bytes back as they came. That is in favour of NEXUS.
+
+**What the measurement names.** None of it is changed yet: the owner put the milestones before the tuning of speed.
+
+- *gRPC with threads.* Every open call is a thread, and at 512 calls the server does 16 to 27% of what Go does. With `NEXUS_TASKS` it is 46 to 141%.
+- *gRPC messages at 512 calls* are the one place where the server with tasks is far behind, at 0.46x, although it takes less processor time for a message than Go (3.7 and 4.4 µs). So it is held up by something else, which was not looked for.
+- *A gRPC call by the client* takes 23 to 33 µs of processor time with tasks and 7.6 to 22 in Go.
+- *Few processors and many connections at once, with threads.* With the server on 4 processors and 1,000 connections that open together, the longest wait was 1.5 s, and 0.5 s with 256 connections of 32 requests; Go had 21 and 186 ms, and `NEXUS_TASKS` 7 and 9. HTTP/1.1 has it too (0.9 to 1.4 s). It does not come with 16 processors (19 ms). The slowest requests are those from the time when the connections open: 600 to 1,000 threads, each with a connection whose client goes on asking, share the processors with the one thread that takes new connections. That is the likely cause. Threads that do not wait for the next request once there are many of them were tried: with 4 of them for each processor the longest wait was 19 to 31 ms, but the 99th of 100 went from 5 to 17 to 28 ms and there were 9 to 20% fewer requests, and with 16 the 99th was 65 to 125 ms. So it was not taken. Tasks as the default, stage 4 of `31-light-tasks.md`, would end this.
+
+**Beside HTTP/1.1**, stages 1 to 4. `h2load` and the servers of `examples/http` and `examples/http2` in one container, Linux arm64 on an Apple M4 Max with 16 processors, `GET /hello?name=NEXUS`, on a desktop with other programs open. Each number is the median of 12 runs (HTTP/2) or 8 (HTTP/1.1) of 2 seconds, each with a server of its own. "32" is 32 requests at once on a connection: streams of HTTP/2, and for HTTP/1.1 pipelining (`h2load --h1 -m 32`), which browsers do not use.
 
 | Thousands of requests a second, with threads | 1 connection | 16 | 64 | 256 | 1000 |
 |---|---:|---:|---:|---:|---:|
@@ -5281,7 +5319,7 @@ With threads the waits have two causes, found with `perf` by following each batc
 
 With 32 at once it is 1 to 2% less, and the rest is within the noise. The cause of the 2% was not looked for.
 
-**gRPC**, the client of Go in Docker and the server on macOS on the same machine, 64 calls at once on 8 connections, 2 seconds, one run: a call with one message each way 102,000 to 105,000 times a second with threads and 159,000 with `NEXUS_TASKS`; messages there and back in calls that stay open 186,000 and 269,000 a second. The medians were 0.2 to 0.6 ms and the longest 2 to 4 ms. One call carried 100 MB each way at 372 to 400 MB a second. The client has a part in all of these, and there is no other server beside them yet: that is stage 5.
+**gRPC**, the client of Go in Docker and the server on macOS on the same machine, 64 calls at once on 8 connections, 2 seconds, one run: a call with one message each way 102,000 to 105,000 times a second with threads and 159,000 with `NEXUS_TASKS`; messages there and back in calls that stay open 186,000 and 269,000 a second. The medians were 0.2 to 0.6 ms and the longest 2 to 4 ms. One call carried 100 MB each way at 372 to 400 MB a second. The client has a part in all of these.
 
 **The client**, on macOS on the same machine, one connection to the gRPC server of Go, 2 seconds, one run each:
 
@@ -5292,7 +5330,7 @@ With 32 at once it is 1 to 2% less, and the rest is within the noise. The cause 
 | Messages there and back in calls that stay open, threads | 26 | 292 |
 | The same, `NEXUS_TASKS` | 25 | 492 to 505 |
 
-One call carried 100 MB each way at 304 to 321 MB a second. The server has a part in all of these. No other client was measured beside this one: that is stage 5. One connection has one task that reads and writes, so a program that has to ask for more makes more clients.
+One call carried 100 MB each way at 304 to 321 MB a second. The server has a part in all of these. One connection has one task that reads and writes, so a program that has to ask for more makes more clients.
 
 **What stage 4 cost the server**, whose C code now shares a file with the client: nothing that was seen. In turns with the version before it, 307,000 beside 306,000 requests a second at 16 connections with one request at a time (medians of 14 runs), and within 3% at 64 connections and with 32 at once.
 
@@ -5306,7 +5344,7 @@ One call carried 100 MB each way at 304 to 321 MB a second. The server has a par
 | 2 | Over TLS with ALPN, one server that speaks HTTP/1.1 or HTTP/2 as the client asks; without TLS, the two told apart by the first bytes | built |
 | 3 | What gRPC needs of a server: header fields after the body of an answer, and a body that a handler reads as it comes | built |
 | 4 | The client: requests of many tasks on one connection, over TLS and without it, with the calls of gRPC | built |
-| 5 | The measurement, beside Go, and the tuning that it names | not started |
+| 5 | The measurement, beside Go (section 8) | built; the tuning that it names is left for after the milestones |
 
 Stage 3 was not in the plan by name. The plan has "gRPC becomes possible" as part of being done, and a `http.Response` had no place for the status of a gRPC answer, which comes after its body. With stage 3 that part is met for a server, and with stage 4 for a client.
 

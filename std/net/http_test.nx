@@ -1316,7 +1316,7 @@ fn test_a_stop_of_the_task_ends_a_flood() {
     let began = time.steady()
     task.stop_after(&server.group, 300 * time.MILLISECOND)
     net.read_within(&mut open[0], time.MILLISECOND)
-    while time.steady() - began < 10 * time.SECOND {
+    while task.running(&server.group) > 0 && time.steady() - began < 10 * time.SECOND {
         match net.write_part(&mut open[0], &requests, sent, 0) {
             Result.Ok(count) => sent = (sent + count) % string_len(&requests),
             Result.Err(_) => break,
@@ -1333,6 +1333,11 @@ fn test_a_stop_of_the_task_ends_a_flood() {
                 break
             },
         }
+    }
+    // The server is asked, and not the client: a busy macOS was seen to
+    // tell a client five seconds late that its connection had ended.
+    while task.running(&server.group) > 0 && time.steady() - began < 10 * time.SECOND {
+        time.sleep(time.MILLISECOND)
     }
     let took = time.steady() - began
     assert(answers > 0)

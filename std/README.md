@@ -1808,7 +1808,7 @@ An error for which `untouched(&error)` is true says that the server has done not
 
 The request ends with `net.finish`, also one without a body. The server sends only as fast as the body is read, but for 4 MiB. Whoever lets go of the call, the answer, or the body before its end ends the call, and the server is told. This is what a call of gRPC needs; `tests/grpc/client.nx` makes the four kinds by hand.
 
-**What it does not do.** Priorities and push; the client follows no redirect and opens one connection to a server. `docs/33-http2.md` has where each limit comes from, what was checked, and the stage that is left.
+**What it does not do.** Priorities and push; the client follows no redirect and opens one connection to a server. `docs/33-http2.md` has where each limit comes from, what was checked, and the measurement beside Go.
 
 ## `std/net/https2`
 

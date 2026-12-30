@@ -1,4 +1,4 @@
-<!-- source: 53ec20601e7755b4 -->
+<!-- source: 3b00d87dd9b9d229 -->
 # ไลบรารีมาตรฐาน
 
 `std` มาพร้อมกับ compiler โปรแกรม import module ด้วย path ของมัน และไม่ต้องมีทั้ง `require` และ `nexus.mod`:
@@ -673,7 +673,7 @@ error ที่ `untouched(&error)` เป็น true บอกว่า server 
 
 request จบด้วย `net.finish` แม้ตัวที่ไม่มี body ก็ตาม server ส่งได้เร็วเท่าที่มีการอ่าน body เท่านั้น โดยล่วงหน้าได้ 4 MiB ใครที่ปล่อย call, คำตอบ หรือ body ก่อนถึงจุดจบ ถือว่าจบ call นั้น และ server ได้รับแจ้ง นี่คือสิ่งที่การเรียกแบบ gRPC ต้องใช้; `tests/grpc/client.nx` ทำทั้งสี่แบบด้วยโค้ดที่เขียนเอง
 
-**สิ่งที่มันไม่ทำ** ลำดับความสำคัญ (priority) และ push; client ไม่ตาม redirect และเปิด connection เดียวต่อหนึ่ง server `docs/33-http2.md` บอกว่าขีดจำกัดแต่ละตัวมาจากไหน ตรวจอะไรไปแล้ว และเหลือขั้นไหน
+**สิ่งที่มันไม่ทำ** ลำดับความสำคัญ (priority) และ push; client ไม่ตาม redirect และเปิด connection เดียวต่อหนึ่ง server `docs/33-http2.md` บอกว่าขีดจำกัดแต่ละตัวมาจากไหน ตรวจอะไรไปแล้ว และผลวัดเทียบกับ Go
 
 ## `std/net/https2`
 

@@ -1,0 +1,226 @@
+// The client of NEXUS in the measurement of HTTP/2 (`benchmarks/http2.py`),
+// beside the one in `go/main.go`, which takes the same arguments and
+// prints the same.
+//
+//     client <get|say|talk> <url> <connections> <tasks> <seconds>
+//
+// `say` and `talk` are gRPC by hand, with the message "hello" as it is on
+// the wire: nothing here reads or writes protobuf, which the client of Go
+// does.
+
+import "std/io"
+import "std/net"
+import "std/net/http"
+import "std/net/http2"
+import "std/os"
+import "std/sync"
+import "std/task"
+import "std/time"
+
+// Times in microseconds up to this; longer ones count as this.
+const LONGEST: i32 = 200000
+
+fn zeros() -> List<i64> {
+    let mut counts: List<i64> = list_new()
+    for i in 0..LONGEST + 1 {
+        list_push(&mut counts, 0)
+    }
+    counts
+}
+
+struct Asker {
+    client: Shared<http2.Client>,
+    kind: String,
+    url: String,
+    until: i64,
+    times: Shared<sync.Mutex<List<i64>>>,
+}
+
+fn join(times: &mut List<i64>, own: List<i64>) {
+    for i in 0..LONGEST + 1 {
+        times[i] = times[i] + own[i]
+    }
+}
+
+fn wrong(what: &String) {
+    print(what)
+    os.exit(1)
+}
+
+// "hello" as a message of gRPC: its head, and a StringValue.
+fn message() -> String {
+    let mut out = string_new()
+    for byte in 0..4 {
+        string_push(&mut out, 0)
+    }
+    string_push(&mut out, 7)
+    string_push(&mut out, 10)
+    string_push(&mut out, 5)
+    string_push_str(&mut out, "hello")
+    out
+}
+
+fn headers() -> List<http.Header> {
+    let mut headers: List<http.Header> = list_new()
+    list_push(&mut headers, http.Header { name: string_from("content-type"), value: string_from("application/grpc") })
+    list_push(&mut headers, http.Header { name: string_from("te"), value: string_from("trailers") })
+    headers
+}
+
+fn is_ok(fields: &List<http.Header>) -> bool {
+    for field in &fields {
+        if string_eq(&field.name, &string_from("grpc-status")) {
+            return string_eq(&field.value, &string_from("0"))
+        }
+    }
+    false
+}
+
+fn get(asker: &Asker) {
+    match http2.get(&*asker.client, &asker.url) {
+        Result.Ok(answer) => if !string_eq(&answer.body, &string_from("Hello, NEXUS!\n")) {
+            wrong(&answer.body)
+        },
+        Result.Err(error) => wrong(&error.message),
+    }
+}
+
+fn say(asker: &Asker, url: &String, headers: &List<http.Header>, message: &String) {
+    match http2.fetch(&*asker.client, "POST", url, headers, message) {
+        Result.Ok(answer) => {
+            let mut answer = answer
+            if !string_eq(&answer.body, message) || !is_ok(&http.trailer_fields(&http.trailers(&mut answer))) {
+                wrong(&string_from("another message"))
+            }
+        },
+        Result.Err(error) => wrong(&error.message),
+    }
+}
+
+// One call that stays open: `count` is called for each message that came
+// back.
+fn talk(asker: &Asker, own: &mut List<i64>) -> Result<bool, io.Error> {
+    let message = message()
+    let box = net.mailbox(65536)
+    let to = net.sender(&box)
+    let mut url = clone(&asker.url)
+    string_push_str(&mut url, "/echo.Echo/Talk")
+    let call = http2.open(&*asker.client, "POST", &url, &headers(), box)?
+    net.post(&to, clone(&message))
+    let mut answer = http2.answer(call)?
+    let mut body = http.answer_body(&mut answer)
+    let mut at = time.steady()
+    loop {
+        let mut back = string_new()
+        while string_len(&back) < string_len(&message) {
+            if body.read(&mut back, 65536)? == 0 {
+                return Result.Ok(false)
+            }
+        }
+        if !string_eq(&back, &message) {
+            return Result.Ok(false)
+        }
+        let now = time.steady()
+        count(own, now - at)
+        at = now
+        if at >= asker.until {
+            net.finish(&to)
+            return Result.Ok(true)
+        }
+        net.post(&to, clone(&message))
+    }
+}
+
+fn count(own: &mut List<i64>, took: i64) {
+    let micros = took / time.MICROSECOND
+    let at = if micros > LONGEST as i64 { LONGEST } else { micros as i32 }
+    own[at] = own[at] + 1
+}
+
+fn ask(asker: Asker) {
+    let mut own = zeros()
+    if string_eq(&asker.kind, &string_from("talk")) {
+        match talk(&asker, &mut own) {
+            Result.Ok(good) => if !good {
+                wrong(&string_from("another message"))
+            },
+            Result.Err(error) => wrong(&error.message),
+        }
+    } else {
+        let is_get = string_eq(&asker.kind, &string_from("get"))
+        let headers = headers()
+        let message = message()
+        let mut url = clone(&asker.url)
+        string_push_str(&mut url, "/echo.Echo/Say")
+        let mut at = time.steady()
+        while at < asker.until {
+            if is_get {
+                get(&asker)
+            } else {
+                say(&asker, &url, &headers, &message)
+            }
+            let now = time.steady()
+            count(&mut own, now - at)
+            at = now
+        }
+    }
+    sync.with(&*asker.times, own, join)
+}
+
+fn place(times: &List<i64>, rank: i64) -> i64 {
+    let mut left = rank
+    for i in 0..LONGEST + 1 {
+        if left < times[i] {
+            return i as i64
+        }
+        left -= times[i]
+    }
+    LONGEST as i64
+}
+
+fn push_place(line: &mut String, times: &List<i64>, rank: i64) {
+    string_push(line, ' ')
+    string_push_int(line, place(times, rank))
+}
+
+fn number(text: &String) -> i64 {
+    match string_to_int(text) {
+        Option.Some(number) => number,
+        Option.None => 1,
+    }
+}
+
+fn report(times: &mut List<i64>, took: i64) {
+    let mut all: i64 = 0
+    for i in 0..LONGEST + 1 {
+        all += times[i]
+    }
+    let mut line = string_new()
+    string_push_int(&mut line, all * time.SECOND / took)
+    push_place(&mut line, times, all / 2)
+    push_place(&mut line, times, all * 99 / 100)
+    push_place(&mut line, times, all - 1)
+    print(&line)
+}
+
+fn main() -> i32 {
+    let words = os.args()
+    if list_len(&words) != 6 {
+        print("client <get|say|talk> <url> <connections> <tasks> <seconds>")
+        return 1
+    }
+    let connections = number(&words[3])
+    let times = shared_new(sync.mutex(zeros()))
+    let begun = time.steady()
+    let until = begun + number(&words[5]) * time.SECOND
+    let group = task.group()
+    for i in 0..connections {
+        let client = shared_new(http2.client(http2.client_options()))
+        for j in 0..number(&words[4]) / connections {
+            task.start_with(&group, Asker { client: clone(&client), kind: clone(&words[1]), url: clone(&words[2]), until: until, times: clone(&times) }, ask)
+        }
+    }
+    task.wait(&group)
+    sync.with(&*times, time.steady() - begun, report)
+    0
+}
