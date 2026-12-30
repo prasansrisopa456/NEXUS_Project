@@ -234,6 +234,8 @@ typedef struct Task {
     _Atomic bool done, yields;
     // Whether it ever waited for a time.
     bool timed;
+    // Since when it has the worker, for who looks.
+    _Atomic int64_t taken;
     // The time that ends its wait, or NEVER. Written by the task.
     _Atomic int64_t until;
     // The time under which it is in the heap, or NEVER if it is not
@@ -983,6 +985,7 @@ static bool run(Worker *worker, Task *task) {
     if (atomic_load(&resting)) watcher_wake();
     set_mine(task);
     worker->since = steady_nanos();
+    atomic_store_explicit(&task->taken, worker->since, memory_order_relaxed);
     nxrt_flow_use(task->flow);
 #ifdef NX_ASAN
     void *fake_stack = NULL;
@@ -1414,6 +1417,39 @@ void nxrt_task_wake_end(void *task) {
     add(&one, task);
     put(near_queue(), &one, true);
     rouse();
+}
+
+// ---- for who looks (`std/inspect`) ----
+
+// 0 if the task runs, and since when; 1 if it waits; 2 if it can run and
+// is in a queue. The caller sees to it that the task does not end.
+int32_t nxrt_task_doing(void *handle, int64_t *since) {
+    Task *task = handle;
+    int state = atomic_load(&task->state);
+    if (state == PARKED) return 1;
+    if (state == READY) return 2;
+    *since = atomic_load_explicit(&task->taken, memory_order_relaxed);
+    return 0;
+}
+
+// How many processors the tasks share, how many threads run them, how
+// many of those run one now, and how many tasks are in the queues. All 0
+// before the first task, and if tasks are threads.
+void nxrt_task_crew(int64_t *into) {
+    int open = atomic_load(&open_seats);
+    int64_t threads = 0, running = 0, queued = atomic_load(&common.count);
+    for (int i = 0; i < open; i++) {
+        running += atomic_load(&seats[i].turn) % 2 != 0;
+        queued += atomic_load(&seats[i].queue.count);
+    }
+    pthread_mutex_lock(&crew_lock);
+    for (int i = 0; i < MOST_WORKERS; i++) threads += crew[i].used;
+    into[0] = open > 0 ? wanted : 0;
+    pthread_mutex_unlock(&crew_lock);
+    // One whose seat went to another still runs its task.
+    into[1] = threads;
+    into[2] = running + (threads > open ? threads - open : 0);
+    into[3] = queued;
 }
 
 // ---- a place to wait for a change ----

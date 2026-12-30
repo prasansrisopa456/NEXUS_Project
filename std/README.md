@@ -21,7 +21,7 @@ Five things hold for the library:
 
 - **Bytes are a `String`.** A `String` holds any bytes, as a string does in Go; text is UTF-8 by convention. `string_byte` reads one byte and `string_push` adds one.
 - **What can fail returns an `Option` or a `Result`**, and `?` passes the failure on. Nothing here stops the program for bad input from outside. A function stops the program only for a mistake of the caller, and its comment says so.
-- **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `net/http2`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `task`, and `sync`. Two of these have more: `sync` is where a lock that is held is what makes a `&mut` borrow right, and `task` hands its work, and in `each` the elements of a list, to other threads by address. `database/sql`, `net/http` and its middleware, `net/websocket`, and `net/pubsub` use it only for calls of the task runtime: to report or pass on a failure, and to limit the time of a handler. Everything else is NEXUS that the compiler checks.
+- **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `net/http2`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `inspect`, `task`, and `sync`. Two of these have more: `sync` is where a lock that is held is what makes a `&mut` borrow right, and `task` hands its work, and in `each` the elements of a list, to other threads by address. `database/sql`, `net/http` and its middleware, `net/websocket`, and `net/pubsub` use it only for calls of the task runtime: to report or pass on a failure, and to limit the time of a handler. Everything else is NEXUS that the compiler checks.
 - **Only TLS, the public keys, gzip, and HTTP/2 need a library of the system.** The first two need OpenSSL 3.0 or later with its header and `pkg-config`: a program that imports neither `crypto/tls`, `crypto/pkey`, nor what is built on them (`net/https`, `net/https2`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) is built without it. `compress/gzip` and `net/http/compress` need zlib and its header (`zlib1g-dev` on Debian), and `net/http2` and `net/https2` need nghttp2 with its header and `pkg-config` (`libnghttp2-dev`).
 - **What holds something of the system gives it back by itself.** A file, a connection, and a listener are closed when their owner ends, on every way out of a function. This is the `Drop` trait of the language, which a program can use for its own types (see `docs/20-v0.1-scope.md`).
 
@@ -51,6 +51,7 @@ Every example on this page that has its output under it is run by the test suite
 | [`std/log`](#stdlog) | log lines as text or JSON |
 | [`std/sync`](#stdsync) | a mutex that owns what it guards, an atomic number, a channel |
 | [`std/task`](#stdtask) | tasks that run beside each other, owned by a group that waits for them |
+| [`std/inspect`](#stdinspect) | a look into the running program: its tasks, and what each waits for |
 | [`std/database/sql`](#stddatabasesql) | statements, parameters, rows, and transactions, for any SQL database |
 | [`std/database/mysql`](#stddatabasemysql) | MySQL: TLS, a pool, prepared statements |
 | [`std/database/redis`](#stddatabaseredis) | Redis and Valkey: keys, hashes, lists, sets, messages, a pool |
@@ -923,6 +924,7 @@ Work beside other work. A task is a function with state, made with `bind`, that 
 | `stop(&group)` | asks the tasks of the group, and the tasks they started, to stop |
 | `stop_after(&group, wait)` | the same, `wait` nanoseconds from now |
 | `stop_asked(&group)`, `stopped()` | whether the group, or the task that calls, was asked to stop |
+| `label(&text)` | says what the task that calls it does from here on, for who looks at the running program (`std/inspect`) |
 
 ```nexus
 import "std/task"
@@ -1038,6 +1040,101 @@ What still ends the program: out of memory, a stack that overflows, a failure in
 Two variables of the environment change this when a program starts. `NEXUS_TASKS=0` gives each task a thread for itself, as it was until 2026-12-30; that is worth a try for a program that uses such a C library, or for a server of HTTP/2 on few processors with few connections, which answers up to 40% more small requests that way. `NEXUS_TASK_WORKERS=<n>` sets how many threads share the tasks. The design and all measurements are in `docs/31-light-tasks.md`.
 
 Starting a task and waiting for it takes about 1.2 microseconds from another task and 6 from `main`, on an Apple M4 Max, against 8 nanoseconds for a `with` on a mutex that nobody else wants and 1 for `add` on an atomic. A server on `net.serve_turns`, as that of `std/net/http` is, holds a task for a connection only while there is work for it; `net.serve` holds one for as long as the connection is open. A task ends when its function returns or fails (above); nothing else ends it, and `stop` is what tells it to return.
+
+## `std/inspect`
+
+A look into the running program: which tasks there are, what each waits for and since when, how long the queues are, memory, and connections. A program that opens a file for it can be asked at any time, without a stop and without a new start:
+
+```
+let inspector = inspect.open(&string_from("/run/app/look"))?
+```
+
+```sh
+curl --unix-socket /run/app/look http://app/
+curl --unix-socket /run/app/look http://app/json
+```
+
+This is a server while it answers `GET /slow/7`, whose handler started five tasks and waits for them:
+
+```text
+process      70780, up 1.51 s, 1.00 s of processors
+memory       2.37 MB, at most 2.37 MB
+descriptors  15 of 1048576
+tasks        9: 2 run, 7 wait, 0 wait for a thread; in the queues 0
+threads      5 for 16 processors, 2 run a task
+connections  1 open, 1 with a task, 0 requests in a queue
+pool out     3
+
+TASK    FROM    AGE         DOES                           STATE
+0               1.51 s      main                           waits 40.8 ms for its connections
+1025    0       1.51 s      answers looks                  waits 46.0 us to read
+1027    0       1.00 s      GET /slow/7                    waits 1.00 s for its tasks: 2049, 1029, 3073, 2050, 4097
+2049    1027    1.00 s                                     waits 1.00 s for a time
+1029    1027    1.00 s      counts                         runs for 1.00 s
+3073    1027    1.00 s                                     waits 1.00 s for a value from a channel
+2050    1027    1.00 s                                     waits 951 ms for a lock that task 2049 had
+4097    1027    1.00 s                                     waits 1.00 s to read from 127.0.0.1 64654
+5121    1025    24.0 us     GET /                          runs for 27.0 us
+```
+
+`FROM` is the task that made the group of a task, and so started it. The numbers never come twice, and one that is higher is not always younger. A server of `std/net/http`, and so of `http2`, `https`, and `https2`, says of each request what it is, its method and its path without what follows a `?`. Any other task says it with `task.label`.
+
+| Function | What it does |
+|---|---|
+| `open(&path)` | answers looks on the file at `path`, in a task of its own, until the `Inspector` that it returns ends; an error if the file cannot be made |
+| `open_with(&path, options)` | the same with `Options`: `tasks`, how many tasks an answer names at most (1,000, the oldest), and `numbers`, a `Bound<fn() -> List<Number>>` with numbers of the program's own, asked for at each look |
+| `look(most)` | the look itself, a `Look` with at most `most` tasks, for a program that wants to judge it |
+| `text(&look)`, `to_json(&look)` | a look as the lines above, and as JSON with times in thousandths of a second |
+
+```nexus
+import "std/inspect"
+import "std/sync"
+import "std/task"
+import "std/time"
+
+fn cook(orders: Shared<sync.Channel<i32>>) {
+    task.label(&string_from("cook"))
+    sync.receive(&*orders)
+}
+
+// What the tasks that have a label do.
+fn tell() {
+    let look = inspect.look(100)
+    for one in &look.tasks {
+        if string_len(&one.label) > 0 {
+            print(&one.label)
+            let state = &one.state
+            match state {
+                inspect.State.Waits(wait) => match wait {
+                    inspect.Wait.Receive => print("waits for a value from a channel"),
+                    _ => print("waits for something else"),
+                },
+                _ => print("does not wait"),
+            }
+        }
+    }
+}
+
+fn main() {
+    let orders: Shared<sync.Channel<i32>> = shared_new(sync.channel(1))
+    let group = task.group()
+    task.start_with(&group, clone(&orders), cook)
+    time.sleep(200 * time.MILLISECOND)
+    tell()
+    sync.send(&*orders, 1)
+}
+```
+
+```text
+cook
+waits for a value from a channel
+```
+
+**Who may look.** The file is a socket that only the user of the program, and the administrator, can connect to (mode 0600). It is not on the network and is not to be put there by a proxy: a look names paths, and paths have names and numbers of people in them. It names no header, no body, and nothing after the `?` of a path. What a client can write into its path cannot steer a terminal: control characters, and bytes that are not UTF-8, are shown as `?`. A file that a program left when it was killed is replaced by the next; one on which a program still listens is an error, and so is any other file at that path.
+
+**What it does not see.** A task that waits inside C, or for a file, is shown as one that runs; so is a thread that waits for the disk. A task that has not begun is only in the number of the queues. `that task 2049 had` is who had the lock when the wait began; with `NEXUS_TASKS=0` it is not known. The tasks are seen one after the other, so two lines may be from moments apart. An `Inspector` says nothing of the past: for what one request did, there is the log.
+
+**What it costs.** Every wait notes why and since when, whether anybody looks or not. Beside the version before it, a server on Linux answered up to 2% fewer requests, about as much as two runs of the same program differ, and 5% fewer over HTTP/1.1 with 32 requests at once, where runs differ by 10%. A look at 1,000 tasks takes about 0.1 milliseconds and one at 100,000 about 13, during which no task of the same group can begin or end. How it is made is in `docs/34-running-it.md`.
 
 ## `std/database/sql`
 
@@ -1372,6 +1469,8 @@ ListenStream=8080
 ExecStart=/usr/local/bin/app
 ```
 
+`listen_local(path)` listens on a file of this machine and not on the network (a socket of the kind `AF_UNIX`), and `connect_local(path)` connects to one. Only the user of the program and the administrator can connect. The file is taken away when the listener ends; one that a killed program left is replaced; a path has at most 103 bytes.
+
 `lookup(name)` gives the addresses of a name. `udp(host, port)`, `send_to`, and `receive` are for packets. `serve(listener, handler, most)` is what a server is built on: a thread for every connection, with a limit on how many are open. A connection counts until it is closed; while `most` calls of the handler run although fewer are open, the next connection waits for one to end. `handler` is a `Bound<fn(Conn)>`, and every thread is an owner of it: its state is only read, and what the connections change together is a `sync.Mutex` or a `sync.Atomic` in that state. The loop that accepts and the threads are NEXUS on `std/task`; `stop()` makes `serve` return once the open connections have ended. The flag it sets is one for the whole program and is cleared when a server returns, so a program that runs more than one server ends them with `task.stop` on the group of their tasks instead.
 
 `quiet(conn)` says whether a connection that was kept for later can still be used: it is open and nothing has come that was not read. For a module that puts a layer on a connection, as `std/crypto/tls` does, there are `number`, `settling`, and `error_of`; `encrypted(conn)` says whether there is such a layer.
@@ -1383,7 +1482,7 @@ ExecStart=/usr/local/bin/app
 - `On.Loop`: on the thread that watches all the sockets (for mail that many connections have at once, on one of a few threads beside it), when bytes have come, there is room to write, a time of the connection has come, or a message was posted to it. It must not wait and must not run anything that could, because other connections wait for it meanwhile. It reads what is there or writes what fits.
 - `On.Thread`: on a thread of its own, which a new connection gets at once and another gets when a turn on the loop returns `Turn.Thread`.
 
-What the turn returns says what becomes of the connection: `Turn.Wait` lets it wait without a thread until it has something to read, for at most `idle` nanoseconds (0 or less: without end); `Turn.WaitUntil(time)` for something that must come by a time of `time.steady`, at which it gets a turn even if nothing came; `Turn.WaitOrStop(time)` is `WaitUntil` for a connection that has something to finish when the server stops; `Turn.WaitToWrite(time)` until it takes more bytes, or until that time; `Turn.Thread`, from the loop, gives it a thread; `Turn.Beside(work)`, from a thread, does `work`, a `Bound<fn()>`, on that thread while the connection is free, and then gives it the next turn there, or if the work takes longer than a millisecond or two lets the loop give it its turns meanwhile; `Turn.Close` closes it. A turn that fails, or a `fresh`, closes its connection, with a line `turn failed: ...` on stderr, and the server goes on. `open_connections()` counts the connections that are open and `busy_connections()` those that have a thread now. When `serve_turns` is stopped, the connections that wait to read are closed, one with half a request among them; the turns that run finish, and those that wait to write are served until their time. One of `Turn.WaitOrStop` is not closed: it gets turns, in which `stopping()` is true, until one of them returns `Turn.Close`, and the server returns only then.
+What the turn returns says what becomes of the connection: `Turn.Wait` lets it wait without a thread until it has something to read, for at most `idle` nanoseconds (0 or less: without end); `Turn.WaitUntil(time)` for something that must come by a time of `time.steady`, at which it gets a turn even if nothing came; `Turn.WaitOrStop(time)` is `WaitUntil` for a connection that has something to finish when the server stops; `Turn.WaitToWrite(time)` until it takes more bytes, or until that time; `Turn.Thread`, from the loop, gives it a thread; `Turn.Beside(work)`, from a thread, does `work`, a `Bound<fn()>`, on that thread while the connection is free, and then gives it the next turn there, or if the work takes longer than a millisecond or two lets the loop give it its turns meanwhile; `Turn.Close` closes it. A turn that fails, or a `fresh`, closes its connection, with a line `turn failed: ...` on stderr, and the server goes on. `open_connections()` counts the connections that are open and `busy_connections()` those that have a thread now; `queued_requests()` counts the requests that wait for a handler in the queue of `net/http2`. When `serve_turns` is stopped, the connections that wait to read are closed, one with half a request among them; the turns that run finish, and those that wait to write are served until their time. One of `Turn.WaitOrStop` is not closed: it gets turns, in which `stopping()` is true, until one of them returns `Turn.Close`, and the server returns only then.
 
 ```nexus
 import "std/net"
@@ -2246,4 +2345,4 @@ Text, JSON, XML, JavaScript, YAML, and WebAssembly are compressed. An answer is 
 
 ## What is not here
 
-The plan in `docs/24-production-plan.md` has what comes next: HTTP/3, tasks that cost little, and several machines (M6, M7, M11, and M12). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, no way to start another program, no gzip piece by piece, and no zstd or brotli.
+The plan in `docs/24-production-plan.md` has what comes next: following one request through its tasks, a new version of a server without a dropped connection, several machines (M12), and HTTP/3 (M7). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, no way to start another program, no gzip piece by piece, and no zstd or brotli.

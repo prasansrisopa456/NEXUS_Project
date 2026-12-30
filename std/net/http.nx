@@ -37,6 +37,8 @@ import "std/time"
 import "std/encoding/json"
 
 extern "../task.c" "pthread" fn nxtask_report(what: Ptr, message: Ptr)
+extern "../task.c" "pthread" fn nxtask_label_request(method: Ptr, method_count: i32, path: Ptr, path_count: i32) -> bool
+extern "../task.c" "pthread" fn nxtask_label(text: Ptr, count: i32)
 extern "../net.c" "pthread" fn nxnet_timeout_code() -> i32
 extern "../net.c" "pthread" fn nxnet_stopped_code() -> i32
 extern "../net.c" "pthread" fn nxnet_reset_code() -> i32
@@ -1624,7 +1626,13 @@ fn call_handler(handler: &Bound<fn(&mut Request) -> Response>, request: &mut Req
 /// server calls it. The reason goes to stderr and not to the client.
 pub fn answer_to(handler: &Bound<fn(&mut Request) -> Response>, request: &mut Request) -> Response {
     let mut out: List<Response> = list_new()
+    // For who looks at the program meanwhile (`std/inspect`). Without the
+    // query: it is where tokens and names end up.
+    let said = unsafe { nxtask_label_request(string_ptr(&request.method), string_len(&request.method), string_ptr(&request.path), string_len(&request.path)) }
     let why = catch_call_with(handler, request, call_handler, &mut out)
+    if said {
+        unsafe { nxtask_label(string_ptr(&why), 0) }
+    }
     if list_len(&out) == 0 {
         let what = string_from("handler")
         unsafe { nxtask_report(string_cstr(&what), string_cstr(&why)) }

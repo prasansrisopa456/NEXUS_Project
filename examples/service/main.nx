@@ -21,6 +21,7 @@ import store
 import "github.com/prasansrisopa456/NEXUS_Project/packages/postgres"
 import "std/database/mysql"
 import "std/database/sql"
+import "std/inspect"
 import "std/net/http"
 import "std/net/http/middleware"
 import "std/net"
@@ -455,6 +456,21 @@ fn main() -> i32 {
         Option.None => {},
     }
     handler = middleware.request_id(middleware.access_log(handler, if as_text { log.new() } else { log.json() }))
+
+    // A look into the running service, for who may use its file.
+    let look = os.env_or("LOOK", "")
+    let inspector = if string_len(&look) == 0 { Option.None } else {
+        match inspect.open(&look) {
+            Result.Ok(inspector) => Option.Some(inspector),
+            Result.Err(error) => {
+                let mut fields = log.fields()
+                log.text(&mut fields, "file", &look)
+                log.text(&mut fields, "reason", &error.message)
+                log.error_with(&logger, "cannot open the look", &fields)
+                return 1
+            }
+        }
+    }
 
     match net.listen(&string_from("127.0.0.1"), port) {
         Result.Ok(listener) => {

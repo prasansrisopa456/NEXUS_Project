@@ -22,6 +22,8 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 #ifdef __linux__
@@ -161,6 +163,14 @@ int32_t nxrt_wait_fd(int32_t fd, int32_t events, int64_t wait);
 void *nxrt_task_self(void);
 int32_t nxrt_task_park(int32_t fd, int32_t events, int64_t wait);
 void nxrt_task_share(void);
+void nxrt_waits(int32_t why, int64_t on);
+void nxrt_waits_at(int32_t why, const char *at);
+void nxrt_waits_no_more(void);
+
+// Of the reasons to wait that the runtime knows (`WAITS_...`).
+enum { WAITS_NAME = 10, WAITS_CONNECT = 11, WAITS_SOCKETS = 12 };
+
+static int32_t address_text(const struct sockaddr *address, char *into, int32_t room);
 
 // Waits until `fd` can be read (`events` POLLIN) or written (POLLOUT),
 // for at most `wait` nanoseconds; below zero waits without end.
@@ -179,7 +189,10 @@ static struct addrinfo *addresses(const char *host, int32_t port, int type, int 
     hints.ai_socktype = type;
     hints.ai_flags = flags | AI_NUMERICSERV;
     struct addrinfo *found = NULL;
+    // The system waits for the answer on this thread.
+    nxrt_waits_at(WAITS_NAME, host);
     int code = getaddrinfo(host[0] == 0 ? NULL : host, service, &hints, &found);
+    nxrt_waits_no_more();
     if (code != 0) {
         *error = lookup_error(code);
         return NULL;
@@ -223,6 +236,79 @@ static int32_t bound(const char *host, int32_t port, int type) {
 int32_t nxnet_listen(const char *host, int32_t port) { return bound(host, port, SOCK_STREAM); }
 
 int32_t nxnet_udp(const char *host, int32_t port) { return bound(host, port, SOCK_DGRAM); }
+
+// ---- a socket that is a file ----
+
+static int32_t local_address(const char *path, struct sockaddr_un *into) {
+    memset(into, 0, sizeof *into);
+    into->sun_family = AF_UNIX;
+    if (path[0] == 0) return -EINVAL;
+    // Linux has room for four more: the same path works everywhere.
+    if (strlen(path) > 103) return -ENAMETOOLONG;
+    strcpy(into->sun_path, path);
+    return 0;
+}
+
+int32_t nxnet_connect_local(const char *path) {
+    no_pipe_signal();
+    struct sockaddr_un address;
+    int32_t error = local_address(path, &address);
+    if (error < 0) return error;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -errno;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    // It is there or not: this does not wait for the other side.
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    if (connect(fd, (struct sockaddr *)&address, sizeof address) == 0) return fd;
+    error = -errno;
+    close(fd);
+    return error;
+}
+
+// Listens at a path. A socket that a program has left there, and that
+// nobody listens on, is taken away first. Only the user of the program can
+// connect: nobody can before `listen`, and by then the file says so.
+int32_t nxnet_listen_local(const char *path) {
+    no_pipe_signal();
+    struct sockaddr_un address;
+    int32_t error = local_address(path, &address);
+    if (error < 0) return error;
+    struct stat there;
+    if (lstat(path, &there) == 0) {
+        if (!S_ISSOCK(there.st_mode)) return -EEXIST;
+        int32_t other = nxnet_connect_local(path);
+        if (other >= 0) close(other);
+        if (other != -ECONNREFUSED) return other >= 0 || other == -EAGAIN ? -EADDRINUSE : other;
+        if (unlink(path) < 0 && errno != ENOENT) return -errno;
+    }
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -errno;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    if (bind(fd, (struct sockaddr *)&address, sizeof address) < 0) {
+        error = -errno;
+        close(fd);
+        return error;
+    }
+    if (chmod(path, S_IRUSR | S_IWUSR) < 0 || listen(fd, 64) < 0) {
+        error = -errno;
+        unlink(path);
+        close(fd);
+        return error;
+    }
+    return fd;
+}
+
+// Which file is at a path, and the end of it if it is still that one: by
+// then another program may have its own there.
+int64_t nxnet_local_file(const char *path) {
+    struct stat there;
+    return lstat(path, &there) == 0 && S_ISSOCK(there.st_mode) ? (int64_t)there.st_ino : -1;
+}
+
+void nxnet_local_end(const char *path, int64_t file) {
+    if (file >= 0 && nxnet_local_file(path) == file) unlink(path);
+}
 
 // ---- a socket that the parent passed on ----
 
@@ -290,6 +376,7 @@ int32_t nxnet_port(int32_t fd) {
     socklen_t size = sizeof address;
     if (getsockname(fd, (struct sockaddr *)&address, &size) < 0) return 0;
     if (address.ss_family == AF_INET6) return ntohs(((struct sockaddr_in6 *)&address)->sin6_port);
+    if (address.ss_family != AF_INET) return 0;
     return ntohs(((struct sockaddr_in *)&address)->sin_port);
 }
 
@@ -335,7 +422,11 @@ int32_t nxnet_connect(const char *host, int32_t port, int64_t wait) {
         fcntl(fd, F_SETFL, flags | O_NONBLOCK);
         int code = connect(fd, at->ai_addr, at->ai_addrlen);
         if (code < 0 && errno == EINPROGRESS) {
+            char where[80] = {0};
+            address_text(at->ai_addr, where, sizeof where - 1);
+            nxrt_waits_at(WAITS_CONNECT, where);
             int32_t ready = wait_for(fd, POLLOUT, wait);
+            nxrt_waits_no_more();
             int failed = 0;
             socklen_t size = sizeof failed;
             getsockopt(fd, SOL_SOCKET, SO_ERROR, &failed, &size);
@@ -488,6 +579,7 @@ int32_t nxnet_peer(int32_t fd, char *into, int32_t room) {
     struct sockaddr_storage address;
     socklen_t size = sizeof address;
     if (getpeername(fd, (struct sockaddr *)&address, &size) < 0) return 0;
+    if (address.ss_family != AF_INET && address.ss_family != AF_INET6) return 0;
     return address_text((struct sockaddr *)&address, into, room);
 }
 
@@ -695,7 +787,12 @@ static int32_t poller_take(int32_t poller, int64_t wait) {
 // nanoseconds for one; -ETIMEDOUT if none was, NX_WOKEN if the wait was
 // ended by `nxnet_wake`.
 int32_t nxnet_poller_next(int32_t poller, int64_t wait) {
-    if (nxrt_task_self() == NULL) return poller_take(poller, wait);
+    if (nxrt_task_self() == NULL) {
+        nxrt_waits(WAITS_SOCKETS, 0);
+        int32_t taken = poller_take(poller, wait);
+        nxrt_waits_no_more();
+        return taken;
+    }
     // The set can itself be waited for, so a task leaves the thread to
     // others until one of its sockets is ready. They have their turn now
     // and then also when one always is.
@@ -705,7 +802,9 @@ int32_t nxnet_poller_next(int32_t poller, int64_t wait) {
         int32_t found = poller_take(poller, 0);
         int64_t left = end - now_nanos();
         if (found != -ETIMEDOUT || left <= 0) return found;
+        nxrt_waits(WAITS_SOCKETS, 0);
         nxrt_task_park(poller, POLLIN, left);
+        nxrt_waits_no_more();
     }
 }
 
@@ -722,6 +821,13 @@ static atomic_int busy = 0;
 void nxnet_busy(int32_t by) { atomic_fetch_add(&busy, by); }
 
 int32_t nxnet_busy_now(void) { return atomic_load(&busy); }
+
+// Requests that wait in the queues of servers of HTTP/2 for a handler.
+static atomic_int queued = 0;
+
+void nxnet_queue(int32_t by) { atomic_fetch_add_explicit(&queued, by, memory_order_relaxed); }
+
+int32_t nxnet_queued(void) { return atomic_load_explicit(&queued, memory_order_relaxed); }
 
 int32_t nxnet_stopping(void) { return atomic_load(&stopping); }
 

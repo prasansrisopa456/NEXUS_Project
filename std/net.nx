@@ -22,6 +22,11 @@ extern "net.c" "pthread" fn nxnet_stopped_code() -> i32
 extern "net.c" "pthread" fn nxnet_listen(host: Ptr, port: i32) -> i32
 extern "net.c" "pthread" fn nxnet_udp(host: Ptr, port: i32) -> i32
 extern "net.c" "pthread" fn nxnet_inherited() -> i32
+extern "net.c" "pthread" fn nxnet_listen_local(path: Ptr) -> i32
+extern "net.c" "pthread" fn nxnet_connect_local(path: Ptr) -> i32
+extern "net.c" "pthread" fn nxnet_local_file(path: Ptr) -> i64
+extern "net.c" "pthread" fn nxnet_local_end(path: Ptr, file: i64)
+extern "net.c" "pthread" fn nxnet_queued() -> i32
 extern "net.c" "pthread" fn nxnet_layered(fd: i32) -> i32
 extern "net.c" "pthread" fn nxnet_port(fd: i32) -> i32
 extern "net.c" "pthread" fn nxnet_accept(listener: i32, wait: i64) -> i32
@@ -118,6 +123,20 @@ pub struct Listener {
     private fd: i32,
     // From the parent program, which holds it too.
     private passed: bool,
+    // The file that `listen_local` made.
+    private file: Option<LocalFile>,
+}
+
+// Taken away with the listener, unless another has its own there by then.
+struct LocalFile {
+    path: String,
+    number: i64,
+}
+
+impl Drop for LocalFile {
+    fn drop(self: &mut LocalFile) {
+        unsafe { nxnet_local_end(string_cstr(&self.path), self.number) }
+    }
 }
 
 impl Drop for Listener {
@@ -171,7 +190,32 @@ pub fn listen(host: &String, port: i32) -> Result<Listener, io.Error> {
     if fd < 0 {
         return Result.Err(failure(fd))
     }
-    Result.Ok(Listener { fd: fd, passed: false })
+    Result.Ok(Listener { fd: fd, passed: false, file: Option.None })
+}
+
+/// Listens on a file of this machine and not on the network (a socket of
+/// the kind `AF_UNIX`), for programs of the same user: nobody else but the
+/// administrator can connect. A socket that a program which has ended left
+/// at `path` is replaced. Anything else that is there, or a program that
+/// listens there, is an error. The file is taken away when the listener
+/// ends. A path has at most 103 bytes. `port` of such a listener is 0, and
+/// `peer` of its connections has no host.
+pub fn listen_local(path: &String) -> Result<Listener, io.Error> {
+    let fd = unsafe { nxnet_listen_local(string_cstr(path)) }
+    if fd < 0 {
+        return Result.Err(failure(fd))
+    }
+    let file = LocalFile { path: string_clone(path), number: unsafe { nxnet_local_file(string_cstr(path)) } }
+    Result.Ok(Listener { fd: fd, passed: false, file: Option.Some(file) })
+}
+
+/// A connection to a program that listens on the file at `path`.
+pub fn connect_local(path: &String) -> Result<Conn, io.Error> {
+    let fd = unsafe { nxnet_connect_local(string_cstr(path)) }
+    if fd < 0 {
+        return Result.Err(failure(fd))
+    }
+    Result.Ok(conn_of(fd))
 }
 
 /// A socket that the parent program has opened and passed on, as
@@ -186,7 +230,7 @@ pub fn inherited_listener() -> Option<Listener> {
     if fd < 0 {
         return Option.None
     }
-    Option.Some(Listener { fd: fd, passed: true })
+    Option.Some(Listener { fd: fd, passed: true, file: Option.None })
 }
 
 /// The port that a listener has.
@@ -1914,6 +1958,13 @@ pub fn stopping() -> bool {
 /// of `open_connections` wait without one.
 pub fn busy_connections() -> i32 {
     unsafe { nxnet_busy_now() }
+}
+
+/// How many requests wait for a handler in the queues of the servers of
+/// `std/net/http2`: more came at once than `Limits.handlers` or the
+/// processors take.
+pub fn queued_requests() -> i32 {
+    unsafe { nxnet_queued() }
 }
 
 /// How many connections `serve` or `serve_turns` has open now.

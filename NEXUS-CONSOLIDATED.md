@@ -2964,7 +2964,7 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M6 and M8 to M11 are built; M7 and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M6 and M8 to M11 are built, and the first of four stages of M12; M7 is not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -2986,12 +2986,14 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 | M9 | A connection another task can write to | built, four stages, the measurement among them (`29-waiting-connections.md`) | a review from outside |
 | M10 | WebSocket, publish and subscribe | built, four stages, the measurement among them (`30-websocket-pubsub.md`) | a review from outside |
 | M11 | Tasks that cost little | built: tasks that share threads are the default, in four stages, and the kill criterion is met; `NEXUS_TASKS=0` gives each task a thread again (`31-light-tasks.md`) | a review from outside; a borrow held by any task of a group, and closures |
-| M12 | Running it, several machines | not started | all of it |
+| M12 | Running it, several machines | built, the first of four stages: a look into the running program (`34-running-it.md`) | tracing of one request; a new version of a server without a dropped connection; several machines |
 
 **Next, in the order that the owner gave on 2026-12-30:**
 
-1. M7.
-2. M12.
+1. M12, stages 2 and 3.
+2. M7, once a user needs it.
+
+Stage 4 of M12, several machines, waits for the owner's decision whether it comes before 1.0.
 
 Until M7 is there, a proxy in front speaks HTTP/3 to browsers. The owner put the milestones before the tuning of speed.
 
@@ -3019,9 +3021,9 @@ Until M7 is there, a proxy in front speaks HTTP/3 to browsers. The owner put the
 | `examples/service`: a REST service with JSON, JWT, and its data in SQLite, PostgreSQL, or MySQL, measured against Go on SQLite | A cache or a session in the service; what its threads change together so far is the rate limit and the pools |
 | A test runner (`nexus test`), and guides whose examples the suite runs | |
 | A failure that ends one task and not the program, an answer of 500 for a handler that failed, and `task.supervise` (`26-failure-isolation.md`) | |
-| A message from any task to a waiting connection, server-sent events, WebSocket as server and client, and publish and subscribe (`29-waiting-connections.md`, `30-websocket-pubsub.md`) | What else Erlang/Elixir have for a server that runs for long: tasks that cost little, a look into the running program, several machines (M11, M12) |
+| A message from any task to a waiting connection, server-sent events, WebSocket as server and client, and publish and subscribe (`29-waiting-connections.md`, `30-websocket-pubsub.md`) | What else Erlang/Elixir have for a server that runs for long: one request followed through its tasks, a new version without a dropped connection, several machines (M12) |
 
-This table was written with the plan and brought up to date after M10.
+This table was written with the plan and brought up to date after the first stage of M12.
 
 ## 2. The target
 
@@ -3173,7 +3175,7 @@ Plan: wrap a C library (`ngtcp2` with `nghttp3`, or `quiche`, or `msquic`), afte
 
 ### M8 to M12 — Beside Erlang/Elixir
 
-A server on the BEAM outlives the failure of one request, holds very many connections that all take part, and can be looked into while it runs. NEXUS holds quiet connections without a thread (`25-concurrency-threads.md`, section 7) and has the compiler against data races. The rest of that list it does not have. These five milestones are the rest. They need M4 and M5, and neither M6 nor M7. (This was written before M8. M8, M9, and M10 are built since; M11, beyond its first item, and M12 are not.)
+A server on the BEAM outlives the failure of one request, holds very many connections that all take part, and can be looked into while it runs. NEXUS holds quiet connections without a thread (`25-concurrency-threads.md`, section 7) and has the compiler against data races. The rest of that list it does not have. These five milestones are the rest. They need M4 and M5, and neither M6 nor M7. (This was written before M8. M8 to M11 and the first stage of M12 are built since.)
 
 **Before them, a baseline.** Measured 2026-12-27 by `benchmarks/beam.py`: the server of the HTTP benchmark in NEXUS, one in Elixir on Bandit, and those in Rust and Go, on Linux arm64 in Docker with 16 processors. The first of two runs:
 
@@ -3244,14 +3246,14 @@ Done when: 100,000 tasks that each wait on a connection run in one program, and 
 
 ### M12 — Running it, and several machines
 
-- a look into the running program: the tasks, what each waits for, how long the queues are, memory, asked for over a socket (the `observer` of Erlang);
+- a look into the running program: the tasks, what each waits for, how long the queues are, memory, asked for over a socket (the `observer` of Erlang). Built: `std/inspect`;
 - tracing of one request through the tasks it passes;
 - a new version of a server without a dropped connection. The BEAM replaces code in the running program; compiled ahead of time, NEXUS starts the new program, hands it the listener (M9), and lets the old one finish its connections. Replacing code in place is not planned;
 - several machines: membership, messages between them, and publish and subscribe across them. `08-distributed-systems.md` puts this after 1.0, and this plan does not move it.
 
-Size: the first three are medium; several machines is large.
+Size: the first three are medium; several machines is large. What is built, and the design of the rest, is `34-running-it.md`.
 
-Done when: a server is replaced under load without a failed request, and the look into it shows which tasks a slow request waits for.
+Done when: a server is replaced under load without a failed request, and the look into it shows which tasks a slow request waits for. The second half is met.
 
 ### What works for all three versions before M5
 
@@ -3327,7 +3329,7 @@ In their own repositories, in the rough order that services ask for them:
 
 ## 10. Size, honestly
 
-M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of it tests. M4 was a redesign of a part of the language and could have failed; M8 and M11 are the next of that kind. M5 to M12 and section 7 are what `16-roadmap-and-team.md` calls a multi-year effort with a small team, and what in every other language was written by a community over years. (M5 and M8 to M10 of these are built since.) A language is used in production when other people write its packages, so the plan after M3 is as much about people as about code: the tutorial, the package site, and a first user with a real service.
+M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of it tests. M4 was a redesign of a part of the language and could have failed; M8 and M11 are the next of that kind. M5 to M12 and section 7 are what `16-roadmap-and-team.md` calls a multi-year effort with a small team, and what in every other language was written by a community over years. (M5, M6, and M8 to M11 of these are built since.) A language is used in production when other people write its packages, so the plan after M3 is as much about people as about code: the tutorial, the package site, and a first user with a real service.
 
 ## 11. Open questions for the owner
 
@@ -4095,7 +4097,7 @@ Each ends with something that runs, and each is removed by deleting what it adde
 
 ## 10. Order against the plan, and open questions
 
-This work is not in `24-production-plan.md`. When this was written, M8 was part built. Today M6 and M8 to M11 are built, and M7 and M12 are not started. Proposed: N0 to N2 next, which are small beside M11 and give the language a user that does numeric work.
+This work is not in `24-production-plan.md`. When this was written, M8 was part built. Today M6 and M8 to M11 are built, M12 in part, and M7 is not started. Proposed: N0 to N2 next, which are small beside M11 and give the language a user that does numeric work.
 
 1. Is the order above accepted, or does NCI come before or after the whole plan?
 2. Is the first learner to stay small and written in NEXUS (proposed), or is a neural network trained outside needed from the start?
@@ -5393,3 +5395,124 @@ Stage 3 was not in the plan by name. The plan has "gRPC becomes possible" as par
 - **A server that has only HTTP/1.1 costs a connection for each request**, as with `http.fetch`: none is kept for the next.
 - **No push**, which browsers have dropped; no WebSocket over a stream (RFC 8441); no priorities; no `CONNECT`, which is answered with 400.
 - **Nobody outside the project has reviewed it**, and neither `http2.c` nor `http2_client.c` is among the targets of `scripts/fuzz.sh`.
+
+---
+
+# NEXUS — Running it
+
+Status: stage 1 of four is built, 2026-12-30: `std/inspect`, a look into the running program. The other three are a design: following one request through its tasks, a new version of a server without a dropped connection, and several machines. This is M12 in `24-production-plan.md`. Sections 1 to 5 are the look, as it is built; sections 6 to 8 what the other stages are to be and what stands in their way today; section 9 the stages; section 10 what is not done.
+
+## 1. What is missing without it
+
+A server that is slow at three in the morning has to be asked what it does, and until now a NEXUS program had no answer. `top` shows a processor that is not busy, a debugger stops the program and shows threads, and since tasks share threads (`31-light-tasks.md`) a thread says nothing of the task that waits. The log says what has ended, and what is slow has not ended. The BEAM has `observer`, Go has the list of its goroutines in `net/http/pprof`.
+
+The question to be answered is one: **this request is slow, what does it wait for?**
+
+## 2. What a program writes
+
+```
+let inspector = inspect.open(&string_from("/run/app/look"))?
+```
+
+From then on, until `inspector` ends, `curl --unix-socket /run/app/look http://app/` gives lines for a person and `/json` the same for a program. `std/README.md` has the chapter, with what an answer looks like. `examples/service` opens one if `LOOK` is set.
+
+A task is described by what it does (`task.label`; a server of HTTP does it for each request), how long it has been there, which task started it, and what it waits for: to read or to write, and with whom; a time; a lock, and which task had it; a change behind a lock; the tasks of a group; the result of a task; a value from a channel, or room in one; the addresses of a name; a connection to be made; the connections of a server.
+
+So the question is answered by going from line to line: the request waits for its tasks, which are named; one of them waits for a lock that another had; that one waits to read from the database at this address since four seconds.
+
+## 3. How it works
+
+**Each task notes its own waits.** The state that the runtime keeps for a task or a thread (`NxFlow` in `runtime.c`) has a reason, the time when the wait began, and what is waited for: a descriptor, a lock, a group. The task writes them before it waits, and takes the reason away after. They are atomic numbers without an order between them: who looks may see the reason of a wait with the time of the one before, for some nanoseconds. That is the price for a wait that costs one look at the clock and four writes to memory that only this task writes.
+
+**The tree was there.** Groups form a tree, so that a request to stop reaches every task below. The look walks the same tree. What was added is a list of the groups that no task made, and that threads are linked into their groups as tasks are. The lock of a group is held while its tasks are looked at, so none of them can end meanwhile; its tasks cannot begin or end for that time.
+
+**The oldest are kept.** A look at 100,000 tasks must not become an answer of 10 MB. The tasks go through a heap of the size that was asked for, and what is left are the oldest, sorted. All are counted.
+
+**Labels are said only while somebody can look.** A server that has no inspector does not make them.
+
+**The answer comes from the program itself**, over HTTP, in a task of a group of its own. It does not use `net.serve`, because `net.stop` ends every server of a program: a look has to work above all while a program ends and something holds it up. At most eight ask at once.
+
+## 4. Who may look
+
+The names of paths are names of customers and numbers of orders. So the look is a file and not a port:
+
+- a socket of the kind `AF_UNIX` with the mode 0600, set before it is listened on: at no time can another user connect;
+- of a path, what comes before `?`; no header, no body, no value of a channel or a lock;
+- a label is what a client sent. Control characters, the second row of them (U+0080 to U+009F), and what is not UTF-8 become `?`, so that no path can clear the terminal of who looks or write over it. It is cut at 127 bytes, never inside a character;
+- the program cannot be changed through it. There is no way to stop a task, and none to set anything.
+
+A proxy that puts it on the network takes all of that away.
+
+## 5. What was checked and measured
+
+`std/inspect_test.nx` has a task in every kind of wait but three (a name, a connection being made, the connections of a server) and asks what is seen: the task that holds a lock, the group that a task waits for and its tasks, the address, the time of a wait that looks many times; labels cleaned and cut; the oldest of 101 tasks; the numbers of the process; both answers over the socket; an inspector that ends while a client says nothing; and a request to a server that leads to the task it waits for. `std/net_test.nx` has the local sockets. Both pass with tasks that share threads and with a thread for each.
+
+A program in which eight tasks start and end groups of ten without a pause while two others look, for four seconds, ran without a report under AddressSanitizer and ThreadSanitizer.
+
+Cost, on Linux arm64 in Docker, an Apple M4 Max, four processors for the server, medians of four turns with the version before, thousands of requests a second:
+
+| Asked | Before | Now | Now, with an inspector open |
+|---|---:|---:|---:|
+| HTTP/1.1, 256 connections | 444 | 440 | 438 |
+| HTTP/1.1, 256 connections, 32 at once | 1335 | 1260 | 1262 |
+| HTTP/2, 256 connections | 285 | 280 | 279 |
+| HTTP/2, 256 connections, 32 at once | 1585 | 1565 | 1573 |
+
+The differences are 0 to 2%, and one turn differs from the next by as much. With 32 requests at once over HTTP/1.1 it is 5 to 6%, in turns that differ by 10%: what of that is the look is not settled. Starting a task and waiting for it costs the same as before on Linux (1.05 microseconds from a task); on macOS 1.24 in place of 1.18 microseconds from a task and 6.8 in place of 6.0 from `main`.
+
+A look, the best of five, in microseconds:
+
+| Tasks | Counted only | The 1,000 oldest | All |
+|---:|---:|---:|---:|
+| 1,000 | 16 | 88 | 105 |
+| 10,000 | 127 | 560 | 818 |
+| 100,000 | 7,986 | 13,167 | 15,689 |
+
+The lines of 1,000 tasks take 0.1 to 0.2 milliseconds more, their JSON 0.4 to 0.5.
+
+## 6. Stage 2, a design: one request through its tasks
+
+The look says what is slow now. What was slow an hour ago, and in which of five services, is what tracing is for. The form is settled outside: the header `traceparent` of W3C Trace Context carries the number of the trace and of the span that asked.
+
+- A flow carries the two numbers, as it carries its group and its limit of time, and a task that is started takes them over. No function gets a parameter more.
+- The server takes them from the header or makes them, and starts a span for the request; the clients of `std/net/http` and `http2` write the header; the drivers of the databases start a span for a statement, with its text and never its values.
+- `task.attempt`-like in form: `trace.span("name", &state, work)` for a part of the program's own.
+- Every line of `std/log` has the number of the trace, which alone makes a log readable.
+- A span that ends is given to a function of the program, and one that writes the JSON form of OpenTelemetry (OTLP) comes with it. One in how many is kept is decided where the trace begins.
+
+To settle: whether the look shows the trace of a task (it should), and what a span costs that is not kept (nothing but the two numbers, or it will be switched off).
+
+## 7. Stage 3, a design: a new version without a dropped connection
+
+The new program is started, takes over the listener, and the old one finishes what it has begun. Part of it is there: `net.inherited_listener`, and systemd that holds the socket. What is missing, found by reading the code for this document:
+
+- **A server that is told to stop drops requests.** At `net.stop`, `serve_turns` closes at once every connection of HTTP/1.1 that waits to read, one with half a request among them, and a client that sends its next request at that moment gets an error. It has to go on for a time: answer what comes with `Connection: close`, and only then close. HTTP/2 tells the client which request was the last, and is right already.
+- **No signal is heard.** A service is stopped by `SIGTERM`, and a NEXUS program dies of it. It has to be a stop as `net.stop` is.
+- **Nothing starts the new program** when there is no systemd: with the listener passed on, told when it is ready, and with the old one going on if the new one fails to start. After `fork` in a program with threads only few calls are allowed, so all that `exec` needs is made before it.
+- **`net.stop` is one for the whole program**, and is cleared when a server returns.
+- The look has to pass to the new program: its file is replaced, and the old one must not take the new one away. The second half is built (`listen_local` looks whether the file is still its own); for the first a file on which the old program still listens has to be taken over on purpose.
+
+Done when: a server is replaced while `h2load` asks it over HTTP/1.1 and HTTP/2, many times, and no request fails.
+
+## 8. Stage 4: several machines
+
+Membership, messages between machines, and publish and subscribe across them. `08-distributed-systems.md` puts this after 1.0, and the plan does not move it. It is large, the other three do not need it, and most services that need it today have it from Redis, NATS, or their database: `std/database/redis` subscribes to messages, so a room of `std/net/pubsub` on several machines can be built on it by a program. Whether it is to be built now is the owner's decision.
+
+## 9. The stages
+
+| Stage | What | State |
+|---:|---|---|
+| 1 | A look into the running program | built |
+| 2 | Tracing of one request through its tasks | not started; section 6 |
+| 3 | A new version of a server without a dropped connection | not started; section 7 |
+| 4 | Several machines | not started; the owner decides whether before 1.0 |
+
+## 10. What the look does not do
+
+- **It does not see a wait inside C, or for a file.** Such a task runs, for all that the runtime knows. How long it has run without a wait is shown, and is the hint.
+- **It has no stack of calls.** Which line a task waits at is not shown. The reason and the label take its place.
+- **It does not know the holder of a lock between threads**, with `NEXUS_TASKS=0`; nor of any lock whose holder was not among the tasks it named.
+- **It says nothing of the past**: no counts of waits, no times by path. The access log has the time of each request.
+- **A task that was started and has not begun** is only counted, in the queues.
+- **It is not there unless the program opened it.** A signal that opens one would be a way in that nobody asked for.
+- **Nobody outside the project has reviewed it.**

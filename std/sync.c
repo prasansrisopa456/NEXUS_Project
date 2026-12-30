@@ -26,6 +26,9 @@ void nxrt_place_free(void *place);
 void nxrt_place_wait(void *place, pthread_mutex_t *guard, int64_t wait);
 void nxrt_place_wake(void *place);
 int32_t nxrt_task_park(int32_t fd, int32_t events, int64_t wait);
+void nxrt_waits(int32_t why, int64_t on);
+void nxrt_waits_change(int32_t why, bool again);
+void nxrt_waits_no_more(void);
 bool nxrt_task_wake_begin(void *task);
 void nxrt_task_wake_end(void *task);
 
@@ -40,6 +43,12 @@ struct stander {
     // Since when, on the steady clock.
     int64_t since;
     struct stander *next;
+};
+
+// Two of the reasons to wait that the runtime knows (`WAITS_...`).
+enum {
+    WAITS_LOCK = 4,
+    WAITS_CHANGE = 5,
 };
 
 // What `held` of a lock is made of: somebody has it, and somebody is in
@@ -156,6 +165,8 @@ static bool take_free(struct lock *lock) {
 }
 
 static void take_in_line(struct lock *lock) {
+    // Who had it when this one came; it may be another's before its turn.
+    nxrt_waits(WAITS_LOCK, (int64_t)(intptr_t)atomic_load(&lock->owner));
     pthread_mutex_lock(&lock->mutex);
     struct stander own = {.task = nxrt_task_self(), .since = steady_nanos()};
     // Said with each look, so that who holds the lock sees that somebody
@@ -180,6 +191,7 @@ static void take_in_line(struct lock *lock) {
     }
     if (lock->line == NULL) atomic_store(&lock->held, HELD);
     pthread_mutex_unlock(&lock->mutex);
+    nxrt_waits_no_more();
 }
 
 static void take_owned(struct lock *lock) {
@@ -247,7 +259,13 @@ void nxsync_acquire(void *handle) {
         take_owned(lock);
         return;
     }
-    int code = pthread_mutex_lock(&((struct lock *)handle)->mutex);
+    pthread_mutex_t *mutex = &((struct lock *)handle)->mutex;
+    int code = pthread_mutex_trylock(mutex);
+    if (code == EBUSY) {
+        nxrt_waits(WAITS_LOCK, 0);
+        code = pthread_mutex_lock(mutex);
+        nxrt_waits_no_more();
+    }
     if (code == EDEADLK) {
         twice();
     }
@@ -329,7 +347,7 @@ static int64_t clock_nanos(void) {
 
 // `nxsync_wait` for the lock that tasks use. A task is woken when it is
 // asked to stop, so it does not look again by itself; a thread is not.
-static int32_t wait_owned(struct lock *lock, int64_t until, int watch) {
+static int32_t wait_owned(struct lock *lock, int64_t until, int watch, int32_t why, int32_t again) {
     int64_t left = -1;
     if (until >= 0) {
         int64_t now = clock_nanos();
@@ -344,7 +362,9 @@ static int32_t wait_owned(struct lock *lock, int64_t until, int watch) {
     lock->waiting++;
     void *woken = let_go(lock) ? call_first(lock) : NULL;
     if (woken != NULL) nxrt_task_wake_end(woken);
+    nxrt_waits_change(why, again);
     nxrt_place_wait(lock->moved, &lock->mutex, left);
+    nxrt_waits_no_more();
     lock->waiting--;
     pthread_mutex_unlock(&lock->mutex);
     take_owned(lock);
@@ -361,8 +381,12 @@ static int32_t wait_owned(struct lock *lock, int64_t until, int watch) {
 // asked to stop. Nothing wakes a thread that waits here for that, so
 // such a wait looks again every 20 milliseconds, or at the time the
 // task is to stop if that is sooner.
-int32_t nxsync_wait(void *handle, int64_t until, int32_t stoppable) {
+//
+// `why` is the reason that who looks at the task is told, 0 for a change,
+// and `again` that this goes on with the wait before.
+int32_t nxsync_wait(void *handle, int64_t until, int32_t stoppable, int32_t why, int32_t again) {
     struct lock *lock = handle;
+    if (why == 0) why = WAITS_CHANGE;
     int code = 0;
     int watch = stoppable && nxrt_stoppable();
     if (watch && nxrt_stopped()) {
@@ -371,8 +395,9 @@ int32_t nxsync_wait(void *handle, int64_t until, int32_t stoppable) {
         if (nxrt_task_self() != NULL) nxrt_task_yield();
         return 0;
     }
-    if (nxrt_tasks()) return wait_owned(lock, until, watch);
+    if (nxrt_tasks()) return wait_owned(lock, until, watch, why, again);
     lock->waiting++;
+    nxrt_waits_change(why, again);
     if (!watch && until < 0) {
         code = pthread_cond_wait(&lock->changed, &lock->mutex);
     } else {
@@ -394,6 +419,7 @@ int32_t nxsync_wait(void *handle, int64_t until, int32_t stoppable) {
         if (code == 0) code = waited;
         else code = nxrt_stopped() ? ETIMEDOUT : 0;
     }
+    nxrt_waits_no_more();
     lock->waiting--;
     return code == 0;
 }

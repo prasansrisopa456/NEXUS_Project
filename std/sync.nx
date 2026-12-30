@@ -17,7 +17,7 @@ extern "sync.c" "pthread" fn nxsync_lock_free(lock: Ptr)
 extern "sync.c" "pthread" fn nxsync_acquire(lock: Ptr)
 extern "sync.c" "pthread" fn nxsync_take(lock: Ptr)
 extern "sync.c" "pthread" fn nxsync_release(lock: Ptr)
-extern "sync.c" "pthread" fn nxsync_wait(lock: Ptr, until: i64, stoppable: bool) -> bool
+extern "sync.c" "pthread" fn nxsync_wait(lock: Ptr, until: i64, stoppable: bool, why: i32, again: bool) -> bool
 extern "sync.c" "pthread" fn nxsync_mark(lock: Ptr)
 extern "sync.c" "pthread" fn nxsync_sound(lock: Ptr)
 extern "sync.c" "pthread" fn nxsync_marked(lock: Ptr) -> bool
@@ -106,20 +106,22 @@ pub fn with<T, A, R>(mutex: &Mutex<T>, with: A, work: fn(&mut T, A) -> R) -> R {
 /// the wait ends within 20 milliseconds, with nothing, and `work` not
 /// called, unless the value is ready.
 pub fn when<T, A, R>(mutex: &Mutex<T>, ready: fn(&T) -> bool, with: A, work: fn(&mut T, A) -> R) -> Option<R> {
-    ready_by(mutex, ready, -1, with, work)
+    ready_by(mutex, ready, -1, 0, with, work)
 }
 
 /// `when`, but for at most `wait` nanoseconds: nothing also if the
 /// value is not ready by then.
 pub fn when_within<T, A, R>(mutex: &Mutex<T>, ready: fn(&T) -> bool, wait: i64, with: A, work: fn(&mut T, A) -> R) -> Option<R> {
-    ready_by(mutex, ready, end_of(wait), with, work)
+    ready_by(mutex, ready, end_of(wait), 0, with, work)
 }
 
 // `until` is a time of the clock, or below zero for no end.
-fn ready_by<T, A, R>(mutex: &Mutex<T>, ready: fn(&T) -> bool, until: i64, with: A, work: fn(&mut T, A) -> R) -> Option<R> {
+fn ready_by<T, A, R>(mutex: &Mutex<T>, ready: fn(&T) -> bool, until: i64, why: i32, with: A, work: fn(&mut T, A) -> R) -> Option<R> {
     let mut held = hold(&mutex.lock)
+    let mut again = false
     while !ready(&mutex.value) {
-        let woken = unsafe { nxsync_wait(mutex.lock.handle, until, true) }
+        let woken = unsafe { nxsync_wait(mutex.lock.handle, until, true, why, again) }
+        again = true
         unsafe { nxsync_sound(held.handle) }
         if !woken {
             // Out of time, but the value may have become ready in the
@@ -277,6 +279,11 @@ fn shut<T>(line: &mut Line<T>, unused: i32) {
     line.closed = true
 }
 
+// What a wait of a channel is for, as the runtime tells who looks at the
+// task (`WAITS_RECEIVE` and `WAITS_SEND`).
+const FOR_A_VALUE: i32 = 8
+const FOR_ROOM: i32 = 9
+
 // A wait with no end of its own, which a request to stop still ends.
 fn for_ever() -> i64 {
     9223372036854775807
@@ -290,7 +297,7 @@ fn take_next<T>(line: &mut Line<T>, unused: i32) -> Option<T> {
 /// if the channel is closed, or if it is full and the task was asked
 /// to stop; the value is then ended.
 pub fn send<T>(channel: &Channel<T>, value: T) -> bool {
-    match when_within(&channel.line, has_room, for_ever(), value, put) {
+    match ready_by(&channel.line, has_room, for_ever(), FOR_ROOM, value, put) {
         Option.Some(sent) => sent,
         // Asked to stop while the channel was full.
         Option.None => false,
@@ -307,7 +314,7 @@ pub fn receive<T>(channel: &Channel<T>) -> Option<T> {
 /// The next value if one comes within `wait` nanoseconds. Nothing if
 /// none came, or if the channel is closed and empty.
 pub fn receive_within<T>(channel: &Channel<T>, wait: i64) -> Option<T> {
-    match when_within(&channel.line, has_value, wait, 0, take_next) {
+    match ready_by(&channel.line, has_value, end_of(wait), FOR_A_VALUE, 0, take_next) {
         Option.Some(value) => value,
         Option.None => Option.None,
     }

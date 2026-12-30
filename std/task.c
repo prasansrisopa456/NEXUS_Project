@@ -25,6 +25,11 @@ int32_t nxrt_tasks(void);
 void *nxrt_task_self(void);
 int32_t nxrt_task_start(void (*entry)(void *), void *context);
 void nxrt_task_yield(void);
+void nxrt_purpose(int32_t why, int64_t on);
+int64_t nxrt_stop_number(void *stop);
+void nxrt_label(const char *a, int32_t a_count, const char *b, int32_t b_count);
+int32_t nxrt_labelled(void);
+int32_t nxrt_watched(void);
 
 // The request to stop is in the runtime, where every wait can see it;
 // these hand it to `task.nx`.
@@ -54,6 +59,25 @@ int32_t nxtask_failing(void) { return nxrt_failing(); }
 // stop.
 void nxtask_shield_enter(void) { nxrt_shield_enter(); }
 void nxtask_shield_leave(void) { nxrt_shield_leave(); }
+
+// What the waits for a change are for from here on, for who looks at the
+// task (`WAITS_...` of the runtime): the end of a group, the result of a
+// task, or, with 0, no more than a change.
+void nxtask_for_group(void *stop) { nxrt_purpose(6, nxrt_stop_number(stop)); }
+void nxtask_for_result(void) { nxrt_purpose(7, 0); }
+void nxtask_for_nothing(void) { nxrt_purpose(0, 0); }
+
+// What the task does from here on, for who looks at it.
+void nxtask_label(const char *text, int32_t count) { nxrt_label(text, count, "", 0); }
+
+// The same from a server, of a request: its method and path. Only if
+// somebody looks, and if the task has said nothing itself. Whether it was
+// said, and is to be taken back after the request.
+int32_t nxtask_label_request(const char *method, int32_t method_count, const char *path, int32_t path_count) {
+    if (!nxrt_watched() || nxrt_labelled()) return 0;
+    nxrt_label(method, method_count, path, path_count);
+    return 1;
+}
 
 // The limit on the time of one call, which the runtime keeps.
 int64_t nxtask_limit_enter(int64_t wait) { return nxrt_limit_enter(wait); }

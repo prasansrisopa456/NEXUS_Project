@@ -1,0 +1,522 @@
+// A program that looks at itself while its tasks wait in every way.
+
+import "std/encoding/json"
+import "std/inspect"
+import "std/io"
+import "std/net"
+import "std/net/http"
+import "std/sync"
+import "std/task"
+import "std/time"
+
+fn is(text: &String, expected: str) -> bool {
+    string_eq(text, &string_from(expected))
+}
+
+fn has(text: &String, part: str) -> bool {
+    let part = string_from(part)
+    for at in 0..string_len(text) - string_len(&part) + 1 {
+        let mut same = true
+        for i in 0..string_len(&part) {
+            if string_byte(text, at + i) != string_byte(&part, i) {
+                same = false
+                break
+            }
+        }
+        if same {
+            return true
+        }
+    }
+    false
+}
+
+fn say(text: str) {
+    task.label(&string_from(text))
+}
+
+fn copy_of(one: &inspect.Task) -> inspect.Task {
+    clone(one)
+}
+
+fn named(look: &inspect.Look, label: str) -> Option<inspect.Task> {
+    for one in &look.tasks {
+        if is(&one.label, label) {
+            return Option.Some(copy_of(one))
+        }
+    }
+    Option.None
+}
+
+fn word(state: &inspect.State) -> str {
+    match state {
+        inspect.State.Runs => "runs",
+        inspect.State.Ready => "ready",
+        inspect.State.Waits(wait) => match wait {
+            inspect.Wait.Read => "read",
+            inspect.Wait.Write => "write",
+            inspect.Wait.Time => "time",
+            inspect.Wait.Lock => "lock",
+            inspect.Wait.Change => "change",
+            inspect.Wait.Group => "group",
+            inspect.Wait.Result => "result",
+            inspect.Wait.Receive => "receive",
+            inspect.Wait.Send => "send",
+            inspect.Wait.Name => "name",
+            inspect.Wait.Connect => "connect",
+            inspect.Wait.Connections => "connections",
+        },
+    }
+}
+
+// The task that says `label`, as soon as it is seen in the state `state`.
+fn seen(label: str, state: str) -> inspect.Task {
+    let until = time.steady() + 10 * time.SECOND
+    let mut last = string_from("nothing")
+    while time.steady() < until {
+        match named(&inspect.look(1000), label) {
+            Option.Some(one) => {
+                let now = string_from(word(&one.state))
+                if is(&now, state) {
+                    return one
+                }
+                last = now
+            },
+            Option.None => {},
+        }
+        time.sleep(time.MILLISECOND)
+    }
+    print(label)
+    print(&last)
+    assert(false)
+    loop {}
+}
+
+fn number(one: &inspect.Task) -> i64 {
+    one.number
+}
+
+struct Shop {
+    lock: sync.Mutex<i32>,
+    empty: sync.Channel<i32>,
+    full: sync.Channel<i32>,
+    go: sync.Atomic,
+}
+
+fn shop() -> Shared<Shop> {
+    let shop = Shop { lock: sync.mutex(0), empty: sync.channel(1), full: sync.channel(1), go: sync.atomic(0) }
+    sync.send(&shop.full, 1)
+    shared_new(shop)
+}
+
+fn sleep_inside(value: &mut i32, unused: i32) {
+    time.sleep(10 * time.SECOND)
+}
+
+fn holds(shop: Shared<Shop>) {
+    say("holds")
+    sync.with(&shop.lock, 0, sleep_inside)
+}
+
+fn wants(shop: Shared<Shop>) {
+    say("wants")
+    sync.with(&shop.lock, 0, sleep_inside)
+}
+
+fn takes(shop: Shared<Shop>) {
+    say("takes")
+    sync.receive(&shop.empty)
+}
+
+fn gives(shop: Shared<Shop>) {
+    say("gives")
+    sync.send(&shop.full, 2)
+}
+
+fn works(shop: Shared<Shop>) {
+    say("works")
+    while sync.load(&shop.go) == 0 {}
+}
+
+fn sleeps(unused: i32) {
+    say("sleeps")
+    time.sleep(10 * time.SECOND)
+}
+
+fn late(unused: i32) -> i32 {
+    say("late")
+    time.sleep(10 * time.SECOND)
+    7
+}
+
+fn asks(unused: i32) {
+    say("asks")
+    let group = task.group()
+    match task.spawn(&group, 0, late) {
+        Option.Some(one) => assert(task.join(one) == 7),
+        Option.None => assert(false),
+    }
+}
+
+fn leads(unused: i32) {
+    say("leads")
+    let group = task.group()
+    task.start_with(&group, 0, sleeps)
+    task.wait(&group)
+}
+
+fn never(value: &i32) -> bool {
+    value == 1
+}
+
+fn nothing(value: &mut i32, unused: i32) -> i32 {
+    0
+}
+
+fn watches(unused: i32) {
+    say("watches")
+    let own = sync.mutex(0)
+    sync.when(&own, never, 0, nothing)
+}
+
+fn reads(port: i32) {
+    say("reads")
+    match net.connect(&string_from("127.0.0.1"), port, 5 * time.SECOND) {
+        Result.Ok(conn) => {
+            let mut conn = conn
+            let mut bytes = string_new()
+            conn.read(&mut bytes, 10)
+        },
+        Result.Err(_) => assert(false),
+    }
+}
+
+fn writes(port: i32) {
+    say("writes")
+    match net.connect(&string_from("127.0.0.1"), port, 5 * time.SECOND) {
+        Result.Ok(conn) => {
+            let mut conn = conn
+            let mut bytes = string_new()
+            for _ in 0..10000000 {
+                string_push(&mut bytes, 'x')
+            }
+            conn.write(&bytes)
+        },
+        Result.Err(_) => assert(false),
+    }
+}
+
+fn listener() -> net.Listener {
+    match net.listen(&string_from("127.0.0.1"), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn test_a_lock_names_the_task_that_has_it() {
+    let shop = shop()
+    let group = task.group()
+    task.start_with(&group, clone(&shop), holds)
+    let holds = seen("holds", "time")
+    task.start_with(&group, clone(&shop), wants)
+    let wants = seen("wants", "lock")
+    match wants.holder {
+        Option.Some(holder) => assert(holder == holds.number),
+        // A lock between threads does not say who has it.
+        Option.None => assert(inspect.look(0).processors == 0),
+    }
+    assert(wants.group == holds.group && wants.number != holds.number)
+    task.stop(&group)
+}
+
+fn test_waits_for_values_and_changes() {
+    let shop = shop()
+    let group = task.group()
+    task.start_with(&group, clone(&shop), takes)
+    task.start_with(&group, clone(&shop), gives)
+    task.start_with(&group, 0, watches)
+    let first = seen("takes", "receive")
+    seen("gives", "send")
+    seen("watches", "change")
+    // The time of a wait is that of all of it, however often it looks.
+    time.sleep(200 * time.MILLISECOND)
+    assert(seen("takes", "receive").since >= 200 * time.MILLISECOND)
+    assert(seen("watches", "change").since >= 200 * time.MILLISECOND)
+    assert(seen("takes", "receive").age >= first.age + 200 * time.MILLISECOND)
+    task.stop(&group)
+}
+
+fn test_a_wait_for_tasks_leads_to_them() {
+    let group = task.group()
+    task.start_with(&group, 0, leads)
+    let sleeps = seen("sleeps", "time")
+    let leads = seen("leads", "group")
+    assert(leads.waits_for == sleeps.group && leads.waits_for != 0)
+    assert(sleeps.parent == leads.number)
+    // A task before that waited for another group says nothing of it now.
+    assert(sleeps.waits_for == 0)
+    task.start_with(&group, 0, asks)
+    let late = seen("late", "time")
+    let asks = seen("asks", "result")
+    assert(late.parent == asks.number && asks.waits_for == 0)
+    task.stop(&group)
+}
+
+fn test_waits_for_a_connection_say_with_whom() {
+    let listener = listener()
+    let port = net.port(&listener)
+    let group = task.group()
+    task.start_with(&group, port, reads)
+    task.start_with(&group, port, writes)
+    let mut address = string_from("127.0.0.1 ")
+    string_push_int(&mut address, port as i64)
+    assert(string_eq(&seen("reads", "read").other, &address))
+    assert(string_eq(&seen("writes", "write").other, &address))
+    task.stop(&group)
+}
+
+fn test_a_task_that_runs() {
+    let shop = shop()
+    let group = task.group()
+    task.start_with(&group, clone(&shop), works)
+    let one = seen("works", "runs")
+    assert(string_len(&one.other) == 0)
+    sync.store(&shop.go, 1)
+}
+
+fn test_a_label_is_cleaned_and_cut() {
+    let mut text = string_from("a\tb\nc")
+    string_push(&mut text, 27)
+    string_push(&mut text, 127)
+    string_push(&mut text, 255)
+    string_push_str(&mut text, "ไทย")
+    task.label(&text)
+    let look = inspect.look(1000)
+    assert(match named(&look, "a?b?c???ไทย") {
+        Option.Some(_) => true,
+        Option.None => false,
+    })
+    // It is cut before a character that has no room: 126 bytes and one of
+    // three do not fit in 127.
+    let mut long = string_new()
+    let mut kept = string_new()
+    for _ in 0..42 {
+        string_push_str(&mut long, "ไ")
+        string_push_str(&mut kept, "ไ")
+    }
+    string_push_str(&mut long, "ไทย")
+    task.label(&long)
+    let look = inspect.look(1000)
+    let mut found = false
+    for one in &look.tasks {
+        found = found || string_eq(&one.label, &kept)
+    }
+    assert(found)
+    task.label(&string_new())
+}
+
+fn quiet(shop: Shared<Shop>) {
+    sync.receive(&shop.empty)
+}
+
+fn test_a_look_keeps_the_oldest() {
+    let shop = shop()
+    let group = task.group()
+    for _ in 0..100 {
+        task.start_with(&group, clone(&shop), quiet)
+    }
+    while inspect.look(0).waiting < 100 {
+        time.sleep(time.MILLISECOND)
+    }
+    let all = inspect.look(1000)
+    assert(all.all >= 101 && list_len(&all.tasks) as i64 == all.all)
+    let some = inspect.look(10)
+    assert(list_len(&some.tasks) == 10 && some.all == all.all)
+    for at in 0..10 {
+        assert(some.tasks[at].number == all.tasks[at].number)
+        assert(at == 0 || some.tasks[at].age <= some.tasks[at - 1].age)
+    }
+    let none = inspect.look(-5)
+    assert(list_len(&none.tasks) == 0 && none.all == all.all)
+    assert(has(&inspect.text(&some), " younger\n"))
+    // A task that has ended is not there.
+    task.stop(&group)
+    task.wait(&group)
+    assert(inspect.look(0).all <= all.all - 100)
+}
+
+fn test_the_numbers_of_the_process() {
+    let look = inspect.look(1000)
+    assert(look.pid > 0 && look.age > 0 && look.processor > 0)
+    assert(look.memory > 100000 && look.memory_most >= 100000)
+    assert(look.descriptors >= 3)
+    {
+        let one = listener()
+        let other = listener()
+        assert(inspect.look(0).descriptors == look.descriptors + 2)
+    }
+    assert(inspect.look(0).descriptors == look.descriptors)
+    assert(look.processors == 0 || look.threads >= 1)
+}
+
+// ---- over the socket ----
+
+const HERE: str = "nexus_std_inspect_test.sock"
+
+fn asked(method: str, target: str) -> http.Response {
+    match net.connect_local(&string_from(HERE)) {
+        Result.Ok(conn) => {
+            let mut conn = conn
+            match http.parse_url(&string_from("http://app/")) {
+                Option.Some(url) => {
+                    let mut url = url
+                    url.target = string_from(target)
+                    let headers: List<http.Header> = list_new()
+                    match http.send_over(&mut conn, &http.client(), method, &url, &headers, &string_new()) {
+                        Result.Ok(response) => return response,
+                        Result.Err(e) => print(&e.message),
+                    }
+                },
+                Option.None => {},
+            }
+        },
+        Result.Err(e) => print(&e.message),
+    }
+    assert(false)
+    loop {}
+}
+
+fn end(inspector: inspect.Inspector) {}
+
+fn pool(out: &i32) -> List<inspect.Number> {
+    let mut all: List<inspect.Number> = list_new()
+    list_push(&mut all, inspect.Number { name: string_from("pool out"), value: out as i64 })
+    all
+}
+
+fn broken(unused: &i32) -> List<inspect.Number> {
+    assert(unused == 1)
+    list_new()
+}
+
+fn opened(numbers: Bound<fn() -> List<inspect.Number>>) -> inspect.Inspector {
+    let mut options = inspect.options()
+    options.numbers = numbers
+    match inspect.open_with(&string_from(HERE), options) {
+        Result.Ok(inspector) => inspector,
+        Result.Err(e) => {
+            print(&e.message)
+            assert(false)
+            loop {}
+        }
+    }
+}
+
+fn number_at(value: &json.Value, name: str) -> f64 {
+    match json.at(value, name) {
+        Option.Some(found) => match found {
+            json.Value.Number(number) => number,
+            _ => -1.0,
+        },
+        Option.None => -1.0,
+    }
+}
+
+fn test_a_look_over_the_socket() {
+    let inspector = opened(bind(3, pool))
+    let group = task.group()
+    task.start_with(&group, 0, leads)
+    seen("leads", "group")
+    let page = asked("GET", "/")
+    assert(page.status == 200)
+    assert(has(&page.body, "pool out     3\n"))
+    assert(has(&page.body, "leads") && has(&page.body, " for its tasks: "))
+    assert(has(&page.body, "answers looks"))
+    match json.parse(&asked("GET", "/json").body) {
+        Result.Ok(value) => {
+            assert(number_at(&value, "all") >= 4.0)
+            match json.at(&value, "numbers") {
+                Option.Some(numbers) => assert(number_at(numbers, "pool out") == 3.0),
+                Option.None => assert(false),
+            }
+            match json.at(&value, "tasks") {
+                Option.Some(tasks) => match tasks {
+                    json.Value.Array(tasks) => assert(list_len(tasks) >= 4),
+                    _ => assert(false),
+                },
+                Option.None => assert(false),
+            }
+        },
+        Result.Err(_) => assert(false),
+    }
+    assert(asked("GET", "/other").status == 404)
+    assert(asked("POST", "/").status == 405)
+    task.stop(&group)
+}
+
+fn test_a_failure_of_the_numbers_leaves_the_look() {
+    let inspector = opened(bind(0, broken))
+    assert(asked("GET", "/").status == 200)
+    let page = asked("GET", "/")
+    assert(page.status == 200 && !has(&page.body, "pool out"))
+}
+
+fn test_an_inspector_ends_with_its_owner() {
+    {
+        let inspector = opened(bind(0, pool))
+        // A client that says nothing does not hold it up.
+        match net.connect_local(&string_from(HERE)) {
+            Result.Ok(conn) => {
+                let before = time.steady()
+                end(inspector)
+                assert(time.steady() - before < 3 * time.SECOND)
+            },
+            Result.Err(_) => assert(false),
+        }
+    }
+    match net.connect_local(&string_from(HERE)) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    // There is room for the next.
+    let inspector = opened(bind(4, pool))
+    assert(has(&asked("GET", "/").body, "pool out     4\n"))
+}
+
+// ---- a server ----
+
+fn slow(unused: &i32, request: &mut http.Request) -> http.Response {
+    let group = task.group()
+    task.start_with(&group, 0, sleeps)
+    task.wait(&group)
+    http.text(200, "done")
+}
+
+fn run_server(listener: net.Listener) {
+    http.run(listener, bind(0, slow), http.limits())
+}
+
+fn ask_server(port: i32) {
+    let mut url = string_from("http://127.0.0.1:")
+    string_push_int(&mut url, port as i64)
+    string_push_str(&mut url, "/slow?token=secret")
+    http.get(&http.client(), &url)
+}
+
+fn test_a_slow_request_leads_to_what_it_waits_for() {
+    let inspector = opened(bind(0, pool))
+    let listener = listener()
+    let port = net.port(&listener)
+    let group = task.group()
+    task.start_with(&group, listener, run_server)
+    task.start_with(&group, port, ask_server)
+    let request = seen("GET /slow", "group")
+    let sleeps = seen("sleeps", "time")
+    assert(sleeps.parent == request.number && request.waits_for == sleeps.group)
+    let page = inspect.text(&inspect.look(1000))
+    assert(!has(&page, "secret"))
+    task.stop(&group)
+    net.stop()
+}

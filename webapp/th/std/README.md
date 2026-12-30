@@ -1,4 +1,4 @@
-<!-- source: 72174e29b288d88f -->
+<!-- source: 11cbd0d7ad3ad80b -->
 # ไลบรารีมาตรฐาน
 
 `std` มาพร้อมกับ compiler โปรแกรม import module ด้วย path ของมัน และไม่ต้องมีทั้ง `require` และ `nexus.mod`:
@@ -13,7 +13,7 @@ compiler หาไลบรารีใน directory ที่ `NEXUS_STD` ร�
 
 - **ข้อมูลแบบ byte คือ `String`** `String` เก็บ byte อะไรก็ได้ เหมือน string ใน Go; ข้อความเป็น UTF-8 ตามข้อตกลง `string_byte` อ่านหนึ่ง byte และ `string_push` เพิ่มหนึ่ง byte
 - **สิ่งที่ fail ได้จะคืน `Option` หรือ `Result`** และ `?` ส่งความผิดพลาดต่อขึ้นไป ไม่มีอะไรในนี้ทำให้โปรแกรมหยุดเพราะ input ที่ไม่ดีจากภายนอก function จะหยุดโปรแกรมเฉพาะเมื่อผู้เรียกทำผิดเท่านั้น และ comment ของ function นั้นบอกไว้
-- **`unsafe` มีเฉพาะจุดที่ module ต่อกับ C**: `fs`, `os`, `time`, `net`, `net/http2`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `task` และ `sync` ในจำนวนนี้มีสองตัวที่มีมากกว่านั้น: `sync` เป็นจุดที่ lock ซึ่งถืออยู่คือสิ่งที่ทำให้การยืมแบบ `&mut` ถูกต้อง และ `task` ส่งงานของมัน รวมถึง element ของ list ใน `each` ไปให้ thread อื่นด้วย address ส่วน `database/sql`, `net/http` และ middleware ของมัน, `net/websocket` และ `net/pubsub` ใช้ `unsafe` เพื่อเรียก task runtime เท่านั้น: เพื่อรายงานหรือส่งต่อความผิดพลาด และเพื่อจำกัดเวลาของ handler ที่เหลือทั้งหมดเป็น NEXUS ที่ compiler ตรวจ
+- **`unsafe` มีเฉพาะจุดที่ module ต่อกับ C**: `fs`, `os`, `time`, `net`, `net/http2`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `inspect`, `task` และ `sync` ในจำนวนนี้มีสองตัวที่มีมากกว่านั้น: `sync` เป็นจุดที่ lock ซึ่งถืออยู่คือสิ่งที่ทำให้การยืมแบบ `&mut` ถูกต้อง และ `task` ส่งงานของมัน รวมถึง element ของ list ใน `each` ไปให้ thread อื่นด้วย address ส่วน `database/sql`, `net/http` และ middleware ของมัน, `net/websocket` และ `net/pubsub` ใช้ `unsafe` เพื่อเรียก task runtime เท่านั้น: เพื่อรายงานหรือส่งต่อความผิดพลาด และเพื่อจำกัดเวลาของ handler ที่เหลือทั้งหมดเป็น NEXUS ที่ compiler ตรวจ
 - **มีแค่ TLS, public key, gzip และ HTTP/2 ที่ต้องใช้ library ของระบบ** สองอย่างแรกต้องใช้ OpenSSL 3.0 ขึ้นไป พร้อม header และ `pkg-config`: โปรแกรมที่ไม่ได้ import ทั้ง `crypto/tls`, `crypto/pkey` และสิ่งที่สร้างบนสองตัวนี้ (`net/https`, `net/https2`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) จะถูก build โดยไม่ใช้ OpenSSL ส่วน `compress/gzip` และ `net/http/compress` ต้องใช้ zlib พร้อม header ของมัน (`zlib1g-dev` บน Debian) และ `net/http2` กับ `net/https2` ต้องใช้ nghttp2 พร้อม header และ `pkg-config` (`libnghttp2-dev`)
 - **สิ่งที่ถือของของระบบอยู่จะคืนให้เอง** file, connection และ listener ถูกปิดเมื่อเจ้าของจบ ในทุกทางที่ออกจาก function นี่คือ trait `Drop` ของภาษา ซึ่งโปรแกรมใช้กับชนิดข้อมูลของตัวเองได้ (ดู `docs/20-v0.1-scope.md`)
 
@@ -43,6 +43,7 @@ compiler หาไลบรารีใน directory ที่ `NEXUS_STD` ร�
 | [`std/log`](#stdlog) | บรรทัด log แบบข้อความหรือ JSON |
 | [`std/sync`](#stdsync) | mutex ที่เป็นเจ้าของสิ่งที่มันป้องกัน, ตัวเลข atomic, channel |
 | [`std/task`](#stdtask) | task ที่ทำงานไปพร้อมกัน ซึ่งมี group เป็นเจ้าของและคอยรอพวกมัน |
+| [`std/inspect`](#stdinspect) | การมองเข้าไปในโปรแกรมที่กำลังรัน: task ของมัน และแต่ละตัวรออะไร |
 | [`std/database/sql`](#stddatabasesql) | statement, parameter, แถว และ transaction สำหรับฐานข้อมูล SQL ทุกตัว |
 | [`std/database/mysql`](#stddatabasemysql) | MySQL: มี TLS, pool และ prepared statement |
 | [`std/database/redis`](#stddatabaseredis) | Redis และ Valkey: key, hash, list, set, ข้อความ, pool |
@@ -306,6 +307,7 @@ channel คือวิธีที่ thread หนึ่งส่งค่า�
 | `stop(&group)` | ขอให้ task ของ group และ task ที่มันเริ่มไว้ หยุด |
 | `stop_after(&group, wait)` | เหมือนกัน แต่เมื่อผ่านไป `wait` nanosecond นับจากตอนนี้ |
 | `stop_asked(&group)`, `stopped()` | group นั้น หรือ task ที่เรียก ถูกขอให้หยุดแล้วหรือไม่ |
+| `label(&text)` | บอกว่า task ที่เรียกมันทำอะไรตั้งแต่จุดนี้ไป สำหรับคนที่มองโปรแกรมที่กำลังรัน (`std/inspect`) |
 
 @@code@@
 
@@ -338,6 +340,37 @@ group ที่จบเพราะการเรียกซึ่งเป�
 ตัวแปรของ environment สองตัวเปลี่ยนเรื่องนี้ได้เมื่อโปรแกรมเริ่ม `NEXUS_TASKS=0` ให้แต่ละ task มี thread ของตัวเอง อย่างที่เคยเป็นจนถึง 2026-12-30; น่าลองกับโปรแกรมที่ใช้ library C แบบข้างต้น หรือ server ของ HTTP/2 ที่มี processor น้อยและ connection น้อย ซึ่งตอบ request เล็กได้มากขึ้นถึง 40% ด้วยวิธีนั้น `NEXUS_TASK_WORKERS=<n>` กำหนดว่ามี thread กี่ตัวที่ task ใช้ร่วมกัน การออกแบบและผลวัดทั้งหมดอยู่ใน `docs/31-light-tasks.md`
 
 การเริ่ม task และรอมันใช้เวลาประมาณ 1.2 microsecond เมื่อเริ่มจาก task อื่น และ 6 เมื่อเริ่มจาก `main` บน Apple M4 Max เทียบกับ 8 nanosecond สำหรับ `with` บน mutex ที่ไม่มีใครแย่ง และ 1 สำหรับ `add` บน atomic server ที่อยู่บน `net.serve_turns` อย่างของ `std/net/http` จะถือ task ให้ connection เฉพาะตอนที่มีงานให้ทำ; ส่วน `net.serve` ถือไว้ตลอดเวลาที่ connection เปิดอยู่ task จบเมื่อ function ของมัน return หรือ fail (ดูข้างบน); ไม่มีอะไรอื่นมาจบมันให้ และ `stop` คือสิ่งที่บอกให้มัน return
+
+## `std/inspect`
+
+การมองเข้าไปในโปรแกรมที่กำลังรัน: มี task อะไรบ้าง แต่ละตัวรออะไรและรอตั้งแต่เมื่อไร คิวยาวแค่ไหน หน่วยความจำ และ connection โปรแกรมที่เปิดไฟล์ไว้สำหรับเรื่องนี้ถูกถามได้ทุกเมื่อ โดยไม่ต้องหยุดและไม่ต้องเริ่มใหม่:
+
+@@code@@
+
+@@code@@
+
+นี่คือ server ขณะที่มันตอบ `GET /slow/7` ซึ่ง handler ของมันเริ่ม task ห้าตัวแล้วรอพวกมัน:
+
+@@code@@
+
+`FROM` คือ task ที่สร้าง group ของ task นั้น จึงเป็นตัวที่เริ่มมัน หมายเลขไม่มีวันซ้ำ และหมายเลขที่สูงกว่าไม่ได้แปลว่าใหม่กว่าเสมอไป server ของ `std/net/http` และดังนั้นของ `http2`, `https` และ `https2` ด้วย บอกว่าแต่ละ request คืออะไร คือ method กับ path โดยไม่มีส่วนที่ตามหลัง `?` task อื่นบอกเองด้วย `task.label`
+
+| Function | ทำอะไร |
+|---|---|
+| `open(&path)` | ตอบการมองผ่านไฟล์ที่ `path` ใน task ของตัวเอง จนกว่า `Inspector` ที่มันคืนจะจบ; เป็น error ถ้าสร้างไฟล์ไม่ได้ |
+| `open_with(&path, options)` | แบบเดียวกัน พร้อม `Options`: `tasks` คือจำนวน task มากที่สุดที่คำตอบหนึ่งบอกชื่อ (1,000 ตัวที่เก่าที่สุด) และ `numbers` เป็น `Bound<fn() -> List<Number>>` ที่ให้ตัวเลขของโปรแกรมเอง ซึ่งถูกถามทุกครั้งที่มอง |
+| `look(most)` | ตัวการมองเอง เป็น `Look` ที่มี task ไม่เกิน `most` ตัว สำหรับโปรแกรมที่ต้องการตัดสินจากมัน |
+| `text(&look)`, `to_json(&look)` | การมองในรูปบรรทัดแบบข้างบน และในรูป JSON ที่เวลาเป็นเศษหนึ่งส่วนพันของวินาที |
+
+@@code@@
+
+@@code@@
+
+**ใครมองได้** ไฟล์นี้เป็น socket ที่เฉพาะผู้ใช้ที่รันโปรแกรมและผู้ดูแลเครื่องเท่านั้นที่ต่อได้ (mode 0600) มันไม่อยู่บนเครือข่าย และต้องไม่ให้ proxy เอามันขึ้นไป: การมองบอก path และใน path มีชื่อกับหมายเลขของคนอยู่ มันไม่บอก header, body และสิ่งใดที่ตามหลัง `?` ของ path สิ่งที่ client เขียนลงใน path ของมันสั่ง terminal ไม่ได้: control character และ byte ที่ไม่ใช่ UTF-8 แสดงเป็น `?` ไฟล์ที่โปรแกรมทิ้งไว้ตอนถูก kill จะถูกตัวถัดไปแทนที่; ถ้ายังมีโปรแกรม listen อยู่บนไฟล์นั้นถือเป็น error และไฟล์อื่นใดที่ path นั้นก็เช่นกัน
+
+**สิ่งที่มันมองไม่เห็น** task ที่รออยู่ใน C หรือรอไฟล์ แสดงว่ากำลังรัน; thread ที่รอ disk ก็เช่นกัน task ที่ยังไม่เริ่มมีอยู่แค่ในตัวเลขของคิว `that task 2049 had` คือตัวที่ถือ lock ตอนที่การรอเริ่มขึ้น; เมื่อใช้ `NEXUS_TASKS=0` จะไม่รู้ว่าเป็นตัวไหน task ถูกมองทีละตัวต่อกันไป สองบรรทัดจึงอาจมาจากคนละช่วงเวลาที่ต่างกันเล็กน้อย `Inspector` ไม่บอกอะไรเรื่องอดีต: request หนึ่งทำอะไรไปบ้าง ดูได้จาก log
+
+**ต้นทุนของมัน** ทุกการรอจดไว้ว่ารอเพราะอะไรและตั้งแต่เมื่อไร ไม่ว่าจะมีใครมองหรือไม่ เทียบกับ version ก่อนหน้า server บน Linux ตอบ request ได้น้อยลงไม่เกิน 2% ซึ่งใกล้เคียงกับที่โปรแกรมเดียวกันรันสองครั้งแล้วต่างกัน และน้อยลง 5% ผ่าน HTTP/1.1 ที่มี 32 request พร้อมกัน ซึ่งแต่ละรอบต่างกัน 10% การมอง task 1,000 ตัวใช้เวลาราว 0.1 millisecond และ 100,000 ตัวราว 13 ซึ่งระหว่างนั้น task ใน group เดียวกันเริ่มหรือจบไม่ได้ วิธีที่มันถูกสร้างอยู่ใน `docs/34-running-it.md`
 
 ## `std/database/sql`
 
@@ -514,6 +547,8 @@ item ของ DynamoDB คือ `json.Value` ในรูปแบบที่
 
 @@code@@
 
+`listen_local(path)` listen บนไฟล์ของเครื่องนี้ ไม่ใช่บนเครือข่าย (socket ชนิด `AF_UNIX`) และ `connect_local(path)` ต่อไปยังไฟล์แบบนั้น เฉพาะผู้ใช้ที่รันโปรแกรมและผู้ดูแลเครื่องเท่านั้นที่ต่อได้ ไฟล์ถูกลบเมื่อ listener จบ; ไฟล์ที่โปรแกรมซึ่งถูก kill ทิ้งไว้จะถูกแทนที่; path ยาวได้ไม่เกิน 103 byte
+
 `lookup(name)` ให้ address ของชื่อ `udp(host, port)`, `send_to` และ `receive` ใช้กับ packet `serve(listener, handler, most)` คือสิ่งที่ใช้สร้าง server: หนึ่ง thread ต่อทุก connection โดยมีขีดจำกัดว่าเปิดพร้อมกันได้กี่ตัว connection ถูกนับจนกว่าจะถูกปิด; ขณะที่มีการเรียก handler รันอยู่ `most` ตัว แม้จะมี connection เปิดอยู่น้อยกว่านั้น connection ถัดไปจะรอให้ตัวหนึ่งจบก่อน `handler` เป็น `Bound<fn(Conn)>` และทุก thread เป็นเจ้าของร่วมของมัน: state ของมันอ่านได้อย่างเดียว และสิ่งที่ connection ต่าง ๆ เปลี่ยนร่วมกันต้องเป็น `sync.Mutex` หรือ `sync.Atomic` ใน state นั้น loop ที่ accept และ thread ทั้งหมดเขียนด้วย NEXUS บน `std/task`; `stop()` ทำให้ `serve` return เมื่อ connection ที่เปิดอยู่จบหมดแล้ว flag ที่มันตั้งเป็น flag เดียวของทั้งโปรแกรม และถูกล้างเมื่อ server return ดังนั้นโปรแกรมที่รัน server มากกว่าหนึ่งตัวให้จบ server เหล่านั้นด้วย `task.stop` บน group ของ task ของพวกมันแทน
 
 `quiet(conn)` บอกว่า connection ที่เก็บไว้ใช้ภายหลังยังใช้ได้หรือไม่: มันยังเปิดอยู่ และไม่มีอะไรเข้ามาที่ยังไม่ได้อ่าน สำหรับ module ที่วาง layer ทับบน connection อย่างที่ `std/crypto/tls` ทำ มี `number`, `settling` และ `error_of`; `encrypted(conn)` บอกว่ามี layer แบบนั้นอยู่หรือไม่
@@ -525,7 +560,7 @@ item ของ DynamoDB คือ `json.Value` ในรูปแบบที่
 - `On.Loop`: บน thread ที่เฝ้า socket ทั้งหมด (สำหรับ mail ที่ connection จำนวนมากมีพร้อมกัน จะรันบนหนึ่งใน thread จำนวนไม่กี่ตัวที่อยู่ข้าง ๆ) เมื่อมี byte เข้ามา มีที่ว่างให้เขียน ถึงเวลาที่ connection นั้นตั้งไว้ หรือมีข้อความถูก post ถึงมัน turn แบบนี้ต้องไม่รอ และต้องไม่รันอะไรที่อาจทำให้ต้องรอ เพราะ connection อื่นรอมันอยู่ระหว่างนั้น ให้อ่านเท่าที่มีอยู่ หรือเขียนเท่าที่ใส่ได้
 - `On.Thread`: บน thread ของตัวเอง ซึ่ง connection ใหม่ได้ทันที และ connection อื่นได้เมื่อ turn บน loop คืน `Turn.Thread`
 
-สิ่งที่ turn คืนบอกว่า connection จะเป็นอย่างไรต่อ: `Turn.Wait` ให้มันรอโดยไม่ใช้ thread จนกว่าจะมีอะไรให้อ่าน นานไม่เกิน `idle` nanosecond (0 หรือน้อยกว่า: ไม่มีสิ้นสุด); `Turn.WaitUntil(time)` สำหรับสิ่งที่ต้องมาภายในเวลาหนึ่งของ `time.steady` ซึ่งเมื่อถึงเวลานั้นมันจะได้ turn แม้ไม่มีอะไรเข้ามา; `Turn.WaitOrStop(time)` คือ `WaitUntil` สำหรับ connection ที่มีงานต้องทำให้จบเมื่อ server หยุด; `Turn.WaitToWrite(time)` รอจนกว่ามันจะรับ byte เพิ่มได้ หรือจนถึงเวลานั้น; `Turn.Thread` ซึ่งคืนจาก loop ให้ thread กับมัน; `Turn.Beside(work)` ซึ่งคืนจาก thread ทำ `work` ซึ่งเป็น `Bound<fn()>` บน thread นั้นขณะที่ connection ว่างอยู่ แล้วให้ turn ถัดไปกับมันที่นั่น หรือถ้างานใช้เวลาเกินหนึ่งหรือสอง millisecond ก็ให้ loop เป็นตัวให้ turn กับมันไประหว่างนั้น; `Turn.Close` ปิดมัน turn ที่ fail หรือ `fresh` ที่ fail จะปิด connection ของตัวเอง พร้อมบรรทัด `turn failed: ...` บน stderr แล้ว server ทำงานต่อ `open_connections()` นับ connection ที่เปิดอยู่ และ `busy_connections()` นับตัวที่มี thread อยู่ตอนนี้ เมื่อ `serve_turns` ถูกหยุด connection ที่รออ่านอยู่จะถูกปิด รวมถึงตัวที่มี request มาครึ่งเดียว; turn ที่กำลังรันจะทำจนจบ และตัวที่รอเขียนจะได้รับบริการจนถึงเวลาของมัน ส่วนตัวที่รอด้วย `Turn.WaitOrStop` จะไม่ถูกปิด: มันจะได้ turn ซึ่งใน turn นั้น `stopping()` เป็นจริง ไปจนกว่า turn หนึ่งจะคืน `Turn.Close` และ server จะ return หลังจากนั้นเท่านั้น
+สิ่งที่ turn คืนบอกว่า connection จะเป็นอย่างไรต่อ: `Turn.Wait` ให้มันรอโดยไม่ใช้ thread จนกว่าจะมีอะไรให้อ่าน นานไม่เกิน `idle` nanosecond (0 หรือน้อยกว่า: ไม่มีสิ้นสุด); `Turn.WaitUntil(time)` สำหรับสิ่งที่ต้องมาภายในเวลาหนึ่งของ `time.steady` ซึ่งเมื่อถึงเวลานั้นมันจะได้ turn แม้ไม่มีอะไรเข้ามา; `Turn.WaitOrStop(time)` คือ `WaitUntil` สำหรับ connection ที่มีงานต้องทำให้จบเมื่อ server หยุด; `Turn.WaitToWrite(time)` รอจนกว่ามันจะรับ byte เพิ่มได้ หรือจนถึงเวลานั้น; `Turn.Thread` ซึ่งคืนจาก loop ให้ thread กับมัน; `Turn.Beside(work)` ซึ่งคืนจาก thread ทำ `work` ซึ่งเป็น `Bound<fn()>` บน thread นั้นขณะที่ connection ว่างอยู่ แล้วให้ turn ถัดไปกับมันที่นั่น หรือถ้างานใช้เวลาเกินหนึ่งหรือสอง millisecond ก็ให้ loop เป็นตัวให้ turn กับมันไประหว่างนั้น; `Turn.Close` ปิดมัน turn ที่ fail หรือ `fresh` ที่ fail จะปิด connection ของตัวเอง พร้อมบรรทัด `turn failed: ...` บน stderr แล้ว server ทำงานต่อ `open_connections()` นับ connection ที่เปิดอยู่ และ `busy_connections()` นับตัวที่มี thread อยู่ตอนนี้; `queued_requests()` นับ request ที่รอ handler อยู่ในคิวของ `net/http2` เมื่อ `serve_turns` ถูกหยุด connection ที่รออ่านอยู่จะถูกปิด รวมถึงตัวที่มี request มาครึ่งเดียว; turn ที่กำลังรันจะทำจนจบ และตัวที่รอเขียนจะได้รับบริการจนถึงเวลาของมัน ส่วนตัวที่รอด้วย `Turn.WaitOrStop` จะไม่ถูกปิด: มันจะได้ turn ซึ่งใน turn นั้น `stopping()` เป็นจริง ไปจนกว่า turn หนึ่งจะคืน `Turn.Close` และ server จะ return หลังจากนั้นเท่านั้น
 
 @@code@@
 
@@ -814,4 +849,4 @@ middleware รับ handler แล้วให้ handler ที่ทำบา
 
 ## สิ่งที่ไม่มีในนี้
 
-แผนใน `docs/24-production-plan.md` บอกว่าอะไรจะมาต่อไป: HTTP/3, task ที่มีต้นทุนต่ำ และการทำงานหลายเครื่อง (M6, M7, M11 และ M12) ในบรรดาสิ่งที่ผู้อ่านอาจมองหาในวันนี้: ไม่มีการพิมพ์แบบจัดรูปแบบนอกเหนือจาก `print` และ function กลุ่ม `string_push_...`, ไม่มี time zone แบบเรียกตามชื่อ, ไม่มีการ sort, ไม่มีวิธีจบ task ที่ไม่ดูว่าตัวเองถูกขอให้หยุดหรือไม่ ไม่มีวิธีเริ่มโปรแกรมอื่น ไม่มี gzip แบบทีละส่วน และไม่มี zstd หรือ brotli
+แผนใน `docs/24-production-plan.md` บอกว่าอะไรจะมาต่อไป: การตาม request หนึ่งตัวผ่าน task ของมัน, version ใหม่ของ server โดยไม่มี connection หลุด, หลายเครื่อง (M12) และ HTTP/3 (M7) ในบรรดาสิ่งที่ผู้อ่านอาจมองหาในวันนี้: ไม่มีการพิมพ์แบบจัดรูปแบบนอกเหนือจาก `print` และ function กลุ่ม `string_push_...`, ไม่มี time zone แบบเรียกตามชื่อ, ไม่มีการ sort, ไม่มีวิธีจบ task ที่ไม่ดูว่าตัวเองถูกขอให้หยุดหรือไม่ ไม่มีวิธีเริ่มโปรแกรมอื่น ไม่มี gzip แบบทีละส่วน และไม่มี zstd หรือ brotli

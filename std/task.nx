@@ -44,6 +44,10 @@ extern "task.c" "pthread" fn nxtask_fail(message: Ptr)
 extern "task.c" "pthread" fn nxtask_failing() -> bool
 extern "task.c" "pthread" fn nxtask_shield_enter()
 extern "task.c" "pthread" fn nxtask_shield_leave()
+extern "task.c" "pthread" fn nxtask_for_group(stop: Ptr)
+extern "task.c" "pthread" fn nxtask_for_result()
+extern "task.c" "pthread" fn nxtask_for_nothing()
+extern "task.c" "pthread" fn nxtask_label(text: Ptr, count: i32)
 
 // The request to stop, which the runtime keeps so that every wait can
 // see it.
@@ -85,6 +89,26 @@ fn shield() -> Shield {
     Shield {}
 }
 
+// While one is held, who looks at the task (`std/inspect`) is told what
+// it waits for.
+struct Purpose {}
+
+impl Drop for Purpose {
+    fn drop(self: &mut Purpose) {
+        unsafe { nxtask_for_nothing() }
+    }
+}
+
+fn for_group(core: &Core) -> Purpose {
+    unsafe { nxtask_for_group(core.stop.handle) }
+    Purpose {}
+}
+
+fn for_result() -> Purpose {
+    unsafe { nxtask_for_result() }
+    Purpose {}
+}
+
 // `sync.when`, for the waits of this module that must not be given up:
 // for the tasks of a group to end, and for the result of one.
 fn wait_until<T, A, R>(mutex: &sync.Mutex<T>, ready: fn(&T) -> bool, with: A, work: fn(&mut T, A) -> R) -> R {
@@ -113,6 +137,7 @@ impl Drop for Group {
         if unsafe { nxtask_failing() } {
             unsafe { nxtask_stop_now(self.core.stop.handle) }
         }
+        let purpose = for_group(&*self.core)
         let waited = wait_until(&self.core.tally, none_left, 0, nothing)
         // A task takes itself off the count, and only then lets go of
         // its share of `core`. The group is the last to let go, so
@@ -392,6 +417,7 @@ pub fn spawn<S, R>(group: &Group, value: S, work: fn(S) -> R) -> Option<Task<R>>
 /// it, and `stop` on the group is what makes the work end sooner. If the
 /// task failed, `join` fails with what it failed with.
 pub fn join<R>(task: Task<R>) -> R {
+    let purpose = for_result()
     returned(wait_until(&task.result, has_one, 0, pop_one))
 }
 
@@ -400,6 +426,7 @@ pub fn join<R>(task: Task<R>) -> R {
 /// The task goes on, its group waits for it, and its result is ended
 /// unseen. A result that is there is given, asked or not.
 pub fn join_or_stopped<R>(task: Task<R>) -> Option<R> {
+    let purpose = for_result()
     match sync.when(&task.result, has_one, 0, pop_one) {
         Option.Some(outcome) => Option.Some(returned(outcome)),
         Option.None => Option.None,
@@ -626,6 +653,7 @@ pub fn each<T, S>(items: &mut List<T>, tasks: i32, state: S, work: fn(&S, &mut T
 /// Waits until every task of the group is done. The group can start
 /// tasks again after it.
 pub fn wait(group: &Group) {
+    let purpose = for_group(&*group.core)
     let waited = wait_until(&group.core.tally, none_left, 0, nothing)
 }
 
@@ -674,6 +702,14 @@ pub fn stop_after(group: &Group, wait: i64) {
 /// the time of `stop_after`, or through a group above.
 pub fn stop_asked(group: &Group) -> bool {
     unsafe { nxtask_stop_asked(group.core.stop.handle) }
+}
+
+/// Says what the task that calls it does from here on, for who looks at
+/// the running program with `std/inspect`: a few words, of which the first
+/// 127 bytes are kept. It stays until the next call; an empty text takes it
+/// away. A server of `std/net/http` says it of each request.
+pub fn label(text: &String) {
+    unsafe { nxtask_label(string_ptr(text), string_len(text)) }
 }
 
 /// True if the task that calls it was asked to stop. A task that works

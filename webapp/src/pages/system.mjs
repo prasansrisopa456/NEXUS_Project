@@ -139,6 +139,14 @@ ${table([t('Built on it', 'สิ่งที่สร้างบนกลไ�
   ['<code>std/net/pubsub</code>', t('Rooms by name. A room is not made without a function that says who may join and publish.', 'ห้องที่เรียกตามชื่อ สร้างห้องไม่ได้ถ้าไม่มีฟังก์ชันที่บอกว่าใครเข้าร่วมและส่งข้อความได้')],
 ])}
 <p>${t('All of this is on one machine. A program can also open a socket to another server, with <code>websocket.connect</code>, or <code>wss.connect</code> over TLS. On Linux ARM64 in Docker, one event posted to 10,000 waiting clients reached the last of them after 16.4 ms, and in Elixir after 16.9 ms, with 51 MB held against 356 MB.', 'ทั้งหมดนี้ทำงานในเครื่องเดียว โปรแกรมเปิด socket ไปหา server อื่นได้ด้วย <code>websocket.connect</code> หรือ <code>wss.connect</code> ผ่าน TLS จากการวัดบน Linux ARM64 ใน Docker event เดียวที่ส่งให้ client ที่รออยู่ 10,000 ตัว ถึงตัวสุดท้ายใน 16.4 ms ส่วน Elixir ใช้ 16.9 ms โดย NEXUS ใช้หน่วยความจำ 51 MB เทียบกับ 356 MB')}</p>
+<h2 id="look">${t('A look into the running program', 'มองเข้าไปในโปรแกรมที่กำลังรัน')}</h2>
+<p>${t('A program that calls <code>inspect.open</code> answers on a file of the machine: which tasks there are, what each waits for and since when, memory, connections, and queues. A slow request leads to the tasks that it waits for.', 'โปรแกรมที่เรียก <code>inspect.open</code> จะตอบคำถามผ่านไฟล์ในเครื่อง ว่ามี task อะไรบ้าง แต่ละตัวรออะไรและรอมานานเท่าไร รวมถึงหน่วยความจำ การเชื่อมต่อ และคิว request ที่ช้าจึงพาไปถึง task ที่มันกำลังรอ')}</p>
+${block(`$ curl --unix-socket /run/app/look http://app/
+TASK    FROM    AGE         DOES              STATE
+1027    0       1.00 s      GET /slow/7       waits 1.00 s for its tasks: 2049, 2050
+2049    1027    1.00 s                        waits 1.00 s to read from 127.0.0.1 64654
+2050    1027    1.00 s                        waits 951 ms for a lock that task 2049 had`, 'text')}
+<p>${t('Only the user of the program and the administrator can connect to the file, and it is not on the network.', 'เฉพาะผู้ใช้ที่รันโปรแกรมและผู้ดูแลเครื่องเท่านั้นที่ต่อกับไฟล์นี้ได้ และไฟล์นี้ไม่ได้อยู่บนเครือข่าย')} (<a href="${href(lang, 'docs/34-running-it/')}">${t('the design', 'เอกสารออกแบบ')}</a>)</p>
 <h2 id="limits">${t('Limits', 'ข้อจำกัด')}</h2>
 <ul>
 <li>${t('Tasks share a few system threads. Starting one from another task and waiting for it took about 1.2 µs on an Apple M4 Max. A task that computes without waiting keeps its thread; the others go on on another one after 10 to 15 ms.', 'task ใช้ thread ของระบบร่วมกันไม่กี่ตัว การเริ่ม task จากอีก task และรอผลใช้เวลาราว 1.2 µs บน Apple M4 Max task ที่คำนวณโดยไม่รออะไรจะครอง thread ของมันไว้ ส่วนตัวอื่นไปทำงานต่อบน thread อื่นหลัง 10 ถึง 15 ms')}</li>

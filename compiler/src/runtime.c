@@ -6,6 +6,7 @@
 #include <math.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <setjmp.h>
 #include <stdbool.h>
 #include <stdatomic.h>
@@ -87,6 +88,9 @@ struct NxReleasing {
     void (*drop)(void *);
 };
 
+// The room for what a task says that it does, with a zero byte.
+#define LABEL 128
+
 // What follows one line of calls: a thread, or a task that has a stack
 // of its own (`tasks.c`) and shares its thread with others.
 typedef struct NxFlow {
@@ -111,6 +115,28 @@ typedef struct NxFlow {
     // group, which a request to stop wakes. NULL for a thread.
     void *task;
     struct NxFlow *group_next, **group_link;
+    // What `nxrt_look` tells of it (`std/inspect`). The flow writes these
+    // and another thread may read them, each by itself: a wait may be
+    // told of with the time of the one before.
+    //
+    // The number of the task, or 0 for the first thread and for one that
+    // runs no task, and since when it runs.
+    _Atomic int64_t number, begun;
+    // Why it waits, or 0; on what; and since when.
+    _Atomic int why;
+    _Atomic int64_t on, since;
+    // What the changes are that the caller waits for (`nxrt_purpose`).
+    int purpose;
+    int64_t purpose_on;
+    // Since when it waits for a change that may take several waits.
+    int64_t change_since;
+    // What the task says that it does, since when, and what guards the
+    // two for a few instructions.
+    _Atomic bool labelling;
+    int64_t labelled;
+    char label[LABEL];
+    // The name that it asks the system for, or where it connects to.
+    char at[80];
 } NxFlow;
 
 static _Thread_local NxFlow flow_of_thread;
@@ -145,6 +171,135 @@ void nxrt_flow_free(void *flow) { free(flow); }
 
 // The thread runs this task from here on; with NULL, itself again.
 NX_OF_THREAD void nxrt_flow_use(void *flow) { flow_of_task = flow; }
+
+// ---- what a flow does, for who looks ----
+
+// Why a flow waits. `std/inspect.nx` has the words for these numbers.
+enum { WAITS_READ = 1, WAITS_WRITE, WAITS_TIME, WAITS_LOCK, WAITS_CHANGE, WAITS_GROUP, WAITS_RESULT, WAITS_RECEIVE, WAITS_SEND, WAITS_NAME, WAITS_CONNECT, WAITS_SOCKETS };
+
+static int64_t steady_nanos(void);
+
+static void label_lock(NxFlow *flow) {
+    while (atomic_exchange_explicit(&flow->labelling, true, memory_order_acquire)) sched_yield();
+}
+
+static void label_unlock(NxFlow *flow) { atomic_store_explicit(&flow->labelling, false, memory_order_release); }
+
+// The caller waits from here on. A wait for a change is told as what it is
+// for, if that was said.
+void nxrt_waits(int32_t why, int64_t on) {
+    NxFlow *flow = here();
+    if (why == WAITS_CHANGE && flow->purpose != 0) {
+        why = flow->purpose;
+        on = flow->purpose_on;
+    }
+    atomic_store_explicit(&flow->on, on, memory_order_relaxed);
+    atomic_store_explicit(&flow->since, steady_nanos(), memory_order_relaxed);
+    atomic_store_explicit(&flow->why, why, memory_order_relaxed);
+}
+
+// `nxrt_waits`, for a change that the caller looks for again and again.
+// With `again` it has waited for this one before, and since then.
+void nxrt_waits_change(int32_t why, bool again) {
+    NxFlow *flow = here();
+    int64_t since = flow->change_since;
+    nxrt_waits(why, 0);
+    if (again) atomic_store_explicit(&flow->since, since, memory_order_relaxed);
+    else flow->change_since = atomic_load_explicit(&flow->since, memory_order_relaxed);
+}
+
+void nxrt_waits_no_more(void) { atomic_store_explicit(&here()->why, 0, memory_order_relaxed); }
+
+// Says what the changes are that the caller waits for from here on; 0 for
+// no more than changes.
+void nxrt_purpose(int32_t why, int64_t on) {
+    NxFlow *flow = here();
+    flow->purpose = why;
+    flow->purpose_on = on;
+}
+
+// Adds bytes to a label that has `length` and room for `room`. A label is shown to a person,
+// and may be what somebody sent: what is not UTF-8, or tells a terminal
+// something, is a `?`. What is longer than there is room for is cut.
+static size_t label_add(char *label, size_t room, size_t length, const unsigned char *bytes, int32_t count) {
+    for (int32_t i = 0; i < count;) {
+        unsigned char first = bytes[i];
+        int32_t size = first < 0x80 ? 1 : first >= 0xC2 && first < 0xE0 ? 2 : (first & 0xF0) == 0xE0 ? 3 : first >= 0xF0 && first < 0xF5 ? 4 : 0;
+        bool fine = size > 0 && i + size <= count;
+        for (int32_t k = 1; fine && k < size; k++) fine = (bytes[i + k] & 0xC0) == 0x80;
+        // The longer forms of what has a shorter one, halves of a pair,
+        // what is past the last character, and the second row of
+        // characters that steer a terminal.
+        if (fine && size == 3) fine = !(first == 0xE0 && bytes[i + 1] < 0xA0) && !(first == 0xED && bytes[i + 1] > 0x9F);
+        if (fine && size == 4) fine = !(first == 0xF0 && bytes[i + 1] < 0x90) && !(first == 0xF4 && bytes[i + 1] > 0x8F);
+        if (first < 0x20 || first == 0x7F || (fine && first == 0xC2 && bytes[i + 1] < 0xA0)) fine = false;
+        if (!fine) size = 1;
+        if (length + (size_t)size >= room) break;
+        if (fine) memcpy(label + length, bytes + i, (size_t)size);
+        else label[length] = '?';
+        length += (size_t)size;
+        i += size;
+    }
+    return length;
+}
+
+// `nxrt_waits`, for a name or an address.
+void nxrt_waits_at(int32_t why, const char *at) {
+    NxFlow *flow = here();
+    label_lock(flow);
+    flow->at[label_add(flow->at, sizeof flow->at, 0, (const unsigned char *)at, (int32_t)strnlen(at, 256))] = 0;
+    label_unlock(flow);
+    nxrt_waits(why, 0);
+}
+
+// How many look at the tasks from time to time: what a server says of its
+// requests costs something, and is said only then.
+static _Atomic int watched;
+
+void nxrt_watch(int32_t by) { atomic_fetch_add(&watched, by); }
+
+int32_t nxrt_watched(void) { return atomic_load_explicit(&watched, memory_order_relaxed) > 0; }
+
+// The caller does this from here on: `a`, and after a space `b` if there
+// is one. Nothing, if both are empty.
+void nxrt_label(const char *a, int32_t a_count, const char *b, int32_t b_count) {
+    NxFlow *flow = here();
+    int64_t now = a_count + b_count > 0 ? steady_nanos() : 0;
+    label_lock(flow);
+    size_t length = label_add(flow->label, LABEL, 0, (const unsigned char *)a, a_count);
+    if (a_count > 0 && b_count > 0) length = label_add(flow->label, LABEL, length, (const unsigned char *)" ", 1);
+    length = label_add(flow->label, LABEL, length, (const unsigned char *)b, b_count);
+    flow->label[length] = 0;
+    flow->labelled = now;
+    label_unlock(flow);
+}
+
+// Whether the caller has said what it does.
+int32_t nxrt_labelled(void) { return here()->labelled != 0; }
+
+// Numbers for tasks and groups, never the same twice. A thread takes many
+// at once, so that those that start tasks do not all write to one place.
+#define NUMBERS 1024
+static _Atomic int64_t numbers = 1;
+static _Thread_local int64_t next_number, last_number;
+
+NX_OF_THREAD __attribute__((noinline)) static int64_t new_number(void) {
+    __asm__ volatile("" ::: "memory");
+    if (next_number == last_number) {
+        next_number = atomic_fetch_add_explicit(&numbers, NUMBERS, memory_order_relaxed);
+        last_number = next_number + NUMBERS;
+    }
+    return next_number++;
+}
+
+static NxFlow *flow_of_main;
+static int64_t started_at;
+
+__attribute__((constructor)) static void remember_main(void) {
+    flow_of_main = &flow_of_thread;
+    started_at = steady_nanos();
+    atomic_store(&flow_of_main->begun, started_at);
+}
 
 // What tells one flow from every other that is alive.
 const void *nxrt_flow_self(void) { return here(); }
@@ -1422,9 +1577,16 @@ typedef struct NxStop {
     // The tasks of this group that are tasks of `tasks.c` and run it now.
     NxFlow *tasks;
     // The groups made inside tasks of this one, and this one's place
-    // among those of its parent.
+    // among those of its parent, or, without one, among `roots`.
     struct NxStop *below, *next, *before;
+    // For who looks: its own number, and that of the task that made it.
+    int64_t number, maker;
 } NxStop;
+
+// The groups that were not made inside a task: through them every task is
+// found.
+static pthread_mutex_t roots_lock = PTHREAD_MUTEX_INITIALIZER;
+static NxStop *roots;
 
 // The same both ways: a pipe end to what is kept, and back.
 #define PIPE_WAKE(end) (-(end) - 1)
@@ -1450,14 +1612,16 @@ void *nxrt_stop_new(void) {
     atomic_init(&stop->deadline, here()->limit);
     NxStop *parent = here()->stop;
     stop->parent = parent;
-    if (parent != NULL) {
-        atomic_fetch_add(&parent->refs, 1);
-        pthread_mutex_lock(&parent->mutex);
-        stop->next = parent->below;
-        if (stop->next != NULL) stop->next->before = stop;
-        parent->below = stop;
-        pthread_mutex_unlock(&parent->mutex);
-    }
+    stop->number = new_number();
+    stop->maker = atomic_load_explicit(&here()->number, memory_order_relaxed);
+    if (parent != NULL) atomic_fetch_add(&parent->refs, 1);
+    pthread_mutex_t *lock = parent != NULL ? &parent->mutex : &roots_lock;
+    NxStop **first = parent != NULL ? &parent->below : &roots;
+    pthread_mutex_lock(lock);
+    stop->next = *first;
+    if (stop->next != NULL) stop->next->before = stop;
+    *first = stop;
+    pthread_mutex_unlock(lock);
     return stop;
 }
 
@@ -1469,15 +1633,15 @@ void nxrt_stop_release(void *handle) {
     NxStop *stop = handle;
     while (stop != NULL && atomic_fetch_sub(&stop->refs, 1) == 1) {
         NxStop *parent = stop->parent;
-        if (parent != NULL) {
-            // Out of the parent's list before the memory goes: a
-            // request that walks the list holds the parent's lock.
-            pthread_mutex_lock(&parent->mutex);
-            if (stop->before != NULL) stop->before->next = stop->next;
-            else parent->below = stop->next;
-            if (stop->next != NULL) stop->next->before = stop->before;
-            pthread_mutex_unlock(&parent->mutex);
-        }
+        // Out of the list before the memory goes: a request that walks
+        // the list, or who looks, holds its lock.
+        pthread_mutex_t *lock = parent != NULL ? &parent->mutex : &roots_lock;
+        pthread_mutex_lock(lock);
+        if (stop->before != NULL) stop->before->next = stop->next;
+        else if (parent != NULL) parent->below = stop->next;
+        else roots = stop->next;
+        if (stop->next != NULL) stop->next->before = stop->before;
+        pthread_mutex_unlock(lock);
         pthread_mutex_destroy(&stop->mutex);
         free(stop->pipes);
         free(stop);
@@ -1505,7 +1669,8 @@ static void wake_all(NxStop *stop) {
         (void)!write(wake, "", 1);
     }
     for (NxFlow *flow = stop->tasks; flow != NULL; flow = flow->group_next) {
-        nxrt_task_wake(flow->task);
+        // A thread is woken by its pipe or its `kqueue`, above.
+        if (flow->task != NULL) nxrt_task_wake(flow->task);
     }
     for (NxStop *below = stop->below; below != NULL; below = below->next) {
         wake_all(below);
@@ -1644,12 +1809,15 @@ static int pipe_kept(int end) {
 #endif
 }
 
+// The number of a group, for `nxrt_purpose`.
+int64_t nxrt_stop_number(void *handle) { return ((NxStop *)handle)->number; }
+
 // The thread runs a task of this group from here on, or, with NULL,
 // has run it: what wakes the task is taken from its group and closed.
 // The group is alive at both calls; the task owns it.
 void nxrt_stop_enter(void *handle) {
     NxFlow *flow = here();
-    NxStop *old = flow->stop;
+    NxStop *old = flow->stop, *stop = handle;
     if (flow->task == NULL) {
 #ifdef NX_KQUEUE
         if (thread_queue >= 0) {
@@ -1664,18 +1832,19 @@ void nxrt_stop_enter(void *handle) {
             close(wake_write);
         }
         wake_read = wake_write = -1;
-        flow->stop = handle;
-        return;
     }
-    flow->stop = handle;
+    flow->stop = stop;
     if (old != NULL) {
         pthread_mutex_lock(&old->mutex);
         *flow->group_link = flow->group_next;
         if (flow->group_next != NULL) flow->group_next->group_link = flow->group_link;
         pthread_mutex_unlock(&old->mutex);
     }
-    NxStop *stop = handle;
+    // The thread goes on to another task, or to none.
+    if (flow->labelled != 0) nxrt_label("", 0, "", 0);
+    atomic_store_explicit(&flow->number, stop != NULL ? new_number() : 0, memory_order_relaxed);
     if (stop == NULL) return;
+    atomic_store_explicit(&flow->begun, steady_nanos(), memory_order_relaxed);
     pthread_mutex_lock(&stop->mutex);
     flow->group_next = stop->tasks;
     if (stop->tasks != NULL) stop->tasks->group_link = &flow->group_next;
@@ -1865,8 +2034,8 @@ static int32_t wait_in_task(int32_t fd, int32_t events, int64_t wait) {
 // or POLLOUT), for at most `wait` nanoseconds; below zero waits without
 // end. `fd` below zero waits for the time alone. Returns 0 when ready,
 // 1 when the time is over, 2 when the task of this thread was asked to
-// stop, or an error number negated.
-int32_t nxrt_wait_fd(int32_t fd, int32_t events, int64_t wait) {
+// stop, or an error number negated (`nxrt_wait_fd`, below).
+static int32_t wait_fd(int32_t fd, int32_t events, int64_t wait) {
     if (nxrt_task_self() != NULL) return wait_in_task(fd, events, wait);
 #ifdef NX_KQUEUE
     int queue = queue_of_thread();
@@ -1919,4 +2088,161 @@ int32_t nxrt_wait_fd(int32_t fd, int32_t events, int64_t wait) {
 #else
     return wait_with_poll(fd, events, wait);
 #endif
+}
+
+int32_t nxrt_wait_fd(int32_t fd, int32_t events, int64_t wait) {
+    // A look at what is ready is no wait, and who connects has said so.
+    if (wait == 0 || atomic_load_explicit(&here()->why, memory_order_relaxed) != 0) return wait_fd(fd, events, wait);
+    nxrt_waits(fd < 0 ? WAITS_TIME : (events & POLLOUT) ? WAITS_WRITE : WAITS_READ, fd);
+    int32_t result = wait_fd(fd, events, wait);
+    nxrt_waits_no_more();
+    return result;
+}
+
+// ---- a look at all tasks ----
+
+int32_t nxrt_task_doing(void *task, int64_t *since);
+
+// One task as it was when it was looked at.
+typedef struct {
+    int64_t number, maker, group, begun;
+    // Which it is, for who waits for a lock that it had.
+    int64_t self;
+    // 0 if it runs, 1 if it waits, 2 if it could run and no thread has
+    // come to it; and since when, on the steady clock, or 0 if that is not
+    // known.
+    int64_t doing, since;
+    int64_t why, on;
+    int64_t labelled;
+    char label[LABEL];
+    // The other side of the connection that it waits for.
+    char peer[80];
+} NxSeen;
+
+typedef struct {
+    int64_t now, started;
+    // How many there were, and how many of them waited, or could run.
+    int64_t all, waiting, ready;
+    int64_t count, most;
+    NxSeen *seen;
+    // Tells the other side of a descriptor.
+    int32_t (*peer)(int32_t fd, char *into, int32_t room);
+} NxLook;
+
+static bool younger(const NxSeen *a, const NxSeen *b) { return a->begun > b->begun; }
+
+// `seen` is a heap with the youngest at the front: once there are `most`,
+// an older one, as `one` then is, takes its place, and the oldest are left.
+static void keep(NxLook *look, const NxSeen *one) {
+    int64_t at;
+    if (look->count < look->most) {
+        at = look->count++;
+        while (at > 0 && younger(one, &look->seen[(at - 1) / 2])) {
+            look->seen[at] = look->seen[(at - 1) / 2];
+            at = (at - 1) / 2;
+        }
+    } else {
+        at = 0;
+        for (;;) {
+            int64_t below = 2 * at + 1;
+            if (below >= look->count) break;
+            if (below + 1 < look->count && younger(&look->seen[below + 1], &look->seen[below])) below++;
+            if (!younger(&look->seen[below], one)) break;
+            look->seen[at] = look->seen[below];
+            at = below;
+        }
+    }
+    look->seen[at] = *one;
+}
+
+static int older_first(const void *a, const void *b) {
+    const NxSeen *one = a, *other = b;
+    return one->begun < other->begun ? -1 : one->begun > other->begun ? 1 : one->number < other->number ? -1 : one->number > other->number;
+}
+
+// Not inside `look_through`, which may call itself often on a small stack.
+__attribute__((noinline)) static void look_at(NxLook *look, NxFlow *flow, const NxStop *stop) {
+    NxSeen one = {0};
+    one.self = (int64_t)(intptr_t)flow;
+    one.number = atomic_load_explicit(&flow->number, memory_order_relaxed);
+    one.begun = atomic_load_explicit(&flow->begun, memory_order_relaxed);
+    if (stop != NULL) {
+        one.maker = stop->maker;
+        one.group = stop->number;
+    }
+    one.why = atomic_load_explicit(&flow->why, memory_order_relaxed);
+    if (flow->task != NULL) one.doing = nxrt_task_doing(flow->task, &one.since);
+    else one.doing = one.why != 0;
+    // The system is asked for a name with the thread, which waits there.
+    if (one.why == WAITS_NAME) one.doing = 1;
+    if (one.doing == 1 && one.why != 0) {
+        one.on = atomic_load_explicit(&flow->on, memory_order_relaxed);
+        one.since = atomic_load_explicit(&flow->since, memory_order_relaxed);
+    }
+    look->all++;
+    if (one.doing == 1) look->waiting++;
+    if (one.doing == 2) look->ready++;
+    label_lock(flow);
+    one.labelled = flow->labelled;
+    memcpy(one.label, flow->label, sizeof one.label);
+    if (one.why == WAITS_NAME || one.why == WAITS_CONNECT) memcpy(one.peer, flow->at, sizeof one.peer);
+    label_unlock(flow);
+    if (look->count == look->most && (look->most == 0 || !younger(&look->seen[0], &one))) return;
+    if (one.doing == 1 && (one.why == WAITS_READ || one.why == WAITS_WRITE)) {
+        int32_t length = look->peer((int32_t)one.on, one.peer, sizeof one.peer - 1);
+        one.peer[length > 0 && length < (int32_t)sizeof one.peer ? length : 0] = 0;
+    }
+    keep(look, &one);
+}
+
+// The tasks of a group and of those below it. The lock of the group is
+// held, so none of its tasks ends meanwhile.
+static void look_through(NxLook *look, NxStop *stop) {
+    pthread_mutex_lock(&stop->mutex);
+    for (NxFlow *flow = stop->tasks; flow != NULL; flow = flow->group_next) look_at(look, flow, stop);
+    for (NxStop *below = stop->below; below != NULL; below = below->next) look_through(look, below);
+    pthread_mutex_unlock(&stop->mutex);
+}
+
+// Looks at the first thread and at every task that has begun, and keeps
+// the `most` oldest. `nxrt_look_free` ends it.
+void *nxrt_look(int64_t most, int32_t (*peer)(int32_t fd, char *into, int32_t room)) {
+    NxLook *look = calloc(1, sizeof *look);
+    if (look != NULL) look->seen = calloc((size_t)most + 1, sizeof *look->seen);
+    if (look == NULL || look->seen == NULL) nxrt_die("out of memory", 0);
+    look->most = most;
+    look->peer = peer;
+    look->started = started_at;
+    look_at(look, flow_of_main, NULL);
+    pthread_mutex_lock(&roots_lock);
+    for (NxStop *stop = roots; stop != NULL; stop = stop->next) look_through(look, stop);
+    pthread_mutex_unlock(&roots_lock);
+    qsort(look->seen, (size_t)look->count, sizeof *look->seen, older_first);
+    look->now = steady_nanos();
+    return look;
+}
+
+// What `std/inspect` reads of a look, by number: of all of it, and of the
+// task at `at`, the oldest first.
+int64_t nxrt_look_number(void *handle, int32_t which) {
+    NxLook *look = handle;
+    int64_t numbers[] = {look->now, look->started, look->all, look->waiting, look->ready, look->count};
+    return numbers[which];
+}
+
+int64_t nxrt_look_task(void *handle, int32_t at, int32_t which) {
+    NxSeen *one = &((NxLook *)handle)->seen[at];
+    int64_t numbers[] = {one->number, one->maker, one->group, one->begun, one->doing, one->since, one->why, one->on, one->labelled, one->self};
+    return numbers[which];
+}
+
+const char *nxrt_look_text(void *handle, int32_t at, int32_t which) {
+    NxSeen *one = &((NxLook *)handle)->seen[at];
+    return which == 0 ? one->label : one->peer;
+}
+
+void nxrt_look_free(void *handle) {
+    NxLook *look = handle;
+    free(look->seen);
+    free(look);
 }

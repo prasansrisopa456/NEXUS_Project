@@ -1,0 +1,705 @@
+// A look into the running program: its tasks and what each waits for, how
+// long the queues are, memory, and connections.
+//
+//     let inspector = inspect.open(&string_from("/run/app/look"))?
+//
+// From then on, until `inspector` ends, the program answers on that file:
+//
+//     curl --unix-socket /run/app/look http://app/
+//     curl --unix-socket /run/app/look http://app/json
+//
+// The file is a socket that only the user of the program can connect to.
+// It is not on the network, and is not to be put there: the answer names
+// the paths that are asked for and the addresses of clients.
+//
+// A server of `std/net/http` says of each request what it is, as `task.label`
+// does for any other task. A task that was started by another names it, so
+// a request that is slow leads to the tasks that it waits for.
+//
+// A look stops nothing. Each task is seen as it is when the look comes to
+// it, one after the other: two of them may be from moments apart, and a wait
+// may be told of just as it ends.
+
+import "std/collections/map"
+import "std/encoding/json"
+import "std/io"
+import "std/net"
+import "std/net/http"
+import "std/task"
+import "std/time"
+
+extern "inspect.c" "pthread" fn nxinspect_look(most: i32) -> Ptr
+extern "inspect.c" "pthread" fn nxinspect_free(look: Ptr)
+extern "inspect.c" "pthread" fn nxinspect_number(look: Ptr, which: i32) -> i64
+extern "inspect.c" "pthread" fn nxinspect_task(look: Ptr, at: i32, which: i32) -> i64
+extern "inspect.c" "pthread" fn nxinspect_text(look: Ptr, at: i32, which: i32) -> Ptr
+extern "inspect.c" "pthread" fn nxinspect_watch(by: i32)
+extern "inspect.c" "pthread" fn nxinspect_crew(which: i32) -> i64
+extern "inspect.c" "pthread" fn nxinspect_pid() -> i64
+extern "inspect.c" "pthread" fn nxinspect_memory() -> i64
+extern "inspect.c" "pthread" fn nxinspect_memory_most() -> i64
+extern "inspect.c" "pthread" fn nxinspect_processor() -> i64
+extern "inspect.c" "pthread" fn nxinspect_descriptors() -> i64
+extern "inspect.c" "pthread" fn nxinspect_descriptors_most() -> i64
+
+/// What a task does.
+pub enum State {
+    /// It runs on a processor, or waits in a way that the library does not
+    /// see: for a file, or in a C function that blocks.
+    Runs,
+    /// It waits, for this.
+    Waits(Wait),
+    /// It could run, and no thread has come to it yet.
+    Ready,
+}
+
+/// What a task waits for.
+pub enum Wait {
+    /// To read from a connection, or to accept one.
+    Read,
+    /// To write to a connection.
+    Write,
+    /// For a time.
+    Time,
+    /// For a `sync.Mutex` that another task has.
+    Lock,
+    /// For a change of what a `sync.Mutex` holds (`sync.when`).
+    Change,
+    /// For the tasks of a group to end.
+    Group,
+    /// For the result of a task (`task.join`).
+    Result,
+    /// For a value from a `sync.Channel`.
+    Receive,
+    /// For room in a `sync.Channel`.
+    Send,
+    /// For the addresses of a name.
+    Name,
+    /// For another program to take a connection.
+    Connect,
+    /// For any of the connections of a server.
+    Connections,
+}
+
+/// One task, as it was when the look came to it.
+pub struct Task {
+    /// The number of the task, which no other of the program has. 0 is the
+    /// first thread, which runs `main`.
+    number: i64,
+    /// The task that made its group, and so started it or had it started.
+    parent: i64,
+    /// The number of its group; 0 for the first thread.
+    group: i64,
+    /// What it says that it does (`task.label`), such as `GET /users`, or
+    /// nothing.
+    label: String,
+    state: State,
+    /// The other side of what it waits for: of a connection, as address and
+    /// port, or the name that is looked up. Empty if there is none.
+    other: String,
+    /// The group whose end it waits for, else 0.
+    waits_for: i64,
+    /// The task that had the lock when it began to wait for it. It may have
+    /// gone on to another since. Nothing if that one was not seen.
+    holder: Option<i64>,
+    /// How long it has been there, in nanoseconds.
+    age: i64,
+    /// How long it has said what it does.
+    label_age: i64,
+    /// How long it has waited, or run without a wait, or -1 if that is not
+    /// known.
+    since: i64,
+}
+
+/// A number with a name, which a program adds to what it shows.
+pub struct Number {
+    name: String,
+    value: i64,
+}
+
+/// What a look has found.
+pub struct Look {
+    /// The number of the process.
+    pid: i64,
+    /// How long the program has run, in nanoseconds, and the time of
+    /// processors that it has used.
+    age: i64,
+    processor: i64,
+    /// The bytes of memory that it has, and the most it ever had; -1 if the
+    /// system does not say.
+    memory: i64,
+    memory_most: i64,
+    /// Files and sockets that are open, and how many may be; -1 if the
+    /// system does not say.
+    descriptors: i64,
+    descriptors_most: i64,
+    /// How many tasks there are, the first thread counted as one, and how
+    /// many of them wait, or could run and have no thread.
+    all: i64,
+    waiting: i64,
+    ready: i64,
+    /// Tasks in the queues, also those that have not begun and are in none
+    /// of the numbers above.
+    queued: i64,
+    /// The processors that tasks share, the threads that run them, and how
+    /// many of those run one. All 0 if each task is a thread.
+    processors: i64,
+    threads: i64,
+    busy: i64,
+    /// Connections of the servers, those of them that a task serves now, and
+    /// the requests that wait in the queue of `std/net/http2`.
+    connections: i64,
+    served: i64,
+    requests: i64,
+    /// What the program adds.
+    numbers: List<Number>,
+    /// The tasks, the oldest first. If there are more than were asked for,
+    /// the youngest are left out.
+    tasks: List<Task>,
+}
+
+struct Found {
+    handle: Ptr,
+}
+
+impl Drop for Found {
+    fn drop(self: &mut Found) {
+        unsafe { nxinspect_free(self.handle) }
+    }
+}
+
+fn number_of(found: &Found, which: i32) -> i64 {
+    unsafe { nxinspect_number(found.handle, which) }
+}
+
+fn part_of(found: &Found, at: i32, which: i32) -> i64 {
+    unsafe { nxinspect_task(found.handle, at, which) }
+}
+
+// The numbers that the runtime has for the reasons (`WAITS_...`). One that
+// is not known is a task that was put down to look again soon.
+fn wait_of(why: i64) -> Wait {
+    match why {
+        1 => Wait.Read,
+        2 => Wait.Write,
+        4 => Wait.Lock,
+        5 => Wait.Change,
+        6 => Wait.Group,
+        7 => Wait.Result,
+        8 => Wait.Receive,
+        9 => Wait.Send,
+        10 => Wait.Name,
+        11 => Wait.Connect,
+        12 => Wait.Connections,
+        _ => Wait.Time,
+    }
+}
+
+// The number of the task that a lock was with.
+fn holder_of(found: &Found, count: i32, which: i64) -> Option<i64> {
+    if which == 0 {
+        return Option.None
+    }
+    for at in 0..count {
+        if part_of(found, at, 9) == which {
+            return Option.Some(part_of(found, at, 0))
+        }
+    }
+    Option.None
+}
+
+fn task_at(found: &Found, count: i32, at: i32) -> Task {
+    let now = number_of(found, 0)
+    let doing = part_of(found, at, 4)
+    let since = part_of(found, at, 5)
+    let why = part_of(found, at, 6)
+    let labelled = part_of(found, at, 8)
+    let state = if doing == 1 {
+        State.Waits(wait_of(why))
+    } else if doing == 2 {
+        State.Ready
+    } else {
+        State.Runs
+    }
+    Task {
+        number: part_of(found, at, 0),
+        parent: part_of(found, at, 1),
+        group: part_of(found, at, 2),
+        label: unsafe { string_from_ptr(nxinspect_text(found.handle, at, 0)) },
+        state: state,
+        other: unsafe { string_from_ptr(nxinspect_text(found.handle, at, 1)) },
+        waits_for: if doing == 1 && why == 6 { part_of(found, at, 7) } else { 0 },
+        holder: if doing == 1 && why == 4 { holder_of(found, count, part_of(found, at, 7)) } else { Option.None },
+        age: now - part_of(found, at, 3),
+        label_age: if labelled == 0 { 0 } else { now - labelled },
+        since: if since == 0 { -1 } else if since > now { 0 } else { now - since },
+    }
+}
+
+/// Looks at the program, and at its `most` oldest tasks.
+pub fn look(most: i32) -> Look {
+    let found = Found { handle: unsafe { nxinspect_look(most) } }
+    let count = number_of(&found, 5) as i32
+    let mut tasks: List<Task> = list_new()
+    for at in 0..count {
+        list_push(&mut tasks, task_at(&found, count, at))
+    }
+    Look {
+        pid: unsafe { nxinspect_pid() },
+        age: number_of(&found, 0) - number_of(&found, 1),
+        processor: unsafe { nxinspect_processor() },
+        memory: unsafe { nxinspect_memory() },
+        memory_most: unsafe { nxinspect_memory_most() },
+        descriptors: unsafe { nxinspect_descriptors() },
+        descriptors_most: unsafe { nxinspect_descriptors_most() },
+        all: number_of(&found, 2),
+        waiting: number_of(&found, 3),
+        ready: number_of(&found, 4),
+        queued: unsafe { nxinspect_crew(3) },
+        processors: unsafe { nxinspect_crew(0) },
+        threads: unsafe { nxinspect_crew(1) },
+        busy: unsafe { nxinspect_crew(2) },
+        connections: net.open_connections() as i64,
+        served: net.busy_connections() as i64,
+        requests: net.queued_requests() as i64,
+        numbers: list_new(),
+        tasks: tasks,
+    }
+}
+
+// ---- as text ----
+
+// A length of time with three digits that count: `1.25 s`, `340 us`.
+fn push_time(out: &mut String, nanos: i64) {
+    if nanos < 0 {
+        string_push_str(out, "?")
+        return
+    }
+    if nanos >= time.HOUR {
+        string_push_int(out, nanos / time.HOUR)
+        string_push_str(out, " h ")
+        string_push_int(out, nanos % time.HOUR / time.MINUTE)
+        string_push_str(out, " min")
+        return
+    }
+    let unit = if nanos >= time.SECOND { time.SECOND } else if nanos >= time.MILLISECOND { time.MILLISECOND } else { time.MICROSECOND }
+    push_parts(out, nanos, unit)
+    string_push_str(out, if unit == time.SECOND { " s" } else if unit == time.MILLISECOND { " ms" } else { " us" })
+}
+
+// `value / unit`, with up to two places after the point.
+fn push_parts(out: &mut String, value: i64, unit: i64) {
+    let whole = value / unit
+    string_push_int(out, whole)
+    if whole >= 100 {
+        return
+    }
+    let hundredths = value % unit / (unit / 100)
+    string_push(out, '.')
+    string_push_int(out, hundredths / 10)
+    if whole < 10 {
+        string_push_int(out, hundredths % 10)
+    }
+}
+
+fn push_bytes(out: &mut String, bytes: i64) {
+    if bytes < 0 {
+        string_push_str(out, "?")
+        return
+    }
+    push_parts(out, bytes, 1000000)
+    string_push_str(out, " MB")
+}
+
+fn push_count(out: &mut String, count: i64, what: str) {
+    string_push_int(out, count)
+    string_push_str(out, what)
+}
+
+// Spaces until the line that began at `from` has `width` characters more.
+// A byte that goes on with a character is none.
+fn pad(out: &mut String, from: i32, width: i32) {
+    let mut have = 0
+    for at in from..string_len(out) {
+        let byte = string_byte(out, at)
+        if byte < 128 || byte >= 192 {
+            have += 1
+        }
+    }
+    while have < width {
+        string_push(out, ' ')
+        have += 1
+    }
+}
+
+// How many tasks of a group are named after one that waits for them.
+const NAMED: i32 = 8
+
+// The tasks of the group `group`, or, with `group` 0, all that `parent`
+// started.
+fn push_tasks(out: &mut String, look: &Look, group: i64, parent: i64) {
+    let mut count = 0
+    for one in &look.tasks {
+        let is_one = if group != 0 { one.group == group } else { one.parent == parent && one.number != parent }
+        if is_one {
+            if count < NAMED {
+                string_push_str(out, if count == 0 { ": " } else { ", " })
+                string_push_int(out, one.number)
+            }
+            count += 1
+        }
+    }
+    if count > NAMED {
+        string_push_str(out, ", and ")
+        push_count(out, (count - NAMED) as i64, " more")
+    }
+}
+
+fn push_wait(out: &mut String, look: &Look, one: &Task, wait: &Wait) {
+    string_push_str(out, match wait {
+        Wait.Read => " to read",
+        Wait.Write => " to write",
+        Wait.Time => " for a time",
+        Wait.Lock => " for a lock",
+        Wait.Change => " for a change behind a lock",
+        Wait.Group => " for its tasks",
+        Wait.Result => " for the result of a task",
+        Wait.Receive => " for a value from a channel",
+        Wait.Send => " for room in a channel",
+        Wait.Name => " for the addresses of ",
+        Wait.Connect => " to be connected to ",
+        Wait.Connections => " for its connections",
+    })
+    match wait {
+        Wait.Group => push_tasks(out, look, one.waits_for, 0),
+        Wait.Result => push_tasks(out, look, 0, one.number),
+        Wait.Lock => match one.holder {
+            Option.Some(holder) => {
+                string_push_str(out, " that task ")
+                string_push_int(out, holder)
+                string_push_str(out, " had")
+            },
+            Option.None => {},
+        },
+        Wait.Read => if string_len(&one.other) > 0 {
+            string_push_str(out, " from ")
+        },
+        Wait.Write => if string_len(&one.other) > 0 {
+            string_push_str(out, " to ")
+        },
+        _ => {},
+    }
+    string_append(out, &one.other)
+}
+
+fn push_task(out: &mut String, look: &Look, one: &Task) {
+    let line = string_len(out)
+    string_push_int(out, one.number)
+    pad(out, line, 8)
+    if one.number != 0 {
+        string_push_int(out, one.parent)
+    }
+    pad(out, line, 16)
+    push_time(out, one.age)
+    pad(out, line, 28)
+    if one.number == 0 && string_len(&one.label) == 0 {
+        string_push_str(out, "main")
+    } else {
+        string_append(out, &one.label)
+    }
+    pad(out, line, 58)
+    string_push(out, ' ')
+    let state = &one.state
+    match state {
+        State.Runs => {
+            string_push_str(out, "runs")
+            if one.since >= 0 {
+                string_push_str(out, " for ")
+                push_time(out, one.since)
+            }
+        },
+        State.Ready => string_push_str(out, "waits for a thread"),
+        State.Waits(wait) => {
+            string_push_str(out, "waits")
+            if one.since >= 0 {
+                string_push(out, ' ')
+                push_time(out, one.since)
+            }
+            push_wait(out, look, one, &wait)
+        },
+    }
+    string_push(out, '\n')
+}
+
+/// A look as lines for a person.
+pub fn text(look: &Look) -> String {
+    let mut out = string_new()
+    string_push_str(&mut out, "process      ")
+    string_push_int(&mut out, look.pid)
+    string_push_str(&mut out, ", up ")
+    push_time(&mut out, look.age)
+    string_push_str(&mut out, ", ")
+    push_time(&mut out, look.processor)
+    string_push_str(&mut out, " of processors\nmemory       ")
+    push_bytes(&mut out, look.memory)
+    string_push_str(&mut out, ", at most ")
+    push_bytes(&mut out, look.memory_most)
+    string_push_str(&mut out, "\ndescriptors  ")
+    string_push_int(&mut out, look.descriptors)
+    if look.descriptors_most >= 0 {
+        string_push_str(&mut out, " of ")
+        string_push_int(&mut out, look.descriptors_most)
+    }
+    string_push_str(&mut out, "\ntasks        ")
+    push_count(&mut out, look.all, ": ")
+    push_count(&mut out, look.all - look.waiting - look.ready, " run, ")
+    push_count(&mut out, look.waiting, " wait, ")
+    push_count(&mut out, look.ready, " wait for a thread; in the queues ")
+    string_push_int(&mut out, look.queued)
+    string_push_str(&mut out, "\nthreads      ")
+    if look.processors == 0 {
+        string_push_str(&mut out, "one for each task")
+    } else {
+        push_count(&mut out, look.threads, " for ")
+        push_count(&mut out, look.processors, " processors, ")
+        push_count(&mut out, look.busy, " run a task")
+    }
+    string_push_str(&mut out, "\nconnections  ")
+    push_count(&mut out, look.connections, " open, ")
+    push_count(&mut out, look.served, " with a task, ")
+    push_count(&mut out, look.requests, " requests in a queue\n")
+    for number in &look.numbers {
+        let line = string_len(&out)
+        string_append(&mut out, &number.name)
+        pad(&mut out, line, 12)
+        string_push(&mut out, ' ')
+        string_push_int(&mut out, number.value)
+        string_push(&mut out, '\n')
+    }
+    string_push_str(&mut out, "\nTASK    FROM    AGE         DOES                           STATE\n")
+    for one in &look.tasks {
+        push_task(&mut out, look, one)
+    }
+    let left = look.all - list_len(&look.tasks) as i64
+    if left > 0 {
+        string_push_str(&mut out, "and ")
+        push_count(&mut out, left, " younger\n")
+    }
+    out
+}
+
+// ---- as JSON ----
+
+fn put(value: &mut json.Value, name: str, number: i64) {
+    json.set(value, name, json.Value.Number(number as f64))
+}
+
+// Nanoseconds as thousandths of a second, or nothing if they are not known.
+fn put_time(value: &mut json.Value, name: str, nanos: i64) {
+    if nanos >= 0 {
+        json.set(value, name, json.Value.Number((nanos / 1000) as f64 / 1000.0))
+    }
+}
+
+fn word(wait: &Wait) -> str {
+    match wait {
+        Wait.Read => "read",
+        Wait.Write => "write",
+        Wait.Time => "time",
+        Wait.Lock => "lock",
+        Wait.Change => "change",
+        Wait.Group => "group",
+        Wait.Result => "result",
+        Wait.Receive => "receive",
+        Wait.Send => "send",
+        Wait.Name => "name",
+        Wait.Connect => "connect",
+        Wait.Connections => "connections",
+    }
+}
+
+fn json_task(one: &Task) -> json.Value {
+    let mut value = json.object()
+    put(&mut value, "number", one.number)
+    put(&mut value, "parent", one.parent)
+    put(&mut value, "group", one.group)
+    put_time(&mut value, "age_ms", one.age)
+    if string_len(&one.label) > 0 {
+        json.set(&mut value, "label", json.Value.Text(string_clone(&one.label)))
+        put_time(&mut value, "label_age_ms", one.label_age)
+    }
+    let state = &one.state
+    match state {
+        State.Runs => json.set(&mut value, "state", json.text("runs")),
+        State.Ready => json.set(&mut value, "state", json.text("ready")),
+        State.Waits(wait) => {
+            json.set(&mut value, "state", json.text("waits"))
+            json.set(&mut value, "for", json.text(word(&wait)))
+        },
+    }
+    put_time(&mut value, "since_ms", one.since)
+    if string_len(&one.other) > 0 {
+        json.set(&mut value, "other", json.Value.Text(string_clone(&one.other)))
+    }
+    if one.waits_for != 0 {
+        put(&mut value, "waits_for_group", one.waits_for)
+    }
+    match one.holder {
+        Option.Some(holder) => put(&mut value, "holder", holder),
+        Option.None => {},
+    }
+    value
+}
+
+/// A look as JSON, for a program. Times are in thousandths of a second. What
+/// the system does not say, and what a task does not have, is left out.
+pub fn to_json(look: &Look) -> json.Value {
+    let mut value = json.object()
+    put(&mut value, "pid", look.pid)
+    put_time(&mut value, "age_ms", look.age)
+    put_time(&mut value, "processor_ms", look.processor)
+    if look.memory >= 0 {
+        put(&mut value, "memory", look.memory)
+    }
+    if look.memory_most >= 0 {
+        put(&mut value, "memory_most", look.memory_most)
+    }
+    if look.descriptors >= 0 {
+        put(&mut value, "descriptors", look.descriptors)
+    }
+    if look.descriptors_most >= 0 {
+        put(&mut value, "descriptors_most", look.descriptors_most)
+    }
+    put(&mut value, "all", look.all)
+    put(&mut value, "waiting", look.waiting)
+    put(&mut value, "ready", look.ready)
+    put(&mut value, "queued", look.queued)
+    put(&mut value, "processors", look.processors)
+    put(&mut value, "threads", look.threads)
+    put(&mut value, "busy", look.busy)
+    put(&mut value, "connections", look.connections)
+    put(&mut value, "served", look.served)
+    put(&mut value, "requests", look.requests)
+    let mut numbers: map.Map<String, json.Value> = map.new()
+    for number in &look.numbers {
+        map.insert(&mut numbers, string_clone(&number.name), json.Value.Number(number.value as f64))
+    }
+    json.set(&mut value, "numbers", json.Value.Object(numbers))
+    let mut tasks: List<json.Value> = list_new()
+    for one in &look.tasks {
+        list_push(&mut tasks, json_task(one))
+    }
+    json.set(&mut value, "tasks", json.Value.Array(tasks))
+    value
+}
+
+// ---- asked for over a socket ----
+
+/// What `open_with` shows.
+pub struct Options {
+    /// The most tasks that an answer names, the oldest first.
+    tasks: i32,
+    /// Numbers of the program, asked for at each look: how many connections
+    /// of a pool are out, how much waits in a queue of its own.
+    numbers: Bound<fn() -> List<Number>>,
+}
+
+fn no_numbers(unused: &i32) -> List<Number> {
+    list_new()
+}
+
+/// 1,000 tasks, and no numbers of the program.
+pub fn options() -> Options {
+    Options { tasks: 1000, numbers: bind(0, no_numbers) }
+}
+
+/// Answers looks until it ends.
+pub struct Inspector {
+    private group: task.Group,
+}
+
+impl Drop for Inspector {
+    fn drop(self: &mut Inspector) {
+        unsafe { nxinspect_watch(-1) }
+        task.stop(&self.group)
+    }
+}
+
+fn numbers_of(numbers: &Bound<fn() -> List<Number>>) -> List<Number> {
+    numbers()
+}
+
+fn answer(options: &Options, request: &mut http.Request) -> http.Response {
+    let as_json = string_eq(&request.path, &string_from("/json"))
+    if !as_json && !string_eq(&request.path, &string_from("/")) {
+        return http.text(404, "/ is a look for a person, and /json for a program")
+    }
+    if !string_eq(&request.method, &string_from("GET")) {
+        return http.status_only(405)
+    }
+    let mut look = look(options.tasks)
+    // A failure of the program's function is its own: the look goes on.
+    match task.attempt(&options.numbers, numbers_of) {
+        Result.Ok(numbers) => look.numbers = numbers,
+        Result.Err(_) => {},
+    }
+    if as_json {
+        return http.json_response(200, &to_json(&look))
+    }
+    http.respond(200, "text/plain; charset=utf-8", text(&look))
+}
+
+struct Answering {
+    listener: net.Listener,
+    handler: Bound<fn(&mut http.Request) -> http.Response>,
+}
+
+// The most that ask at once: one more waits to be accepted.
+const ASKING: i32 = 8
+
+struct One {
+    conn: net.Conn,
+    handler: Bound<fn(&mut http.Request) -> http.Response>,
+}
+
+fn serve_one(one: One) {
+    let mut limits = http.limits()
+    limits.idle_time = 5 * time.SECOND
+    http.serve(one.conn, &one.handler, &limits)
+}
+
+fn accept_all(answering: Answering) {
+    let label = string_from("answers looks")
+    task.label(&label)
+    let asking = task.group()
+    while !task.stopped() {
+        match net.accept(&answering.listener, -1) {
+            Result.Ok(conn) => {
+                task.start_with(&asking, One { conn: conn, handler: clone(&answering.handler) }, serve_one)
+                while task.running(&asking) >= ASKING && !task.stopped() {
+                    time.sleep(10 * time.MILLISECOND)
+                }
+            },
+            // Out of descriptors, as a rule: there may be one again soon.
+            Result.Err(_) => time.sleep(100 * time.MILLISECOND),
+        }
+    }
+}
+
+/// Answers looks on the file at `path` (see `net.listen_local`) in a task of
+/// its own, until what it returns ends: over HTTP, `/` for a person and
+/// `/json` for a program. An error if the file cannot be made.
+pub fn open(path: &String) -> Result<Inspector, io.Error> {
+    open_with(path, options())
+}
+
+/// `open`, with what `options` says.
+pub fn open_with(path: &String, options: Options) -> Result<Inspector, io.Error> {
+    let listener = net.listen_local(path)?
+    let group = task.group()
+    if !task.start_with(&group, Answering { listener: listener, handler: bind(options, answer) }, accept_all) {
+        return Result.Err(io.Error { code: 0, message: string_from("the system gave no room for a task") })
+    }
+    unsafe { nxinspect_watch(1) }
+    Result.Ok(Inspector { group: group })
+}

@@ -48,6 +48,7 @@ import "std/time"
 
 extern "../task.c" "pthread" fn nxtask_report(what: Ptr, message: Ptr)
 extern "../net.c" "pthread" fn nxnet_let_others()
+extern "../net.c" "pthread" fn nxnet_queue(by: i32)
 extern "../net.c" "pthread" fn nxnet_arrived(fd: i32) -> i32
 extern "../net.c" "pthread" fn nxnet_timeout_code() -> i32
 extern "../net.c" "pthread" fn nxnet_stopped_code() -> i32
@@ -249,6 +250,22 @@ struct Waiting {
     desk: Shared<Desk>,
     before: Option<Handle<Waiting>>,
     after: Option<Handle<Waiting>>,
+    counted: Counted,
+}
+
+// One of those that `net.queued_requests` counts, as long as it is in the
+// queue, however it leaves.
+struct Counted {}
+
+impl Drop for Counted {
+    fn drop(self: &mut Counted) {
+        unsafe { nxnet_queue(-1) }
+    }
+}
+
+fn counted() -> Counted {
+    unsafe { nxnet_queue(1) }
+    Counted {}
 }
 
 // The jobs that wait, in the order they came. A connection can take one
@@ -356,7 +373,7 @@ struct Taken {
 
 fn queue_job(queue: &mut Queue, queued: Queued) -> Placed {
     let last = queue.last
-    let at = arena_add(&mut queue.waiting, Waiting { job: queued.job, desk: queued.desk, before: last, after: Option.None })
+    let at = arena_add(&mut queue.waiting, Waiting { job: queued.job, desk: queued.desk, before: last, after: Option.None, counted: counted() })
     match last {
         Option.Some(last) => queue.waiting[last].after = Option.Some(at),
         Option.None => queue.first = Option.Some(at),
