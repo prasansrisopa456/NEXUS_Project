@@ -198,6 +198,7 @@ Rules fixed by the v0.2 implementation so far:
 - a value of a type parameter `T` can be moved, passed on, stored, and returned, and the built-in functions `equal`, `hash`, `compare`, `clone`, and `to_string` take a borrow of it; the methods of the traits that `T` names as bounds can be called on it, and nothing else can be done with the value;
 - the target of `as` is a plain type name, so `a as i32 < b` is a comparison;
 - `List<T>` is the built-in growable list, and `xs[i]` names its element at index `i`, an `i32` counted from zero;
+- a `String` has at most 2,147,483,647 bytes and a `List<T>` at most as many elements, the largest `i32`; one that would become longer ends the program, as running out of memory does;
 - `Arena<T>` is the built-in region: it owns values of type `T`, `arena_add` gives a `Handle<T>` for a value, and `arena[handle]` names the value; a handle is copied freely and compared with `==`, and using a handle whose value was removed stops the program;
 - `Shared<T>` is a value with a count of its owners: `shared_new(value)` makes one, `clone` gives another owner, and `*shared` names the value, which can be read and borrowed but not moved out; writing through a `Shared` first gives the writer its own copy of the value if there are other owners, so no owner changes what another sees;
 - `extern fn name(params) -> result` declares a function written in C, optionally with headers, libraries, and C files in quotes after `extern`; its parameters and result are `i32`, `i64`, `f64`, `bool`, the address type `Ptr`, structs of these, or a `str` parameter, its parameters can end with `...`, it can end with `= "C expression"` to compute that in place of a call, and it can be called only inside an `unsafe { ... }` block; the built-in trait `CType` is the bound for the types that C has too; `fn_ptr(name)` gives C code the address of a NEXUS function to call;
@@ -1890,7 +1891,7 @@ The cause of the gap on `parse`, measured by timing the two halves of the progra
 - the check of the index costs 4% of that loop. The checks for overflow in `value = value * 10 + digit` cost the rest: without them the loop takes 242 ms for 50 passes where Rust takes 251. With them the path of a digit has about twice the instructions and a second taken branch;
 - removing the checks while clang is free to rewrite the loop without branches made it twice as slow, so the first reading of that experiment was wrong, and it shows how much the shape of this loop depends on its branches;
 - what was changed: a product with a constant, `x * 10`, is tested by comparing `x` with the range of values whose product fits, and then multiplied without a check. The loop is 3% faster, and the whole program by less than a run differs from the next. 616 products at the ends of those ranges, for `i32` and `i64` and for positive and negative constants, give the result or the panic that exact arithmetic says, and 4 programs in `tests/run` keep that (238 there now);
-- what was tried and taken back: telling clang that the length of a string or a list fits in an `i32`, so that it drops the check of an index in a loop that stays below the length. It made the loop another 8% faster, but it needs the runtime to stop a string or a list from growing past that length, and that test in the function that grows a string made `alloc` 3% slower; `sort` and `graph` did not change. It is worth another look with a guard that is not on that path;
+- what was tried and taken back: telling clang that the length of a string or a list fits in an `i32`, so that it drops the check of an index in a loop that stays below the length. It made the loop another 8% faster, but it needs the runtime to stop a string or a list from growing past that length, and that test in the function that grows a string made `alloc` 3% slower; `sort` and `graph` did not change. It is worth another look with a guard that is not on that path (done on 2026-12-30: "Loops that compute" at the end of this document);
 - what is left is the price of stopping on overflow. It can be lowered only by proving that a value cannot overflow, which needs an analysis of ranges that the compiler does not have, or by giving the language arithmetic that wraps, which is a decision about the language and not about the compiler.
 
 Fourth measurement, the first on Linux x86-64: the benchmark workflow on a machine of CI (AMD EPYC 9V74, clang 21.1.8, rustc 1.100.1, Go 1.26.12), at commit `c1f44bb`, 10 runs. The results are in `benchmarks/results/linux-x86-64`.
@@ -1942,7 +1943,7 @@ What it gained was measured with the IR of each program as the compiler wrote it
 The rest of the stage: a run from `master` on Linux, values that come and go in an arena, a server, and the time to compile.
 
 - **The five programs on Linux x86-64 from `master`** (commit `e857d6b`, AMD EPYC 7763, clang 21, 10 runs): against Rust, `parse` 0.98, `sort` 1.05, `hashmap` 0.82, `alloc` 0.63, `graph` 1.12. The results are in `benchmarks/results/linux-x86-64`, in place of those of the first run. The same workflow now runs on macOS too, where it had failed for want of Go;
-- **`churn`, a sixth program**: 200,000 values stay in an arena while 5,000,000 times one is removed, another is read through its handle, and a new one is added in the slot that became free. The Rust program keeps its values in a vector of slots with a list of the free ones and uses an index, without a generation; the Go program uses pointers and its garbage collector. On the Apple M4 Max NEXUS took 50 ms against 22 ms for Rust, 2.25 times as long. The cause was that `arena_remove`, and `arena_add` when there is a free slot, were calls into the runtime; only adding at the end was inline. Both are inline now, with the same checks, and the program takes 29 ms, **1.31 times Rust**, and 0.47 times Go. What is left is the check for overflow and not the handle: the Rust program built with `-C overflow-checks=on` takes 28.2 ms and the NEXUS program 28.2 ms, medians of 25 runs each. So a generation in every slot, checked at every use and raised at every removal, costs nothing that can be measured here against an index that is checked against the length and the state of its slot;
+- **`churn`, a sixth program**: 200,000 values stay in an arena while 5,000,000 times one is removed, another is read through its handle, and a new one is added in the slot that became free. The Rust program keeps its values in a vector of slots with a list of the free ones and uses an index, without a generation; the Go program uses pointers and its garbage collector. On the Apple M4 Max NEXUS took 50 ms against 22 ms for Rust, 2.25 times as long. The cause was that `arena_remove`, and `arena_add` when there is a free slot, were calls into the runtime; only adding at the end was inline. Both are inline now, with the same checks, and the program takes 29 ms, **1.31 times Rust**, and 0.47 times Go. What is left is the check for overflow and not the handle: the Rust program built with `-C overflow-checks=on` takes 28.2 ms and the NEXUS program 28.2 ms, medians of 25 runs each. So a generation in every slot, checked at every use and raised at every removal, costs nothing that can be measured here against an index that is checked against the length and the state of its slot. (Found on 2026-12-30: that the two took the same time was chance. It was not the check for overflow; see "Loops that compute" at the end of this document. The program takes 21 ms now);
 - **the HTTP server** of `examples/http` (since moved to `std/net/http`, and measured again in "The production plan, third part" below) against a server in Rust written the same way (the standard library, a thread for every connection, the same headers) and one in Go with `net/http`. `benchmarks/http/load` asks for `/hello?name=NEXUS` from 16 connections on the same machine and checks every answer. Medians of 5 rounds on the Apple M4 Max:
 
 | Server | Connections kept open | A new connection each | Memory after | Executable |
@@ -1963,7 +1964,7 @@ The rest of the stage: a run from `master` on Linux, values that come and go in 
   The compiler takes 1.2 s for 260,000 lines, and 94% of a whole build is `clang -O2` on the IR, as one module on one core. The measurement found a fault first: checking 800 units took 7 s, and four times as long for twice the size, because the lowering to NEXUS IR read the text from its start to find the line of every statement. It now builds a table of the lines once (`diag::Lines`), and the same check takes 0.17 s. There is no build without optimization and none of a part of a program; both would matter more than the speed of the compiler itself for a program of this size. (Since 2026-12-29 there are both: `--quick`, and a file this large is compiled in parts, several at once. The numbers of that day are in `README.md`.)
 
 What this stage leaves open:
-- on Apple Silicon NEXUS is behind Rust on `parse` (28%), `churn` (31%), and `sort` (8%). On the first two the cause was looked for and was the check for overflow both times; on `sort` it was not looked for. The handles are inside the limit of the kill criterion on the walk and on values that come and go, and outside it on `graph` as a whole on some x86-64 processors, where the setup touches 1.6 times the memory of Rust's;
+- on Apple Silicon NEXUS is behind Rust on `parse` (28%), `churn` (31%), and `sort` (8%). On the first two the cause was looked for and was the check for overflow both times; on `sort` it was not looked for. (Since 2026-12-30 it is 4 to 8% behind on `parse`, 7% on `churn`, and ahead on `sort`.) The handles are inside the limit of the kill criterion on the walk and on values that come and go, and outside it on `graph` as a whole on some x86-64 processors, where the setup touches 1.6 times the memory of Rust's;
 - what state of the processor slows the first milliseconds of the walk on Apple Silicon;
 - all of it is small programs and one small server, on machines that were at hand. No program in NEXUS is large enough to say how the language holds up there.
 
@@ -2428,6 +2429,38 @@ The owner asked for connections to MySQL, Redis, and the most used services of A
 - **Not built:** connections kept open to AWS, so every request pays for a TLS handshake; upload of S3 in parts; `~/.aws/credentials`; the web identity of EKS (IRSA); pipelines, the cluster protocol, and Sentinel of Redis; a review by anyone outside the project.
 - Tests: 222 in `std/`, 17 in `packages/jwt`, 23 in `packages/sqlite`, 11 in `packages/postgres`, and 39 examples in the four guides.
 
+### Loops that compute
+
+The third part of the tuning of speed, on 2026-12-30. `parse`, `churn`, and `sort` were the programs on which NEXUS was behind Rust. No check was taken out: a program that went over the largest number, past the end of a list, or to a value that is gone still stops at the same line.
+
+**What was wrong in the account above.** Rust with its own checks for overflow took as long as NEXUS on `churn`, and that was read as "the gap is the checks". With the checks taken out of the IR of NEXUS by hand, `churn` was no faster and `parse` twice as slow, because clang then wrote its loop without branches. So what was left to gain was not the price of a check, but what the optimizer did not know.
+
+**What was changed.**
+
+- **A length is from 0 to 2147483647.** The loads of a length say so, and the runtime keeps it: a string or a list that would become longer ends the program. With it, a comparison that the program does before an index takes the place of the check of the index. Until then a string of 2^31 bytes had a negative length, which was a fault. The test is in a function of its own that is hardly ever called; inside the function that makes a string larger it cost `alloc` 4 to 5%.
+- **A product with a positive constant** is one comparison as unsigned numbers for all that is from 0 to the largest that fits. Only what is outside is looked at again, for negative numbers. Those cost what they did.
+- **A value that goes into a list or an arena stays in registers.** The slow way, where the runtime makes room, got the address of the value, so the value had to be in memory on the fast way too. It gets the address of a copy now.
+- **What cannot overlap is said.** The two words in front of a value in an arena are not the head of the arena, and a value that holds no list, string, or arena is no length.
+
+**What it gave.** Medians of 25 runs in turns on the Apple M4 Max, and as many in Docker on it (Linux arm64, clang 19), against Rust:
+
+| Program | macOS, before | macOS, now | Linux arm64, before | Linux arm64, now |
+|---|---:|---:|---:|---:|
+| `parse` | 1.23x | 1.04x | 1.38x | 1.17x |
+| `sort` | 1.07x | 0.96x | 1.08x | 0.93x |
+| `churn` | 1.33x | 1.07x | 1.38x | 1.11x |
+| `hashmap` | 0.78x | 0.74x | 0.79x | 0.74x |
+| `alloc` | 0.82x | 0.82x | 0.79x | 0.79x |
+| `graph` | 0.91x | 0.90x | 0.88x | 0.88x |
+
+The numbers of Linux are from just before the copy of a value moved to its caller (below); on macOS that move changed none of the six. The HTTP server answers as many requests as before, 145,000 a second. The time to compile did not change, and the executable of `examples/http2/grpc.nx` is 2.3% smaller. x86-64 was not measured.
+
+**A fault that the tests found.** The copy was first made with an `alloca` in the function that is put inline. In a build with `--quick` its size is no constant, and programs that caught a failure crashed on macOS. The room for the copy is now a slot of the function that adds the value.
+
+**How it was checked.** Four programs in `tests/run`: products at both ends of what fits, for `i32` and `i64`; indexes next to the ends; the limit of a string; a slot of an arena that is used again at once. The suite in both modes of tasks on macOS, Debian 13, and Ubuntu 26.04; every program of `tests/run` under AddressSanitizer, optimized and with `--quick`; the tests of the standard library under both sanitizers; the eight targets of the fuzzer for 15 seconds each. The tests of the library under the sanitizers ran before the copy moved, and those of `std/net` once more after it.
+
+**What is left.** `nexus build` compiles every file of a program as a part of its own, so a small function of another file is not put inline. On `hashmap` that costs 12%. To change it has a price in the time to compile, which was not measured.
+
 ---
 
 # 21 — Competitive Assessment
@@ -2535,13 +2568,13 @@ Two of the six programs test handles. Times are against the Rust program, which 
 | peak memory of `graph` | 1.6x | 1.6x |
 
 - **Reading through a handle is inside the limit.** On the walk alone NEXUS is between 19% faster and 11% slower. The check of a generation at every step did not show as a cost on any machine once the memory of an arena was aligned to the lines of the cache.
-- **Removing and adding through handles is inside the limit once the same checks are compared.** `churn` is 31% slower than Rust, and the whole of that is the check for integer overflow, which NEXUS makes and Rust in release mode does not: with the checks turned on in Rust the two programs take the same time, to a tenth of a millisecond. The generation that is raised at every removal costs nothing that could be measured.
+- **Removing and adding through handles is inside the limit once the same checks are compared.** `churn` is 31% slower than Rust, and the whole of that is the check for integer overflow, which NEXUS makes and Rust in release mode does not: with the checks turned on in Rust the two programs take the same time, to a tenth of a millisecond. The generation that is raised at every removal costs nothing that could be measured. (Found on 2026-12-30: the gap was not the check for overflow but how a value and the head of the arena went through memory. `churn` takes 1.07 times as long as Rust now, checks and all: "Loops that compute" in `20-v0.1-scope.md`.)
 - **The whole `graph` program is outside the limit on some x86-64 processors**, at 1.23 and 1.24 times Rust on two of four. About half of the program is its setup, which is 2.6 to 3.0 times as slow as Rust's because it touches 40 MB where Rust touches 24: a slot has 8 bytes in front of the value, and the program keeps a list of handles where Rust works an index out.
 
 So the answer depends on what "handle-based regions cost" means. If it is the price of using a handle, the criterion is met. If it is the price of a program that keeps its data in an arena, the criterion is met on Apple Silicon and on two of four x86-64 processors, and missed by up to 9 points on the other two, for a reason that is memory and not checking. The header of a slot could be made smaller (4 bytes would do for a generation and a state), and that was not tried.
 
 Three more things belong here though the criterion does not ask for them:
-- the checks for integer overflow cost more than the handles do: 28% on `parse` and 31% on `churn`. That is a choice of the language, not of the memory model, and it can be revisited apart from the thesis;
+- the checks for integer overflow cost more than the handles do: 28% on `parse` and 31% on `churn`. That is a choice of the language, not of the memory model, and it can be revisited apart from the thesis. (Since 2026-12-30 it is 4 to 8% on `parse` and 7% on `churn`, with every check still there);
 - the server answers as many requests as one in Rust written the same way (0.96 and 1.02 times), with the same memory;
 - every number is from a program of some tens of lines or from one small server. They say that nothing is badly wrong. They do not say how a program of real size behaves.
 
@@ -2990,7 +3023,7 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 
 **Next, in the order that the owner gave on 2026-12-30:**
 
-1. The speed of what is there. The first part is done: tasks stay with their workers, and a server answers up to 52% more small requests than before (`31-light-tasks.md`, section 7.5). So is the second: a gRPC server answers 2.2 times as many messages in 512 open calls, which is what Go does (section 7.6 there). What is left to look at: loops that compute, where the checks for overflow cost most beside Rust.
+1. The speed of what is there. The first part is done: tasks stay with their workers, and a server answers up to 52% more small requests than before (`31-light-tasks.md`, section 7.5). So is the second: a gRPC server answers 2.2 times as many messages in 512 open calls, which is what Go does (section 7.6 there). And the third, loops that compute: against Rust `parse` went from 1.23 to 1.04 times, `churn` from 1.33 to 1.07, and `sort` from 1.07 to 0.96, with every check still there (`20-v0.1-scope.md`, "Loops that compute"). What is left to look at: small functions of other files, which are not put inline and cost `hashmap` 12%, and a gRPC call by the client, which is at 0.7 to 0.9 times Go.
 2. After 1.0: stage 4 of M12, several machines, as `08-distributed-systems.md` says. The owner decided this on 2026-12-30.
 3. M7, once a user needs it. The owner confirmed this on the same day.
 
@@ -3640,7 +3673,7 @@ A `Failure` is the text that `nxrt_panic` prints today, with the file and the li
 
 These still end the program, because no boundary can be trusted after them:
 
-- out of memory, a stack that overflows, and a system that gives no random bytes (`std/crypto/rand.c` calls `abort`);
+- out of memory, a string or a list that would be longer than 2147483647, a stack that overflows, and a system that gives no random bytes (`std/crypto/rand.c` calls `abort`);
 - a failure inside a `Drop`, on the way out of another failure or not (stage 3 widened this: a value is never left half destroyed);
 - a failure in NEXUS code that C called back, since the C in between cannot be left this way;
 - a failure in `main`, outside `attempt`.

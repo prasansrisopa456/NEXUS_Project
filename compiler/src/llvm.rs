@@ -513,18 +513,39 @@ fn inline_runtime() -> String {
     message("string", "string index out of range");
     message("handle", "the value of this handle is not in the arena");
     out.push_str(INLINE);
+    // Once more for values that hold no list, string, or arena: a copy of
+    // one never writes to a length, which the optimizer is told.
+    for name in PLAIN_FNS {
+        let begin = INLINE.find(&format!("@nxin_{name}(")).expect("it is in `INLINE`");
+        let start = INLINE[..begin].rfind("define").expect("it is defined");
+        let end = begin + INLINE[begin..].find("\n}\n").expect("it ends") + 3;
+        for line in INLINE[start..end].lines() {
+            let line = line.replace(&format!("@nxin_{name}("), &format!("@nxin_{name}_plain("));
+            let mark = if line.contains("@llvm.memcpy") { ", !tbaa !1000004" } else { "" };
+            writeln!(out, "{line}{mark}").unwrap();
+        }
+    }
     out
+}
+
+/// Functions of `INLINE` that copy a value and have a version for plain ones.
+const PLAIN_FNS: [&str; 4] = ["list_push", "list_pop", "arena_add", "arena_remove"];
+
+/// What the name of one of them ends with for values of this type.
+fn plain(types: &Types, ty: &Ty) -> &'static str {
+    if types.needs_drop(ty) { "" } else { "_plain" }
 }
 
 const INLINE: &str = r#"
 define internal ptr @nxin_list_at(ptr %list, i32 %index, i64 %size, i32 %line) alwaysinline {
 entry:
   %lenp = getelementptr inbounds %List, ptr %list, i32 0, i32 1
-  %len = load i64, ptr %lenp, !tbaa !1000003
-  %wide = sext i32 %index to i64
-  %ok = icmp ult i64 %wide, %len
+  %len = load i64, ptr %lenp, !tbaa !1000003, !range !1000007
+  %short = trunc i64 %len to i32
+  %ok = icmp ult i32 %index, %short
   br i1 %ok, label %in, label %out
 in:
+  %wide = zext i32 %index to i64
   %data = load ptr, ptr %list, !tbaa !1000003
   %offset = mul i64 %wide, %size
   %at = getelementptr inbounds i8, ptr %data, i64 %offset
@@ -536,15 +557,21 @@ out:
 
 define internal i32 @nxin_list_len(ptr %list) alwaysinline {
   %lenp = getelementptr inbounds %List, ptr %list, i32 0, i32 1
-  %len = load i64, ptr %lenp, !tbaa !1000003
+  %len = load i64, ptr %lenp, !tbaa !1000003, !range !1000007
   %short = trunc i64 %len to i32
   ret i32 %short
 }
 
-define internal void @nxin_list_push(ptr %list, ptr %value, i64 %size) alwaysinline {
+; Adds a value to a list. The runtime, which makes a list larger, gets the
+; address of a copy in `spare`: with that of the value itself, the value would
+; have to be in memory on the way through `in` too, and not only in registers.
+; The caller has the room for it. An `alloca` here would move the stack
+; pointer in a build without optimization, for which `size` is no constant:
+; programs that caught a failure then crashed on macOS.
+define internal void @nxin_list_push(ptr %list, ptr %value, ptr %spare, i64 %size) alwaysinline {
 entry:
   %lenp = getelementptr inbounds %List, ptr %list, i32 0, i32 1
-  %len = load i64, ptr %lenp, !tbaa !1000003
+  %len = load i64, ptr %lenp, !tbaa !1000003, !range !1000007
   %capp = getelementptr inbounds %List, ptr %list, i32 0, i32 2
   %cap = load i64, ptr %capp, !tbaa !1000003
   %room = icmp slt i64 %len, %cap
@@ -558,14 +585,15 @@ in:
   store i64 %next, ptr %lenp, !tbaa !1000003
   ret void
 grow:
-  call void @nxrt_list_push(ptr %list, ptr %value, i64 %size)
+  call void @llvm.memcpy.p0.p0.i64(ptr %spare, ptr %value, i64 %size, i1 false)
+  call void @nxrt_list_push(ptr %list, ptr %spare, i64 %size)
   ret void
 }
 
 define internal void @nxin_list_pop(ptr %list, ptr %result, i64 %size, i32 %line) alwaysinline {
 entry:
   %lenp = getelementptr inbounds %List, ptr %list, i32 0, i32 1
-  %len = load i64, ptr %lenp, !tbaa !1000003
+  %len = load i64, ptr %lenp, !tbaa !1000003, !range !1000007
   %empty = icmp eq i64 %len, 0
   br i1 %empty, label %out, label %in
 in:
@@ -583,7 +611,7 @@ out:
 
 define internal i32 @nxin_string_len(ptr %s) alwaysinline {
   %lenp = getelementptr inbounds %String, ptr %s, i32 0, i32 1
-  %len = load i64, ptr %lenp, !tbaa !1000003
+  %len = load i64, ptr %lenp, !tbaa !1000003, !range !1000007
   %short = trunc i64 %len to i32
   ret i32 %short
 }
@@ -591,11 +619,12 @@ define internal i32 @nxin_string_len(ptr %s) alwaysinline {
 define internal i32 @nxin_string_byte(ptr %s, i32 %index, i32 %line) alwaysinline {
 entry:
   %lenp = getelementptr inbounds %String, ptr %s, i32 0, i32 1
-  %len = load i64, ptr %lenp, !tbaa !1000003
-  %wide = sext i32 %index to i64
-  %ok = icmp ult i64 %wide, %len
+  %len = load i64, ptr %lenp, !tbaa !1000003, !range !1000007
+  %short = trunc i64 %len to i32
+  %ok = icmp ult i32 %index, %short
   br i1 %ok, label %in, label %out
 in:
+  %wide = zext i32 %index to i64
   %data = load ptr, ptr %s, !tbaa !1000003
   %at = getelementptr inbounds i8, ptr %data, i64 %wide
   %byte = load i8, ptr %at
@@ -610,7 +639,7 @@ define internal void @nxin_string_push(ptr %s, i32 %byte, i32 %line) alwaysinlin
 entry:
   %small = icmp ult i32 %byte, 256
   %lenp = getelementptr inbounds %String, ptr %s, i32 0, i32 1
-  %len = load i64, ptr %lenp, !tbaa !1000003
+  %len = load i64, ptr %lenp, !tbaa !1000003, !range !1000007
   %capp = getelementptr inbounds %String, ptr %s, i32 0, i32 2
   %cap = load i64, ptr %capp, !tbaa !1000003
   %room = icmp slt i64 %len, %cap
@@ -638,7 +667,7 @@ slow:
 define internal void @nxin_string_push_text(ptr %s, ptr %text, i64 %count) alwaysinline {
 entry:
   %lenp = getelementptr inbounds %String, ptr %s, i32 0, i32 1
-  %len = load i64, ptr %lenp, !tbaa !1000003
+  %len = load i64, ptr %lenp, !tbaa !1000003, !range !1000007
   %capp = getelementptr inbounds %String, ptr %s, i32 0, i32 2
   %cap = load i64, ptr %capp, !tbaa !1000003
   %next = add i64 %len, %count
@@ -665,7 +694,7 @@ entry:
   %high = lshr i64 %handle, 32
   %generation = trunc i64 %high to i32
   %lenp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 1
-  %len = load i32, ptr %lenp, !tbaa !1000003
+  %len = load i32, ptr %lenp, !tbaa !1000003, !range !1000008
   %inside = icmp ult i32 %index, %len
   br i1 %inside, label %look, label %none
 look:
@@ -675,9 +704,9 @@ look:
   %wide = zext i32 %index to i64
   %offset = mul i64 %wide, %stride
   %slot = getelementptr inbounds i8, ptr %data, i64 %offset
-  %found = load i32, ptr %slot, !tbaa !1000003
+  %found = load i32, ptr %slot, !tbaa !1000006
   %linkp = getelementptr inbounds i8, ptr %slot, i64 4
-  %link = load i32, ptr %linkp, !tbaa !1000003
+  %link = load i32, ptr %linkp, !tbaa !1000006
   %same = icmp eq i32 %found, %generation
   %full = icmp eq i32 %link, -2
   %ok = and i1 %same, %full
@@ -706,12 +735,12 @@ define internal zeroext i1 @nxin_arena_has(ptr %arena, i64 %handle, i64 %size) a
   ret i1 %present
 }
 
-define internal i64 @nxin_arena_add(ptr %arena, ptr %value, i64 %size) alwaysinline {
+define internal i64 @nxin_arena_add(ptr %arena, ptr %value, ptr %spare, i64 %size) alwaysinline {
 entry:
   %freep = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 3
   %free = load i32, ptr %freep, !tbaa !1000003
   %lenp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 1
-  %len = load i32, ptr %lenp, !tbaa !1000003
+  %len = load i32, ptr %lenp, !tbaa !1000003, !range !1000008
   %capp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 2
   %cap = load i32, ptr %capp, !tbaa !1000003
   %countp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 4
@@ -728,14 +757,14 @@ in:
   %wide = zext i32 %len to i64
   %offset = mul i64 %wide, %stride
   %slot = getelementptr inbounds i8, ptr %data, i64 %offset
-  store i32 1, ptr %slot, !tbaa !1000003
+  store i32 1, ptr %slot, !tbaa !1000006
   %linkp = getelementptr inbounds i8, ptr %slot, i64 4
-  store i32 -2, ptr %linkp, !tbaa !1000003
+  store i32 -2, ptr %linkp, !tbaa !1000006
   %at = getelementptr inbounds i8, ptr %slot, i64 8
   call void @llvm.memcpy.p0.p0.i64(ptr %at, ptr %value, i64 %size, i1 false)
   %next = add i32 %len, 1
   store i32 %next, ptr %lenp, !tbaa !1000003
-  %count = load i32, ptr %countp, !tbaa !1000003
+  %count = load i32, ptr %countp, !tbaa !1000003, !range !1000008
   %more = add i32 %count, 1
   store i32 %more, ptr %countp, !tbaa !1000003
   %handle = or i64 %wide, 4294967296
@@ -747,14 +776,14 @@ again:
   %awide = zext i32 %free to i64
   %aoffset = mul i64 %awide, %stride
   %aslot = getelementptr inbounds i8, ptr %adata, i64 %aoffset
-  %ageneration = load i32, ptr %aslot, !tbaa !1000003
+  %ageneration = load i32, ptr %aslot, !tbaa !1000006
   %alinkp = getelementptr inbounds i8, ptr %aslot, i64 4
-  %afollowing = load i32, ptr %alinkp, !tbaa !1000003
+  %afollowing = load i32, ptr %alinkp, !tbaa !1000006
   store i32 %afollowing, ptr %freep, !tbaa !1000003
-  store i32 -2, ptr %alinkp, !tbaa !1000003
+  store i32 -2, ptr %alinkp, !tbaa !1000006
   %aat = getelementptr inbounds i8, ptr %aslot, i64 8
   call void @llvm.memcpy.p0.p0.i64(ptr %aat, ptr %value, i64 %size, i1 false)
-  %acount = load i32, ptr %countp, !tbaa !1000003
+  %acount = load i32, ptr %countp, !tbaa !1000003, !range !1000008
   %amore = add i32 %acount, 1
   store i32 %amore, ptr %countp, !tbaa !1000003
   %ahigh = zext i32 %ageneration to i64
@@ -763,7 +792,8 @@ again:
   ret i64 %ahandle
 slow:
   ; No room: the runtime makes the arena larger.
-  %result = call i64 @nxrt_arena_add(ptr %arena, ptr %value, i64 %size)
+  call void @llvm.memcpy.p0.p0.i64(ptr %spare, ptr %value, i64 %size, i1 false)
+  %result = call i64 @nxrt_arena_add(ptr %arena, ptr %spare, i64 %size)
   ret i64 %result
 }
 
@@ -775,17 +805,17 @@ entry:
   %value = call ptr @nxin_arena_at(ptr %arena, i64 %handle, i64 %size, i32 %line)
   call void @llvm.memcpy.p0.p0.i64(ptr %out, ptr %value, i64 %size, i1 false)
   %slot = getelementptr inbounds i8, ptr %value, i64 -8
-  %generation = load i32, ptr %slot, !tbaa !1000003
+  %generation = load i32, ptr %slot, !tbaa !1000006
   %later = add i32 %generation, 1
-  store i32 %later, ptr %slot, !tbaa !1000003
+  store i32 %later, ptr %slot, !tbaa !1000006
   %freep = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 3
   %free = load i32, ptr %freep, !tbaa !1000003
   %linkp = getelementptr inbounds i8, ptr %value, i64 -4
-  store i32 %free, ptr %linkp, !tbaa !1000003
+  store i32 %free, ptr %linkp, !tbaa !1000006
   %index = trunc i64 %handle to i32
   store i32 %index, ptr %freep, !tbaa !1000003
   %countp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 4
-  %count = load i32, ptr %countp, !tbaa !1000003
+  %count = load i32, ptr %countp, !tbaa !1000003, !range !1000008
   %fewer = add i32 %count, -1
   store i32 %fewer, ptr %countp, !tbaa !1000003
   ret void
@@ -793,7 +823,7 @@ entry:
 
 define internal i32 @nxin_arena_len(ptr %arena) alwaysinline {
   %countp = getelementptr inbounds %Arena, ptr %arena, i32 0, i32 4
-  %count = load i32, ptr %countp, !tbaa !1000003
+  %count = load i32, ptr %countp, !tbaa !1000003, !range !1000008
   ret i32 %count
 }
 
@@ -813,6 +843,19 @@ define internal i32 @nxin_arena_len(ptr %arena) alwaysinline {
 !1000002 = !{!"value", !1000000, i64 0}
 !1000003 = !{!1000001, !1000001, i64 0}
 !1000004 = !{!1000002, !1000002, i64 0}
+; The two words in front of a value of an arena, which are not those of the
+; arena itself: a slot that is given back does not move the arena.
+!1000005 = !{!"slot", !1000000, i64 0}
+!1000006 = !{!1000005, !1000005, i64 0}
+; A length is from 0 to 2147483647: the runtime ends a program that goes
+; over it (`MOST` in `runtime.c`). With this, a comparison with the length
+; that the program does before an index takes the place of the check of the
+; index, and an index that was checked can be counted up without another
+; check. A capacity can be below 0, which marks a part of a string.
+!1000007 = !{i64 0, i64 2147483648}
+!1000008 = !{i32 0, i32 -2147483648}
+; A branch that is hardly ever taken.
+!1000009 = !{!"branch_weights", i32 1, i32 2000}
 "#;
 
 /// Functions of `RUNTIME_FNS` that have a version in `INLINE`.
@@ -1232,6 +1275,8 @@ struct Gen<'a> {
     body: String,
     /// Slots that the function being generated needs besides its locals.
     allocas: String,
+    /// Those of them that `spare` made, by the type of their value.
+    spares: HashMap<String, String>,
     counter: usize,
     /// Source line of the statement being generated, for run-time traps.
     line: usize,
@@ -1264,6 +1309,7 @@ impl<'a> Gen<'a> {
             strings: HashMap::new(),
             body: String::new(),
             allocas: String::new(),
+            spares: HashMap::new(),
             counter: 0,
             line: 0,
             external,
@@ -1492,6 +1538,18 @@ impl<'a> Gen<'a> {
         name
     }
 
+    /// The one slot of the function being generated that a value of this
+    /// type is copied to when a list or an arena has no room for it.
+    fn spare(&mut self, ty: &Ty) -> String {
+        let ty = ll(ty);
+        if let Some(name) = self.spares.get(&ty) {
+            return name.clone();
+        }
+        let name = self.slot(&ty);
+        self.spares.insert(ty, name.clone());
+        name
+    }
+
     fn trap_if(&mut self, cond: &str, message: &str, line: usize) {
         let msg = self.cstr(message);
         let (trap, ok) = (self.fresh("trap"), self.fresh("ok"));
@@ -1505,6 +1563,7 @@ impl<'a> Gen<'a> {
     fn function(&mut self, f: &Function) -> String {
         self.body.clear();
         self.allocas.clear();
+        self.spares.clear();
         self.counter = 0;
         self.held = (0, 0);
         self.pads.clear();
@@ -1723,8 +1782,8 @@ impl<'a> Gen<'a> {
             // The list is the first parameter. Only `list_new` has none,
             // and what it returns is the list: a function that takes a
             // list of lists returns a list too, which is an element.
-            let element = match (sig.params.first(), &sig.ret) {
-                (Some(Ty::List(element)), _) | (None, Ty::List(element)) => size_of(element),
+            let (element, plain) = match (sig.params.first(), &sig.ret) {
+                (Some(Ty::List(element)), _) | (None, Ty::List(element)) => (size_of(element), plain(self.types, element)),
                 _ => unreachable!("every list function takes or returns a list"),
             };
             let list = match args.first() {
@@ -1739,9 +1798,11 @@ impl<'a> Gen<'a> {
                         unreachable!("lowering stores the new element in a local")
                     };
                     let (value, _) = self.place(f, value);
-                    self.emit(format!("call void @nxin_list_push(ptr {list}, ptr {value}, i64 {element})"));
+                    let Some(Ty::List(ty)) = sig.params.first() else { unreachable!("`list_push` takes a list") };
+                    let spare = self.spare(ty);
+                    self.emit(format!("call void @nxin_list_push{plain}(ptr {list}, ptr {value}, ptr {spare}, i64 {element})"));
                 }
-                "list_pop" => self.emit(format!("call void @nxin_list_pop(ptr {list}, ptr {out}, i64 {element}, i32 {line})")),
+                "list_pop" => self.emit(format!("call void @nxin_list_pop{plain}(ptr {list}, ptr {out}, i64 {element}, i32 {line})")),
                 "list_remove" => {
                     let (index, _) = self.operand(f, &args[1]);
                     self.emit(format!("call void @nxrt_list_remove(ptr {list}, ptr {out}, i32 {index}, i64 {element}, i32 {line})"));
@@ -1756,14 +1817,14 @@ impl<'a> Gen<'a> {
                     let (b, _) = self.operand(f, &args[2]);
                     // Both indexes are checked, then the two elements change places.
                     let Some(Ty::List(ty)) = sig.params.first() else { unreachable!("`list_swap` takes a list") };
-                    let ty = ll(ty);
+                    let (ty, mark) = (ll(ty), if plain.is_empty() { "" } else { ", !tbaa !1000004" });
                     let (first, second, x, y) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
                     self.emit(format!("{first} = call ptr @nxin_list_at(ptr {list}, i32 {a}, i64 {element}, i32 {line})"));
                     self.emit(format!("{second} = call ptr @nxin_list_at(ptr {list}, i32 {b}, i64 {element}, i32 {line})"));
-                    self.emit(format!("{x} = load {ty}, ptr {first}"));
-                    self.emit(format!("{y} = load {ty}, ptr {second}"));
-                    self.emit(format!("store {ty} {y}, ptr {first}"));
-                    self.emit(format!("store {ty} {x}, ptr {second}"));
+                    self.emit(format!("{x} = load {ty}, ptr {first}{mark}"));
+                    self.emit(format!("{y} = load {ty}, ptr {second}{mark}"));
+                    self.emit(format!("store {ty} {y}, ptr {first}{mark}"));
+                    self.emit(format!("store {ty} {x}, ptr {second}{mark}"));
                 }
             }
             return None;
@@ -1795,8 +1856,8 @@ impl<'a> Gen<'a> {
             return Some(result);
         }
         if let Some(base) = arena_fn(name) {
-            let element = match (&sig.ret, sig.params.first()) {
-                (Ty::Arena(element), _) | (_, Some(Ty::Arena(element))) => size_of(element),
+            let (element, plain) = match (&sig.ret, sig.params.first()) {
+                (Ty::Arena(element), _) | (_, Some(Ty::Arena(element))) => (size_of(element), plain(self.types, element)),
                 _ => unreachable!("every arena function takes or returns an arena"),
             };
             let arena = match args.first() {
@@ -1812,12 +1873,14 @@ impl<'a> Gen<'a> {
                         unreachable!("lowering stores the new value in a local")
                     };
                     let (value, _) = self.place(f, value);
-                    self.emit(format!("{result} = call i64 @nxin_arena_add(ptr {arena}, ptr {value}, i64 {element})"));
+                    let Some(Ty::Arena(ty)) = sig.params.first() else { unreachable!("`arena_add` takes an arena") };
+                    let spare = self.spare(ty);
+                    self.emit(format!("{result} = call i64 @nxin_arena_add{plain}(ptr {arena}, ptr {value}, ptr {spare}, i64 {element})"));
                     return Some(result);
                 }
                 "arena_remove" => {
                     let (handle, _) = self.operand(f, &args[1]);
-                    self.emit(format!("call void @nxin_arena_remove(ptr {arena}, ptr {out}, i64 {handle}, i64 {element}, i32 {line})"));
+                    self.emit(format!("call void @nxin_arena_remove{plain}(ptr {arena}, ptr {out}, i64 {handle}, i64 {element}, i32 {line})"));
                 }
                 "arena_has" => {
                     let (handle, _) = self.operand(f, &args[1]);
@@ -1994,7 +2057,8 @@ impl<'a> Gen<'a> {
             self.emit(format!("{returned} = call zeroext i1 @nxrt_attempt(ptr {trampoline}, ptr {context}, ptr {failure})"));
             self.emit(format!("br i1 {returned}, label %{keep}, label %{done}"));
             writeln!(self.body, "{keep}:").unwrap();
-            self.emit(format!("call void @nxin_list_push(ptr {list}, ptr {result}, i64 {})", size_of(&returns)));
+            let spare = self.spare(&returns);
+            self.emit(format!("call void @nxin_list_push(ptr {list}, ptr {result}, ptr {spare}, i64 {})", size_of(&returns)));
             self.emit(format!("br label %{done}"));
             writeln!(self.body, "{done}:").unwrap();
             return None;
@@ -2414,6 +2478,23 @@ let converts = matches!(name.as_str(), "string_to_float" | "string_to_int")
         let (from, to) = if factor > 0 { (min, max) } else { (max, min) };
         let lowest = (-floor(-from, factor)).max(min);
         let highest = floor(to, factor).min(max);
+        if factor > 0 {
+            // Most numbers are from 0 to `highest`, which is one comparison
+            // as unsigned numbers. The others are looked at again.
+            let (big, low, positive, outside, value) = (self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp());
+            let (far, near) = (self.fresh("far"), self.fresh("near"));
+            self.emit(format!("{big} = icmp ugt {t} {x}, {highest}"));
+            self.emit(format!("br i1 {big}, label %{far}, label %{near}, !prof !1000009"));
+            writeln!(self.body, "{far}:").unwrap();
+            self.emit(format!("{low} = icmp slt {t} {x}, {lowest}"));
+            self.emit(format!("{positive} = icmp sgt {t} {x}, -1"));
+            self.emit(format!("{outside} = or i1 {low}, {positive}"));
+            self.trap_if(&outside, "integer overflow", line);
+            self.emit(format!("br label %{near}"));
+            writeln!(self.body, "{near}:").unwrap();
+            self.emit(format!("{value} = mul nsw {t} {x}, {factor}"));
+            return Some(value);
+        }
         // `x - lowest`, as an unsigned number, is at most `highest - lowest`.
         // A constant is written as the signed number with the same bits.
         let signed = |value: i128| if value > max { value - (1i128 << bits) } else { value };

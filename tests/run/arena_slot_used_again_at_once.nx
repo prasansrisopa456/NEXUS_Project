@@ -1,0 +1,80 @@
+// A value that is added right after one was removed goes into the same slot.
+// The compiler may then leave out the way through the list of free slots,
+// and the generation, the count, and the handles have to be as if it had not.
+//
+// expect: 1000
+// expect: 0 old handles are good
+// expect: 500500
+// expect: 3
+// expect: true false true
+// expect: 30 40 50
+
+struct Item {
+    id: i64,
+    weight: i64,
+}
+
+struct Named {
+    name: String,
+    items: List<i32>,
+}
+
+fn one(value: i32) -> List<i32> {
+    let mut list = list_new()
+    list_push(&mut list, value)
+    list
+}
+
+fn main() {
+    let mut items = arena_new()
+    let mut handles = list_new()
+    for i in 0..1000 {
+        list_push(&mut handles, arena_add(&mut items, Item { id: i as i64, weight: 1 }))
+    }
+    let mut old = list_new()
+    for round in 0..5000 {
+        let at = round * 7 % 1000
+        let gone = handles[at]
+        let was = arena_remove(&mut items, gone)
+        list_push(&mut old, gone)
+        handles[at] = arena_add(&mut items, Item { id: was.id + 1, weight: was.weight })
+    }
+    print(arena_len(&items))
+    let mut good = 0
+    for handle in &old {
+        if arena_has(&items, handle) {
+            good += 1
+        }
+    }
+    let mut line = to_string(&good)
+    string_push_str(&mut line, " old handles are good")
+    print(&line)
+    let mut sum: i64 = 0
+    for handle in &handles {
+        sum += items[handle].id + items[handle].weight - 5
+    }
+    // Each was replaced five times: `i + 5 + 1 - 5`.
+    print(sum)
+
+    // Two free slots, and values that own memory.
+    let mut named = arena_new()
+    let a = arena_add(&mut named, Named { name: to_string(&"a"), items: one(10) })
+    let b = arena_add(&mut named, Named { name: to_string(&"b"), items: one(20) })
+    let c = arena_add(&mut named, Named { name: to_string(&"c"), items: one(30) })
+    arena_remove(&mut named, a)
+    arena_remove(&mut named, b)
+    let d = arena_add(&mut named, Named { name: to_string(&"d"), items: one(40) })
+    let e = arena_add(&mut named, Named { name: to_string(&"e"), items: one(50) })
+    print(arena_len(&named))
+    let mut has = to_string(&arena_has(&named, c))
+    string_push_str(&mut has, if arena_has(&named, a) || arena_has(&named, b) { " true" } else { " false" })
+    string_push_str(&mut has, if arena_has(&named, d) && arena_has(&named, e) { " true" } else { " false" })
+    print(&has)
+    let mut numbers = string_new()
+    string_push_int(&mut numbers, named[c].items[0] as i64)
+    string_push(&mut numbers, ' ')
+    string_push_int(&mut numbers, named[d].items[0] as i64)
+    string_push(&mut numbers, ' ')
+    string_push_int(&mut numbers, named[e].items[0] as i64)
+    print(&numbers)
+}

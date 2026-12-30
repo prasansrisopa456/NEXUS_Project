@@ -29,7 +29,7 @@ A `Failure` is the text that `nxrt_panic` prints today, with the file and the li
 
 These still end the program, because no boundary can be trusted after them:
 
-- out of memory, a stack that overflows, and a system that gives no random bytes (`std/crypto/rand.c` calls `abort`);
+- out of memory, a string or a list that would be longer than 2147483647, a stack that overflows, and a system that gives no random bytes (`std/crypto/rand.c` calls `abort`);
 - a failure inside a `Drop`, on the way out of another failure or not (stage 3 widened this: a value is never left half destroyed);
 - a failure in NEXUS code that C called back, since the C in between cannot be left this way;
 - a failure in `main`, outside `attempt`.

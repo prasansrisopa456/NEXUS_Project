@@ -515,6 +515,20 @@ int32_t nxrt_str_byte(const char *text, int32_t index, int32_t line) {
     return (unsigned char)text[index];
 }
 
+// No string has more bytes, and no list more elements, than an `i32` can
+// count: lengths and indexes are `i32` in a program, and the generated code
+// tells the optimizer that a length is never larger (`INLINE` in `llvm.rs`).
+#define MOST INT32_MAX
+
+// The block of the longest string there can be. A function of its own,
+// since as a part of `reserve` it made every short string cost 1 ns more.
+static __attribute__((noinline, cold)) int64_t largest_block(int64_t needed) {
+    if (needed > MOST) {
+        nxrt_die("a string cannot have more than 2147483647 bytes", 0);
+    }
+    return (int64_t)MOST + 1;
+}
+
 static void reserve(NxString *s, int64_t extra) {
     int64_t needed = s->len + extra;
     if (needed <= s->cap) {
@@ -530,6 +544,9 @@ static void reserve(NxString *s, int64_t extra) {
     int64_t size = s->cap < 7 ? 8 : (s->cap + 1) * 2;
     if (size < needed + 1) {
         size = needed + 1;
+    }
+    if (size > (int64_t)MOST + 1) {
+        size = largest_block(needed);
     }
     char *data = realloc(s->data, (size_t)size);
     if (data == NULL) {
@@ -1312,7 +1329,13 @@ void nxrt_list_new(NxList *out) {
 
 void nxrt_list_push(NxList *list, const void *value, int64_t size) {
     if (list->len == list->cap) {
+        if (list->len >= MOST) {
+            nxrt_die("a list cannot have more than 2147483647 elements", 0);
+        }
         int64_t cap = list->cap < 4 ? 4 : list->cap * 2;
+        if (cap > MOST) {
+            cap = MOST;
+        }
         // At least one byte, so that a list of empty values still has a block.
         char *data = realloc(list->data, (size_t)(cap * size) + 1);
         if (data == NULL) {

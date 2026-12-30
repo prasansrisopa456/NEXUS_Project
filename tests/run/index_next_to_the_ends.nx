@@ -1,0 +1,94 @@
+// An index that was compared with the length needs no second check, and one
+// that was checked can be counted up without one. What is left has to stop
+// at the ends all the same.
+//
+// expect: 6
+// expect: 6
+// expect: 6
+// expect: list index out of range (line 32)
+// expect: list index out of range (line 32)
+// expect: list index out of range (line 32)
+// expect: string index out of range (line 42)
+// expect: string index out of range (line 42)
+// expect: integer overflow (line 53)
+// expect: 3
+
+import "std/task"
+
+fn three() -> List<i32> {
+    let mut list = list_new()
+    list_push(&mut list, 1)
+    list_push(&mut list, 2)
+    list_push(&mut list, 3)
+    list
+}
+
+// From `from` on, by `step`, until it is past the end.
+fn runs_over(from: &i32) -> i32 {
+    let list = three()
+    let mut at = from + 0
+    let mut sum = 0
+    loop {
+        sum += list[at]
+        at = if from < 0 { at } else { at + 1 }
+    }
+}
+
+fn reads_text(from: &i32) -> i32 {
+    let text = to_string(&"abc")
+    let mut at = from + 0
+    let mut sum = 0
+    loop {
+        sum += string_byte(&text, at)
+        at -= 1
+    }
+}
+
+// The index is good each time, and what is counted beside it is not.
+fn counts_too_far(from: &i32) -> i32 {
+    let list = three()
+    let mut count = from + 0
+    for at in 0..list_len(&list) {
+        if list[at] > 0 {
+            count += 1
+        }
+    }
+    count
+}
+
+fn told(result: &Result<i32, task.Failure>) {
+    match result {
+        Result.Ok(value) => print(value),
+        Result.Err(failure) => print(&failure.message),
+    }
+}
+
+fn main() {
+    let list = three()
+    let mut sum = 0
+    let mut i = 0
+    while i < list_len(&list) {
+        sum += list[i]
+        i += 1
+    }
+    print(sum)
+    sum = 0
+    i = list_len(&list) - 1
+    while i >= 0 {
+        sum += list[i]
+        i -= 1
+    }
+    print(sum)
+    sum = 0
+    for at in 0..list_len(&list) {
+        sum += list[at]
+    }
+    print(sum)
+    told(&task.attempt(&0, runs_over))
+    told(&task.attempt(&-1, runs_over))
+    told(&task.attempt(&2147483647, runs_over))
+    told(&task.attempt(&2, reads_text))
+    told(&task.attempt(&-2147483647, reads_text))
+    told(&task.attempt(&2147483645, counts_too_far))
+    told(&task.attempt(&0, counts_too_far))
+}

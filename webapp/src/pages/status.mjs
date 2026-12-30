@@ -41,7 +41,7 @@ ${table([t('Step', 'ขั้น'), t('Contents', 'เนื้อหา'), t('S
 <p><a href="${href(lang, 'docs/24-production-plan/')}">${t('The full plan', 'อ่านแผนฉบับเต็ม')}</a></p>
 <h2 id="next">${t('What comes next', 'งานถัดไป')}</h2>
 <ol>
-<li>${t('Speed: small requests and the gRPC server are done. Loops that compute, where the checks for overflow cost most, are left to look at.', 'ความเร็ว: ปรับการตอบ request เล็กและ server gRPC แล้ว ที่ยังเหลือให้ดูคือ loop ที่คำนวณ ซึ่งการตรวจ overflow มีต้นทุนมากที่สุด')}</li>
+<li>${t('Speed: small requests, the gRPC server, and loops that compute are done. Small functions of other files, which are not put inline, are left to look at.', 'ความเร็ว: ปรับการตอบ request เล็ก server gRPC และ loop ที่คำนวณแล้ว ที่ยังเหลือให้ดูคือ function เล็กที่อยู่คนละไฟล์ ซึ่งยังไม่ถูก inline')}</li>
 <li>${t('M12: several machines, after 1.0.', 'M12: การทำงานหลายเครื่อง ทำหลัง 1.0')}</li>
 <li>${t('M7: HTTP/3, once a user needs it.', 'M7: HTTP/3 เมื่อมีผู้ใช้ต้องการ')}</li>
 </ol>

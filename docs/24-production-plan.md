@@ -26,7 +26,7 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 
 **Next, in the order that the owner gave on 2026-12-30:**
 
-1. The speed of what is there. The first part is done: tasks stay with their workers, and a server answers up to 52% more small requests than before (`31-light-tasks.md`, section 7.5). So is the second: a gRPC server answers 2.2 times as many messages in 512 open calls, which is what Go does (section 7.6 there). What is left to look at: loops that compute, where the checks for overflow cost most beside Rust.
+1. The speed of what is there. The first part is done: tasks stay with their workers, and a server answers up to 52% more small requests than before (`31-light-tasks.md`, section 7.5). So is the second: a gRPC server answers 2.2 times as many messages in 512 open calls, which is what Go does (section 7.6 there). And the third, loops that compute: against Rust `parse` went from 1.23 to 1.04 times, `churn` from 1.33 to 1.07, and `sort` from 1.07 to 0.96, with every check still there (`20-v0.1-scope.md`, "Loops that compute"). What is left to look at: small functions of other files, which are not put inline and cost `hashmap` 12%, and a gRPC call by the client, which is at 0.7 to 0.9 times Go.
 2. After 1.0: stage 4 of M12, several machines, as `08-distributed-systems.md` says. The owner decided this on 2026-12-30.
 3. M7, once a user needs it. The owner confirmed this on the same day.
 

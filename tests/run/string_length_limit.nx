@@ -1,0 +1,16 @@
+// A string has at most 2147483647 bytes, the largest `i32`: the length of a
+// longer one was a negative number. The room is asked for and not written
+// to, so that it costs no memory.
+//
+// expect: 2147483647
+// panic: a string cannot have more than 2147483647 bytes
+fn main() {
+    let mut text = string_new()
+    unsafe {
+        string_spare(&mut text, 2147483647)
+        string_added(&mut text, 2147483647)
+    }
+    print(string_len(&text))
+    string_push(&mut text, 'x')
+    print(string_len(&text))
+}

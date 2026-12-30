@@ -1,0 +1,201 @@
+// A product with a constant has a check of its own, which is one comparison
+// for most numbers. It has to stop the program exactly when the general
+// check does: each is tried at the ends of the range that fits, at the ends
+// of the type, and around 0, and has to give what a factor gives that the
+// compiler does not know.
+//
+// expect: 0 differ, some fit, some do not
+// expect: 0 differ, some fit, some do not
+
+import "std/task"
+
+struct Wide {
+    x: i64,
+    factor: i64,
+    known: i32,
+}
+
+struct Narrow {
+    x: i32,
+    factor: i32,
+    known: i32,
+}
+
+fn wide_general(pair: &Wide) -> i64 {
+    pair.x * pair.factor
+}
+
+fn narrow_general(pair: &Narrow) -> i32 {
+    pair.x * pair.factor
+}
+
+fn wide_known(pair: &Wide) -> i64 {
+    match pair.known {
+        0 => pair.x * 2,
+        1 => pair.x * 3,
+        2 => pair.x * 7,
+        3 => pair.x * 10,
+        4 => pair.x * 1000,
+        5 => pair.x * 1103515245,
+        6 => pair.x * 4611686018427387904,
+        7 => pair.x * 9223372036854775807,
+        8 => pair.x * -1,
+        9 => pair.x * -3,
+        10 => pair.x * -10,
+        _ => 0,
+    }
+}
+
+fn wide_factors() -> List<i64> {
+    let mut all: List<i64> = list_new()
+    list_push(&mut all, 2)
+    list_push(&mut all, 3)
+    list_push(&mut all, 7)
+    list_push(&mut all, 10)
+    list_push(&mut all, 1000)
+    list_push(&mut all, 1103515245)
+    list_push(&mut all, 4611686018427387904)
+    list_push(&mut all, 9223372036854775807)
+    list_push(&mut all, -1)
+    list_push(&mut all, -3)
+    list_push(&mut all, -10)
+    all
+}
+
+fn narrow_known(pair: &Narrow) -> i32 {
+    match pair.known {
+        0 => pair.x * 2,
+        1 => pair.x * 3,
+        2 => pair.x * 7,
+        3 => pair.x * 10,
+        4 => pair.x * 1000,
+        5 => pair.x * 65536,
+        6 => pair.x * 1073741824,
+        7 => pair.x * 2147483647,
+        8 => pair.x * -1,
+        9 => pair.x * -3,
+        10 => pair.x * -10,
+        _ => 0,
+    }
+}
+
+fn narrow_factors() -> List<i32> {
+    let mut all: List<i32> = list_new()
+    list_push(&mut all, 2)
+    list_push(&mut all, 3)
+    list_push(&mut all, 7)
+    list_push(&mut all, 10)
+    list_push(&mut all, 1000)
+    list_push(&mut all, 65536)
+    list_push(&mut all, 1073741824)
+    list_push(&mut all, 2147483647)
+    list_push(&mut all, -1)
+    list_push(&mut all, -3)
+    list_push(&mut all, -10)
+    all
+}
+
+fn wide_same(known: &Result<i64, task.Failure>, general: &Result<i64, task.Failure>, fit: &mut i32) -> bool {
+    match known {
+        Result.Ok(a) => match general {
+            Result.Ok(b) => {
+                fit += 1
+                a == b
+            },
+            Result.Err(_) => false,
+        },
+        Result.Err(a) => match general {
+            Result.Ok(_) => false,
+            Result.Err(_) => string_len(&a.message) > 16,
+        },
+    }
+}
+
+fn narrow_same(known: &Result<i32, task.Failure>, general: &Result<i32, task.Failure>, fit: &mut i32) -> bool {
+    match known {
+        Result.Ok(a) => match general {
+            Result.Ok(b) => {
+                fit += 1
+                a == b
+            },
+            Result.Err(_) => false,
+        },
+        Result.Err(a) => match general {
+            Result.Ok(_) => false,
+            Result.Err(_) => string_len(&a.message) > 16,
+        },
+    }
+}
+
+fn told(differ: i32, fit: i32, all: i32) {
+    let mut line = to_string(&differ)
+    string_push_str(&mut line, if fit > 0 && fit < all { " differ, some fit, some do not" } else { " differ, but all are alike" })
+    print(&line)
+}
+
+fn main() {
+    let wide_all = wide_factors()
+    let wide_most: i64 = 9223372036854775807
+    let mut wide_differ = 0
+    let mut wide_fit = 0
+    let mut wide_tried = 0
+    for known in 0..list_len(&wide_all) {
+        let factor = wide_all[known]
+        // Where the product stops to fit, on both sides, and the ends.
+        let mut centers: List<i64> = list_new()
+        list_push(&mut centers, 0)
+        list_push(&mut centers, wide_most / factor)
+        list_push(&mut centers, 0 - wide_most / factor)
+        list_push(&mut centers, wide_most - 3)
+        list_push(&mut centers, 0 - wide_most + 2)
+        for center in &centers {
+            for step in -3..4 {
+                // The ends of the type are not passed.
+                let by = step as i64
+                if by > 0 && center > wide_most - by || by < 0 && center < 0 - wide_most - 1 - by {
+                    continue
+                }
+                let pair = Wide { x: center + by, factor: factor, known: known }
+                let mine = task.attempt(&pair, wide_known)
+                let general = task.attempt(&pair, wide_general)
+                if !wide_same(&mine, &general, &mut wide_fit) {
+                    wide_differ += 1
+                }
+                wide_tried += 1
+            }
+        }
+    }
+    told(wide_differ, wide_fit, wide_tried)
+    let narrow_all = narrow_factors()
+    let narrow_most: i32 = 2147483647
+    let mut narrow_differ = 0
+    let mut narrow_fit = 0
+    let mut narrow_tried = 0
+    for known in 0..list_len(&narrow_all) {
+        let factor = narrow_all[known]
+        // Where the product stops to fit, on both sides, and the ends.
+        let mut centers: List<i32> = list_new()
+        list_push(&mut centers, 0)
+        list_push(&mut centers, narrow_most / factor)
+        list_push(&mut centers, 0 - narrow_most / factor)
+        list_push(&mut centers, narrow_most - 3)
+        list_push(&mut centers, 0 - narrow_most + 2)
+        for center in &centers {
+            for step in -3..4 {
+                // The ends of the type are not passed.
+                let by = step as i32
+                if by > 0 && center > narrow_most - by || by < 0 && center < 0 - narrow_most - 1 - by {
+                    continue
+                }
+                let pair = Narrow { x: center + by, factor: factor, known: known }
+                let mine = task.attempt(&pair, narrow_known)
+                let general = task.attempt(&pair, narrow_general)
+                if !narrow_same(&mine, &general, &mut narrow_fit) {
+                    narrow_differ += 1
+                }
+                narrow_tried += 1
+            }
+        }
+    }
+    told(narrow_differ, narrow_fit, narrow_tried)
+}

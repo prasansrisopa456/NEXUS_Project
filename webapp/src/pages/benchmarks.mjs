@@ -75,7 +75,7 @@ export default (ctx) => [{
     };
     return `
 <h2 id="time">${t('Run time', 'เวลาทำงาน')}</h2>
-<p>${t('Apple M4 Max, macOS, 2026-12-26. NEXUS with <code>clang -O2</code>, rustc with <code>opt-level=3</code>, Go 1.27. Median of 10 runs after one warm-up. Lower is better.', 'Apple M4 Max, macOS, 26 ธ.ค. 2026 NEXUS ใช้ <code>clang -O2</code>, rustc ใช้ <code>opt-level=3</code>, Go 1.27 ค่ามัธยฐานจาก 10 รอบหลังอุ่นเครื่องหนึ่งรอบ ค่าน้อยกว่าดีกว่า')}</p>
+<p>${t('Apple M4 Max, macOS, 2026-12-30. NEXUS with <code>clang -O2</code>, rustc with <code>opt-level=3</code>, Go 1.27. Median of 10 runs after one warm-up. Lower is better.', 'Apple M4 Max, macOS, 30 ธ.ค. 2026 NEXUS ใช้ <code>clang -O2</code>, rustc ใช้ <code>opt-level=3</code>, Go 1.27 ค่ามัธยฐานจาก 10 รอบหลังอุ่นเครื่องหนึ่งรอบ ค่าน้อยกว่าดีกว่า')}</p>
 ${timeChart(ctx, t)}
 ${show(['Benchmark', 'NEXUS', 'Rust', 'Go', 'NEXUS against Rust'])}
 <p>${t('<code>graph</code> and <code>churn</code> test handles. On Linux x86-64, on shared CI machines, <code>graph</code> depends on the processor: 1.08 to 1.24 times Rust on the four kinds measured.', '<code>graph</code> และ <code>churn</code> ใช้ทดสอบ handle บน Linux x86-64 ของ CI ผลของ <code>graph</code> ขึ้นกับ CPU คือ 1.08 ถึง 1.24 เท่าของ Rust จาก CPU สี่แบบที่วัด')}</p>

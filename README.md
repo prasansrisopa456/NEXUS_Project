@@ -131,41 +131,42 @@ The compiler owns every step down to its own IR, where ownership is checked and 
 
 ## Benchmarks
 
-Measured against Rust and Go on 2026-12-26. Lower is better. Each number is the median wall-clock time of 10 runs of the whole program, after one run to warm up. The last column is the first measurement, at commit `432c847`, before the compiler put the access to lists, arenas, and strings inline; `churn` was added later, and its first measurement is from the day it was written.
+Measured against Rust and Go on 2026-12-30. Lower is better. Each number is the median wall-clock time of 10 runs of the whole program, after one run to warm up. The last column is the first measurement, at commit `432c847`, before the compiler put the access to lists, arenas, and strings inline; `churn` was added later, and its first measurement is from the day it was written.
 
 | Benchmark | NEXUS | Rust | Go | NEXUS against Rust | NEXUS against Go | NEXUS before |
 |---|---:|---:|---:|---:|---:|---:|
-| `parse`: build a text of 2,000,000 numbers, read it 5 times | 60 ms | 46 ms | 63 ms | 1.28x | 0.94x | 139 ms |
-| `sort`: quicksort of 2,000,000 numbers | 122 ms | 113 ms | 128 ms | 1.08x | 0.96x | 178 ms |
-| `hashmap`: 500,000 inserts, 1,000,000 lookups, every second key removed | 27 ms | 35 ms | 53 ms | 0.75x | 0.51x | 82 ms |
-| `alloc`: 4,000,000 short strings made and released | 134 ms | 150 ms | 117 ms | 0.89x | 1.14x | 250 ms |
-| `graph`: 20,000,000 steps along links between 1,000,000 nodes | 71 ms | 80 ms | 72 ms | 0.89x | 0.99x | 115 ms |
-| `churn`: 200,000 values in an arena, 5,000,000 times one removed and one added | 29 ms | 22 ms | 62 ms | 1.31x | 0.47x | 50 ms |
+| `parse`: build a text of 2,000,000 numbers, read it 5 times | 45 ms | 42 ms | 58 ms | 1.08x | 0.77x | 139 ms |
+| `sort`: quicksort of 2,000,000 numbers | 105 ms | 109 ms | 123 ms | 0.96x | 0.85x | 178 ms |
+| `hashmap`: 500,000 inserts, 1,000,000 lookups, every second key removed | 24 ms | 32 ms | 52 ms | 0.74x | 0.45x | 82 ms |
+| `alloc`: 4,000,000 short strings made and released | 113 ms | 139 ms | 114 ms | 0.82x | 0.99x | 250 ms |
+| `graph`: 20,000,000 steps along links between 1,000,000 nodes | 82 ms | 77 ms | 81 ms | 1.07x | 1.02x | 115 ms |
+| `churn`: 200,000 values in an arena, 5,000,000 times one removed and one added | 21 ms | 20 ms | 59 ms | 1.07x | 0.36x | 50 ms |
 
 Peak memory:
 
 | Benchmark | NEXUS | Rust | Go |
 |---|---:|---:|---:|
-| `parse` | 16.8 MB | 17.0 MB | 37.1 MB |
-| `sort` | 17.9 MB | 19.1 MB | 37.7 MB |
-| `hashmap` | 24.4 MB | 19.0 MB | 17.3 MB |
-| `alloc` | 2.6 MB | 2.8 MB | 10.3 MB |
-| `graph` | 42.1 MB | 26.2 MB | 43.7 MB |
-| `churn` | 10.5 MB | 9.8 MB | 16.9 MB |
+| `parse` | 16.8 MB | 16.9 MB | 37.0 MB |
+| `sort` | 18.0 MB | 19.1 MB | 46.0 MB |
+| `hashmap` | 24.4 MB | 18.9 MB | 17.3 MB |
+| `alloc` | 2.6 MB | 2.7 MB | 10.4 MB |
+| `graph` | 42.2 MB | 26.2 MB | 45.2 MB |
+| `churn` | 10.6 MB | 9.7 MB | 16.8 MB |
 
 What the numbers say:
-- NEXUS is faster than Rust on `graph`, `alloc`, and `hashmap`, 8% slower on `sort`, 28% slower on `parse`, and 31% slower on `churn`. From one run to the next a number moves by 2 to 3%, and `graph` by more. Against Go it is faster on every program but `alloc`.
-- `graph` is the test of handles, the third part of the thesis. NEXUS reads every node through a checked `Handle`; the Rust program uses an index into a `Vec`, which is checked against the length only. NEXUS takes about 0.9 times as long. The limit in `docs/00-positioning.md` is 10 to 15% slower than Rust, so this program is inside the limit on this machine. On Linux x86-64 it depends on the processor; see below. It is one program: it does not settle the question.
-- `churn` is the other test of handles: values are removed from an arena and added to it all the time, so the free slots and the generations are at work. It took 2.25 times as long as Rust when removing a value and using a free slot again were calls into the runtime; both are inline now, and it takes 1.31 times as long. What is left is not the handles: the Rust program built with its own checks for overflow (`-C overflow-checks=on`) takes exactly as long as the NEXUS program, 28 ms each. The Rust program keeps its values in a vector of slots with a list of the free ones, and its index has no generation, so it does not notice an index of a value that was replaced.
+- NEXUS is faster than Rust on `hashmap`, `alloc`, and `sort`, and 7 to 8% slower on `parse` and `churn`. Before 2026-12-30 it was 28% slower on `parse`, 31% on `churn`, and 8% on `sort`. From one run to the next a number moves by 2 to 3%, and `graph` by much more: single runs of it took from 76 to 177 ms here. Measured 25 times in turns with the Rust program on the same day it took 0.90 times as long. Against Go NEXUS is faster on `parse`, `sort`, `hashmap`, and `churn`, and level on `alloc` and `graph`.
+- `graph` is the test of handles, the third part of the thesis. NEXUS reads every node through a checked `Handle`; the Rust program uses an index into a `Vec`, which is checked against the length only. NEXUS takes 0.9 to 1.07 times as long, as said above. The limit in `docs/00-positioning.md` is 10 to 15% slower than Rust, so this program is inside the limit on this machine. On Linux x86-64 it depends on the processor; see below. It is one program: it does not settle the question.
+- `churn` is the other test of handles: values are removed from an arena and added to it all the time, so the free slots and the generations are at work. It took 2.25 times as long as Rust when removing a value and using a free slot again were calls into the runtime, 1.31 times when both were inline, and takes 1.07 times as long now. This page said that the rest was the check for overflow, because the Rust program with its own checks (`-C overflow-checks=on`) took as long as the NEXUS program. That was wrong: with the checks taken out of the NEXUS program by hand it was no faster. The time went into writing and reading the head of the arena and a copy of every value in memory, which is gone. The Rust program keeps its values in a vector of slots with a list of the free ones, and its index has no generation, so it does not notice an index of a value that was replaced.
 - `hashmap` was the largest gap, 1.71 times Rust, when the map of `examples/json/map.nx` kept a separate list for every bucket. The map is now one flat table of slots beside the list of entries, and the program takes 26 ms where it took 58, with 24 MB where it had 39. Nothing in the compiler changed for this. The comparison favours NEXUS in one way: the keys are numbers, the built-in `hash` of a number is the number, and Rust's `HashMap` runs SipHash on every key to resist chosen keys. A map with keys of text was not measured.
-- NEXUS uses about the same memory as Rust on `parse`, `sort`, `alloc`, and `churn`, and 1.6 times as much on `graph`, where every value in an arena has an 8-byte header and the program also keeps a list of handles. `hashmap` takes 1.3 times as much. An executable is 55 to 75 KB, against 480 KB for Rust and 2.4 MB for Go.
-- NEXUS stops the program on integer overflow and Rust in release mode does not, so the NEXUS programs do more checking. That is the whole gap on `parse`, and it was measured: the building of the text takes 19 ms in NEXUS and 22 ms in Rust, and the loop that reads it, `value = value * 10 + digit` for every byte, takes 1.7 times as long as in Rust. With the overflow checks taken out of the generated code by hand the loop is as fast as Rust's; with the check of the index taken out instead it gains 4%. A language that keeps the checks pays this in a loop that does nothing but arithmetic. The compiler now tests a product with a constant against a range, one comparison where the general test is a second multiply, which makes this loop 3% faster.
+- NEXUS uses about the same memory as Rust on `parse`, `sort`, `alloc`, and `churn`, and 1.6 times as much on `graph`, where every value in an arena has an 8-byte header and the program also keeps a list of handles. `hashmap` takes 1.3 times as much. An executable is 94 to 97 KB, against 480 KB for Rust and 2.4 MB for Go.
+- NEXUS stops the program on integer overflow and Rust in release mode does not, so the NEXUS programs do more checking. On `parse`, a loop that does `value = value * 10 + digit` for every byte, that cost 28% and now costs 4 to 8%. Rust with its own checks turned on was slower than NEXUS there already before the change: 62 ms against 54, measured in turns.
 
 What changed between the two measurements:
+- on 2026-12-30, loops that compute: the optimizer is told that a length is never below 0 or above 2147483647, which the runtime now sees to, so that it can leave out a check that another one covers; a product with a positive constant is tested with one comparison; and a value goes into a list or an arena without a detour through memory. No check was taken out of the language. How it was found is at the end of `docs/20-v0.1-scope.md`;
 - reaching a list element, an arena value, or a byte of a string, and the common case of `list_push`, `list_pop`, and `string_push`, are written in LLVM IR and placed inline, with the same checks as before. They were calls into the C runtime;
 - the generated code is built with `clang -O2` instead of `-O1`;
 - `string_push_int` writes the digits itself instead of calling `snprintf`;
-- the map of the `hashmap` program is one flat table, as described above. The other numbers are from the same run and differ from the earlier ones by what one run differs from the next.
+- the map of the `hashmap` program is one flat table, as described above. The compiler did not change for it.
 
 How it was measured:
 - Machine: Apple M4 Max, macOS 27.3.1. NEXUS with Apple clang 21.0.0 and `-O2`; rustc 1.101.0 with `-C opt-level=3`; Go 1.27.4.
