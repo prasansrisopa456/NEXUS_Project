@@ -240,6 +240,57 @@ fn test_a_stop_serves_who_waits_to_be_accepted() {
     task.wait(&group)
 }
 
+// A client that opens one connection after another, and on each waits for
+// answers that come while it waits, and before it does.
+fn comes_again(port: &i32) {
+    for round in 0..60 {
+        let mut conn = connected(port)
+        net.read_within(&mut conn, 10 * time.SECOND)
+        for part in 0..3 {
+            match conn.write(&string_from("abc")) {
+                Result.Ok(count) => assert(count == 3),
+                Result.Err(_) => assert(false),
+            }
+            if (round + part) % 3 == 0 {
+                time.sleep(100 * time.MICROSECOND)
+            }
+            let mut answer = string_new()
+            while string_len(&answer) < 3 {
+                match conn.read(&mut answer, 2) {
+                    Result.Ok(count) => assert(count > 0),
+                    Result.Err(_) => assert(false),
+                }
+            }
+            assert(is(&answer, "ABC"))
+        }
+    }
+}
+
+fn serve_all(listener: net.Listener) {
+    net.serve(listener, bound(echo), 64)
+}
+
+// The system gives the number of a connection that was closed to the next
+// one, on the same worker or another. What was told of the first is not
+// for the second, and the second is told of its own.
+fn test_numbers_that_are_used_again() {
+    let listener = listener()
+    let port = net.port(&listener)
+    let serving = task.group()
+    assert(task.start_with(&serving, listener, serve_all))
+    let clients = task.group()
+    for i in 0..16 {
+        assert(task.start(&clients, bind(port, comes_again)))
+    }
+    task.wait(&clients)
+    match task.failed(&clients) {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+    net.stop()
+    task.wait(&serving)
+}
+
 fn drop_now(conn: net.Conn) {
 }
 

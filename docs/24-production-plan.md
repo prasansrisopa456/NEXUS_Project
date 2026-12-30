@@ -22,14 +22,15 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 | M9 | A connection another task can write to | built, four stages, the measurement among them (`29-waiting-connections.md`) | a review from outside |
 | M10 | WebSocket, publish and subscribe | built, four stages, the measurement among them (`30-websocket-pubsub.md`) | a review from outside |
 | M11 | Tasks that cost little | built: tasks that share threads are the default, in four stages, and the kill criterion is met; `NEXUS_TASKS=0` gives each task a thread again (`31-light-tasks.md`) | a review from outside; a borrow held by any task of a group, and closures |
-| M12 | Running it, several machines | built, three of four stages: a look into the running program, tracing of one request, and a new version of a server without a dropped connection (`34-running-it.md`) | several machines, if the owner wants them before 1.0; a review from outside |
+| M12 | Running it, several machines | built, three of four stages: a look into the running program, tracing of one request, and a new version of a server without a dropped connection (`34-running-it.md`) | several machines, after 1.0; a review from outside |
 
 **Next, in the order that the owner gave on 2026-12-30:**
 
-1. The owner decides whether stage 4 of M12, several machines, comes before 1.0. `08-distributed-systems.md` puts it after.
-2. M7, once a user needs it.
+1. The speed of what is there. The first part is done: tasks stay with their workers, and a server answers up to 52% more small requests than before (`31-light-tasks.md`, section 7.5). Next is gRPC.
+2. After 1.0: stage 4 of M12, several machines, as `08-distributed-systems.md` says. The owner decided this on 2026-12-30.
+3. M7, once a user needs it. The owner confirmed this on the same day.
 
-Until M7 is there, a proxy in front speaks HTTP/3 to browsers. The owner put the milestones before the tuning of speed.
+Until M7 is there, a proxy in front speaks HTTP/3 to browsers. The owner had put the milestones before the tuning of speed.
 
 **Open beside the milestones.** None of these is code of a milestone, and several can change what the milestones should be.
 

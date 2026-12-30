@@ -33,6 +33,7 @@
 #ifdef __linux__
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/syscall.h>
 #else
 #include <sys/event.h>
 #endif
@@ -228,6 +229,10 @@ typedef struct Task {
     void *flow;
     // The next in the queue, or among those just taken up.
     struct Task *next;
+    // Since when it is in the queue of the seat where its socket was found
+    // ready, or FRESH until it is there. 0 if any worker may take it at
+    // once, as one that was started.
+    int64_t queued;
     _Atomic int state;
     // Why it gives the worker back, if not to be put down: it has
     // ended, or lets the others go first.
@@ -247,6 +252,9 @@ typedef struct Task {
     struct Task *same_next, **same_link;
     short events;
     bool ready;
+    // Its connection is to move to the seat where it waits next. Set by the
+    // worker that takes it over, and cleared by the task.
+    _Atomic bool moves;
 #ifdef NX_ASAN
     void *fake_stack;
 #endif
@@ -265,6 +273,8 @@ typedef struct {
 // task that is a thread gets. The system gives the memory as it is
 // used.
 #define STACK_BYTES ((size_t)8 << 20)
+// What `queued` of a task is until it is in a queue.
+#define FRESH INT64_MAX
 // The stacks of tasks that ended, kept for the next ones. They keep
 // the pages that were used.
 #define SPARE_STACKS 64
@@ -294,6 +304,11 @@ typedef struct {
     // Counted up when its worker begins to run a task, and when that
     // gives the worker back: odd while one runs.
     _Alignas(64) _Atomic uint64_t turn;
+    // When that was last.
+    _Atomic int64_t begun;
+    // How long its worker had nothing to do while there were tasks in the
+    // queues of others, since it last took one for good.
+    int64_t idled;
     // Its worker has asked the poller since the watching thread last
     // looked.
     _Atomic bool looked;
@@ -332,6 +347,9 @@ static Queue common = {.lock = PTHREAD_MUTEX_INITIALIZER};
 
 // A bit for each seat whose worker sleeps, or is about to.
 static _Atomic uint64_t idle[MOST_WORKERS / 64];
+// One of those that sleep looks at the queues of the others now and then,
+// for tasks that wait there for too long.
+static _Atomic bool spotting;
 // A worker was woken or started to look for tasks and has not begun
 // yet. One at a time: it wakes the next if there is more than it takes.
 static _Atomic bool waking;
@@ -357,6 +375,14 @@ typedef struct {
     uint32_t asked;
     // The seat whose poller has it, counted from 1, or 0.
     int seat;
+    // A connection, which its poller watches from the first wait to
+    // `nxrt_descriptor_rest`, and tells of whatever is new: who waits has
+    // always tried first, and asks nothing of the system. For what it is
+    // watched, what was told while no task waited for it, and how often in
+    // a row its task has waited on another seat.
+    bool kept;
+    short watched, news;
+    int away;
 } Descriptor;
 #define DESCRIPTOR_PAGE 1024
 #define DESCRIPTOR_PAGES 4096
@@ -540,6 +566,12 @@ static void join(Chain *chain, Chain *more) {
 // To the end of the queue, or, with `first`, of those that go first.
 static void put(Queue *queue, Chain *chain, bool first) {
     if (chain->count == 0) return;
+    int64_t now = 0;
+    for (Task *task = chain->first; task != NULL; task = task->next) {
+        if (task->queued != FRESH) continue;
+        if (now == 0) now = steady_nanos();
+        task->queued = now;
+    }
     pthread_mutex_lock(&queue->lock);
     join(first ? &queue->first : &queue->tasks, chain);
     atomic_store(&queue->count, queue->first.count + queue->tasks.count);
@@ -566,6 +598,45 @@ static Chain take(Queue *queue, int most) {
     if (taken.count < most && queue->tasks.count > 0) {
         Chain more = take_first(&queue->tasks, most - taken.count);
         join(&taken, &more);
+    }
+    atomic_store(&queue->count, queue->first.count + queue->tasks.count);
+    pthread_mutex_unlock(&queue->lock);
+    return taken;
+}
+
+// The task whose socket is ready stays with the worker that found it: its
+// memory is in the caches there and in the part of `malloc` that this
+// thread has, and most turns take some microseconds. Another worker that
+// has nothing to do takes it only when it has waited this long, because
+// the one before it takes its time. Without this, two sockets that were
+// ready at once woke a worker for one of them, every time, and requests
+// took up to a third longer.
+#define LATE 100000
+// So many are looked at for one that is late.
+#define LATE_AMONG 64
+
+// Takes at most `most` that any worker may take by now.
+static Chain take_late(Queue *queue, int most) {
+    Chain taken = {0};
+    if (atomic_load(&queue->count) == 0) return taken;
+    int64_t since = steady_nanos() - LATE;
+    pthread_mutex_lock(&queue->lock);
+    Chain *chains[2] = {&queue->first, &queue->tasks};
+    for (int i = 0; i < 2; i++) {
+        Task *before = NULL, *task = chains[i]->first;
+        for (int seen = 0; task != NULL && seen < LATE_AMONG && taken.count < most; seen++) {
+            Task *next = task->next;
+            if (task->queued <= since) {
+                if (before == NULL) chains[i]->first = next;
+                else before->next = next;
+                if (next == NULL) chains[i]->last = before;
+                chains[i]->count--;
+                add(&taken, task);
+            } else {
+                before = task;
+            }
+            task = next;
+        }
     }
     atomic_store(&queue->count, queue->first.count + queue->tasks.count);
     pthread_mutex_unlock(&queue->lock);
@@ -632,6 +703,12 @@ static void rouse(void) {
         if (seat_open()) return;
         atomic_store(&waking, false);
     } while (any_idle() && any_queued());
+}
+
+// There are tasks in the queue of a seat that its worker comes to: one
+// that sleeps is to look after them.
+static void offer(void) {
+    if (!atomic_load(&spotting)) rouse();
 }
 
 // The queue of the worker that asks, or, for any other thread, the one
@@ -815,28 +892,135 @@ static bool arm(int fd, Descriptor *at, Seat *seat) {
 #endif
 }
 
+// So often in a row the task of a connection waits on another seat before
+// the connection moves there. It is not to follow a task that another
+// worker has taken once.
+#define AWAY_MOST 8
+
+// `arm` for a connection: nothing to do if it is watched for this
+// already. A poller that begins to watch tells what is there now.
+static bool keep_watching(int fd, Descriptor *at, Seat *seat, short events, bool moves) {
+    int number = (int)(seat - seats) + 1;
+    if (at->watched != 0) {
+        at->away = at->seat == number ? 0 : at->away + 1;
+        if (at->away < AWAY_MOST && !moves) {
+            if ((at->watched & events) == events) return true;
+            seat = &seats[at->seat - 1];
+            number = at->seat;
+        }
+    }
+    short all = at->watched | events;
+    at->asked++;
+    at->away = 0;
+#ifdef __linux__
+    struct epoll_event event = {0};
+    event.events = EPOLLET | EPOLLRDHUP | ((all & POLLIN) ? EPOLLIN : 0) | ((all & POLLOUT) ? EPOLLOUT : 0);
+    event.data.u64 = (uint64_t)at->asked << 32 | (uint32_t)fd;
+    if (at->seat != 0 && at->seat != number) epoll_ctl(seats[at->seat - 1].poller, EPOLL_CTL_DEL, fd, &event);
+    bool done = epoll_ctl(seat->poller, EPOLL_CTL_ADD, fd, &event) == 0
+        || (errno == EEXIST && epoll_ctl(seat->poller, EPOLL_CTL_MOD, fd, &event) == 0);
+#else
+    struct kevent changes[2];
+    int count = 0;
+    void *asked = (void *)(uintptr_t)at->asked;
+    if (at->watched != 0 && at->seat != number) {
+        if (at->watched & POLLIN) EV_SET(&changes[count++], fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+        if (at->watched & POLLOUT) EV_SET(&changes[count++], fd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
+        kevent(seats[at->seat - 1].poller, changes, count, NULL, 0, NULL);
+        count = 0;
+    }
+    if (all & POLLIN) EV_SET(&changes[count++], fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, asked);
+    if (all & POLLOUT) EV_SET(&changes[count++], fd, EVFILT_WRITE, EV_ADD | EV_CLEAR, 0, 0, asked);
+    bool done = kevent(seat->poller, changes, count, NULL, 0, NULL) == 0;
+#endif
+    at->seat = done ? number : 0;
+    at->watched = done ? all : 0;
+    return done;
+}
+
+// `fd` is a connection: whoever waits for it has tried first, and it is
+// closed only after `nxrt_descriptor_drop`.
+void nxrt_descriptor_keep(int32_t fd) {
+    Descriptor *at = enabled ? descriptor(fd) : NULL;
+    if (at == NULL) return;
+    pthread_mutex_lock(stripe(fd));
+    at->kept = true;
+    at->watched = at->news = 0;
+    at->away = 0;
+    pthread_mutex_unlock(stripe(fd));
+}
+
+// Its poller lets go of it. With the lock held.
+static void unwatch(int fd, Descriptor *at) {
+    if (at->watched != 0) {
+#ifdef __linux__
+        struct epoll_event event = {0};
+        epoll_ctl(seats[at->seat - 1].poller, EPOLL_CTL_DEL, fd, &event);
+#else
+        struct kevent changes[2];
+        int count = 0;
+        if (at->watched & POLLIN) EV_SET(&changes[count++], fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+        if (at->watched & POLLOUT) EV_SET(&changes[count++], fd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
+        kevent(seats[at->seat - 1].poller, changes, count, NULL, 0, NULL);
+#endif
+        at->seat = 0;
+    }
+    at->watched = at->news = 0;
+    at->asked++;
+}
+
+// No task waits for the connection for now: another set watches it, and
+// what comes is not to wake a worker as well.
+void nxrt_descriptor_rest(int32_t fd) {
+    Descriptor *at = enabled ? descriptor(fd) : NULL;
+    if (at == NULL) return;
+    pthread_mutex_lock(stripe(fd));
+    if (at->kept && at->tasks == NULL) unwatch(fd, at);
+    pthread_mutex_unlock(stripe(fd));
+}
+
+// The connection is about to be closed, and its number may be another's
+// then.
+void nxrt_descriptor_drop(int32_t fd) {
+    Descriptor *at = enabled ? descriptor(fd) : NULL;
+    if (at == NULL) return;
+    pthread_mutex_lock(stripe(fd));
+    if (at->kept) unwatch(fd, at);
+    at->kept = false;
+    pthread_mutex_unlock(stripe(fd));
+}
+
 static void unlink_same(Task *task) {
     *task->same_link = task->same_next;
     if (task->same_next != NULL) task->same_next->same_link = task->same_link;
     task->same_link = NULL;
 }
 
-// The task that asks is to be taken up when `fd` is ready. False if
-// the poller cannot tell.
-static bool await(Task *task, int fd, short events) {
+// The task that asks is to be taken up when `fd` is ready: 1, or 0 if
+// it is by now and there is nothing to wait for. -1 if the poller cannot
+// tell.
+static int await(Task *task, int fd, short events) {
     Descriptor *at = descriptor(fd);
-    if (at == NULL) return false;
+    if (at == NULL) return -1;
     pthread_mutex_lock(stripe(fd));
+    if (at->news & events) {
+        // It came after the task had tried, or before, and then the task
+        // finds nothing and asks again.
+        at->news &= ~events;
+        pthread_mutex_unlock(stripe(fd));
+        return 0;
+    }
     task->events = events;
     task->ready = false;
     task->same_next = at->tasks;
     if (at->tasks != NULL) at->tasks->same_link = &task->same_next;
     task->same_link = &at->tasks;
     at->tasks = task;
-    bool watched = arm(fd, at, this_seat());
+    bool watched = at->kept ? keep_watching(fd, at, this_seat(), events, atomic_load_explicit(&task->moves, memory_order_relaxed)) : arm(fd, at, this_seat());
+    atomic_store_explicit(&task->moves, false, memory_order_relaxed);
     if (!watched) unlink_same(task);
     pthread_mutex_unlock(stripe(fd));
-    return watched;
+    return watched ? 1 : -1;
 }
 
 // The wait is over, whatever ended it. Whether the descriptor did.
@@ -854,14 +1038,21 @@ static void ready(Seat *seat, int fd, short events, uint32_t asked, Chain *woken
     Descriptor *at = descriptor(fd);
     pthread_mutex_lock(stripe(fd));
     if (at->asked == asked) {
+        short news = events;
         for (Task *task = at->tasks, *next; task != NULL; task = next) {
             next = task->same_next;
             if (!(task->events & events)) continue;
+            news &= ~task->events;
             unlink_same(task);
             task->ready = true;
-            if (take_up(task)) add(woken, task);
+            if (!take_up(task)) continue;
+            task->queued = FRESH;
+            add(woken, task);
         }
-        if (at->tasks != NULL && !arm(fd, at, seat)) {
+        if (at->kept) {
+            // It is told of once: for who waits next.
+            at->news |= news;
+        } else if (at->tasks != NULL && !arm(fd, at, seat)) {
             // They look for themselves, and are told that it cannot be
             // watched when they ask again.
             while (at->tasks != NULL) {
@@ -877,6 +1068,24 @@ static void ready(Seat *seat, int fd, short events, uint32_t asked, Chain *woken
 // How many descriptors one look takes at most.
 #define AT_ONCE 32
 
+#ifdef __linux__
+// `epoll_wait` with a time in nanoseconds: it counts in milliseconds, and
+// the call that does not is of Linux 5.11.
+static int wait_at(int poller, struct epoll_event *events, int64_t left) {
+#ifdef SYS_epoll_pwait2
+    static _Atomic bool missing;
+    if (left > 0 && !atomic_load_explicit(&missing, memory_order_relaxed)) {
+        struct { int64_t seconds, nanos; } time = {left / 1000000000, left % 1000000000};
+        int count = (int)syscall(SYS_epoll_pwait2, poller, events, AT_ONCE, &time, NULL, 0);
+        if (count >= 0 || (errno != ENOSYS && errno != EPERM)) return count;
+        atomic_store(&missing, true);
+    }
+#endif
+    // Rounded up, so that a short wait is not a busy loop.
+    return epoll_wait(poller, events, AT_ONCE, left < 0 ? -1 : (int)((left + 999999) / 1000000));
+}
+#endif
+
 // Takes up those whose descriptors are ready at a seat, after waiting at
 // most `left` nanoseconds for one (below zero: no end).
 static void look(Seat *seat, int64_t left, Chain *woken) {
@@ -884,8 +1093,7 @@ static void look(Seat *seat, int64_t left, Chain *woken) {
     if (left > 1000000000000) left = 1000000000000;
 #ifdef __linux__
     struct epoll_event events[AT_ONCE];
-    // Rounded up, so that a short wait is not a busy loop.
-    int count = epoll_wait(seat->poller, events, AT_ONCE, left < 0 ? -1 : (int)((left + 999999) / 1000000));
+    int count = wait_at(seat->poller, events, left);
 #else
     struct kevent events[AT_ONCE];
     struct timespec time = {(time_t)(left / 1000000000), (long)(left % 1000000000)};
@@ -900,7 +1108,7 @@ static void look(Seat *seat, int64_t left, Chain *woken) {
         if (fd == bell) continue;
         // A fault or a close is for whoever waits, for either.
         short what = (events[i].events & (EPOLLERR | EPOLLHUP)) ? POLLIN | POLLOUT
-            : ((events[i].events & EPOLLIN) ? POLLIN : 0) | ((events[i].events & EPOLLOUT) ? POLLOUT : 0);
+            : ((events[i].events & (EPOLLIN | EPOLLRDHUP)) ? POLLIN : 0) | ((events[i].events & EPOLLOUT) ? POLLOUT : 0);
 #else
         int fd = (int)events[i].ident;
         uint32_t asked = (uint32_t)(uintptr_t)events[i].udata;
@@ -981,11 +1189,13 @@ static bool run(Worker *worker, Task *task) {
     Seat *seat = worker->seat;
     // What was woken until here, the task sees from here on.
     atomic_exchange(&task->state, RUNNING);
+    task->queued = 0;
     uint64_t turn = atomic_fetch_add(&seat->turn, 1) + 1;
     if (atomic_load(&resting)) watcher_wake();
     set_mine(task);
     worker->since = steady_nanos();
     atomic_store_explicit(&task->taken, worker->since, memory_order_relaxed);
+    atomic_store_explicit(&seat->begun, worker->since, memory_order_relaxed);
     nxrt_flow_use(task->flow);
 #ifdef NX_ASAN
     void *fake_stack = NULL;
@@ -1040,13 +1250,17 @@ static bool run(Worker *worker, Task *task) {
     return stays;
 }
 
-// The first of those taken; the others go into the queue of the seat.
-static Task *first_of(Seat *seat, Chain *chain) {
+// The first of those taken; the others go into the queue of the seat, and
+// if they have waited already, another worker is to come for them at once.
+static Task *first_of(Seat *seat, Chain *chain, bool waited) {
     Task *task = chain->first;
     if (task == NULL) return NULL;
     Chain one = take_first(chain, 1);
     append(&seat->queue, chain);
-    if (atomic_load(&seat->queue.count) > 0) rouse();
+    if (atomic_load(&seat->queue.count) > 0) {
+        if (waited) rouse();
+        else offer();
+    }
     return one.first;
 }
 
@@ -1061,7 +1275,7 @@ static Chain take_part_of_common(void) {
 
 static Task *from_common(Seat *seat) {
     Chain taken = take_part_of_common();
-    return first_of(seat, &taken);
+    return first_of(seat, &taken, true);
 }
 
 static Task *from_others(Seat *seat) {
@@ -1070,10 +1284,59 @@ static Task *from_others(Seat *seat) {
         Queue *queue = &seats[(own + i) % count].queue;
         int half = (atomic_load(&queue->count) + 1) / 2;
         if (half == 0) continue;
-        Chain taken = take(queue, half < TAKEN_MOST ? half : TAKEN_MOST);
-        if (taken.first != NULL) return first_of(seat, &taken);
+        Chain taken = take_late(queue, half < TAKEN_MOST ? half : TAKEN_MOST);
+        if (taken.first != NULL) return first_of(seat, &taken, true);
     }
     return NULL;
+}
+
+// A task that has its worker for this long keeps it from its sockets. The
+// turn of a connection with many requests at once takes a tenth of that,
+// and is no reason to take what is next.
+#define KEEPS_LONG 1000000
+
+// When the workers next look after those that are held.
+static _Atomic int64_t rescue_at;
+
+// A worker with a task that computes does not come to its sockets, and
+// the others, if they have enough to do, not to its queue. So one of them
+// looks there now and then, and takes what is ready.
+static void rescue(Seat *seat, int64_t now) {
+    int64_t at = atomic_load_explicit(&rescue_at, memory_order_relaxed);
+    if (now < at || !atomic_compare_exchange_strong(&rescue_at, &at, now + LATE)) return;
+    Chain woken = {0};
+    for (int i = atomic_load(&open_seats) - 1; i >= 0; i--) {
+        Seat *other = &seats[i];
+        if (other == seat || atomic_load(&other->turn) % 2 == 0) continue;
+        if (atomic_load_explicit(&other->begun, memory_order_relaxed) > now - KEEPS_LONG) continue;
+        look(other, 0, &woken);
+        atomic_store(&other->looked, true);
+        Chain left = take_late(&other->queue, TAKEN_MOST);
+        join(&woken, &left);
+    }
+    append(&seat->queue, &woken);
+}
+
+// A worker that had nothing to do for this long, all in all, while others
+// had tasks in their queues, takes a connection from one of them for good:
+// the sockets are spread unevenly.
+#define IDLED_MOST LATE
+
+static void take_over(Seat *seat, Chain *woken) {
+    Queue *longest = NULL;
+    int most = 0;
+    for (int i = atomic_load(&open_seats) - 1; i >= 0; i--) {
+        int count = atomic_load(&seats[i].queue.count);
+        if (&seats[i] == seat || count <= most) continue;
+        longest = &seats[i].queue;
+        most = count;
+    }
+    if (longest == NULL) return;
+    Chain taken = take(longest, 1);
+    if (taken.first == NULL) return;
+    atomic_store_explicit(&taken.first->moves, true, memory_order_relaxed);
+    seat->idled = 0;
+    join(woken, &taken);
 }
 
 // There is nothing to run: waits at the poller of the seat, and gives a
@@ -1082,8 +1345,15 @@ static Task *wait_for_one(Seat *seat) {
     int number = (int)(seat - seats);
     atomic_fetch_or(&idle[number / 64], (uint64_t)1 << number % 64);
     int64_t until = NEVER, left = 0;
-    bool covers = false;
-    if (!any_queued()) {
+    bool covers = false, spots = false;
+    int64_t began = 0;
+    if (atomic_load(&common.count) == 0 && any_queued()) {
+        spots = !atomic_exchange(&spotting, true);
+        began = steady_nanos();
+    }
+    if (spots) {
+        left = LATE;
+    } else if (atomic_load(&common.count) == 0) {
         // One of those that sleep looks at the clock, for all.
         until = atomic_load(&soonest);
         int64_t others = atomic_load(&covered);
@@ -1096,6 +1366,12 @@ static Task *wait_for_one(Seat *seat) {
     }
     Chain woken = {0};
     look(seat, left, &woken);
+    if (spots) atomic_store(&spotting, false);
+    if (began != 0) {
+        int64_t idled = steady_nanos() - began;
+        seat->idled += idled < IDLED_MOST ? idled : IDLED_MOST;
+        if (seat->idled >= IDLED_MOST) take_over(seat, &woken);
+    }
     atomic_store(&seat->looked, true);
     // Who has taken the bit away has woken this worker, which now looks
     // at the queues, or lets another do it.
@@ -1103,8 +1379,8 @@ static Task *wait_for_one(Seat *seat) {
     if (rung) atomic_store(&waking, false);
     if (covers) atomic_compare_exchange_strong(&covered, &until, NEVER);
     if (atomic_load(&soonest) != NEVER) due(&woken);
-    Task *task = first_of(seat, &woken);
-    if (task != NULL && rung && any_queued()) rouse();
+    Task *task = first_of(seat, &woken, false);
+    if (task != NULL && (rung || spots) && any_queued()) offer();
     return task;
 }
 
@@ -1116,6 +1392,7 @@ static Task *wait_for_one(Seat *seat) {
 
 static Task *next_task(Worker *worker, unsigned round) {
     Seat *seat = worker->seat;
+    rescue(seat, worker->since);
     if (round % ROUNDS_LOOK == 0 || worker->since - worker->looked > SHARE) {
         worker->looked = worker->since;
         Chain woken = {0};
@@ -1129,13 +1406,20 @@ static Task *next_task(Worker *worker, unsigned round) {
     }
     Chain own = take(&seat->queue, 1);
     if (own.first != NULL) {
-        if (atomic_load(&seat->queue.count) > 0) rouse();
+        if (atomic_load(&seat->queue.count) > 0) offer();
         return own.first;
     }
     Task *task = from_common(seat);
-    if (task == NULL) task = from_others(seat);
+    if (task == NULL && any_queued()) {
+        // Its own sockets go before what others have.
+        Chain woken = {0};
+        look(seat, 0, &woken);
+        atomic_store(&seat->looked, true);
+        task = first_of(seat, &woken, false);
+        if (task == NULL) task = from_others(seat);
+    }
     if (task == NULL) return wait_for_one(seat);
-    if (any_queued()) rouse();
+    if (any_queued()) offer();
     return task;
 }
 
@@ -1220,13 +1504,15 @@ static bool seat_open(void) {
 
 // ---- the thread that watches the workers ----
 
-// How often it looks, and how many looks in a row see a worker with the
-// same task before the worker counts as held: after 10 to 15
-// milliseconds.
-#define LOOK_EVERY 5000000
+// How often it looks at the sockets of workers that do not, and at the
+// clock; at which of these looks it looks at the workers too, and how many
+// of those in a row see one with the same task before it counts as held:
+// after 10 to 15 milliseconds.
+#define LOOK_EVERY 1000000
+#define LOOKS_WHOLE 5
 #define LOOKS_HELD 2
 // It rests after this many looks at which nothing ran.
-#define LOOKS_IDLE 20
+#define LOOKS_IDLE 100
 
 static pthread_mutex_t rest_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t rest_over = PTHREAD_COND_INITIALIZER;
@@ -1257,7 +1543,7 @@ static void *watch(void *unused) {
         int looks;
     } seen[MOST_WORKERS];
     int quiet = 0;
-    for (;;) {
+    for (unsigned count = 1;; count++) {
         struct timespec pause = {0, LOOK_EVERY};
         nanosleep(&pause, NULL);
         bool busy = false;
@@ -1267,6 +1553,7 @@ static void *watch(void *unused) {
             if (turn % 2 != 0) busy = true;
             // One that has tasks enough may not ask for long.
             if (!atomic_exchange(&seats[i].looked, false) && turn % 2 != 0) look(&seats[i], 0, &woken);
+            if (count % LOOKS_WHOLE != 0) continue;
             if (turn != seen[i].turn) {
                 seen[i].turn = turn;
                 seen[i].looks = 0;
@@ -1377,9 +1664,12 @@ int32_t nxrt_task_park(int32_t fd, int32_t events, int64_t wait) {
         int64_t now = steady_nanos();
         wake_at(task, wait >= NEVER - now ? NEVER - 1 : now + wait);
     }
-    if (fd >= 0 && !await(task, fd, (short)events)) {
-        atomic_store(&task->until, NEVER);
-        return -1;
+    if (fd >= 0) {
+        int waits = await(task, fd, (short)events);
+        if (waits <= 0) {
+            atomic_store(&task->until, NEVER);
+            return waits < 0 ? -1 : 1;
+        }
     }
     leave(task);
     atomic_store(&task->until, NEVER);

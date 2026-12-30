@@ -209,7 +209,7 @@ Membership, messages between machines, and publish and subscribe across them. `0
 | 1 | A look into the running program | built |
 | 2 | Tracing of one request through its tasks | built; section 6 |
 | 3 | A new version of a server without a dropped connection | built; section 7 |
-| 4 | Several machines | not started; the owner decides whether before 1.0 |
+| 4 | Several machines | not started; after 1.0, as the owner decided on 2026-12-30 |
 
 ## 10. What the look does not do
 

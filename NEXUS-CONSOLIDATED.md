@@ -2986,14 +2986,15 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 | M9 | A connection another task can write to | built, four stages, the measurement among them (`29-waiting-connections.md`) | a review from outside |
 | M10 | WebSocket, publish and subscribe | built, four stages, the measurement among them (`30-websocket-pubsub.md`) | a review from outside |
 | M11 | Tasks that cost little | built: tasks that share threads are the default, in four stages, and the kill criterion is met; `NEXUS_TASKS=0` gives each task a thread again (`31-light-tasks.md`) | a review from outside; a borrow held by any task of a group, and closures |
-| M12 | Running it, several machines | built, three of four stages: a look into the running program, tracing of one request, and a new version of a server without a dropped connection (`34-running-it.md`) | several machines, if the owner wants them before 1.0; a review from outside |
+| M12 | Running it, several machines | built, three of four stages: a look into the running program, tracing of one request, and a new version of a server without a dropped connection (`34-running-it.md`) | several machines, after 1.0; a review from outside |
 
 **Next, in the order that the owner gave on 2026-12-30:**
 
-1. The owner decides whether stage 4 of M12, several machines, comes before 1.0. `08-distributed-systems.md` puts it after.
-2. M7, once a user needs it.
+1. The speed of what is there. The first part is done: tasks stay with their workers, and a server answers up to 52% more small requests than before (`31-light-tasks.md`, section 7.5). Next is gRPC.
+2. After 1.0: stage 4 of M12, several machines, as `08-distributed-systems.md` says. The owner decided this on 2026-12-30.
+3. M7, once a user needs it. The owner confirmed this on the same day.
 
-Until M7 is there, a proxy in front speaks HTTP/3 to browsers. The owner put the milestones before the tuning of speed.
+Until M7 is there, a proxy in front speaks HTTP/3 to browsers. The owner had put the milestones before the tuning of speed.
 
 **Open beside the milestones.** None of these is code of a milestone, and several can change what the milestones should be.
 
@@ -4706,7 +4707,7 @@ Added 2026-12-28, so that a NEXUS program can connect to another server this way
 
 # 31 — Tasks that cost little
 
-**Status:** built, all four stages of section 7 (2026-12-28 to 30), and the default: tasks share a few threads unless the environment variable `NEXUS_TASKS` is `0`, which gives each a thread of its own, as before. The kill criterion (section 8) was measured after stage 3 and is met. The design was written on the first of these days and rests on a prototype (section 2); what the stages are as built is in sections 7.1 to 7.4. Sections 1 to 7.3 were written while threads were the default; "with `NEXUS_TASKS`" means there what is the default now. This is the second item of milestone M11 of `24-production-plan.md`; the first, threads that are kept, is built (`25-concurrency-threads.md`, section 3).
+**Status:** built, all four stages of section 7 (2026-12-28 to 30), and the default: tasks share a few threads unless the environment variable `NEXUS_TASKS` is `0`, which gives each a thread of its own, as before. The kill criterion (section 8) was measured after stage 3 and is met. The design was written on the first of these days and rests on a prototype (section 2); what the stages are as built is in sections 7.1 to 7.4, and section 7.5 is the first tuning after them. Sections 1 to 7.3 were written while threads were the default; "with `NEXUS_TASKS`" means there what is the default now. This is the second item of milestone M11 of `24-production-plan.md`; the first, threads that are kept, is built (`25-concurrency-threads.md`, section 3).
 
 ## 1. What there is with threads
 
@@ -4865,7 +4866,7 @@ What stage 2 leaves: a change to a channel wakes every task that waits for that 
 | HTTP/2, 64 connections, 32 at once | 3,993 | 444 | 3,579 |
 | HTTP/2, 1,000 connections, 32 at once | 3,007 | 410 | 3,402 |
 
-The longest wait of a request among 1,000 connections was 15 ms with one request at a time (stage 2: 1.5 s, threads: 25 ms) and 88 ms with 32 (stage 2: 2 s, threads: 121 ms). **With 64 and 256 connections tasks are 2 to 20% behind threads**, over HTTP/1.1 as over HTTP/2 (the table in section 8 of `33-http2.md`); the cause was not looked for.
+The longest wait of a request among 1,000 connections was 15 ms with one request at a time (stage 2: 1.5 s, threads: 25 ms) and 88 ms with 32 (stage 2: 2 s, threads: 121 ms). **With 64 and 256 connections tasks are 2 to 20% behind threads**, over HTTP/1.1 as over HTTP/2 (the table in section 8 of `33-http2.md`); the cause was not looked for then (section 7.5).
 
 Between two tasks over channels, there and back takes 1.02 µs (stage 2: 0.70, threads: 8.9). To start and end 10,000 tasks takes 107 ms beyond their sleep (stage 2: 79).
 
@@ -4897,11 +4898,54 @@ ThreadSanitizer is told that a worker and its tasks are not in order with each o
 
 On a task it answers no more, and among 1,000 connections the longest wait is six times as long.
 
-**What the new default costs.** Small requests over HTTP/2 on few processors: up to 28% fewer than with threads (first row; 15.2 µs of processor time for each against 11.5). The cause was not looked for. The owner's order is features first and speed after them.
+**What the new default costs.** Small requests over HTTP/2 on few processors: up to 28% fewer than with threads (first row; 15.2 µs of processor time for each against 11.5). The cause was not looked for then; section 7.5 has it, and the numbers since.
 
 **What it gives**, beside the table and the gRPC numbers of `33-http2.md`: to start a task from another and wait for it takes 1.2 µs on macOS (Apple M4 Max; threads 5.6), and from `main` 6.0 to 6.4 (threads 5.6 to 5.8). `task.map` over 2,000 times 4 short tasks took 48.6 ms on Linux (threads 54.6 to 66), and computing in it is as fast as before. The HTTP server and the service with SQLite of `benchmarks/http.py` and `service.py`, asked from 16 connections on macOS, answer as many requests as with threads, within 4% on connections kept open (2 runs each way, in turns).
 
 **Checked**, with the default and with `NEXUS_TASKS=0`: the whole suite on macOS arm64, Debian 13, and Ubuntu 26.04 (Linux arm64); h2spec and gRPC, with the results of before; the tests of the packages `jwt` and `sqlite`. With the default: the tests against PostgreSQL, MySQL, Redis, and a stand-in for AWS, and the service of `examples/service` while its database restarts. The tests of `task`, `sync`, `net`, HTTP, HTTP/2, WebSocket, and publish and subscribe under AddressSanitizer and ThreadSanitizer, both ways: nothing but the report from inside OpenSSL that section 7.3 describes. With threads it now comes in most runs of the tests of HTTP/2 over TLS (9 of 12, and 8 of 12 before stage 4), and never with what OpenSSL itself does left out (0 of 12).
+
+### 7.5 Tuning: a task stays with its worker
+
+The first tuning of speed, begun 2026-12-30, after the milestones. It started from what stage 4 had cost: small requests on 4 processors, up to 28% fewer than with threads.
+
+**The cause**, counted for each request of HTTP/2 with 16 connections: threads made 3.5 calls of the system and tasks 5.6. Of those, 1.55 were `epoll_ctl` and 0.62 `futex`. The first is the question to the poller, asked anew for each wait, and more than one because the task had moved to another worker, whose poller had to take the socket over. The second is `malloc` and `free` waiting for each other: what one thread has allocated another one freed. Both come from tasks that move. As soon as two sockets were ready at once, a second worker was woken for one of them.
+
+**What changed**, all in `compiler/src/tasks.c`:
+
+- **A connection is watched once**, from its first wait to its end, and the poller tells of whatever is new (`EPOLLET`, `EV_CLEAR`). This is right only because every read and write of a connection, also under TLS, is tried before it waits. A listener and a UDP socket wait first, and are asked about each time as before. While `serve_turns` watches a quiet connection, the poller of the tasks does not.
+- **A task whose socket is ready stays in the queue where it was found.** Another worker takes it only once it has waited for 0.1 ms. A task that was started, or woken by a lock or a channel, can be taken at once, as before, so a program that computes in many tasks spreads as fast as it did.
+- **One idle worker looks at the queues of the others** every 0.1 ms, as long as there is something in them.
+- **A worker that was idle for 0.1 ms in all, while others had tasks waiting, takes over a connection for good.** Without this, 16 connections on 16 workers stayed as they had fallen, two or three on some and none on others, and there were 30% fewer requests than before the change.
+- **A worker whose task goes on for more than a millisecond** does not come to its sockets. Another one that is at work looks at them, and the thread that watches the workers does so every millisecond instead of every five.
+
+**Measured**, Linux arm64 in Docker, `examples/http` and `examples/http2`, `h2load` for a second, medians of 5 runs that take turns, thousands of requests a second:
+
+| | threads | tasks before | tasks now |
+|---|---:|---:|---:|
+| 4 processors, HTTP/2, 16 connections | 344 | 248 | 349 |
+| 4 processors, HTTP/2, 256 | 324 | 272 | 380 |
+| 4 processors, HTTP/2, 1,000 | 315 | 268 | 352 |
+| 4 processors, HTTP/2, 16, 32 at once on each | 1,584 | 1,367 | 1,605 |
+| 4 processors, HTTP/1.1, 16 | 445 | 363 | 511 |
+| 4 processors, HTTP/1.1, 256 | 444 | 434 | 631 |
+| 4 processors, HTTP/1.1, 1,000 | 422 | 437 | 625 |
+| 16 processors, HTTP/2, 1 | 59 | 60 | 59 |
+| 16 processors, HTTP/2, 16 | 316 | 380 | 432 |
+| 16 processors, HTTP/2, 64 | 812 | 661 | 773 |
+| 16 processors, HTTP/2, 256 | 756 | 633 | 964 |
+| 16 processors, HTTP/2, 1,000 | 690 | 677 | 928 |
+| 16 processors, HTTP/2, 16, 32 at once | 3,003 | 2,945 | 2,910 |
+| 16 processors, HTTP/2, 256, 32 at once | 3,768 | 3,634 | 3,750 |
+| 16 processors, HTTP/1.1, 16 | 421 | 518 | 502 |
+| 16 processors, HTTP/1.1, 64 | 1,201 | 964 | 1,105 |
+| 16 processors, HTTP/1.1, 256 | 1,146 | 1,008 | 1,399 |
+| 16 processors, HTTP/1.1, 1,000 | 987 | 1,048 | 1,514 |
+
+With 4 processors the server had them to itself; with 16 it shared them with `h2load`. The rows that are 1 to 3% lower are within the spread of the runs. The longest wait among 1,000 connections stayed between 5 and 13 ms; with threads and 4 processors it is over a second. 1,000 connections that ask 20 times a second each cost 5 to 8% less processor time. Quick requests beside three connections whose handlers compute for 2 or 20 ms: the slowest 1% took 1.8 and 1.4 ms, against 2.2 and 3.3 before. `task.map` over 64 pieces of 2 µs to 1 ms takes as long as it did.
+
+**What it leaves:** 64 connections on 16 processors are 5 to 8% behind threads. gRPC did not change: there the one thread of `serve_turns` is busy all the time (`33-http2.md`, section 8).
+
+**Checked:** the whole suite both ways on macOS arm64, Debian 13, and Ubuntu 26.04; a new test for the numbers of closed connections, which fails if a close is not told to the poller; the tests of tasks and of the network under AddressSanitizer and ThreadSanitizer. ThreadSanitizer found one flag of a task that two sides wrote; it is atomic now, and 56 runs of the test that showed it reported nothing.
 
 ## 8. When to give it up
 
@@ -5276,10 +5320,10 @@ gRPC is another matter. The server of `examples/http2/grpc.nx`, asked by the cli
 
 The work is not the same: the library of Go reads and writes protobuf, and NEXUS, which has none, gives the bytes back as they came. That is in favour of NEXUS.
 
-**What the measurement names.** None of it is changed yet: the owner put the milestones before the tuning of speed.
+**What the measurement names.** The numbers of this section are from before the tuning that began on 2026-12-30. Its first part (`31-light-tasks.md`, section 7.5) gives 14 to 52% more small requests with tasks, one at a time on 16 connections or more, and leaves gRPC as it was.
 
 - *gRPC with threads.* Every open call is a thread, and at 512 calls the server does 16 to 27% of what Go does. With `NEXUS_TASKS` it is 46 to 141%.
-- *gRPC messages at 512 calls* are the one place where the server with tasks is far behind, at 0.46x, although it takes less processor time for a message than Go (3.7 and 4.4 µs). So it is held up by something else, which was not looked for.
+- *gRPC messages at 512 calls* are the one place where the server with tasks is far behind, at 0.46x, although it takes less processor time for a message than Go (3.7 and 4.4 µs). What holds it up is the one thread of `serve_turns`: it reads every message and writes every answer of all connections, and is busy 96% of the time.
 - *A gRPC call by the client* takes 23 to 33 µs of processor time with tasks and 7.6 to 22 in Go.
 - *Few processors and many connections at once, with threads.* With the server on 4 processors and 1,000 connections that open together, the longest wait was 1.5 s, and 0.5 s with 256 connections of 32 requests; Go had 21 and 186 ms, and `NEXUS_TASKS` 7 and 9. HTTP/1.1 has it too (0.9 to 1.4 s). It does not come with 16 processors (19 ms). The slowest requests are those from the time when the connections open: 600 to 1,000 threads, each with a connection whose client goes on asking, share the processors with the one thread that takes new connections. That is the likely cause. Threads that do not wait for the next request once there are many of them were tried: with 4 of them for each processor the longest wait was 19 to 31 ms, but the 99th of 100 went from 5 to 17 to 28 ms and there were 9 to 20% fewer requests, and with 16 the 99th was 65 to 125 ms. So it was not taken. Tasks have become the default since, with stage 4 of `31-light-tasks.md`, and with them this does not come.
 
@@ -5608,7 +5652,7 @@ Membership, messages between machines, and publish and subscribe across them. `0
 | 1 | A look into the running program | built |
 | 2 | Tracing of one request through its tasks | built; section 6 |
 | 3 | A new version of a server without a dropped connection | built; section 7 |
-| 4 | Several machines | not started; the owner decides whether before 1.0 |
+| 4 | Several machines | not started; after 1.0, as the owner decided on 2026-12-30 |
 
 ## 10. What the look does not do
 

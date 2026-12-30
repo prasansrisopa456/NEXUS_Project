@@ -164,6 +164,9 @@ static int64_t now_nanos(void) {
 int32_t nxrt_wait_fd(int32_t fd, int32_t events, int64_t wait);
 void *nxrt_task_self(void);
 int32_t nxrt_task_park(int32_t fd, int32_t events, int64_t wait);
+void nxrt_descriptor_keep(int32_t fd);
+void nxrt_descriptor_rest(int32_t fd);
+void nxrt_descriptor_drop(int32_t fd);
 void nxrt_task_share(void);
 void nxrt_waits(int32_t why, int64_t on);
 void nxrt_waits_at(int32_t why, const char *at);
@@ -481,6 +484,9 @@ static void prepare(int fd) {
     // `MSG_DONTWAIT` alone is not enough: macOS follows it in `recv`
     // and not in `send`, which then stays until the other side reads.
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    // From here on every read and write is tried before it is waited for,
+    // here and in the layers, and `nxnet_close` closes it.
+    nxrt_descriptor_keep(fd);
 }
 
 int32_t nxnet_accept(int32_t listener, int64_t wait) {
@@ -641,6 +647,7 @@ int32_t nxnet_close(int32_t fd) {
         struct nx_layer *layer = atomic_exchange(slot, NULL);
         if (layer != NULL) layer->ops->close(layer);
     }
+    nxrt_descriptor_drop(fd);
     return close(fd) < 0 ? -errno : 0;
 }
 
@@ -754,6 +761,7 @@ int32_t nxnet_poller_new(void) {
 // write in. With `once`, it is told of one time only and then has to be
 // added again; a socket that is closed leaves the set by itself.
 int32_t nxnet_poller_add(int32_t poller, int32_t fd, int32_t once, int32_t writing) {
+    nxrt_descriptor_rest(fd);
 #ifdef __linux__
     struct epoll_event event = {0};
     event.events = (writing ? EPOLLOUT : EPOLLIN) | (once ? EPOLLONESHOT : 0);
@@ -772,6 +780,7 @@ int32_t nxnet_poller_add(int32_t poller, int32_t fd, int32_t once, int32_t writi
 // Watches `fd` for both, once: whichever comes first is told, and the
 // other may be told of later.
 int32_t nxnet_poller_add_both(int32_t poller, int32_t fd) {
+    nxrt_descriptor_rest(fd);
 #ifdef __linux__
     struct epoll_event event = {0};
     event.events = EPOLLIN | EPOLLOUT | EPOLLONESHOT;

@@ -27,7 +27,7 @@ NEXUS compiles to native code. A value has one owner and is freed where that own
 
 NEXUS is experimental. The architecture documents are a proposal, and the bootstrap compiler covers the first three milestones of it, and after them came packages, a standard library, M0 to M6 and M8 to M11 of `docs/24-production-plan.md`; what it supports today is in [`docs/20-v0.1-scope.md`](docs/20-v0.1-scope.md).
 
-**What is done and what comes next** is one table at the top of [the plan](docs/24-production-plan.md#where-it-stands). In short: M0 to M6 and M8 to M11 are built, and M12 but for several machines: a program can be looked into while it runs, a request followed through its tasks and on to other programs, and a new version of a server put into place without a dropped request. Whether several machines come before 1.0 is still to be decided, and HTTP/3 (M7) waits for somebody who needs it.
+**What is done and what comes next** is one table at the top of [the plan](docs/24-production-plan.md#where-it-stands). In short: M0 to M6 and M8 to M11 are built, and M12 but for several machines: a program can be looked into while it runs, a request followed through its tasks and on to other programs, and a new version of a server put into place without a dropped request. Several machines come after 1.0, HTTP/3 (M7) waits for somebody who needs it, and what is worked on now is speed.
 
 > This package is a design proposal, not a completed implementation. Architectural choices marked *proposed* must be validated through prototypes, benchmarks, security review, and ADRs. The measurements in it are of the bootstrap compiler on a few small programs.
 
