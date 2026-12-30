@@ -54,9 +54,18 @@ def check(work, secure, tasks):
     if tasks:
         settings["NEXUS_TASKS"] = tasks
 
-    def started():
-        with open(log_path) as log:
-            return [int(pid) for pid in re.findall(r"the new version is started pid=(\d+)", log.read())]
+    def started(number):
+        """The process of a version, which the one before it logs: that may
+        be after the new one has said its port."""
+        end = time.monotonic() + 10
+        while True:
+            with open(log_path) as log:
+                found = re.findall(r"the new version is started pid=(\d+)\n", log.read())
+            if len(found) >= number:
+                return int(found[number - 1])
+            if time.monotonic() > end:
+                return None
+            time.sleep(0.005)
 
     with open(os.path.join(work, "version"), "w") as version:
         version.write("0")
@@ -77,7 +86,10 @@ def check(work, secure, tasks):
             # What the next one says when it is about to be ready.
             if first.stdout.readline().split()[-1:] != [port]:
                 return [f"version {number} did not come"]
-            processes.append(started()[-1])
+            process = started(number)
+            if process is None:
+                return [f"version {number} is not in the log of the one before it"]
+            processes.append(process)
         wrong = []
         if client.wait() != 0:
             wrong.append("requests were lost")
