@@ -26,6 +26,7 @@ import "std/net/http"
 import "std/net/http/middleware"
 import "std/net"
 import "std/os"
+import "std/service"
 import "std/fs"
 import "std/log"
 import "std/time"
@@ -428,6 +429,15 @@ fn main() -> i32 {
             return 1
         }
     }
+    // `SIGTERM` ends the service with its requests answered, and `SIGUSR2`
+    // has the program that is now in its place take over.
+    let running = match service.open() {
+        Result.Ok(running) => running,
+        Result.Err(error) => {
+            log.error(&logger, "cannot listen to signals")
+            return 1
+        }
+    }
     let port = match string_to_int(&os.env_or("PORT", "8080")) {
         Option.Some(port) => port as i32,
         Option.None => 8080,
@@ -471,7 +481,26 @@ fn main() -> i32 {
         }
     }
 
-    // A look into the running service, for who may use its file.
+    let listener = match service.listen(&running, &string_from("127.0.0.1"), port) {
+        Result.Ok(listener) => listener,
+        Result.Err(error) => {
+            let mut fields = log.fields()
+            log.int(&mut fields, "port", port as i64)
+            log.text(&mut fields, "reason", &error.message)
+            log.error_with(&logger, "cannot listen", &fields)
+            return 1
+        }
+    }
+    let mut fields = log.fields()
+    log.int(&mut fields, "port", net.port(&listener) as i64)
+    log.text(&mut fields, "tokens", &string_from(if keys.post_quantum { "ML-DSA-65" } else { "HS256" }))
+    log.text(&mut fields, "database", &database)
+    log.info_with(&logger, "listening", &fields)
+    // All that can fail has been done: a version before this one ends now.
+    service.ready(&running)
+
+    // A look into the running service, for who may use its file. The
+    // version before gives the file up only when this one is ready.
     let look = os.env_or("LOOK", "")
     let inspector = if string_len(&look) == 0 { Option.None } else {
         match inspect.open(&look) {
@@ -481,30 +510,14 @@ fn main() -> i32 {
                 log.text(&mut fields, "file", &look)
                 log.text(&mut fields, "reason", &error.message)
                 log.error_with(&logger, "cannot open the look", &fields)
-                return 1
+                Option.None
             }
         }
     }
 
-    match net.listen(&string_from("127.0.0.1"), port) {
-        Result.Ok(listener) => {
-            let mut fields = log.fields()
-            log.int(&mut fields, "port", net.port(&listener) as i64)
-            log.text(&mut fields, "tokens", &string_from(if keys.post_quantum { "ML-DSA-65" } else { "HS256" }))
-            log.text(&mut fields, "database", &database)
-            log.info_with(&logger, "listening", &fields)
-            // A request of this service is small.
-            let mut limits = http.limits()
-            limits.body = 64 * 1024
-            http.run(listener, handler, limits)
-            0
-        }
-        Result.Err(error) => {
-            let mut fields = log.fields()
-            log.int(&mut fields, "port", port as i64)
-            log.text(&mut fields, "reason", &error.message)
-            log.error_with(&logger, "cannot listen", &fields)
-            1
-        }
-    }
+    // A request of this service is small.
+    let mut limits = http.limits()
+    limits.body = 64 * 1024
+    http.run(listener, handler, limits)
+    0
 }

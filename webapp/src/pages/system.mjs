@@ -156,6 +156,13 @@ fn price(order: &Order) -> i64 {
     ...
 }`)}
 <p>${t('No header, no body, no parameter of a statement, and nothing after the <code>?</code> of a path goes out. A program that opens no tracer pays nothing that could be measured.', 'header, body, พารามิเตอร์ของคำสั่ง SQL และส่วนหลัง <code>?</code> ของ path ไม่ถูกส่งออกไป โปรแกรมที่ไม่เปิด tracer ไม่เสียต้นทุนเท่าที่วัดได้')} (<a href="${href(lang, 'docs/34-running-it/')}">${t('the design', 'เอกสารออกแบบ')}</a>)</p>
+<h2 id="replace">${t('A new version without a dropped connection', 'เปลี่ยนรุ่นโดยไม่ตัดการเชื่อมต่อ')}</h2>
+<p>${t('With <code>std/service</code>, the signal <code>SIGTERM</code> ends a server after it has answered what it was asked, and <code>SIGUSR2</code> starts the new program with the listener of the old one. The old one stops when the new one says that it is ready. If the new one fails before that, the old one goes on.', 'เมื่อใช้ <code>std/service</code> สัญญาณ <code>SIGTERM</code> จะจบ server หลังตอบ request ที่รับมาแล้วจนครบ ส่วน <code>SIGUSR2</code> จะเริ่มโปรแกรมรุ่นใหม่โดยรับ listener ต่อจากรุ่นเดิม รุ่นเดิมหยุดเมื่อรุ่นใหม่แจ้งว่าพร้อม ถ้ารุ่นใหม่พังก่อนถึงตอนนั้น รุ่นเดิมทำงานต่อ')}</p>
+${block(`let running = service.open()?
+let listener = service.listen(&running, &string_from("0.0.0.0"), 8080)?
+service.ready(&running)
+http.run(listener, handler, http.limits())`)}
+<p>${t('In the test, 64 connections ask without a pause over HTTP/1.1 and HTTP/2 while the server is replaced 20 times, and every request that was sent is answered. What a program holds in memory does not go along, and a WebSocket has to connect again.', 'ในการทดสอบ การเชื่อมต่อ 64 เส้นส่ง request ต่อเนื่องผ่าน HTTP/1.1 และ HTTP/2 ระหว่างที่เปลี่ยน server 20 ครั้ง และทุก request ที่ส่งไปได้รับคำตอบ ข้อมูลที่โปรแกรมเก็บในหน่วยความจำไม่ได้ตามไปด้วย และ WebSocket ต้องเชื่อมต่อใหม่')} (<a href="${href(lang, 'docs/34-running-it/')}">${t('the design', 'เอกสารออกแบบ')}</a>)</p>
 <h2 id="limits">${t('Limits', 'ข้อจำกัด')}</h2>
 <ul>
 <li>${t('Tasks share a few system threads. Starting one from another task and waiting for it took about 1.2 µs on an Apple M4 Max. A task that computes without waiting keeps its thread; the others go on on another one after 10 to 15 ms.', 'task ใช้ thread ของระบบร่วมกันไม่กี่ตัว การเริ่ม task จากอีก task และรอผลใช้เวลาราว 1.2 µs บน Apple M4 Max task ที่คำนวณโดยไม่รออะไรจะครอง thread ของมันไว้ ส่วนตัวอื่นไปทำงานต่อบน thread อื่นหลัง 10 ถึง 15 ms')}</li>

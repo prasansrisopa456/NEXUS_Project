@@ -793,6 +793,8 @@ struct Data<S> {
     parts: i32,
     // A ping of ours waits for its pong, which costs nothing.
     pinged: bool,
+    // The client was told that the server stops.
+    told: bool,
     // When the client was last heard, and by when it must be again after
     // a ping, or 0.
     heard: i64,
@@ -1252,7 +1254,7 @@ fn parse<S>(data: &mut Data<S>, buffer: &mut String) {
 // What the connection waits for, when nothing is left to send.
 fn waiting<S>(data: &Data<S>) -> net.Turn {
     if data.closing {
-        return net.Turn.WaitUntil(data.close_by)
+        return net.Turn.WaitOrStop(data.close_by)
     }
     let mut by = if data.ping_by != 0 { data.ping_by } else if data.ticket.sockets.options.ping > 0 { data.heard + data.ticket.sockets.options.ping } else { 0 }
     if data.message_by != 0 && (by == 0 || data.message_by < by) {
@@ -1263,7 +1265,7 @@ fn waiting<S>(data: &Data<S>) -> net.Turn {
     }
     // Not `Turn.Wait`: how long a socket may be silent is not for the
     // server's time for idle connections to say.
-    net.Turn.WaitUntil(if by == 0 { NEVER } else { by })
+    net.Turn.WaitOrStop(if by == 0 { NEVER } else { by })
 }
 
 // Sends what there is to send. A turn if the connection is at its end or
@@ -1314,7 +1316,20 @@ fn linger<S>(data: &mut Data<S>, conn: &mut net.Conn) -> net.Turn {
             return net.Turn.Close
         },
     }
-    net.Turn.WaitUntil(data.close_by)
+    net.Turn.WaitOrStop(data.close_by)
+}
+
+// How long a socket has to end after `net.stop`.
+const STOP_TIME: i64 = 2 * time.SECOND
+
+// The server stops: the client is told that it goes away (RFC 6455,
+// 7.4.1), and may connect to another.
+fn stop<S>(data: &mut Data<S>, now: i64) {
+    data.told = true
+    start_close(data, 1001, &string_new(), true)
+    if data.close_by > now + STOP_TIME {
+        data.close_by = now + STOP_TIME
+    }
 }
 
 fn socket_turn<S>(data: &mut Data<S>, conn: &mut net.Conn, buffer: &mut String, on_loop: bool) -> net.Turn {
@@ -1331,6 +1346,9 @@ fn socket_turn<S>(data: &mut Data<S>, conn: &mut net.Conn, buffer: &mut String, 
         tell(data, Event.Open)
     }
     let now = time.steady()
+    if !data.told && net.stopping() {
+        stop(data, now)
+    }
     if data.closing {
         if now >= data.close_by {
             return net.Turn.Close
@@ -1497,7 +1515,7 @@ pub fn accept<S>(sockets: &Shared<Sockets>, request: &http.Request, state: S, on
     let socket = Socket { out: string_new(), sender: sender, user: user, closing: 0, reason: string_new() }
     let now = time.steady()
     let check_at: i64 = if sockets.options.recheck > 0 { now + sockets.options.recheck } else { 0 }
-    let data = Data { turnout: Turnout { state: state, socket: socket, event: Option.None }, call: Call { on: on }, ticket: ticket, request: kept, box: Option.Some(box), kind: 0, message: string_new(), letter: Utf8 { need: 0, low: 0, high: 0 }, in_frame: false, fin: false, left: 0, key: string_new(), key_at: 0, end_code: -1, end_why: "", ready: list_new(), message_by: 0, spent: spent, parts: 0, pinged: false, heard: now, ping_by: 0, out: string_new(), sent: 0, out_by: 0, closing: false, last: false, close_by: 0, farewell: string_new(), ended: false, dropped: 0, heard_close: false, check_at: check_at, opened: false, over: false }
+    let data = Data { turnout: Turnout { state: state, socket: socket, event: Option.None }, call: Call { on: on }, ticket: ticket, request: kept, box: Option.Some(box), kind: 0, message: string_new(), letter: Utf8 { need: 0, low: 0, high: 0 }, in_frame: false, fin: false, left: 0, key: string_new(), key_at: 0, end_code: -1, end_why: "", ready: list_new(), message_by: 0, spent: spent, parts: 0, pinged: false, told: false, heard: now, ping_by: 0, out: string_new(), sent: 0, out_by: 0, closing: false, last: false, close_by: 0, farewell: string_new(), ended: false, dropped: 0, heard_close: false, check_at: check_at, opened: false, over: false }
     let mut held: List<Data<S>> = list_new()
     list_push(&mut held, data)
     let mut answer = http.status_only(101)

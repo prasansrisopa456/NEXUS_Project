@@ -4,6 +4,8 @@
 // A result below zero is an error: the error number of the system
 // negated, or -(10000 + n) for the error n of a name lookup.
 #define _DEFAULT_SOURCE
+// For `struct ucred`.
+#define _GNU_SOURCE
 #define _DARWIN_C_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -219,6 +221,9 @@ static int32_t bound(const char *host, int32_t port, int type) {
         // for UDP, where Linux would then give one port to two sockets,
         // also when asked for any free one.
         if (type == SOCK_STREAM) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+        // Another program that this one starts has no part in it, unless it
+        // is handed on (`std/service`).
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
         // Another may take the connection that `accept` was told of, and
         // it is not to be held until the next one comes.
         if (type == SOCK_STREAM) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
@@ -265,6 +270,21 @@ int32_t nxnet_connect_local(const char *path) {
     return error;
 }
 
+static pid_t before;
+
+// The process that listens at the other end of a local connection.
+static pid_t listens_there(int fd) {
+#ifdef __linux__
+    struct ucred other;
+    socklen_t size = sizeof other;
+    return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &other, &size) == 0 ? other.pid : -1;
+#else
+    pid_t other = -1;
+    socklen_t size = sizeof other;
+    return getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &other, &size) == 0 ? other : -1;
+#endif
+}
+
 // Listens at a path. A socket that a program has left there, and that
 // nobody listens on, is taken away first. Only the user of the program can
 // connect: nobody can before `listen`, and by then the file says so.
@@ -277,8 +297,10 @@ int32_t nxnet_listen_local(const char *path) {
     if (lstat(path, &there) == 0) {
         if (!S_ISSOCK(there.st_mode)) return -EEXIST;
         int32_t other = nxnet_connect_local(path);
+        // The program that this one replaces gives its file up.
+        bool gives_up = other >= 0 && before >= 0 && listens_there(other) == before;
         if (other >= 0) close(other);
-        if (other != -ECONNREFUSED) return other >= 0 || other == -EAGAIN ? -EADDRINUSE : other;
+        if (other != -ECONNREFUSED && !gives_up) return other >= 0 || other == -EAGAIN ? -EADDRINUSE : other;
         if (unlink(path) < 0 && errno != ENOENT) return -errno;
     }
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -333,11 +355,48 @@ static bool tcp_listening(int fd) {
 }
 
 // The passed sockets that are TCP and listen, in the order of their
-// numbers, and how many of them have been taken.
+// numbers, and which of them have been taken.
 #define PASSED_MOST 16
 static int passed[PASSED_MOST];
 static int passed_count;
-static atomic_int taken;
+static atomic_bool taken[PASSED_MOST];
+
+// What a program that this one replaces has handed on (`std/service`): its
+// sockets with what they were asked for as, a pipe into which this one
+// writes when it is ready, and its number.
+static int handed[PASSED_MOST];
+static char *handed_as[PASSED_MOST];
+static atomic_bool handed_taken[PASSED_MOST];
+static int handed_count;
+static int ready_pipe = -1;
+static pid_t before = -1;
+
+// A line for each socket. They have the numbers from 3, and the pipe the
+// one behind them.
+static void find_handed(void) {
+    const char *told = getenv("NEXUS_SERVICE");
+    if (told == NULL) return;
+    int fd = 3;
+    while (*told != 0) {
+        const char *end = strchr(told, '\n');
+        if (end == NULL) break;
+        if (handed_count < PASSED_MOST && tcp_listening(fd)) {
+            fcntl(fd, F_SETFD, FD_CLOEXEC);
+            handed[handed_count] = fd;
+            handed_as[handed_count++] = strndup(told, (size_t)(end - told));
+        }
+        fd++;
+        told = end + 1;
+    }
+    struct stat there;
+    if (fstat(fd, &there) == 0 && S_ISFIFO(there.st_mode)) {
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+        ready_pipe = fd;
+        before = getppid();
+    }
+    // It is for this program and for none that it starts.
+    unsetenv("NEXUS_SERVICE");
+}
 
 // The sockets that a parent passes are numbered from 3, and
 // `LISTEN_PID` says for whom. They are looked at before `main`: nothing
@@ -345,6 +404,7 @@ static atomic_int taken;
 // what is found there is the parent's, and only the one `Listener` made
 // of each closes it.
 __attribute__((constructor)) static void find_passed(void) {
+    find_handed();
     const char *pid = getenv("LISTEN_PID");
     const char *sockets = getenv("LISTEN_FDS");
     if (pid == NULL || sockets == NULL) return;
@@ -355,18 +415,48 @@ __attribute__((constructor)) static void find_passed(void) {
     }
 }
 
-int32_t nxnet_inherited(void) {
-    int at = atomic_load(&taken);
-    do {
-        if (at >= passed_count) return -1;
-    } while (!atomic_compare_exchange_weak(&taken, &at, at + 1));
-    int fd = passed[at];
+static int32_t take_over(int fd) {
     no_pipe_signal();
     fcntl(fd, F_SETFD, FD_CLOEXEC);
     // Another process may wait on the same socket, as while one takes
     // over from the other: `accept` is not to hold the one that comes
     // second to a connection.
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    return fd;
+}
+
+int32_t nxnet_port(int32_t fd);
+
+// The next that nobody has, or, with `port` not 0, the next on that port.
+int32_t nxnet_inherited(int32_t port) {
+    for (int i = 0; i < passed_count; i++) {
+        if (port != 0 && !atomic_load(&taken[i]) && nxnet_port(passed[i]) != port) continue;
+        if (!atomic_exchange(&taken[i], true)) return take_over(passed[i]);
+    }
+    return -1;
+}
+
+// The socket that the program before had under this name.
+int32_t nxnet_handed(const char *name) {
+    for (int i = 0; i < handed_count; i++) {
+        if (strcmp(handed_as[i], name) == 0 && !atomic_exchange(&handed_taken[i], true)) return take_over(handed[i]);
+    }
+    return -1;
+}
+
+// Closes those that this program has not asked for.
+void nxnet_handed_rest(void) {
+    for (int i = 0; i < handed_count; i++) {
+        if (!atomic_exchange(&handed_taken[i], true)) close(handed[i]);
+    }
+}
+
+int32_t nxnet_replaces(void) { return before >= 0; }
+
+// Given out once.
+int32_t nxnet_ready_pipe(void) {
+    int fd = ready_pipe;
+    ready_pipe = -1;
     return fd;
 }
 
@@ -381,6 +471,9 @@ int32_t nxnet_port(int32_t fd) {
 }
 
 static void prepare(int fd) {
+    // Held by a program that this one starts, it would not end for the
+    // other side when it is closed here.
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
     // Small writes go out at once: a server writes an answer whole.
     int on = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
@@ -814,6 +907,10 @@ int32_t nxnet_poller_next(int32_t poller, int64_t wait) {
 // stop and the count that `open_connections` gives are here. The loop
 // that accepts and the threads are in `net.nx`.
 static atomic_bool stopping = false;
+// Servers that run now, and whether another program accepts from their
+// listeners from now on.
+static atomic_int servers = 0;
+static atomic_bool handed_on = false;
 static atomic_int threads = 0;
 // Of those, the ones that have a thread now, under `serve_turns`.
 static atomic_int busy = 0;
@@ -831,8 +928,19 @@ int32_t nxnet_queued(void) { return atomic_load_explicit(&queued, memory_order_r
 
 int32_t nxnet_stopping(void) { return atomic_load(&stopping); }
 
-// `serve` has returned: the next one runs until it is stopped itself.
-void nxnet_served(void) { atomic_store(&stopping, false); }
+// A server begins. A `stop` from before it is for it, if there was no
+// other server that it could be for.
+void nxnet_serving(void) { atomic_fetch_add(&servers, 1); }
+
+// A server has returned. With the last one the `stop` is done: the next
+// server runs until it is stopped itself.
+void nxnet_served(void) {
+    if (atomic_fetch_sub(&servers, 1) == 1) atomic_store(&stopping, false);
+}
+
+void nxnet_hand_on(void) { atomic_store(&handed_on, true); }
+
+int32_t nxnet_handed_on(void) { return atomic_load(&handed_on); }
 
 void nxnet_count(int32_t by) { atomic_fetch_add(&threads, by); }
 

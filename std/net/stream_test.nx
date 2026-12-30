@@ -381,17 +381,21 @@ fn test_a_quiet_stream() {
     read_to(&mut raw.conn, &mut raw.got, "still here")
     assert(net.post(&events.to, http.event("", &string_from("and here"))))
     read_to(&mut events.conn, &mut events.got, "data: and here")
+    // A stop would wait for the end of this one.
+    net.finish(&raw.to)
     stop_server(&server)
 }
 
-// A stream that is cut ends without its last chunk.
-fn test_a_stop_cuts_a_stream() {
+// Events end with the server, and as an answer does: a proxy in between
+// sees no fault. What was posted before goes first.
+fn test_a_stop_ends_events() {
     let server = start()
     let mut one = watch(&server, EVENTS)
     assert(settled(1))
+    assert(net.post(&one.to, string_from("data: last\n\n")))
     stop_server(&server)
     read_all(&mut one.conn, &mut one.got)
-    assert(!has(&one.got, "\r\n0\r\n\r\n"))
+    assert(has(&one.got, "data: last\n\n\r\n0\r\n\r\n"))
     assert(!net.post(&one.to, string_from("x")))
 }
 

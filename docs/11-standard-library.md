@@ -42,7 +42,7 @@ Built so far, in `std/` of this repository; `std/README.md` is the guide, with a
 | `encoding` | `std/encoding/hex`, `base64`, `json` |
 | `process` | `std/os`: arguments, environment, `.env` files, exit. No child processes |
 | `testing` | `nexus test` runs `fn test_...`; there is no module of assertions |
-| not in the list | `std/log`; `std/database/sql`, the interface of a SQL database, with drivers for SQLite and PostgreSQL in `packages/`; `std/database/mysql`, `std/database/redis`, and `std/aws`; `std/inspect` and `std/trace` |
+| not in the list | `std/log`; `std/database/sql`, the interface of a SQL database, with drivers for SQLite and PostgreSQL in `packages/`; `std/database/mysql`, `std/database/redis`, and `std/aws`; `std/inspect`, `std/trace`, and `std/service` |
 
 Not started: `string` beyond what the compiler has, `math`, `actor`, `reflect`.
 

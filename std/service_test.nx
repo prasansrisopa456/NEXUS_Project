@@ -1,0 +1,82 @@
+// What `std/service` does in one program. That a program is replaced and
+// ended by signals is tested from outside, in compiler/tests/suite.rs.
+
+import "std/io"
+import "std/net"
+import "std/net/http"
+import "std/service"
+import "std/task"
+import "std/time"
+
+fn local() -> String {
+    string_from("127.0.0.1")
+}
+
+fn opened() -> service.Service {
+    match service.open() {
+        Result.Ok(running) => running,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        },
+    }
+}
+
+fn end(running: service.Service) {}
+
+fn test_there_is_one_at_a_time() {
+    let running = opened()
+    match service.open() {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(string_eq(&error.message, &string_from("the program is a service already"))),
+    }
+    end(running)
+    end(opened())
+}
+
+fn hello(request: &mut http.Request) -> http.Response {
+    http.respond(200, "text/plain", string_from("hello"))
+}
+
+fn serve(listener: net.Listener) {
+    http.run(listener, bound(hello), http.limits())
+}
+
+// Started by hand, with no program before it and nobody who waits for a
+// word, it is a server as any other.
+fn test_a_program_that_replaces_none() {
+    assert(!service.replaces())
+    let running = opened()
+    let listener = match service.listen(&running, &local(), 0) {
+        Result.Ok(listener) => listener,
+        Result.Err(_) => {
+            assert(false)
+            loop {}
+        },
+    }
+    let port = net.port(&listener)
+    assert(!net.is_passed(&listener))
+    // The port is taken now, also for this program.
+    match service.listen(&running, &local(), port) {
+        Result.Ok(_) => assert(false),
+        Result.Err(_) => {},
+    }
+    service.ready(&running)
+    service.ready(&running)
+    let group = task.group()
+    assert(task.start_with(&group, listener, serve))
+    let mut url = string_from("http://127.0.0.1:")
+    string_push_int(&mut url, port as i64)
+    string_push_str(&mut url, "/")
+    match http.get(&http.client(), &url) {
+        Result.Ok(answer) => assert(answer.status == 200),
+        Result.Err(_) => assert(false),
+    }
+    net.stop()
+    task.wait(&group)
+    // It has been closed, so its port is free for the next.
+    match service.listen(&running, &local(), port) {
+        Result.Ok(again) => assert(net.port(&again) == port),
+        Result.Err(_) => assert(false),
+    }
+}

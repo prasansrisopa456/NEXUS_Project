@@ -36,12 +36,12 @@ ${table([t('Step', 'ขั้น'), t('Contents', 'เนื้อหา'), t('S
   ['M9', t('A connection another task can write to', 'การเชื่อมต่อที่ task อื่นเขียนได้'), done, t('A review from outside', 'ให้คนนอกโครงการตรวจทาน')],
   ['M10', t('WebSocket, publish and subscribe', 'WebSocket และ publish/subscribe'), done, t('A review from outside', 'ให้คนนอกโครงการตรวจทาน')],
   ['M11', t('Tasks that cost little', 'task ต้นทุนต่ำ'), done, t(`A review from outside; a borrow held by any task of a group, and closures. Tasks share a few threads by default (<a href="${href(lang, 'docs/31-light-tasks/')}">the design</a>)`, `ให้คนนอกโครงการตรวจทาน การยืมที่ task ใดก็ได้ของ group ถือไว้ และ closure ตอนนี้ task ใช้ thread ร่วมกันไม่กี่ตัวเป็นค่าเริ่มต้น (<a href="${href(lang, 'docs/31-light-tasks/')}">เอกสารออกแบบ</a>)`)],
-  ['M12', t('Running it, several machines', 'การดูแลระบบและหลายเครื่อง'), partly, t(`A new version of a server without a dropped connection, several machines. The look into the running program and the tracing of one request are built (<a href="${href(lang, 'docs/34-running-it/')}">the design</a>)`, `การเปลี่ยนรุ่นของ server โดยไม่ตัดการเชื่อมต่อ และหลายเครื่อง ส่วนการมองเข้าไปในโปรแกรมที่กำลังรันและการตามรอย request เดียวสร้างแล้ว (<a href="${href(lang, 'docs/34-running-it/')}">เอกสารออกแบบ</a>)`)],
+  ['M12', t('Running it, several machines', 'การดูแลระบบและหลายเครื่อง'), partly, t(`Several machines, if they are to come before 1.0. The look into the running program, the tracing of one request, and a new version of a server without a dropped connection are built (<a href="${href(lang, 'docs/34-running-it/')}">the design</a>)`, `การทำงานหลายเครื่อง ถ้าตัดสินใจทำก่อน 1.0 ส่วนการมองเข้าไปในโปรแกรมที่กำลังรัน การตามรอย request เดียว และการเปลี่ยนรุ่นของ server โดยไม่ตัดการเชื่อมต่อสร้างแล้ว (<a href="${href(lang, 'docs/34-running-it/')}">เอกสารออกแบบ</a>)`)],
 ])}
 <p><a href="${href(lang, 'docs/24-production-plan/')}">${t('The full plan', 'อ่านแผนฉบับเต็ม')}</a></p>
 <h2 id="next">${t('What comes next', 'งานถัดไป')}</h2>
 <ol>
-<li>${t('M12: a new version of a server without a dropped connection.', 'M12: การเปลี่ยนรุ่นของ server โดยไม่ตัดการเชื่อมต่อ')}</li>
+<li>${t('M12: the decision whether several machines come before 1.0.', 'M12: ตัดสินใจว่าจะทำการทำงานหลายเครื่องก่อน 1.0 หรือไม่')}</li>
 <li>${t('M7: HTTP/3, once a user needs it.', 'M7: HTTP/3 เมื่อมีผู้ใช้ต้องการ')}</li>
 </ol>
 <p>${t('Until M7 is there, a proxy in front speaks HTTP/3 to browsers.', 'ก่อนที่ M7 จะเสร็จ ใช้ proxy ด้านหน้าพูด HTTP/3 กับ browser')}</p>

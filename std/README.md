@@ -21,7 +21,7 @@ Five things hold for the library:
 
 - **Bytes are a `String`.** A `String` holds any bytes, as a string does in Go; text is UTF-8 by convention. `string_byte` reads one byte and `string_push` adds one.
 - **What can fail returns an `Option` or a `Result`**, and `?` passes the failure on. Nothing here stops the program for bad input from outside. A function stops the program only for a mistake of the caller, and its comment says so.
-- **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `net/http2`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `inspect`, `trace`, `task`, and `sync`. Two of these have more: `sync` is where a lock that is held is what makes a `&mut` borrow right, and `task` hands its work, and in `each` the elements of a list, to other threads by address. `database/sql`, `net/http` and its middleware, `net/websocket`, and `net/pubsub` use it only for calls of the task runtime: to report or pass on a failure, and to limit the time of a handler. Everything else is NEXUS that the compiler checks.
+- **`unsafe` is only where a module meets C**: `fs`, `os`, `time`, `net`, `net/http2`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `inspect`, `trace`, `service`, `task`, and `sync`. Two of these have more: `sync` is where a lock that is held is what makes a `&mut` borrow right, and `task` hands its work, and in `each` the elements of a list, to other threads by address. `database/sql`, `net/http` and its middleware, `net/websocket`, and `net/pubsub` use it only for calls of the task runtime: to report or pass on a failure, and to limit the time of a handler. Everything else is NEXUS that the compiler checks.
 - **Only TLS, the public keys, gzip, and HTTP/2 need a library of the system.** The first two need OpenSSL 3.0 or later with its header and `pkg-config`: a program that imports neither `crypto/tls`, `crypto/pkey`, nor what is built on them (`net/https`, `net/https2`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) is built without it. `compress/gzip` and `net/http/compress` need zlib and its header (`zlib1g-dev` on Debian), and `net/http2` and `net/https2` need nghttp2 with its header and `pkg-config` (`libnghttp2-dev`).
 - **What holds something of the system gives it back by itself.** A file, a connection, and a listener are closed when their owner ends, on every way out of a function. This is the `Drop` trait of the language, which a program can use for its own types (see `docs/20-v0.1-scope.md`).
 
@@ -54,6 +54,7 @@ Every example on this page that has its output under it is run by the test suite
 | [`std/inspect`](#stdinspect) | a look into the running program: its tasks, and what each waits for |
 | [`std/trace`](#stdtrace) | follows one request through its tasks and on to other programs |
 | [`std/trace/otlp`](#stdtraceotlp) | sends that to what collects traces: Jaeger, Tempo, OpenTelemetry |
+| [`std/service`](#stdservice) | a program that ends when the system asks it to, and gives its place to a new version without a dropped request |
 | [`std/database/sql`](#stddatabasesql) | statements, parameters, rows, and transactions, for any SQL database |
 | [`std/database/mysql`](#stddatabasemysql) | MySQL: TLS, a pool, prepared statements |
 | [`std/database/redis`](#stddatabaseredis) | Redis and Valkey: keys, hashes, lists, sets, messages, a pool |
@@ -1246,6 +1247,51 @@ docker run --rm -p 16686:16686 -p 4318:4318 jaegertracing/jaeger:latest
 
 `sender(service, &url)` is what `trace.open` takes: it sends each batch to `/v1/traces` at `url`, and waits 5 seconds at most. A batch that cannot be sent is lost, and a line on standard error says so. It speaks no TLS and sends no token, which a collector beside the program needs neither of. For another, `encode(service, &batch)` gives the JSON, and a function of the program sends it with `std/net/https`.
 
+## `std/service`
+
+A program that runs for long is ended and replaced from outside. With this module it finishes what it has begun when it is asked to end, and a new version takes its place while clients go on asking:
+
+```
+let running = service.open()?
+let listener = service.listen(&running, &string_from("0.0.0.0"), 8080)?
+// ... what the program needs before it can answer ...
+service.ready(&running)
+http.run(listener, handler, http.limits())
+```
+
+| Signal | What happens |
+|---|---|
+| `SIGTERM`, `SIGINT` (Ctrl-C) | `net.stop`: every server of the program answers what it was asked and returns, and `service.wait` does. A second one ends the program at once |
+| `SIGUSR2` | the program that is now where this one was started from is started, with the listeners of this one. When it says `ready`, this one stops as above, and who connects is the new one's |
+
+So to put a new version into place, build it beside the old file, move it there, and send the signal. `mv` puts a new file under the old name; the file of a program that runs must not be written into.
+
+```sh
+nexus build -o app.new && mv app.new app && kill -USR2 <process>
+```
+
+**If the new version is no good, the old one goes on.** One that ends before `ready`, or is not ready in `ready_time` (a minute), costs a line in the log and nothing else. So call `ready` when all that can fail has been done: the settings read, the database there. What does fail after it is not taken back.
+
+**The new program** has the arguments, the environment, and the directory that the old one was started with; what the old one read from an `.env` file is not in it, so the new one reads the file as it is now. `service.listen` gives it the listener that the old one had for the same host and port, 16 at most, and makes a new one for any other. It has another process number: `replaces()` says whether there was a program before, and the log has both numbers. No other file or connection of the old program is open in the new one. Until the old one has ended, both run: they may both write to the database, so a change of its tables has to be one that the old version can live with, and what one of them holds in memory, such as rooms or a rate limit, the other does not have.
+
+**How long the old one takes** is up to its clients and its handlers: a connection with no request on it gets `drain_time` of the limits of its server (a second) for one more request, a request that has begun has its usual times, and a WebSocket is closed with 1001, for its client to connect again. After `end_time` (five minutes) what is still not done is cut. `open_with(options)` sets the two times.
+
+**With `std/inspect`**, open the look after `ready`: the old program gives its file up to the new one, and not before it is ready.
+
+**With systemd**, `service.listen` takes the socket of a socket unit if there is one for the port, and tells systemd when the program is ready and which process is the service. This has been tested against a stand-in for systemd, not against systemd:
+
+```ini
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStart=/opt/app/app
+ExecReload=kill -USR2 $MAINPID
+```
+
+**In a container** the first process is the container: when it ends, all ends, so `SIGUSR2` is of no use there, and the platform starts the new version in a container beside the old one. What helps there is `SIGTERM`. The program listens no more from that moment, so what sends it requests has to know before: in Kubernetes a `preStop` that sleeps for some seconds gives it that time. Kubernetes kills what has not ended 30 seconds after it began to stop it, the `preStop` included, and an answer that is still being sent can hold the end up for `write_time`, which is 30 seconds too. A server with long downloads needs a larger `terminationGracePeriodSeconds`, or a smaller `write_time`.
+
+A program that runs no server waits with `service.wait(&running)`, ends its tasks, and returns from `main`. While `running` lives, the three signals are blocked in every thread of the program; a process that C code in it starts inherits that, unless it is told otherwise.
+
 ## `std/database/sql`
 
 What a program needs from a SQL database, whichever one it is. A driver gives a type with the trait `Connection`; [`std/database/mysql`](#stddatabasemysql), `packages/sqlite`, and `packages/postgres` are the ones there are.
@@ -1567,7 +1613,7 @@ A service that has no module is asked with `aws.send` or `aws.json_call`.
 
 Reading and writing wait without end unless a time is set: `read_within(conn, length)` gives all reads from now on that long together, after which a read fails with an error for which `timed_out(error)` is true; `write_within(conn, length)` is the same for writes. Less than a microsecond is no time: `read_within(conn, 1)` makes a read take what is there and not wait. A server sets these, or a client that says nothing holds a thread for ever.
 
-`inherited_listener()` is a `Listener` on a socket that the parent program opened and passed on, as systemd does for a socket unit: one for each call, in the order that `LISTEN_FDS` counts them, if `LISTEN_PID` names this process; a descriptor that is not a TCP socket that listens is passed over, and at most 16 are looked at. It is `Option.None` if there is none, and once each has been given. The parent holds the sockets while the program is restarted, so who connects meanwhile waits and is not refused; `serve_turns` and `net/http` on it take no new connection once `stop` was called, and leave it to the next program.
+`inherited_listener()` is a `Listener` on a socket that the parent program opened and passed on, as systemd does for a socket unit: one for each call, in the order that `LISTEN_FDS` counts them, if `LISTEN_PID` names this process; a descriptor that is not a TCP socket that listens is passed over, and at most 16 are looked at. It is `Option.None` if there is none, and once each has been given. The parent holds the sockets while the program is restarted, so who connects meanwhile waits and is not refused; `serve_turns` and `net/http` on it take no new connection once `stop` was called, and leave it to the next program. `inherited_on(port)` gives the next one on that port. A program that is to be replaced without such a parent uses [`std/service`](#stdservice).
 
 ```ini
 # app.socket
@@ -1592,7 +1638,7 @@ ExecStart=/usr/local/bin/app
 - `On.Loop`: on the thread that watches all the sockets (for mail that many connections have at once, on one of a few threads beside it), when bytes have come, there is room to write, a time of the connection has come, or a message was posted to it. It must not wait and must not run anything that could, because other connections wait for it meanwhile. It reads what is there or writes what fits.
 - `On.Thread`: on a thread of its own, which a new connection gets at once and another gets when a turn on the loop returns `Turn.Thread`.
 
-What the turn returns says what becomes of the connection: `Turn.Wait` lets it wait without a thread until it has something to read, for at most `idle` nanoseconds (0 or less: without end); `Turn.WaitUntil(time)` for something that must come by a time of `time.steady`, at which it gets a turn even if nothing came; `Turn.WaitOrStop(time)` is `WaitUntil` for a connection that has something to finish when the server stops; `Turn.WaitToWrite(time)` until it takes more bytes, or until that time; `Turn.Thread`, from the loop, gives it a thread; `Turn.Beside(work)`, from a thread, does `work`, a `Bound<fn()>`, on that thread while the connection is free, and then gives it the next turn there, or if the work takes longer than a millisecond or two lets the loop give it its turns meanwhile; `Turn.Close` closes it. A turn that fails, or a `fresh`, closes its connection, with a line `turn failed: ...` on stderr, and the server goes on. `open_connections()` counts the connections that are open and `busy_connections()` those that have a thread now; `queued_requests()` counts the requests that wait for a handler in the queue of `net/http2`. When `serve_turns` is stopped, the connections that wait to read are closed, one with half a request among them; the turns that run finish, and those that wait to write are served until their time. One of `Turn.WaitOrStop` is not closed: it gets turns, in which `stopping()` is true, until one of them returns `Turn.Close`, and the server returns only then.
+What the turn returns says what becomes of the connection: `Turn.Wait` lets it wait without a thread until it has something to read, for at most `idle` nanoseconds (0 or less: without end); `Turn.WaitUntil(time)` for something that must come by a time of `time.steady`, at which it gets a turn even if nothing came; `Turn.WaitOrStop(time)` is `WaitUntil` for a connection that has something to finish when the server stops; `Turn.WaitToWrite(time)` until it takes more bytes, or until that time; `Turn.Thread`, from the loop, gives it a thread; `Turn.Beside(work)`, from a thread, does `work`, a `Bound<fn()>`, on that thread while the connection is free, and then gives it the next turn there, or if the work takes longer than a millisecond or two lets the loop give it its turns meanwhile; `Turn.Close` closes it. A turn that fails, or a `fresh`, closes its connection, with a line `turn failed: ...` on stderr, and the server goes on. `open_connections()` counts the connections that are open and `busy_connections()` those that have a thread now; `queued_requests()` counts the requests that wait for a handler in the queue of `net/http2`. `stop()` is for every server of the program, and the next one after they have all returned runs again. When `serve_turns` is stopped, who has connected already gets a turn, and who comes later is refused; the connections that wait to read are closed; the turns that run finish, and those that wait to write are served until their time. One of `Turn.WaitOrStop` is not closed: it gets turns, in which `stopping()` is true, until one of them returns `Turn.Close`, and the server returns only then.
 
 ```nexus
 import "std/net"
@@ -1835,7 +1881,7 @@ To serve, give the handler to `run` with a listener and the limits of the server
         Result.Err(error) => print(&error.message),
     }
 
-`run` returns when a handler has called `net.stop()` and the open connections have ended. A connection that sends nothing for 5 milliseconds after an answer is set aside without a thread until it sends again (`park_after`), so many quiet connections cost memory and no threads. A request that has come in part waits the same way, and so does an answer that the client does not take at once, so a client that sends or reads slowly holds no thread either. The thread that watches the sockets reads such requests and writes such answers itself, and a thread is taken only when a request is whole, for its handler. The time for the headers and for the body of a request, and for the writing of an answer, is counted from their start, and 0 or less is no limit. A body in chunks may have 8 KiB of lines after its last chunk, and framing of 16 KiB and 8 bytes for each byte of the body. `limits()` gives 8 KiB for the headers of a request, 1 MiB for its body, 10 seconds for the headers to come, 30 for the body, 60 for a connection with no request on it, 30 to write an answer, and 1024 connections at once; each is a field that can be set. `batch`, 0 unless it is set, is for clients that send their next requests before they have the answers to the last: up to that many bytes of answers are kept and sent together while the next request is already here whole, which takes many times less of the system. An answer then waits for the handlers of the requests behind it, for a millisecond and the handler that runs then, so leave it at 0 where a client pipelines a quick request in front of a slow one and needs the first answer early. A request that breaks one of the limits gets 431, 413, or 408, and the connection is closed; a connection over the count of connections is closed without an answer. A target of more than 4096 bytes gets 414, whatever the limits. `examples/http/server.nx` is a whole server, and `examples/service` one with tokens.
+`run` returns when `net.stop()` was called, by a handler or by `std/service`, and the open connections have ended. What was asked before that is answered. A connection with no request on it is kept for `drain_time` of the limits, a second, since a client may send its next request at that very moment; the answer to the last request says `Connection: close`, and a client that hears it asks on another connection. A client that sends just when that time is over loses its request, as with any server of HTTP/1.1 that closes a quiet connection. A `drain_time` of 0 closes such connections at once. A connection that sends nothing for 5 milliseconds after an answer is set aside without a thread until it sends again (`park_after`), so many quiet connections cost memory and no threads. A request that has come in part waits the same way, and so does an answer that the client does not take at once, so a client that sends or reads slowly holds no thread either. The thread that watches the sockets reads such requests and writes such answers itself, and a thread is taken only when a request is whole, for its handler. The time for the headers and for the body of a request, and for the writing of an answer, is counted from their start, and 0 or less is no limit. A body in chunks may have 8 KiB of lines after its last chunk, and framing of 16 KiB and 8 bytes for each byte of the body. `limits()` gives 8 KiB for the headers of a request, 1 MiB for its body, 10 seconds for the headers to come, 30 for the body, 60 for a connection with no request on it, 30 to write an answer, and 1024 connections at once; each is a field that can be set. `batch`, 0 unless it is set, is for clients that send their next requests before they have the answers to the last: up to that many bytes of answers are kept and sent together while the next request is already here whole, which takes many times less of the system. An answer then waits for the handlers of the requests behind it, for a millisecond and the handler that runs then, so leave it at 0 where a client pipelines a quick request in front of a slow one and needs the first answer early. A request that breaks one of the limits gets 431, 413, or 408, and the connection is closed; a connection over the count of connections is closed without an answer. A target of more than 4096 bytes gets 414, whatever the limits. `examples/http/server.nx` is a whole server, and `examples/service` one with tokens.
 
 The server reads bodies with a length or in chunks, answers `Expect: 100-continue`, keeps connections open, and takes requests that were sent before the answer to the one before. A request with both a length and chunks, with two lengths that differ, or with a line end that is not `\r\n` is refused: these are how one reader is made to see another request than the next. What a handler puts into a header cannot start a second header.
 
@@ -1922,7 +1968,7 @@ data: 102
 
 ```
 
-A client that does not read is held to `write_time`, as for any answer. A quiet stream is not closed for being idle; one of `events` gets a comment line after `beat_time` of silence (30 seconds), so that a client that has gone is found and a proxy keeps the connection. `net.stop` cuts a stream off without its last chunk, so the client sees that it did not end. A client of HTTP/1.0 gets the body without chunks, ended by the end of the connection, and `HEAD` gets the head alone. A time limit of the middleware covers the handler, not the stream, and the access log has its line when the handler returns. Only `run` and `run_over` can send such an answer; `serve`, which has no loop, answers 500. A stream is a connection like any other for `connections` of the limits, which is 1024.
+A client that does not read is held to `write_time`, as for any answer. A quiet stream is not closed for being idle; one of `events` gets a comment line after `beat_time` of silence (30 seconds), so that a client that has gone is found and a proxy keeps the connection. `net.stop` ends a stream of `events` with its last chunk, and an `EventSource` connects again by itself; another answer that is sent as it is posted has `write_time` to come to its end, and is then cut off without its last chunk, so the client sees that it did not end. A client of HTTP/1.0 gets the body without chunks, ended by the end of the connection, and `HEAD` gets the head alone. A time limit of the middleware covers the handler, not the stream, and the access log has its line when the handler returns. Only `run` and `run_over` can send such an answer; `serve`, which has no loop, answers 500. A stream is a connection like any other for `connections` of the limits, which is 1024.
 
 A protocol other than HTTP takes a connection over with `switch_protocols(response, turn)`: the server sends the head of `response` with status 101, and from then on every turn of the connection is a call of `turn`, a `Bound<fn(&mut net.Conn, &mut String, net.On) -> net.Turn>`, with the bytes that have come and are not used, which `turn` takes out as it uses them, and with where it runs, as in `net.serve_turns`. The first call is on a thread. `std/net/websocket` is built on it. `secure(request)` says whether a request came over TLS.
 
@@ -1964,7 +2010,7 @@ The requests of one connection are answered beside one another, and an answer go
 
 An answer is kept until its client has taken it, for `write_time` at most, or longer while the connection takes at least 1 MiB in each `write_time`. So one client that asks for much and reads little can hold `streams` answers in memory. A server with large answers sends them with `http.streamed`, or lowers `streams`.
 
-`net.stop` tells every client which request was the last one, lets the handlers that run finish, and sends their answers; a request that had not come whole is refused, so that the client knows it can send it again.
+`net.stop` tells every client to ask no more on its connection, and answers what still comes until the client has shown that it knows, or for `each.drain_time` (a second). Then it tells the client which request was the last, lets the handlers that run finish, and sends their answers; a request that has begun to come may come to its end. Streams of `events` end. What goes on without an end of its own, other answers sent as they are posted and bodies that a handler reads as they come, is cut after `each.write_time`.
 
 **A body that is read as it comes.** `early` is a function that is asked when the header fields of a request are here and its body is not. For those it says yes to, the handler is called at once, in a task of its own, and reads the body with `http.body(request)`, an `io.Reader`, while the client sends it, which may send only as fast as it is read:
 
@@ -2126,7 +2172,7 @@ The last two lines go to stderr, one for each handshake refused for who asks.
 
 It is served with `http.run`, or with `https.run` for `wss://`. `examples/chat` is a whole chat server with rooms.
 
-**What a program does.** `sockets(options, authenticate)` is made once. `accept(sockets, request, state, on)` answers one request. `on` is called with `Event.Open`, then with each `Event.Text` (which is UTF-8) and `Event.Binary`. In it, `send` queues a message for this client, `close(socket, code, reason)` ends the socket, `user` says who it is, and `sender` gives a value by which any task sends to it (`post`, `shut`). There is no event for the end: a connection can end without a turn, as when the server stops. What runs however it ends is the `Drop` of `state`.
+**What a program does.** `sockets(options, authenticate)` is made once. `accept(sockets, request, state, on)` answers one request. `on` is called with `Event.Open`, then with each `Event.Text` (which is UTF-8) and `Event.Binary`. In it, `send` queues a message for this client, `close(socket, code, reason)` ends the socket, `user` says who it is, and `sender` gives a value by which any task sends to it (`post`, `shut`). When the server stops, each client is told so with the close code 1001 and has two seconds to end its side; it may connect again, to another server or to the next version of this one. There is no event for the end: a connection can end without a turn. What runs however it ends is the `Drop` of `state`.
 
 `text` and `binary` make a `Message`, and a socket takes nothing else, so no string of a user reaches another client as bytes of the protocol by a mistake. One message serves any number of sockets. The text of `text` must be UTF-8.
 
@@ -2455,4 +2501,4 @@ Text, JSON, XML, JavaScript, YAML, and WebAssembly are compressed. An answer is 
 
 ## What is not here
 
-The plan in `docs/24-production-plan.md` has what comes next: a new version of a server without a dropped connection, several machines (M12), and HTTP/3 (M7). Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, no way to start another program, no gzip piece by piece, and no zstd or brotli.
+The plan in `docs/24-production-plan.md` has what comes next: HTTP/3 (M7) and several machines (M12), both when somebody needs them. Of what a reader may look for today: no formatted printing beyond `print` and the `string_push_...` functions, no time zones by name, no sorting, no way to end a task that does not look whether it was asked to stop, no way to start another program than the next version of this one, no gzip piece by piece, and no zstd or brotli.

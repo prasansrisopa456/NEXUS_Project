@@ -702,9 +702,16 @@ fn closed_with(client: &mut Client, code: i32) -> bool {
     next(client).first == -1
 }
 
+// The client goes. A stop waits a little for one that stays and does not
+// answer it.
+fn leaves(client: Client) {}
+
 fn finish(server: &Server) {
     let mut client = dial(server.port)
     write(&mut client, &string_from("GET /stop HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"))
+    // Read to the end, then gone: the server waits for that.
+    assert(!need(&mut client, 1024 * 1024))
+    leaves(client)
     task.wait(&server.group)
     assert(net.open_connections() == 0)
 }
@@ -808,6 +815,8 @@ fn test_messages_over_a_connection() {
     assert(asks(&mut a, "quick", "quick"))
     assert(time.steady() - began < 400 * time.MILLISECOND)
     assert(hears(&mut b, "slept"))
+    leaves(a)
+    leaves(b)
     finish(&server)
 }
 
@@ -867,6 +876,10 @@ fn test_a_socket_is_closed() {
         time.sleep(20 * time.MILLISECOND)
     }
     assert(!has(&gone, "watcher"))
+    leaves(watcher)
+    leaves(a)
+    leaves(b)
+    leaves(c)
     finish(&server)
 }
 
@@ -984,6 +997,10 @@ fn test_what_a_client_may_not_send() {
     string_push(&mut sent, 40 ^ string_byte(&long, 3))
     write(&mut early, &sent)
     assert(closed_with(&mut early, 1007))
+    leaves(large)
+    leaves(client)
+    leaves(leaving)
+    leaves(early)
     finish(&server)
 }
 
@@ -1015,6 +1032,9 @@ fn test_more_messages_than_the_rate() {
     }
     time.sleep(1100 * time.MILLISECOND)
     assert(asks(&mut c, "one more", "one more"))
+    leaves(a)
+    leaves(b)
+    leaves(c)
     finish(&server)
 }
 
@@ -1076,6 +1096,12 @@ fn test_a_client_that_is_silent_or_slow() {
     let began = time.steady()
     assert(next(&mut e).first == -1)
     assert(time.steady() - began < 3 * time.SECOND)
+    leaves(a)
+    leaves(b)
+    leaves(c)
+    leaves(d)
+    leaves(e)
+    leaves(f)
     finish(&server)
 }
 
@@ -1098,6 +1124,9 @@ fn test_a_user_who_signs_out() {
     let mut again = dial(server.port)
     let answer = shake(&mut again, "ann", &string_new())
     assert(starts(&answer, "HTTP/1.1 401 Unauthorized\r\n"))
+    leaves(a)
+    leaves(b)
+    leaves(again)
     finish(&server)
 }
 
@@ -1141,6 +1170,12 @@ fn test_what_other_tasks_send() {
         had += 1
     }
     assert(had > 0)
+    leaves(a)
+    leaves(b)
+    leaves(boss)
+    leaves(c)
+    leaves(d)
+    leaves(slow)
     finish(&server)
 }
 
@@ -1150,10 +1185,17 @@ fn test_a_stop_ends_the_sockets() {
     let mut a = join(server.port, "ann")
     let mut b = join(server.port, "bob")
     assert(asks(&mut a, "one", "one"))
-    finish(&server)
-    let frame = next(&mut a)
-    assert(frame.first == -1)
-    assert(next(&mut b).first == -1)
+    net.stop()
+    // They are told that it is the server that goes, and one that says
+    // nothing to that does not keep it.
+    assert(code_of(&next(&mut a)) == 1001)
+    send(&mut a, 136, &coded(1001))
+    assert(next(&mut a).first == -1)
+    assert(code_of(&next(&mut b)) == 1001)
+    let before = time.steady()
+    task.wait(&server.group)
+    assert(time.steady() - before < 4 * time.SECOND)
+    assert(net.open_connections() == 0)
 }
 
 // ---- what a hostile client tries ----
@@ -1183,6 +1225,10 @@ fn test_the_rate_is_of_the_user() {
     assert(echoes(&mut c, 130, 40000))
     line(&mut c, "over")
     assert(closed_with(&mut c, 1008))
+    leaves(a)
+    leaves(again)
+    leaves(b)
+    leaves(c)
     finish(&server)
 }
 
@@ -1214,6 +1260,8 @@ fn test_a_message_in_too_many_pieces() {
     }
     write(&mut b, &empty)
     assert(closed_with(&mut b, 1008))
+    leaves(a)
+    leaves(b)
     finish(&server)
 }
 
@@ -1238,6 +1286,7 @@ fn test_a_flood_after_the_end() {
     }
     assert(cut)
     assert(time.steady() - began < 3 * time.SECOND)
+    leaves(a)
     finish(&server)
 }
 
@@ -1255,6 +1304,9 @@ fn test_a_sign_out_during_a_handshake() {
     // A handshake that starts afterwards is another matter.
     let mut next_one = join(server.port, "slow handshake")
     assert(asks(&mut next_one, "who", "slow handshake"))
+    leaves(boss)
+    leaves(late)
+    leaves(next_one)
     finish(&server)
 }
 
@@ -1279,6 +1331,7 @@ fn test_the_body_of_a_handshake_is_not_kept() {
     let head = take(&mut a, end)
     assert(starts(&head, "HTTP/1.1 101"))
     assert(closed_with(&mut a, 1008))
+    leaves(a)
     finish(&server)
 }
 
@@ -1333,6 +1386,8 @@ fn test_posted_before_a_close() {
     assert(hears(&mut a, "you are removed"))
     assert(code_of(&next(&mut a)) == 3002)
     assert(asks(&mut boss, "tell too late", "0"))
+    leaves(boss)
+    leaves(a)
     finish(&server)
 }
 
@@ -1350,6 +1405,8 @@ fn test_nothing_is_told_after_a_sign_out() {
     assert(asks(&mut boss, "shut user ann", "1"))
     assert(hears(&mut a, "slept"))
     assert(code_of(&next(&mut a)) == 1008)
+    leaves(boss)
+    leaves(a)
     finish(&server)
 }
 
@@ -1382,5 +1439,7 @@ fn test_times_of_nothing() {
     let mut b = join(server.port, "bob")
     time.sleep(800 * time.MILLISECOND)
     assert(asks(&mut b, "who", "bob"))
+    leaves(a)
+    leaves(b)
     finish(&server)
 }

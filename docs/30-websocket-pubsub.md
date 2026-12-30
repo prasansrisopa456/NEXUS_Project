@@ -86,7 +86,7 @@ The time that `on` takes is not counted in the times of the client (the ping, a 
 
 **The handshake** is refused with 400 if it is not one, 426 (with `Sec-WebSocket-Version: 13`) for another version, 403 for an origin that is not in the list or a connection that may have come in the clear (section 6), 401 for no user or one who was signed out while the handshake was under way, and 429 when the user or the address has its most sockets. No extension is ever agreed to. The body of the request is not kept for the life of the socket.
 
-**The end.** A close from the client is answered and the connection closed at once. When the server ends a socket for a fault, it sends the close, ends its side of the connection, and reads and drops what still comes until the client has ended its own, for `write_time` and 1 MiB at most: to close at once with bytes unread would reset the connection, and the frame of close could be lost. `close` and `shut` send their frame after what was sent or posted before it, wait for the client's for `write_time`, and close; from then on `post` says `false`. A socket that another task has shut is told no more of the messages that its client sent. `net.stop` cuts a socket off without a close frame, as it cuts a stream of events; a browser sees code 1006 and may connect again.
+**The end.** A close from the client is answered and the connection closed at once. When the server ends a socket for a fault, it sends the close, ends its side of the connection, and reads and drops what still comes until the client has ended its own, for `write_time` and 1 MiB at most: to close at once with bytes unread would reset the connection, and the frame of close could be lost. `close` and `shut` send their frame after what was sent or posted before it, wait for the client's for `write_time`, and close; from then on `post` says `false`. A socket that another task has shut is told no more of the messages that its client sent. `net.stop` closes each socket with 1001 and gives its client two seconds to end its side; before stage 3 of M12 it cut the socket off without a close frame, and a browser saw code 1006. The client may connect again.
 
 ## 4. Publish and subscribe
 
@@ -104,7 +104,7 @@ It is on one machine. Several are M12.
 
 A connection that the loop closes, because its time ran out or the server stops, was dropped by the loop while it held the lock of its table of connections. What the program keeps is dropped with it, and with WebSocket that `Drop` is the program's code, which leaves rooms and may publish. The loop now takes such connections out and drops them on a thread, so that a `Drop` that takes long holds up nothing else.
 
-And after `net.stop`, a connection that comes to wait to read is closed. Before, one that always had something to read was handed from turn to turn, and `serve_turns` did not return until the client stopped: with a socket, a client decided when the server stopped.
+And after `net.stop`, a connection that comes to wait to read is closed. Before, one that always had something to read was handed from turn to turn, and `serve_turns` did not return until the client stopped: with a socket, a client decided when the server stopped. Since stage 3 of M12 each socket is closed with 1001 at a stop and has two seconds for the client to end its side (`34-running-it.md`, section 7).
 
 ## 6. Safety: the defaults, and where they come from
 
@@ -195,7 +195,7 @@ To the last, NEXUS takes 1.02 times the time of Elixir for the room of 10,000 an
 
 No compression (section 6). The client (section 13) does not connect again by itself, follow a redirect, or offer a subprotocol. No WebSocket over HTTP/2. No Socket.IO, which is a package of its own (section 7 of the plan). No history: a client that connects again gets what is published from then on. No rooms across machines.
 
-A fault older than M10, seen in the review and not fixed: in a program with two servers, one `net.stop` may end only one of them.
+A fault older than M10, seen in the review: in a program with two servers, one `net.stop` could end only one of them. It is fixed since stage 3 of M12: the servers are counted, and `net.stop` is for all of them.
 
 ## 13. The client
 

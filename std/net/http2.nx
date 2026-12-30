@@ -62,6 +62,9 @@ extern "http2.c" "pkg:libnghttp2" fn nxh2_has_more(h: Ptr) -> bool
 extern "http2.c" "pkg:libnghttp2" fn nxh2_finished(h: Ptr) -> bool
 extern "http2.c" "pkg:libnghttp2" fn nxh2_look(h: Ptr, now: i64) -> i64
 extern "http2.c" "pkg:libnghttp2" fn nxh2_stop(h: Ptr)
+extern "http2.c" "pkg:libnghttp2" fn nxh2_notice(h: Ptr)
+extern "http2.c" "pkg:libnghttp2" fn nxh2_noticed(h: Ptr) -> bool
+extern "http2.c" "pkg:libnghttp2" fn nxh2_cut(h: Ptr)
 extern "http2.c" "pkg:libnghttp2" fn nxh2_ready(h: Ptr) -> i32
 extern "http2.c" "pkg:libnghttp2" fn nxh2_news(h: Ptr, id: i32) -> i32
 extern "http2.c" "pkg:libnghttp2" fn nxh2_early(h: Ptr, id: i32)
@@ -556,17 +559,20 @@ struct Server {
 
 // What the server keeps for a connection: what has come before its
 // version is known, and the time by which that must be, 0 while the
-// client is quiet; and then what the one or the other version keeps.
+// client is quiet; by when it must say something, and after `net.stop`,
+// both 0 before that; and then what the one or the other version keeps.
 struct Held {
     started: bool,
     begun: String,
     by: i64,
+    quiet_by: i64,
+    stop_by: i64,
     one: Option<http.Talk>,
     two: Option<Session>,
 }
 
 fn held() -> Held {
-    Held { started: false, begun: string_new(), by: 0, one: Option.None, two: Option.None }
+    Held { started: false, begun: string_new(), by: 0, quiet_by: 0, stop_by: 0, one: Option.None, two: Option.None }
 }
 
 // A request that a handler has or is to have.
@@ -619,8 +625,14 @@ struct Session {
     out: String,
     sent: i32,
     out_by: i64,
-    // The server stops, and the client was told.
+    // The server stops: by when the client must have said that it knows,
+    // 0 before that; whether it has said so; whether it was told the last
+    // request that is answered; and by when what has no end of its own is
+    // cut.
+    notice_by: i64,
+    settling: bool,
     stopped: bool,
+    cut_by: i64,
     // Nothing more is said, and the connection closes when its client
     // does, or at this time: 0 before that.
     leave_by: i64,
@@ -633,7 +645,7 @@ struct Session {
 }
 
 fn session(begun: String) -> Session {
-    Session { handle: ptr_null(), begun: begun, desk: Option.None, works: Option.None, fresh: list_new(), lent: false, slow: 0, flights: list_new(), working: 0, lives: list_new(), earlies: list_new(), out: string_new(), sent: 0, out_by: 0, stopped: false, leave_by: 0, remote: string_new(), secure: false, date: string_new(), dated: -1 }
+    Session { handle: ptr_null(), begun: begun, desk: Option.None, works: Option.None, fresh: list_new(), lent: false, slow: 0, flights: list_new(), working: 0, lives: list_new(), earlies: list_new(), out: string_new(), sent: 0, out_by: 0, notice_by: 0, settling: false, stopped: false, cut_by: FOREVER, leave_by: 0, remote: string_new(), secure: false, date: string_new(), dated: -1 }
 }
 
 // Takes a request back that no handler has yet. The bytes of its body,
@@ -700,9 +712,11 @@ impl Drop for Session {
 /// one of `http.switch_protocols` is answered with 500, since HTTP/2 has
 /// no such thing.
 ///
-/// After `net.stop` every client is told `GOAWAY`, the handlers that run
-/// finish and their answers are sent, and what has not come whole is
-/// refused.
+/// After `net.stop` every client is told `GOAWAY`, and what it has asked
+/// before it knew is still answered, also a request that has not come
+/// whole. `http.events` end; another answer that is sent as it is posted,
+/// and a body that a handler reads as it comes (`early`), have
+/// `write_time` to come to their end.
 pub fn run(listener: net.Listener, handler: Bound<fn(&mut http.Request) -> http.Response>, limits: Limits) {
     run_over(listener, handler, limits, bound(plain), Option.None)
 }
@@ -812,18 +826,34 @@ fn meet(server: &Server, conn: &mut net.Conn, held: &mut Held, on_loop: bool) ->
         // A client may open a connection before it has a request, and
         // stay as quiet on it as between two. What it has begun is held
         // to the time of a head, and so is a handshake.
+        let mut until: i64 = 0
         if string_len(&held.begun) == 0 && !net.settling(conn) {
             held.by = 0
-            return Option.Some(net.Turn.Wait)
+            if held.quiet_by == 0 {
+                held.quiet_by = due(server.limits.each.idle_time)
+            }
+            until = held.quiet_by
+        } else {
+            if held.by == 0 {
+                held.by = due(server.limits.each.head_time)
+            }
+            until = held.by
         }
-        if held.by == 0 {
-            held.by = due(server.limits.each.head_time)
+        // It may have asked at the moment of a stop.
+        if net.stopping() {
+            let drain = server.limits.each.drain_time
+            if held.stop_by == 0 {
+                held.stop_by = time.steady() + if drain > 0 { drain } else { 0 }
+            }
+            if held.stop_by < until {
+                until = held.stop_by
+            }
         }
-        if time.steady() >= held.by {
+        if time.steady() >= until {
             return Option.Some(net.Turn.Close)
         }
         if came < 0 {
-            return Option.Some(net.Turn.WaitUntil(held.by))
+            return Option.Some(net.Turn.WaitOrStop(until))
         }
     }
 }
@@ -924,11 +954,11 @@ fn session_turn(server: &Server, conn: &mut net.Conn, session: &mut Session, on:
         if session.leave_by != 0 {
             return leave(conn, session)
         }
-        if net.stopping() && !session.stopped {
-            stop(session)
-        }
         let mut moved = false
         let now = time.steady()
+        if net.stopping() {
+            stop(session, &server.limits, now)
+        }
         // Before the answers are looked for: a post after this one is
         // seen by another turn.
         net.take_mail(conn)
@@ -1007,6 +1037,12 @@ fn session_turn(server: &Server, conn: &mut net.Conn, session: &mut Session, on:
     if session.leave_by != 0 {
         return leave(conn, session)
     }
+    if session.notice_by != 0 && !session.stopped && session.notice_by < next {
+        next = session.notice_by
+    }
+    if session.cut_by < next {
+        next = session.cut_by
+    }
     for live in &session.lives {
         if live.beat && live.beat_at < next {
             next = live.beat_at
@@ -1043,14 +1079,38 @@ fn leave(conn: &mut net.Conn, session: &Session) -> net.Turn {
     net.Turn.WaitOrStop(session.leave_by)
 }
 
-fn stop(session: &mut Session) {
-    session.stopped = true
-    unsafe { nxh2_stop(session.handle) }
-    // They have no end of their own to wait for.
-    for live in &session.lives {
-        unsafe { nxh2_reset(session.handle, live.stream, CANCEL) }
+// How long a client that knows of a stop may still send a request: many a
+// client answers on one thread while another sends what it had begun.
+const SETTLES: i64 = 100 * time.MILLISECOND
+
+// What a server that stops says to a client, a step each time: that it
+// is to ask no more; when it knows that, or has had its time, the last
+// request that is answered; and later the end of what goes on without
+// one.
+fn stop(session: &mut Session, limits: &Limits, now: i64) {
+    if session.notice_by == 0 {
+        session.notice_by = now + if limits.each.drain_time > 0 { limits.each.drain_time } else { 1 }
+        unsafe { nxh2_notice(session.handle) }
     }
-    exchange(&mut session.lives, list_new())
+    if !session.settling && unsafe { nxh2_noticed(session.handle) } {
+        session.settling = true
+        if now + SETTLES < session.notice_by {
+            session.notice_by = now + SETTLES
+        }
+    }
+    if !session.stopped && now >= session.notice_by {
+        session.stopped = true
+        session.cut_by = due(limits.each.write_time)
+        unsafe { nxh2_stop(session.handle) }
+    }
+    if session.stopped && now >= session.cut_by {
+        session.cut_by = FOREVER
+        unsafe { nxh2_cut(session.handle) }
+        for live in &session.lives {
+            unsafe { nxh2_reset(session.handle, live.stream, CANCEL) }
+        }
+        exchange(&mut session.lives, list_new())
+    }
 }
 
 enum Read {
@@ -1662,7 +1722,8 @@ fn feed(session: &mut Session, beat_time: i64) -> bool {
         for message in &net.take_from(&live.box) {
             string_append(&mut out, &*message)
         }
-        let ended = net.box_ended(&live.box)
+        // Events have no end of their own, so a stop is one.
+        let ended = net.box_ended(&live.box) || live.beat && session.stopped
         if live.beat && !ended && string_len(&out) == 0 && time.steady() >= live.beat_at {
             // A line that a reader of events takes no notice of.
             string_push_str(&mut out, ":\n\n")

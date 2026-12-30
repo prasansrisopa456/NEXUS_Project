@@ -1,6 +1,6 @@
 # NEXUS — Running it
 
-Status: stages 1 and 2 of four are built, 2026-12-30: `std/inspect`, a look into the running program, and `std/trace`, which follows one request through its tasks and on to other programs. The other two are a design: a new version of a server without a dropped connection, and several machines. This is M12 in `24-production-plan.md`. Sections 1 to 5 are the look, and section 6 is tracing, as they are built; sections 7 and 8 what the other stages are to be and what stands in their way today; section 9 the stages; sections 10 and 11 what is not done.
+Status: three stages of four are built, 2026-12-30: `std/inspect`, a look into the running program; `std/trace`, which follows one request through its tasks and on to other programs; and `std/service`, which puts a new version of a server into place without a dropped request. The fourth, several machines, waits for the owner's decision. This is M12 in `24-production-plan.md`. Sections 1 to 5 are the look, section 6 is tracing, and section 7 the new version; section 8 is what several machines would take; section 9 the stages; sections 10 to 12 what is not done.
 
 ## 1. What is missing without it
 
@@ -130,17 +130,73 @@ Cost, measured as in section 5, with a handler that answers a short text and doe
 
 So a program that opens no tracer pays nothing that can be seen, one that keeps none 4 to 7%, and a span that is kept takes 2 to 3.5 microseconds of a processor, the program's function that receives it not counted. For a request that asks a database that is little; for one that does nothing it is up to half, and `one_in` is there for it. Starting a task costs the same as before.
 
-## 7. Stage 3, a design: a new version without a dropped connection
+## 7. A new version without a dropped connection
 
-The new program is started, takes over the listener, and the old one finishes what it has begun. Part of it is there: `net.inherited_listener`, and systemd that holds the socket. What is missing, found by reading the code for this document:
+The BEAM replaces code in the program that runs. NEXUS is compiled ahead of time: the new program is started, takes over the listener, and the old one finishes what it has begun.
 
-- **A server that is told to stop drops requests.** At `net.stop`, `serve_turns` closes at once every connection of HTTP/1.1 that waits to read, one with half a request among them, and a client that sends its next request at that moment gets an error. It has to go on for a time: answer what comes with `Connection: close`, and only then close. HTTP/2 tells the client which request was the last, and is right already.
-- **No signal is heard.** A service is stopped by `SIGTERM`, and a NEXUS program dies of it. It has to be a stop as `net.stop` is.
-- **Nothing starts the new program** when there is no systemd: with the listener passed on, told when it is ready, and with the old one going on if the new one fails to start. After `fork` in a program with threads only few calls are allowed, so all that `exec` needs is made before it.
-- **`net.stop` is one for the whole program**, and is cleared when a server returns.
-- The look has to pass to the new program: its file is replaced, and the old one must not take the new one away. The second half is built (`listen_local` looks whether the file is still its own); for the first a file on which the old program still listens has to be taken over on purpose.
+### What a program writes
 
-Done when: a server is replaced while `h2load` asks it over HTTP/1.1 and HTTP/2, many times, and no request fails.
+```
+let running = service.open()?
+let listener = service.listen(&running, &string_from("0.0.0.0"), 8080)?
+service.ready(&running)
+http.run(listener, handler, http.limits())
+```
+
+`std/README.md` has the chapter `std/service`. `examples/service` is written so. `SIGUSR2` starts the program that is now in the file of this one; `SIGTERM` ends the service.
+
+### A stop that loses nothing
+
+Before a server can be replaced it has to be able to end. `net.stop` closed every connection of HTTP/1.1 that waited to read, one with half a request among them, and a client that sent its next request at that moment got an error. Now:
+
+| Connection | After `net.stop` |
+|---|---|
+| it had connected and was not accepted yet | it is served, unless another program has the same socket |
+| HTTP/1.1, no request on it | `drain_time`, a second, for one more, whose answer says `Connection: close` |
+| HTTP/1.1, requests are here | all are answered; the last says `Connection: close` |
+| HTTP/1.1, half a request | `drain_time` for the rest of its head; a body has its usual time |
+| HTTP/2 | two steps, below |
+| `http.events` | ends with its last chunk, and the client asks again |
+| another answer that is sent as it is posted | `write_time` to come to its end, then it is cut |
+| WebSocket | closed with 1001, two seconds for the client to end its side |
+
+**The last answer has to arrive.** To close a connection with bytes unread resets it, and the answer can be lost with it. So the server ends its own side, and reads and drops what comes until the client has closed, for a second at most.
+
+**HTTP/2 in two steps**, as RFC 9113 (6.8) advises. A single `GOAWAY` with the last request loses what the client had sent before it read that. The first says 2^31-1, which is only "ask no more here", and behind it goes a `PING`. When its answer is here, the client has read both, and what it had sent before has come. After a tenth of a second more, because many clients answer a `PING` on one thread while another sends, or after `drain_time` if no answer comes, the second `GOAWAY` names the last request. nghttp2 sends a `PING` before all else, so it is given one only when the first `GOAWAY` has gone.
+
+**`net.stop` is for all servers of the program.** The flag was cleared by the first server that returned, and another could miss it. The servers are counted now, and the last one clears it.
+
+### How the place is given over
+
+**Signals** are blocked in every thread before `main`, and one thread waits for them with `sigwait`. No call in another thread is broken off, and nothing runs inside a handler of a signal, where nearly nothing is allowed. Before `service.open` the two that end a program end it as ever.
+
+**The new program** is started with `posix_spawn`: after `fork` in a program with threads only few calls are allowed. It gets the arguments, the environment, and the directory that the old one was started with, kept before `main`; a directory that was a link stays the link, so that `current -> releases/42` leads to the new release. The listeners have the numbers from 3, and behind them is a pipe. `NEXUS_SERVICE` says which listener was asked for with which host and port. All else is closed in the new program: every socket is made with `FD_CLOEXEC`, and Linux closes the rest at the start (macOS has a flag for it).
+
+**Ready is one byte in that pipe.** The old program looks at it and stops. If the pipe ends without one, or `ready_time` is over, the new program is gone or is ended, and the old one goes on. It has not stopped to accept meanwhile, so nobody noticed.
+
+**Both have the same socket**, not two on one port. So a client that has connected and waits belongs to whoever accepts next, and none is refused or reset, as happens with `SO_REUSEPORT` when one of two sockets is closed with clients in its queue.
+
+**The file of the look** is taken over: a program that finds it in use looks which process listens there, and takes it away only from the one that it replaces.
+
+### What was checked and measured
+
+- **Replaced under load** (`scripts/test-replace.py`): 64 connections ask without a pause, half over HTTP/1.1 and half over HTTP/2 with Go's client, and the server is replaced 20 times, every 0.4 seconds; in the clear and over TLS, with tasks that share threads and with a thread for each. No request that was sent was lost: 3.0 million in the 80 replacements on macOS, 1.6 million on Linux arm64 in Docker with four processors for server and clients together. The slowest answer took 14 and 63 milliseconds. The last version, told to end when the clients had gone, ended in 0.01 to 0.07 seconds.
+- **What the server cannot help with.** Go's client fails some requests by itself, 18 to 232 in each of these runs. It had chosen a connection of HTTP/2 just before that was told to end, and then neither sent the request nor used another connection, because the body cannot be read twice. The test looks whether a byte of the request was written, asks such a one again, and counts them. A request without a body, or with one that Go can read again, does not have this.
+- The same load on a server of Go that hands its listener to another in the same process and calls `Shutdown`, 20 times, on macOS: 1,142 and 1,146 requests failed in two runs, those of the kind above not counted, 683 and 651 of them over HTTP/1.1. `Shutdown` closes a quiet connection of HTTP/1.1 at once, and over HTTP/2 sends one `GOAWAY` with the last request that it has seen. A client whose requests can be sent again does that without a word, so few programs in Go see this.
+- A test of the suite replaces a server by one that ends before it is ready, by one that is never ready, and by two that are good; ends one with a request in it, with two signals, and by its time; and has a socket and the notices of systemd go from one to the next, against a stand-in.
+- Tests of each module for the table above.
+- Under AddressSanitizer and ThreadSanitizer: a server that is replaced 12 times under load, in both modes of tasks, and the tests of the modules. No report but the one of the race inside OpenSSL that `31-light-tasks.md` describes.
+
+Cost, measured as in section 5 against the version before. Medians of five turns, thousands of requests a second:
+
+| Asked | Before | Now |
+|---|---:|---:|
+| HTTP/1.1, 256 connections | 439 | 444 |
+| HTTP/1.1, 256 connections, 32 at once | 1282 | 1261 |
+| HTTP/2, 256 connections | 277 | 272 |
+| HTTP/2, 256 connections, 32 at once | 1533 | 1607 |
+
+The differences go both ways, and one turn differs from the next by as much.
 
 ## 8. Stage 4: several machines
 
@@ -152,7 +208,7 @@ Membership, messages between machines, and publish and subscribe across them. `0
 |---:|---|---|
 | 1 | A look into the running program | built |
 | 2 | Tracing of one request through its tasks | built; section 6 |
-| 3 | A new version of a server without a dropped connection | not started; section 7 |
+| 3 | A new version of a server without a dropped connection | built; section 7 |
 | 4 | Several machines | not started; the owner decides whether before 1.0 |
 
 ## 10. What the look does not do
@@ -175,4 +231,15 @@ Membership, messages between machines, and publish and subscribe across them. `0
 - **The choice is made at the beginning.** To keep only what was slow or failed, all has to go to a collector that chooses.
 - **There are no metrics**, no events in a span, and no links between traces.
 - **One tracer at a time** in a program.
+- **Nobody outside the project has reviewed it.**
+
+## 12. What a new version does not do
+
+- **It cannot save a request that HTTP/1.1 loses by design.** A client that sends on a quiet connection at the moment when the server closes it, after `drain_time`, gets an error. Every server has this, also when its idle time is over; HTTP/2 does not. A longer `drain_time` makes it rarer.
+- **What is in memory does not go along**: rooms, counts of a rate limit, sessions. A WebSocket and a stream of events end, and their clients connect again.
+- **The two versions run beside each other for a time**, so they have to agree on the tables of the database and on what they write into it.
+- **After `ready` there is no way back.** To go back is to replace the program again, with the old file.
+- **It is not for a container**, whose first process is the program: there the platform starts the new version beside the old one, and `SIGTERM` is what it needs. An answer without an end holds a stop up for `write_time`, 30 seconds, and Kubernetes kills after 30 as well, so one of the two has to be changed there.
+- **It was not tried with systemd itself**, only with what stands for it in the test: a socket passed on, and a reader of the notices.
+- **One program**, not several workers on one port.
 - **Nobody outside the project has reviewed it.**

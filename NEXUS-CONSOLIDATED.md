@@ -927,7 +927,7 @@ Built so far, in `std/` of this repository; `std/README.md` is the guide, with a
 | `encoding` | `std/encoding/hex`, `base64`, `json` |
 | `process` | `std/os`: arguments, environment, `.env` files, exit. No child processes |
 | `testing` | `nexus test` runs `fn test_...`; there is no module of assertions |
-| not in the list | `std/log`; `std/database/sql`, the interface of a SQL database, with drivers for SQLite and PostgreSQL in `packages/`; `std/database/mysql`, `std/database/redis`, and `std/aws`; `std/inspect` and `std/trace` |
+| not in the list | `std/log`; `std/database/sql`, the interface of a SQL database, with drivers for SQLite and PostgreSQL in `packages/`; `std/database/mysql`, `std/database/redis`, and `std/aws`; `std/inspect`, `std/trace`, and `std/service` |
 
 Not started: `string` beyond what the compiler has, `math`, `actor`, `reflect`.
 
@@ -2964,7 +2964,7 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M6 and M8 to M11 are built, and two of four stages of M12; M7 is not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M6 and M8 to M11 are built, and three of four stages of M12; M7 is not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -2986,14 +2986,12 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 | M9 | A connection another task can write to | built, four stages, the measurement among them (`29-waiting-connections.md`) | a review from outside |
 | M10 | WebSocket, publish and subscribe | built, four stages, the measurement among them (`30-websocket-pubsub.md`) | a review from outside |
 | M11 | Tasks that cost little | built: tasks that share threads are the default, in four stages, and the kill criterion is met; `NEXUS_TASKS=0` gives each task a thread again (`31-light-tasks.md`) | a review from outside; a borrow held by any task of a group, and closures |
-| M12 | Running it, several machines | built, two of four stages: a look into the running program, and tracing of one request (`34-running-it.md`) | a new version of a server without a dropped connection; several machines |
+| M12 | Running it, several machines | built, three of four stages: a look into the running program, tracing of one request, and a new version of a server without a dropped connection (`34-running-it.md`) | several machines, if the owner wants them before 1.0; a review from outside |
 
 **Next, in the order that the owner gave on 2026-12-30:**
 
-1. M12, stage 3.
+1. The owner decides whether stage 4 of M12, several machines, comes before 1.0. `08-distributed-systems.md` puts it after.
 2. M7, once a user needs it.
-
-Stage 4 of M12, several machines, waits for the owner's decision whether it comes before 1.0.
 
 Until M7 is there, a proxy in front speaks HTTP/3 to browsers. The owner put the milestones before the tuning of speed.
 
@@ -3021,10 +3019,10 @@ Until M7 is there, a proxy in front speaks HTTP/3 to browsers. The owner put the
 | `examples/service`: a REST service with JSON, JWT, and its data in SQLite, PostgreSQL, or MySQL, measured against Go on SQLite | A cache or a session in the service; what its threads change together so far is the rate limit and the pools |
 | A test runner (`nexus test`), and guides whose examples the suite runs | |
 | A failure that ends one task and not the program, an answer of 500 for a handler that failed, and `task.supervise` (`26-failure-isolation.md`) | |
-| A look into the running program, and one request followed through its tasks and on to other programs (`34-running-it.md`) | Metrics |
-| A message from any task to a waiting connection, server-sent events, WebSocket as server and client, and publish and subscribe (`29-waiting-connections.md`, `30-websocket-pubsub.md`) | What else Erlang/Elixir have for a server that runs for long: a new version without a dropped connection, several machines (M12) |
+| A look into the running program, one request followed through its tasks and on to other programs, and a new version of a server put into place without a dropped request (`34-running-it.md`) | Metrics |
+| A message from any task to a waiting connection, server-sent events, WebSocket as server and client, and publish and subscribe (`29-waiting-connections.md`, `30-websocket-pubsub.md`) | What else Erlang/Elixir have for a server that runs for long: several machines (M12) |
 
-This table was written with the plan and brought up to date after the second stage of M12.
+This table was written with the plan and brought up to date after the third stage of M12.
 
 ## 2. The target
 
@@ -3176,7 +3174,7 @@ Plan: wrap a C library (`ngtcp2` with `nghttp3`, or `quiche`, or `msquic`), afte
 
 ### M8 to M12 — Beside Erlang/Elixir
 
-A server on the BEAM outlives the failure of one request, holds very many connections that all take part, and can be looked into while it runs. NEXUS holds quiet connections without a thread (`25-concurrency-threads.md`, section 7) and has the compiler against data races. The rest of that list it does not have. These five milestones are the rest. They need M4 and M5, and neither M6 nor M7. (This was written before M8. M8 to M11 and two stages of M12 are built since.)
+A server on the BEAM outlives the failure of one request, holds very many connections that all take part, and can be looked into while it runs. NEXUS holds quiet connections without a thread (`25-concurrency-threads.md`, section 7) and has the compiler against data races. The rest of that list it does not have. These five milestones are the rest. They need M4 and M5, and neither M6 nor M7. (This was written before M8. M8 to M11 and three stages of M12 are built since.)
 
 **Before them, a baseline.** Measured 2026-12-27 by `benchmarks/beam.py`: the server of the HTTP benchmark in NEXUS, one in Elixir on Bandit, and those in Rust and Go, on Linux arm64 in Docker with 16 processors. The first of two runs:
 
@@ -3249,12 +3247,12 @@ Done when: 100,000 tasks that each wait on a connection run in one program, and 
 
 - a look into the running program: the tasks, what each waits for, how long the queues are, memory, asked for over a socket (the `observer` of Erlang). Built: `std/inspect`;
 - tracing of one request through the tasks it passes, and on to other programs. Built: `std/trace`, with OTLP in `std/trace/otlp`;
-- a new version of a server without a dropped connection. The BEAM replaces code in the running program; compiled ahead of time, NEXUS starts the new program, hands it the listener (M9), and lets the old one finish its connections. Replacing code in place is not planned;
+- a new version of a server without a dropped connection. The BEAM replaces code in the running program; compiled ahead of time, NEXUS starts the new program, hands it the listener (M9), and lets the old one finish its connections. Replacing code in place is not planned. Built: `std/service`;
 - several machines: membership, messages between them, and publish and subscribe across them. `08-distributed-systems.md` puts this after 1.0, and this plan does not move it.
 
-Size: the first three are medium; several machines is large. What is built, and the design of the rest, is `34-running-it.md`.
+Size: the first three are medium; several machines is large. What is built, and what several machines would take, is `34-running-it.md`.
 
-Done when: a server is replaced under load without a failed request, and the look into it shows which tasks a slow request waits for. The second half is met.
+Done when: a server is replaced under load without a failed request, and the look into it shows which tasks a slow request waits for. Both are met: `scripts/test-replace.py` replaces a server under load, and `std/inspect` is the look.
 
 ### What works for all three versions before M5
 
@@ -3503,7 +3501,7 @@ A turn says what is to become of the connection: `Wait`, `WaitUntil(time)`, `Wai
 
 **With a layer such as TLS (M5).** A connection whose handshake is not done gets its turn on a thread and not on the loop, because the steps of a handshake are work, and the handshake must be done within `head_time`. A layer can hold bytes that it has already taken from the socket, and the set does not wake for those, so after a turn that says to wait the loop gives another while the layer still has bytes and each turn takes some. A layer can also have to write before it can read; the socket is then watched for room as well.
 
-**Since M9 and M10.** A message posted to the mailbox of a connection also gives it a turn, and HTTP can send an answer in parts without a thread (`29-waiting-connections.md`). HTTP can hand a connection to another protocol, such as WebSocket. A connection that the loop closes, for its time or for `net.stop`, is dropped on a thread, and after `net.stop` one that comes to wait to read is closed (`30-websocket-pubsub.md`, sections 3 and 5).
+**Since M9 and M10.** A message posted to the mailbox of a connection also gives it a turn, and HTTP can send an answer in parts without a thread (`29-waiting-connections.md`). HTTP can hand a connection to another protocol, such as WebSocket. A connection that the loop closes, for its time or for `net.stop`, is dropped on a thread, and after `net.stop` one that comes to wait to read is closed (`30-websocket-pubsub.md`, sections 3 and 5). HTTP and WebSocket do not leave it at that since stage 3 of M12: they answer what was asked before they close (`34-running-it.md`, section 7).
 
 This is not a scheduler of green threads, which came later (`31-light-tasks.md`). In this stage a handler that waits, for a database or another server, holds its thread while it does. What is taken away is the cost of the connections that say nothing, or say or take it slowly.
 
@@ -4358,7 +4356,7 @@ net.post(&subscriber, http.event("price", &string_from("101.5")))
 | A quiet stream | it is not closed for being idle; `http.events` sends a comment line after `beat_time` of silence (30 s), so that a dead client is found and a proxy keeps the connection |
 | A client that closes | the read gives the end, or the write fails; the connection and its mailbox close |
 | A request sent while the stream runs | it waits in the buffer; beyond the limit of a head the connection is closed |
-| `net.stop` | the stream is closed without a last chunk, so the client sees that it was cut and may connect again |
+| `net.stop` | `http.events` ends with its last chunk, and the client asks again; any other stream has `write_time` to come to its end and is then closed without a last chunk, so the client sees that it was cut (since M12, stage 3; before, both were cut at once) |
 | HTTP/1.0 | no chunks; the end of the connection is the end of the body |
 | `HEAD` | the head only; the mailbox is dropped |
 | Middleware | a streamed response is a `Response`: headers can be added. A time limit covers the handler, not the stream; the access log has its line when the handler returns |
@@ -4581,7 +4579,7 @@ The time that `on` takes is not counted in the times of the client (the ping, a 
 
 **The handshake** is refused with 400 if it is not one, 426 (with `Sec-WebSocket-Version: 13`) for another version, 403 for an origin that is not in the list or a connection that may have come in the clear (section 6), 401 for no user or one who was signed out while the handshake was under way, and 429 when the user or the address has its most sockets. No extension is ever agreed to. The body of the request is not kept for the life of the socket.
 
-**The end.** A close from the client is answered and the connection closed at once. When the server ends a socket for a fault, it sends the close, ends its side of the connection, and reads and drops what still comes until the client has ended its own, for `write_time` and 1 MiB at most: to close at once with bytes unread would reset the connection, and the frame of close could be lost. `close` and `shut` send their frame after what was sent or posted before it, wait for the client's for `write_time`, and close; from then on `post` says `false`. A socket that another task has shut is told no more of the messages that its client sent. `net.stop` cuts a socket off without a close frame, as it cuts a stream of events; a browser sees code 1006 and may connect again.
+**The end.** A close from the client is answered and the connection closed at once. When the server ends a socket for a fault, it sends the close, ends its side of the connection, and reads and drops what still comes until the client has ended its own, for `write_time` and 1 MiB at most: to close at once with bytes unread would reset the connection, and the frame of close could be lost. `close` and `shut` send their frame after what was sent or posted before it, wait for the client's for `write_time`, and close; from then on `post` says `false`. A socket that another task has shut is told no more of the messages that its client sent. `net.stop` closes each socket with 1001 and gives its client two seconds to end its side; before stage 3 of M12 it cut the socket off without a close frame, and a browser saw code 1006. The client may connect again.
 
 ## 4. Publish and subscribe
 
@@ -4599,7 +4597,7 @@ It is on one machine. Several are M12.
 
 A connection that the loop closes, because its time ran out or the server stops, was dropped by the loop while it held the lock of its table of connections. What the program keeps is dropped with it, and with WebSocket that `Drop` is the program's code, which leaves rooms and may publish. The loop now takes such connections out and drops them on a thread, so that a `Drop` that takes long holds up nothing else.
 
-And after `net.stop`, a connection that comes to wait to read is closed. Before, one that always had something to read was handed from turn to turn, and `serve_turns` did not return until the client stopped: with a socket, a client decided when the server stopped.
+And after `net.stop`, a connection that comes to wait to read is closed. Before, one that always had something to read was handed from turn to turn, and `serve_turns` did not return until the client stopped: with a socket, a client decided when the server stopped. Since stage 3 of M12 each socket is closed with 1001 at a stop and has two seconds for the client to end its side (`34-running-it.md`, section 7).
 
 ## 6. Safety: the defaults, and where they come from
 
@@ -4690,7 +4688,7 @@ To the last, NEXUS takes 1.02 times the time of Elixir for the room of 10,000 an
 
 No compression (section 6). The client (section 13) does not connect again by itself, follow a redirect, or offer a subprotocol. No WebSocket over HTTP/2. No Socket.IO, which is a package of its own (section 7 of the plan). No history: a client that connects again gets what is published from then on. No rooms across machines.
 
-A fault older than M10, seen in the review and not fixed: in a program with two servers, one `net.stop` may end only one of them.
+A fault older than M10, seen in the review: in a program with two servers, one `net.stop` could end only one of them. It is fixed since stage 3 of M12: the servers are counted, and `net.stop` is for all of them.
 
 ## 13. The client
 
@@ -5117,7 +5115,7 @@ What comes of an early body goes into a buffer between the connection and the re
 
 **Priorities.** The streams of a connection get its room in turns, a frame each. What a client says of priorities is not followed: the scheme of RFC 7540 is gone from RFC 9113, and the server says so with `SETTINGS_NO_RFC7540_PRIORITIES`; that of RFC 9218 would let a client name one stream before the others.
 
-**The end.** After `net.stop` each connection sends `GOAWAY` with the last stream that it serves. The handlers that run finish, and their answers are sent. A request that had not come whole is refused with `REFUSED_STREAM`, which tells the client that it may send it again; an answer of `streamed` or `events` is cut with `CANCEL`, and so is an early request whose body has not ended, since its handler may have done a part of the work. A request that comes while `GOAWAY` is on its way is not read, since the client will send it to another server. Then the server ends its side and reads what still comes until the client has closed, for one second at most: to close at once with bytes unread would reset the connection, and `GOAWAY` could be lost. For this `std/net` has `Turn.WaitOrStop`: a connection that `net.stop` does not close but gives a turn. A server that ends because its task was asked to stop (`task.stop`) closes its connections at once, as that of HTTP/1.1 does.
+**The end.** After `net.stop` each connection sends two `GOAWAY`, since stage 3 of M12: the first only says to ask no more, and the second, when the client has shown with the answer to a `PING` that it knows, or after `drain_time`, names the last stream that is served (`34-running-it.md`, section 7). What has come until then is answered, and a request that has begun to come may come to its end. `http.events` end. An answer of `streamed`, and an early request whose body has not ended, have `write_time` and are then cut with `CANCEL`, since a handler may have done a part of the work. A request that comes after the second `GOAWAY` is not read, since the client will send it to another server. Then the server ends its side and reads what still comes until the client has closed, for one second at most: to close at once with bytes unread would reset the connection, and `GOAWAY` could be lost. For this `std/net` has `Turn.WaitOrStop`: a connection that `net.stop` does not close but gives a turn. A server that ends because its task was asked to stop (`task.stop`) closes its connections at once, as that of HTTP/1.1 does.
 
 **The client** has one task for each connection, and that task alone touches the socket and nghttp2. It has to be one: OpenSSL does not let one task read a connection while another writes it, and nghttp2 is not made for two either. Whoever asks puts an order on a list, wakes the task by its mailbox, and waits for a reply of its own. No lock is held while anybody waits for the network. The task is `net.drive`, the turns of `serve_turns` for a connection that the program opened. It reads also while the server takes nothing of what it is sent, because a server may wait for that before it takes more.
 
@@ -5401,7 +5399,7 @@ Stage 3 was not in the plan by name. The plan has "gRPC becomes possible" as par
 
 # NEXUS — Running it
 
-Status: stages 1 and 2 of four are built, 2026-12-30: `std/inspect`, a look into the running program, and `std/trace`, which follows one request through its tasks and on to other programs. The other two are a design: a new version of a server without a dropped connection, and several machines. This is M12 in `24-production-plan.md`. Sections 1 to 5 are the look, and section 6 is tracing, as they are built; sections 7 and 8 what the other stages are to be and what stands in their way today; section 9 the stages; sections 10 and 11 what is not done.
+Status: three stages of four are built, 2026-12-30: `std/inspect`, a look into the running program; `std/trace`, which follows one request through its tasks and on to other programs; and `std/service`, which puts a new version of a server into place without a dropped request. The fourth, several machines, waits for the owner's decision. This is M12 in `24-production-plan.md`. Sections 1 to 5 are the look, section 6 is tracing, and section 7 the new version; section 8 is what several machines would take; section 9 the stages; sections 10 to 12 what is not done.
 
 ## 1. What is missing without it
 
@@ -5531,17 +5529,73 @@ Cost, measured as in section 5, with a handler that answers a short text and doe
 
 So a program that opens no tracer pays nothing that can be seen, one that keeps none 4 to 7%, and a span that is kept takes 2 to 3.5 microseconds of a processor, the program's function that receives it not counted. For a request that asks a database that is little; for one that does nothing it is up to half, and `one_in` is there for it. Starting a task costs the same as before.
 
-## 7. Stage 3, a design: a new version without a dropped connection
+## 7. A new version without a dropped connection
 
-The new program is started, takes over the listener, and the old one finishes what it has begun. Part of it is there: `net.inherited_listener`, and systemd that holds the socket. What is missing, found by reading the code for this document:
+The BEAM replaces code in the program that runs. NEXUS is compiled ahead of time: the new program is started, takes over the listener, and the old one finishes what it has begun.
 
-- **A server that is told to stop drops requests.** At `net.stop`, `serve_turns` closes at once every connection of HTTP/1.1 that waits to read, one with half a request among them, and a client that sends its next request at that moment gets an error. It has to go on for a time: answer what comes with `Connection: close`, and only then close. HTTP/2 tells the client which request was the last, and is right already.
-- **No signal is heard.** A service is stopped by `SIGTERM`, and a NEXUS program dies of it. It has to be a stop as `net.stop` is.
-- **Nothing starts the new program** when there is no systemd: with the listener passed on, told when it is ready, and with the old one going on if the new one fails to start. After `fork` in a program with threads only few calls are allowed, so all that `exec` needs is made before it.
-- **`net.stop` is one for the whole program**, and is cleared when a server returns.
-- The look has to pass to the new program: its file is replaced, and the old one must not take the new one away. The second half is built (`listen_local` looks whether the file is still its own); for the first a file on which the old program still listens has to be taken over on purpose.
+### What a program writes
 
-Done when: a server is replaced while `h2load` asks it over HTTP/1.1 and HTTP/2, many times, and no request fails.
+```
+let running = service.open()?
+let listener = service.listen(&running, &string_from("0.0.0.0"), 8080)?
+service.ready(&running)
+http.run(listener, handler, http.limits())
+```
+
+`std/README.md` has the chapter `std/service`. `examples/service` is written so. `SIGUSR2` starts the program that is now in the file of this one; `SIGTERM` ends the service.
+
+### A stop that loses nothing
+
+Before a server can be replaced it has to be able to end. `net.stop` closed every connection of HTTP/1.1 that waited to read, one with half a request among them, and a client that sent its next request at that moment got an error. Now:
+
+| Connection | After `net.stop` |
+|---|---|
+| it had connected and was not accepted yet | it is served, unless another program has the same socket |
+| HTTP/1.1, no request on it | `drain_time`, a second, for one more, whose answer says `Connection: close` |
+| HTTP/1.1, requests are here | all are answered; the last says `Connection: close` |
+| HTTP/1.1, half a request | `drain_time` for the rest of its head; a body has its usual time |
+| HTTP/2 | two steps, below |
+| `http.events` | ends with its last chunk, and the client asks again |
+| another answer that is sent as it is posted | `write_time` to come to its end, then it is cut |
+| WebSocket | closed with 1001, two seconds for the client to end its side |
+
+**The last answer has to arrive.** To close a connection with bytes unread resets it, and the answer can be lost with it. So the server ends its own side, and reads and drops what comes until the client has closed, for a second at most.
+
+**HTTP/2 in two steps**, as RFC 9113 (6.8) advises. A single `GOAWAY` with the last request loses what the client had sent before it read that. The first says 2^31-1, which is only "ask no more here", and behind it goes a `PING`. When its answer is here, the client has read both, and what it had sent before has come. After a tenth of a second more, because many clients answer a `PING` on one thread while another sends, or after `drain_time` if no answer comes, the second `GOAWAY` names the last request. nghttp2 sends a `PING` before all else, so it is given one only when the first `GOAWAY` has gone.
+
+**`net.stop` is for all servers of the program.** The flag was cleared by the first server that returned, and another could miss it. The servers are counted now, and the last one clears it.
+
+### How the place is given over
+
+**Signals** are blocked in every thread before `main`, and one thread waits for them with `sigwait`. No call in another thread is broken off, and nothing runs inside a handler of a signal, where nearly nothing is allowed. Before `service.open` the two that end a program end it as ever.
+
+**The new program** is started with `posix_spawn`: after `fork` in a program with threads only few calls are allowed. It gets the arguments, the environment, and the directory that the old one was started with, kept before `main`; a directory that was a link stays the link, so that `current -> releases/42` leads to the new release. The listeners have the numbers from 3, and behind them is a pipe. `NEXUS_SERVICE` says which listener was asked for with which host and port. All else is closed in the new program: every socket is made with `FD_CLOEXEC`, and Linux closes the rest at the start (macOS has a flag for it).
+
+**Ready is one byte in that pipe.** The old program looks at it and stops. If the pipe ends without one, or `ready_time` is over, the new program is gone or is ended, and the old one goes on. It has not stopped to accept meanwhile, so nobody noticed.
+
+**Both have the same socket**, not two on one port. So a client that has connected and waits belongs to whoever accepts next, and none is refused or reset, as happens with `SO_REUSEPORT` when one of two sockets is closed with clients in its queue.
+
+**The file of the look** is taken over: a program that finds it in use looks which process listens there, and takes it away only from the one that it replaces.
+
+### What was checked and measured
+
+- **Replaced under load** (`scripts/test-replace.py`): 64 connections ask without a pause, half over HTTP/1.1 and half over HTTP/2 with Go's client, and the server is replaced 20 times, every 0.4 seconds; in the clear and over TLS, with tasks that share threads and with a thread for each. No request that was sent was lost: 3.0 million in the 80 replacements on macOS, 1.6 million on Linux arm64 in Docker with four processors for server and clients together. The slowest answer took 14 and 63 milliseconds. The last version, told to end when the clients had gone, ended in 0.01 to 0.07 seconds.
+- **What the server cannot help with.** Go's client fails some requests by itself, 18 to 232 in each of these runs. It had chosen a connection of HTTP/2 just before that was told to end, and then neither sent the request nor used another connection, because the body cannot be read twice. The test looks whether a byte of the request was written, asks such a one again, and counts them. A request without a body, or with one that Go can read again, does not have this.
+- The same load on a server of Go that hands its listener to another in the same process and calls `Shutdown`, 20 times, on macOS: 1,142 and 1,146 requests failed in two runs, those of the kind above not counted, 683 and 651 of them over HTTP/1.1. `Shutdown` closes a quiet connection of HTTP/1.1 at once, and over HTTP/2 sends one `GOAWAY` with the last request that it has seen. A client whose requests can be sent again does that without a word, so few programs in Go see this.
+- A test of the suite replaces a server by one that ends before it is ready, by one that is never ready, and by two that are good; ends one with a request in it, with two signals, and by its time; and has a socket and the notices of systemd go from one to the next, against a stand-in.
+- Tests of each module for the table above.
+- Under AddressSanitizer and ThreadSanitizer: a server that is replaced 12 times under load, in both modes of tasks, and the tests of the modules. No report but the one of the race inside OpenSSL that `31-light-tasks.md` describes.
+
+Cost, measured as in section 5 against the version before. Medians of five turns, thousands of requests a second:
+
+| Asked | Before | Now |
+|---|---:|---:|
+| HTTP/1.1, 256 connections | 439 | 444 |
+| HTTP/1.1, 256 connections, 32 at once | 1282 | 1261 |
+| HTTP/2, 256 connections | 277 | 272 |
+| HTTP/2, 256 connections, 32 at once | 1533 | 1607 |
+
+The differences go both ways, and one turn differs from the next by as much.
 
 ## 8. Stage 4: several machines
 
@@ -5553,7 +5607,7 @@ Membership, messages between machines, and publish and subscribe across them. `0
 |---:|---|---|
 | 1 | A look into the running program | built |
 | 2 | Tracing of one request through its tasks | built; section 6 |
-| 3 | A new version of a server without a dropped connection | not started; section 7 |
+| 3 | A new version of a server without a dropped connection | built; section 7 |
 | 4 | Several machines | not started; the owner decides whether before 1.0 |
 
 ## 10. What the look does not do
@@ -5576,4 +5630,15 @@ Membership, messages between machines, and publish and subscribe across them. `0
 - **The choice is made at the beginning.** To keep only what was slow or failed, all has to go to a collector that chooses.
 - **There are no metrics**, no events in a span, and no links between traces.
 - **One tracer at a time** in a program.
+- **Nobody outside the project has reviewed it.**
+
+## 12. What a new version does not do
+
+- **It cannot save a request that HTTP/1.1 loses by design.** A client that sends on a quiet connection at the moment when the server closes it, after `drain_time`, gets an error. Every server has this, also when its idle time is over; HTTP/2 does not. A longer `drain_time` makes it rarer.
+- **What is in memory does not go along**: rooms, counts of a rate limit, sessions. A WebSocket and a stream of events end, and their clients connect again.
+- **The two versions run beside each other for a time**, so they have to agree on the tables of the database and on what they write into it.
+- **After `ready` there is no way back.** To go back is to replace the program again, with the old file.
+- **It is not for a container**, whose first process is the program: there the platform starts the new version beside the old one, and `SIGTERM` is what it needs. An answer without an end holds a stop up for `write_time`, 30 seconds, and Kubernetes kills after 30 as well, so one of the two has to be changed there.
+- **It was not tried with systemd itself**, only with what stands for it in the test: a socket passed on, and a reader of the notices.
+- **One program**, not several workers on one port.
 - **Nobody outside the project has reviewed it.**

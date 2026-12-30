@@ -21,7 +21,7 @@ extern "net.c" "pthread" fn nxnet_timeout_code() -> i32
 extern "net.c" "pthread" fn nxnet_stopped_code() -> i32
 extern "net.c" "pthread" fn nxnet_listen(host: Ptr, port: i32) -> i32
 extern "net.c" "pthread" fn nxnet_udp(host: Ptr, port: i32) -> i32
-extern "net.c" "pthread" fn nxnet_inherited() -> i32
+extern "net.c" "pthread" fn nxnet_inherited(port: i32) -> i32
 extern "net.c" "pthread" fn nxnet_listen_local(path: Ptr) -> i32
 extern "net.c" "pthread" fn nxnet_connect_local(path: Ptr) -> i32
 extern "net.c" "pthread" fn nxnet_local_file(path: Ptr) -> i64
@@ -61,6 +61,8 @@ extern "net.c" "pthread" fn nxnet_served()
 extern "net.c" "pthread" fn nxnet_count(by: i32)
 extern "task.c" "pthread" fn nxtask_report(what: Ptr, message: Ptr)
 extern "net.c" "pthread" fn nxnet_stop()
+extern "net.c" "pthread" fn nxnet_serving()
+extern "net.c" "pthread" fn nxnet_handed_on() -> bool
 extern "net.c" "pthread" fn nxnet_open() -> i32
 extern "net.c" "pthread" fn nxnet_processors() -> i32
 
@@ -226,11 +228,42 @@ pub fn connect_local(path: &String) -> Result<Conn, io.Error> {
 /// given. The parent holds the sockets while the program is restarted:
 /// who connects meanwhile waits in them and is not refused.
 pub fn inherited_listener() -> Option<Listener> {
-    let fd = unsafe { nxnet_inherited() }
+    inherited_on(0)
+}
+
+/// `inherited_listener`, for the next of those that has this port.
+pub fn inherited_on(port: i32) -> Option<Listener> {
+    let fd = unsafe { nxnet_inherited(port) }
     if fd < 0 {
         return Option.None
     }
-    Option.Some(Listener { fd: fd, passed: true, file: Option.None })
+    Option.Some(listener_of(fd, true))
+}
+
+/// A listener for a TCP socket that listens and that a module got in a way
+/// of its own (`std/service`); it is closed with the listener. `passed`
+/// says that another program holds it too and serves who connects when this
+/// one has stopped.
+pub fn listener_of(fd: i32, passed: bool) -> Listener {
+    Listener { fd: fd, passed: passed, file: Option.None }
+}
+
+/// The number of the socket of a listener, for such a module.
+pub fn listener_number(listener: &Listener) -> i32 {
+    listener.fd
+}
+
+/// Whether another program holds the socket of the listener too, as after
+/// `inherited_listener`.
+pub fn is_passed(listener: &Listener) -> bool {
+    listener.passed
+}
+
+// Whether who connects from now on is left to wait for another program,
+// which has the same socket: the next one that the parent starts, or the
+// one that takes over (`std/service`).
+fn left_to_another(listener: &Listener) -> bool {
+    listener.passed || unsafe { nxnet_handed_on() }
 }
 
 /// The port that a listener has.
@@ -884,14 +917,29 @@ fn room(group: &task.Group, most: i32) -> bool {
 /// on. Returns when `stop` was called and
 /// every connection has ended.
 pub fn serve(listener: Listener, handler: Bound<fn(Conn)>, most: i32) {
+    unsafe { nxnet_serving() }
+    let serving = Serving {}
     let group = task.group()
     let open: Shared<sync.Atomic> = shared_new(sync.atomic(0))
     // Also ends when the task that serves was asked to stop.
-    while !unsafe { nxnet_stopping() } && !task.stopped() {
+    let mut last = 0
+    while !task.stopped() {
+        let stopping = unsafe { nxnet_stopping() }
+        // Who has connected before the end is served, unless another
+        // program does it. Not without end, if more and more come.
+        if stopping && (left_to_another(&listener) || last >= most) {
+            break
+        }
         // A short wait, so that `stop` is seen with no client coming.
-        let fd = unsafe { nxnet_accept(listener.fd, 50000000) }
+        let fd = unsafe { nxnet_accept(listener.fd, if stopping { 0 } else { 50 * time.MILLISECOND }) }
         if fd < 0 {
+            if stopping {
+                break
+            }
             continue
+        }
+        if stopping {
+            last += 1
         }
         if sync.load(&*open) >= most as i64 || !room(&group, most) {
             unsafe { nxnet_close(fd) }
@@ -907,8 +955,20 @@ pub fn serve(listener: Listener, handler: Bound<fn(Conn)>, most: i32) {
             }
         }
     }
+    // From here on who connects is refused, and does not wait for nothing.
+    close(listener)
     task.wait(&group)
-    unsafe { nxnet_served() }
+}
+
+fn close(listener: Listener) {}
+
+// A server that runs. It is one fewer when this ends, also by a failure.
+struct Serving {}
+
+impl Drop for Serving {
+    fn drop(self: &mut Serving) {
+        unsafe { nxnet_served() }
+    }
 }
 
 // ---- a server whose idle connections hold no thread ----
@@ -1739,13 +1799,17 @@ fn made_by<S>(fresh: &fn() -> S) -> S {
 /// turn that fails, or a `fresh`, closes its connection, with a line on
 /// stderr, and the server goes on.
 /// Returns when `stop` was called, or the task that serves was asked to
-/// stop. After `stop`, the connections that wait to read are closed,
-/// one with half a request among them; those in a turn finish it, and
-/// are closed when they next wait to read, so that one with something
-/// to say at all times does not keep the server; those that wait to
-/// write are served until their time, and those of `Turn.WaitOrStop`
-/// until their turns close them.
+/// stop. After `stop`, who has connected already still gets a turn, and
+/// who connects later is refused, or waits for the program that takes the
+/// place of this one (`inherited_listener`, `std/service`). The
+/// connections that wait to read with `Turn.Wait` or `Turn.WaitUntil` are
+/// closed; those in a turn finish it, and are closed when they next wait
+/// so, so that one with something to say at all times does not keep the
+/// server; those that wait to write are served until their time, and
+/// those of `Turn.WaitOrStop` until their turns close them.
 pub fn serve_turns<S>(listener: Listener, turn: Bound<fn(&mut Conn, &mut S, On) -> Turn>, fresh: fn() -> S, most: i32, idle: i64) {
+    unsafe { nxnet_serving() }
+    let serving = Serving {}
     let poller = unsafe { nxnet_poller_new() }
     // Without a set of sockets from the system there is nothing to
     // watch with. Not reached unless the program is out of sockets.
@@ -1763,15 +1827,27 @@ pub fn serve_turns<S>(listener: Listener, turn: Bound<fn(&mut Conn, &mut S, On) 
     let group = task.group()
     let mut looked = time.steady()
     let mut looked_at_lenders = looked
-    let mut watching = true
+    let door = listener.fd
+    let mut listener = Option.Some(listener)
+    let mut looked_at_end: i64 = 0
     while !task.stopped() {
         let stopping = unsafe { nxnet_stopping() }
-        if stopping {
-            // Who connects from now on is for the next program that the
-            // parent starts, and is left to wait for it.
-            if watching && listener.passed {
-                unsafe { nxnet_poller_remove(poller, listener.fd) }
-                watching = false
+        // Not at each connection that has something: there may be many
+        // that wait.
+        if stopping && time.steady() - looked_at_end >= 5 * time.MILLISECOND {
+            looked_at_end = time.steady()
+            match exchange(&mut listener, Option.None) {
+                Option.Some(listener) => {
+                    // Who has connected before the end is served, unless
+                    // another program does it. After that who connects is
+                    // refused, and does not wait for nothing.
+                    unsafe { nxnet_poller_remove(poller, door) }
+                    if !left_to_another(&listener) {
+                        take_new(&group, &turns, door, &fresh, most)
+                    }
+                    close(listener)
+                },
+                Option.None => {},
             }
             // Counted before the table is looked through: with no task
             // running, nothing more can come to wait.
@@ -1785,36 +1861,9 @@ pub fn serve_turns<S>(listener: Listener, turn: Bound<fn(&mut Conn, &mut S, On) 
         }
         // A short wait, so that `stop` is seen with no client coming.
         let looking = sync.load(&*turns.looking) != 0
-        let fd = unsafe { nxnet_poller_next(poller, if looking { time.MILLISECOND } else { 50 * time.MILLISECOND }) }
-        if fd == listener.fd {
-            // Every connection that waits to be accepted.
-            loop {
-                let accepted = unsafe { nxnet_accept(listener.fd, 0) }
-                if accepted < 0 {
-                    break
-                }
-                if stopping || unsafe { nxnet_open() } >= most {
-                    unsafe { nxnet_close(accepted) }
-                    continue
-                }
-                unsafe { nxnet_count(1) }
-                let mut conn = conn_of(accepted)
-                conn.bell = Option.Some(clone(&turns.bell))
-                match task.attempt(&fresh, made_by) {
-                    Result.Ok(kept) => {
-                        // A new connection has its request on the way:
-                        // it gets its first turn without waiting in the
-                        // set.
-                        sync.with(&turns.parked, Parked { conn: conn, kept: kept, since: time.steady(), until: 0, writing: false, finishes: false, handed: true, beside: Option.None }, park)
-                        start_turn(&group, &turns, accepted)
-                    },
-                    // `conn` is closed here.
-                    Result.Err(failure) => {
-                        report("turn", &failure.message)
-                        unsafe { nxnet_count(-1) }
-                    },
-                }
-            }
+        let fd = unsafe { nxnet_poller_next(poller, if looking { time.MILLISECOND } else if stopping { 10 * time.MILLISECOND } else { 50 * time.MILLISECOND }) }
+        if fd == door && !is_closed(&listener) {
+            take_new(&group, &turns, door, &fresh, most)
         } else if fd >= 0 {
             look_at(&group, &turns, sync.with(&turns.parked, fd, unpark))
         } else if fd == unsafe { nxnet_woken_code() } {
@@ -1843,7 +1892,43 @@ pub fn serve_turns<S>(listener: Listener, turn: Bound<fn(&mut Conn, &mut S, On) 
     task.wait(&group)
     let_go(&group, sync.with(&turns.parked, false, end_waiting).gone)
     task.wait(&group)
-    unsafe { nxnet_served() }
+}
+
+fn is_closed(listener: &Option<Listener>) -> bool {
+    match listener {
+        Option.Some(_) => false,
+        Option.None => true,
+    }
+}
+
+// Every connection that waits to be accepted: each gets its first turn.
+fn take_new<S>(group: &task.Group, turns: &Shared<Turns<S>>, door: i32, fresh: &fn() -> S, most: i32) {
+    loop {
+        let accepted = unsafe { nxnet_accept(door, 0) }
+        if accepted < 0 {
+            return
+        }
+        if unsafe { nxnet_open() } >= most {
+            unsafe { nxnet_close(accepted) }
+            continue
+        }
+        unsafe { nxnet_count(1) }
+        let mut conn = conn_of(accepted)
+        conn.bell = Option.Some(clone(&turns.bell))
+        match task.attempt(fresh, made_by) {
+            Result.Ok(kept) => {
+                // A new connection has its request on the way: it gets its
+                // first turn without waiting in the set.
+                sync.with(&turns.parked, Parked { conn: conn, kept: kept, since: time.steady(), until: 0, writing: false, finishes: false, handed: true, beside: Option.None }, park)
+                start_turn(group, turns, accepted)
+            },
+            // `conn` is closed here.
+            Result.Err(failure) => {
+                report("turn", &failure.message)
+                unsafe { nxnet_count(-1) }
+            },
+        }
+    }
 }
 
 // The longest wait of `drive`, so that it sees that its task was asked to
@@ -1938,16 +2023,17 @@ pub fn drive<S>(conn: Conn, kept: S, turn: fn(&mut Conn, &mut S) -> Turn) -> boo
     }
 }
 
-/// Makes `serve` and `serve_turns` return, once the connections that
-/// are open have ended (see `serve_turns` for those that wait). The
-/// flag is one for the whole program and is cleared when a server
-/// returns: a program that runs more than one ends them with
-/// `task.stop` on the group of their tasks instead.
+/// Makes every server of the program return, `serve` and `serve_turns`,
+/// once the connections that are open have ended (see `serve_turns` for
+/// those that wait). A server that begins before the last of them has
+/// returned ends too, and so does the first one, if none runs yet. After
+/// that the next runs until it is stopped itself. To end one of several,
+/// use `task.stop` on the group of its task.
 pub fn stop() {
     unsafe { nxnet_stop() }
 }
 
-/// Whether `stop` was called and the server has not returned yet: for the
+/// Whether `stop` was called and not all servers have returned yet: for the
 /// turns of a connection that has something to finish
 /// (`Turn.WaitOrStop`).
 pub fn stopping() -> bool {

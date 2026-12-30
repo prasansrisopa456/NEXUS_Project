@@ -177,6 +177,69 @@ fn test_a_server_and_a_client() {
     assert(net.open_connections() == 0)
 }
 
+fn serve_many(listener: net.Listener) {
+    net.serve(listener, bound(echo), 100)
+}
+
+// `stop` is for all the servers of the program, of both kinds, and the
+// next one after them runs.
+fn test_one_stop_ends_every_server() {
+    let mut servers: List<Server> = list_new()
+    for _ in 0..2 {
+        list_push(&mut servers, start_echo())
+        list_push(&mut servers, start_aside())
+    }
+    for server in &servers {
+        // Each runs, and is not one that is yet to begin.
+        let mut conn = connected(server.port)
+        say(&mut conn, "ee")
+        let mut got = string_new()
+        read_count(&mut conn, &mut got, 2)
+        drop_now(conn)
+    }
+    let begun = time.steady()
+    net.stop()
+    for server in &servers {
+        task.wait(&server.group)
+    }
+    assert(time.steady() - begun < 3 * time.SECOND)
+    assert(!net.stopping())
+    let next = start_echo()
+    let mut conn = connected(next.port)
+    say(&mut conn, "next")
+    hears(&mut conn, "NEXT")
+    drop_now(conn)
+    net.stop()
+    task.wait(&next.group)
+}
+
+// Who has connected before the end is served, also one that the server
+// had not accepted yet.
+fn test_a_stop_serves_who_waits_to_be_accepted() {
+    let listener = listener()
+    let port = net.port(&listener)
+    let mut waiting: List<net.Conn> = list_new()
+    for _ in 0..20 {
+        let mut conn = connected(port)
+        say(&mut conn, "early")
+        list_push(&mut waiting, conn)
+    }
+    net.stop()
+    let group = task.group()
+    assert(task.start_with(&group, listener, serve_many))
+    for conn in &mut waiting {
+        hears(conn, "EARLY")
+    }
+    match net.connect(&local(), port, time.SECOND) {
+        Result.Ok(_) => assert(false),
+        Result.Err(error) => assert(!net.timed_out(&error)),
+    }
+    for conn in &mut waiting {
+        net.end_writing(conn)
+    }
+    task.wait(&group)
+}
+
 fn drop_now(conn: net.Conn) {
 }
 

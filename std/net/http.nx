@@ -122,6 +122,11 @@ pub struct Limits {
     park_after: i64,
     /// For writing one answer.
     write_time: i64,
+    /// After `net.stop`: how long a connection with no request on it is
+    /// kept for one more, whose answer says `Connection: close`. A client
+    /// may send it at the moment of the stop, and would lose it. At 0 or
+    /// less such a connection is closed at once.
+    drain_time: i64,
     /// The most connections open at once; one more is closed at once.
     connections: i32,
     /// How long an answer of `events` may be quiet before a comment
@@ -141,7 +146,7 @@ pub struct Limits {
 /// comment line after 30 seconds of a quiet stream of events. Every
 /// answer is sent at once.
 pub fn limits() -> Limits {
-    Limits { head: 8 * 1024, body: 1024 * 1024, head_time: 10 * time.SECOND, body_time: 30 * time.SECOND, idle_time: 60 * time.SECOND, park_after: 5 * time.MILLISECOND, write_time: 30 * time.SECOND, connections: 1024, beat_time: 30 * time.SECOND, batch: 0 }
+    Limits { head: 8 * 1024, body: 1024 * 1024, head_time: 10 * time.SECOND, body_time: 30 * time.SECOND, idle_time: 60 * time.SECOND, park_after: 5 * time.MILLISECOND, write_time: 30 * time.SECOND, drain_time: time.SECOND, connections: 1024, beat_time: 30 * time.SECOND, batch: 0 }
 }
 
 // The longest target of a request, such as `/hello?name=NEXUS`.
@@ -1479,6 +1484,13 @@ struct Progress {
     unstarted: bool,
     // The header fields after an answer that is sent as it is posted.
     trailers: Option<Trailers>,
+    // While it has no request: the time by which the next must come, or
+    // 0. After `net.stop`: by when what the server does not wait longer
+    // for must be here, and when an answer that ends the connection has
+    // gone, how long its client has to end it too.
+    quiet_by: i64,
+    stop_by: i64,
+    leave_by: i64,
 }
 
 struct Half {
@@ -1491,7 +1503,7 @@ struct Half {
 }
 
 fn progress() -> Progress {
-    Progress { buffer: string_new(), looked: 0, half: Option.None, by: 0, out: string_new(), sent: 0, out_by: 0, closing: false, remote: string_new(), read: false, started: false, settle_by: 0, streaming: false, chunked: false, beat: false, beat_at: 0, last: false, switched: Option.None, unstarted: false, trailers: Option.None }
+    Progress { buffer: string_new(), looked: 0, half: Option.None, by: 0, out: string_new(), sent: 0, out_by: 0, closing: false, remote: string_new(), read: false, started: false, settle_by: 0, streaming: false, chunked: false, beat: false, beat_at: 0, last: false, switched: Option.None, unstarted: false, trailers: Option.None, quiet_by: 0, stop_by: 0, leave_by: 0 }
 }
 
 // How long whoever has a connection waits for its client: for the
@@ -1563,7 +1575,7 @@ fn on_turn(server: &Server, conn: &mut net.Conn, progress: &mut Progress, on: ne
     let said = turn(conn, progress, &server.handler, &server.limits, patience)
     if progress.settle_by != 0 && net.settling(conn) {
         match said {
-            net.Turn.Wait => return net.Turn.WaitUntil(progress.settle_by),
+            net.Turn.WaitOrStop(until) => return net.Turn.WaitOrStop(if until < progress.settle_by { until } else { progress.settle_by }),
             _ => {},
         }
     }
@@ -1796,10 +1808,63 @@ fn deliver(conn: &mut net.Conn, progress: &mut Progress, limits: &Limits, patien
     if code == -1 {
         return Option.Some(net.Turn.WaitToWrite(progress.out_by))
     }
-    if code == -2 || progress.closing {
+    if code == -2 {
+        return Option.Some(net.Turn.Close)
+    }
+    if progress.closing {
+        // The client may have sent more than this answers. To close with
+        // that unread would reset the connection, and the answer could be
+        // lost with it.
+        if net.stopping() {
+            net.end_writing(conn)
+            progress.leave_by = time.steady() + LEAVE_TIME
+            return Option.Some(leave(conn, progress))
+        }
         return Option.Some(net.Turn.Close)
     }
     Option.None
+}
+
+// How long a connection whose last answer has gone waits for its client to
+// end it, after `net.stop`.
+const LEAVE_TIME: i64 = time.SECOND
+
+// Reads and drops until the client ends the connection.
+fn leave(conn: &mut net.Conn, progress: &Progress) -> net.Turn {
+    let mut unread = string_new()
+    net.read_within(conn, 1)
+    let count = more(conn, &mut unread)
+    if count == 0 || count == -2 || time.steady() >= progress.leave_by {
+        return net.Turn.Close
+    }
+    net.Turn.WaitOrStop(progress.leave_by)
+}
+
+// What becomes of a connection with no request on it.
+fn quiet(progress: &mut Progress, limits: &Limits) -> net.Turn {
+    if net.stopping() {
+        return drain(progress, limits, 9223372036854775807)
+    }
+    if progress.quiet_by == 0 {
+        progress.quiet_by = due(limits.idle_time)
+    }
+    if time.steady() >= progress.quiet_by {
+        return net.Turn.Close
+    }
+    net.Turn.WaitOrStop(progress.quiet_by)
+}
+
+// After `net.stop`, while no request is here with its head: it has
+// `drain_time` to come, and no longer than `by`.
+fn drain(progress: &mut Progress, limits: &Limits, by: i64) -> net.Turn {
+    let now = time.steady()
+    if progress.stop_by == 0 {
+        progress.stop_by = if limits.drain_time > 0 { due(limits.drain_time) } else { now }
+    }
+    if now >= progress.stop_by {
+        return net.Turn.Close
+    }
+    net.Turn.WaitOrStop(if by < progress.stop_by { by } else { progress.stop_by })
 }
 
 // Sends an answer that ends the connection.
@@ -1857,7 +1922,8 @@ fn coming(conn: &mut net.Conn, progress: &mut Progress, patience: &Patience) -> 
 // What becomes of a connection when a request did not come whole.
 fn unfinished(conn: &mut net.Conn, progress: &mut Progress, code: i32, limits: &Limits, patient: i64) -> net.Turn {
     if code == -1 {
-        return net.Turn.WaitUntil(progress.by)
+        // A request whose head is here is answered, also after a stop.
+        return if net.stopping() && is_none(&progress.half) { drain(progress, limits, progress.by) } else { net.Turn.WaitOrStop(progress.by) }
     }
     if code == -4 {
         return net.Turn.Thread
@@ -1942,13 +2008,25 @@ fn stream_on(conn: &mut net.Conn, progress: &mut Progress, limits: &Limits, pati
     for message in &posted {
         push_part(&mut out, &*message, progress.chunked)
     }
-    if net.mail_ended(conn) {
+    // Events have no end of their own, so a stop is one: their client asks
+    // again, another server or the next program. Any other answer has the
+    // time of one to come to its end.
+    let stopping = net.stopping()
+    if stopping && !progress.beat {
+        if progress.stop_by == 0 {
+            progress.stop_by = due(limits.write_time)
+        }
+        if time.steady() >= progress.stop_by {
+            return Option.Some(net.Turn.Close)
+        }
+    }
+    if net.mail_ended(conn) || stopping && progress.beat {
         if progress.chunked {
             push_last(&mut out, &progress.trailers)
         }
         progress.trailers = Option.None
         progress.streaming = false
-        progress.closing = progress.last
+        progress.closing = progress.last || stopping
         progress.out = out
         return deliver(conn, progress, limits, patience.room)
     }
@@ -1973,21 +2051,32 @@ fn stream_on(conn: &mut net.Conn, progress: &mut Progress, limits: &Limits, pati
     }
     // With a time of its own, the connection is not closed for being
     // idle.
-    Option.Some(net.Turn.WaitUntil(if progress.beat { progress.beat_at } else { 9223372036854775807 }))
+    Option.Some(net.Turn.WaitOrStop(if progress.beat {
+        progress.beat_at
+    } else if progress.stop_by != 0 {
+        progress.stop_by
+    } else {
+        9223372036854775807
+    }))
 }
 
 // Calls the handler for a request that is whole and puts its answer
-// behind what is to be sent.
-fn answer(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut Request) -> Response>, limits: &Limits, patience: &Patience, request: Request, date: &String) {
+// behind what is to be sent. `behind` bytes of the next requests are here
+// already.
+fn answer(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut Request) -> Response>, limits: &Limits, patience: &Patience, request: Request, behind: i32, date: &String) {
     let mut request = request
     if string_len(&progress.remote) == 0 {
         progress.remote = net.peer(conn).host
     }
     request.remote = string_clone(&progress.remote)
     request.secure = net.encrypted(conn)
-    let keep = keeps_open(&request)
     let with_body = !same_bytes(&request.method, "HEAD")
+    let keeps = keeps_open(&request)
     let mut response = answer_to(handler, &mut request)
+    // After a stop the last answer ends the connection, which tells the
+    // client to send its next request on another. What it has sent before
+    // it knew that is answered first.
+    let keep = keeps && (behind > 0 || !net.stopping())
     if request.minor == 0 {
         // HTTP/1.0 has no chunks for them to come after.
         response.trailers = Option.None
@@ -2056,7 +2145,7 @@ fn answer_more(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(
         }
         request.body = string_slice(&buffer, at + end, at + end + length)
         at += end + length
-        answer(conn, progress, handler, limits, patience, request, date)
+        answer(conn, progress, handler, limits, patience, request, string_len(&buffer) - at, date)
     }
     progress.buffer = if at == 0 { buffer } else { string_slice(&buffer, at, string_len(&buffer)) }
 }
@@ -2064,6 +2153,9 @@ fn answer_more(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(
 // Serves the requests of a connection for as long as they come and go,
 // from where `progress` says the last turn got.
 fn turn(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut Request) -> Response>, limits: &Limits, patience: Patience) -> net.Turn {
+    if progress.leave_by != 0 {
+        return leave(conn, progress)
+    }
     loop {
         // What is still to be sent goes first.
         if string_len(&progress.out) > 0 {
@@ -2096,8 +2188,9 @@ fn turn(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut Re
                     let count = more_of(conn, &mut progress.buffer, if limits.batch > 0 && !patience.on_loop { 16384 } else { 4096 })
                     if count <= 0 {
                         // Quiet, or done, between two requests.
-                        return if count == -1 { net.Turn.Wait } else { net.Turn.Close }
+                        return if count == -1 { quiet(progress, limits) } else { net.Turn.Close }
                     }
+                    progress.quiet_by = 0
                     progress.read = true
                 }
                 if progress.by == 0 {
@@ -2187,7 +2280,8 @@ fn turn(conn: &mut net.Conn, progress: &mut Progress, handler: &Bound<fn(&mut Re
         progress.looked = 0
         progress.by = 0
         let date = time.http_date(time.unix())
-        answer(conn, progress, handler, limits, &patience, request, &date)
+        let behind = string_len(&progress.buffer)
+        answer(conn, progress, handler, limits, &patience, request, behind, &date)
         if limits.batch > 0 && string_len(&progress.buffer) > 0 {
             answer_more(conn, progress, handler, limits, &patience, &date)
         }

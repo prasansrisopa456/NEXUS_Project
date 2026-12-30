@@ -1,0 +1,105 @@
+// A service for the tests of `std/service` (compiler/tests/suite.rs and
+// scripts/test-replace.py): it answers with its version, over HTTP/1.1 and
+// HTTP/2 on one port.
+//
+// PORT is where it listens, 0 or nothing for a port that the system picks;
+// READY_MS, END_MS, and DRAIN_MS are times. What it calls itself is in the
+// file `version` beside it, so that the one that takes its place can be
+// another. A version `broken` ends before it is ready, and one `slow` is
+// never ready. With files `cert.pem` and `key.pem` beside it, it speaks TLS.
+
+import "std/crypto/tls"
+import "std/fs"
+import "std/inspect"
+import "std/net"
+import "std/net/http"
+import "std/net/http2"
+import "std/net/https2"
+import "std/os"
+import "std/service"
+import "std/time"
+
+fn hello(version: &String, request: &mut http.Request) -> http.Response {
+    http.respond(200, "text/plain", string_clone(version))
+}
+
+fn nap(version: &String, request: &mut http.Request) -> http.Response {
+    time.sleep(time.SECOND)
+    http.respond(200, "text/plain", string_clone(version))
+}
+
+fn echo(version: &String, request: &mut http.Request) -> http.Response {
+    http.respond(200, "text/plain", string_clone(&request.body))
+}
+
+fn file(name: str) -> String {
+    match fs.read_file(&string_from(name)) {
+        Result.Ok(text) => text,
+        Result.Err(_) => string_new(),
+    }
+}
+
+fn number_of(name: str, other: i64) -> i64 {
+    match string_to_int(&os.env_or(name, "")) {
+        Option.Some(number) => number,
+        Option.None => other,
+    }
+}
+
+fn main() -> i32 {
+    let mut options = service.options()
+    options.ready_time = number_of("READY_MS", 5000) * time.MILLISECOND
+    options.end_time = number_of("END_MS", 20000) * time.MILLISECOND
+    let running = match service.open_with(options) {
+        Result.Ok(running) => running,
+        Result.Err(error) => {
+            print(&error.message)
+            return 1
+        },
+    }
+    let version = file("version")
+    if string_eq(&version, &string_from("broken")) {
+        return 7
+    }
+    let listener = match service.listen(&running, &string_from("127.0.0.1"), number_of("PORT", 0) as i32) {
+        Result.Ok(listener) => listener,
+        Result.Err(error) => {
+            print(&error.message)
+            return 1
+        },
+    }
+    if string_eq(&version, &string_from("slow")) {
+        service.wait(&running)
+        return 0
+    }
+    let mut line = string_from("listening on ")
+    string_push_int(&mut line, net.port(&listener) as i64)
+    string_push_str(&mut line, "\n")
+    os.write_out(&line)
+    service.ready(&running)
+    let look = inspect.open(&string_from("look"))
+    let mut router = http.router()
+    http.route(&mut router, "GET", "/", bind(string_clone(&version), hello))
+    http.route(&mut router, "GET", "/nap", bind(string_clone(&version), nap))
+    http.route(&mut router, "POST", "/echo", bind(string_clone(&version), echo))
+    let mut limits = http2.limits()
+    limits.each.drain_time = number_of("DRAIN_MS", 1000) * time.MILLISECOND
+    if fs.is_file(&string_from("cert.pem")) {
+        match tls.server(&file("cert.pem"), &file("key.pem")) {
+            Result.Ok(config) => https2.run(listener, http.handler(router), limits, config),
+            Result.Err(error) => {
+                print(&error.message)
+                return 1
+            },
+        }
+    } else {
+        http2.run(listener, http.handler(router), limits)
+    }
+    match look {
+        Result.Ok(_) => 0,
+        Result.Err(error) => {
+            print(&error.message)
+            3
+        },
+    }
+}

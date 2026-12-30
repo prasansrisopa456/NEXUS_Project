@@ -255,6 +255,7 @@ fn limits() -> http2.Limits {
     let mut limits = http2.limits()
     limits.handlers = 16
     limits.each.connections = 16
+    limits.each.drain_time = 100 * time.MILLISECOND
     limits
 }
 
@@ -591,7 +592,10 @@ fn has(text: &String, part: str) -> bool {
 
 // Reads to the `GOAWAY` and the end after it. The error code.
 fn sent_away(peer: &mut Peer) -> i64 {
-    let frame = next_of(peer, GOAWAY)
+    let mut frame = next_of(peer, GOAWAY)
+    if number_at(&frame.payload, 0) == ANY {
+        frame = next_of(peer, GOAWAY)
+    }
     let code = number_at(&frame.payload, 4)
     assert(next(peer).kind == CLOSED)
     code
@@ -1471,6 +1475,7 @@ fn test_answers_are_sent_as_they_are_posted() {
 fn test_a_post_is_sent_whenever_there_is_room() {
     let mut limits = limits()
     limits.overhead = 0
+    limits.each.write_time = time.SECOND
     let server = start(limits)
     // SETTINGS_INITIAL_WINDOW_SIZE of 0.
     let mut settings = string_new()
@@ -1508,7 +1513,11 @@ fn test_a_post_is_sent_whenever_there_is_room() {
         send_bytes(&mut peer, &out)
         assert(string_len(&hear(&mut peer, 1, 66)) == 66)
     }
+    // The client gives no more room, not even for the end of the answer: a
+    // stop waits for that as long as for any other.
+    let before = time.steady()
     finish(server)
+    assert(time.steady() - before < 5 * time.SECOND)
 }
 
 // The last request that `GOAWAY` names is the last that a handler gets:
@@ -1569,8 +1578,21 @@ fn test_a_request_is_run_though_its_client_has_gone() {
     finish(server)
 }
 
+// The last stream that a `GOAWAY` names in the notice before the end.
+const ANY: i64 = 2147483647
+
+// Whether the client is told that no more is wanted here, with no last
+// stream yet, and is asked to say that it knows. The `PING` for that.
+fn noticed(peer: &mut Peer) -> Frame {
+    let notice = next_of(peer, GOAWAY)
+    assert(number_at(&notice.payload, 0) == ANY && number_at(&notice.payload, 4) == 0)
+    next_of(peer, PING)
+}
+
 fn test_a_stop_finishes_what_was_begun() {
-    let server = start(limits())
+    let mut limits = limits()
+    limits.each.drain_time = 5 * time.SECOND
+    let server = start(limits)
     let mut quiet = open(&server)
     get(&mut quiet, 1, "/hello")
     assert(answer(&mut quiet, 1).status == 200)
@@ -1580,34 +1602,59 @@ fn test_a_stop_finishes_what_was_begun() {
     let live = sender_of(&server)
     next_of(&mut peer, HEADERS)
     post(&mut peer, 5, "/echo")
-    send(&mut peer, DATA, 0, 5, &string_from("half"))
+    send(&mut peer, DATA, 0, 5, &string_from("half "))
     until(&server.hall.waiting, 1)
     // As above.
     send(&mut peer, PING, 0, 0, &string_from("12345678"))
     next_of(&mut peer, PING)
+    let begun = time.steady()
     net.stop()
+    // One with no request goes as soon as its client says that it knows.
+    let ping = noticed(&mut quiet)
+    send(&mut quiet, PING, 1, 0, &ping.payload)
     assert(sent_away(&mut quiet) == 0)
-    // The last stream that is served, no error, and then: the one that
-    // had not come whole is refused, the one without an end is cut, and
-    // the handler that runs has its time.
+    assert(time.steady() - begun < 3 * time.SECOND)
+    // What a client has asked before it knew is answered, and named as
+    // the last.
+    let ping = noticed(&mut peer)
+    assert(net.post(&live, string_from("news")))
+    assert(is(&hear(&mut peer, 3, 4), "news"))
+    get(&mut peer, 7, "/hello")
+    assert(answer(&mut peer, 7).status == 200)
+    send(&mut peer, PING, 1, 0, &ping.payload)
     let away = next_of(&mut peer, GOAWAY)
-    assert(number_at(&away.payload, 0) == 5 && number_at(&away.payload, 4) == 0)
-    let mut refused: i64 = -1
-    let mut cut_off: i64 = -1
-    while refused < 0 || cut_off < 0 {
-        let frame = next_of(&mut peer, RST_STREAM)
-        if frame.stream == 5 {
-            refused = number_at(&frame.payload, 0)
-        } else {
-            assert(frame.stream == 3)
-            cut_off = number_at(&frame.payload, 0)
-        }
-    }
-    assert(refused == 7 && cut_off == 8)
+    assert(number_at(&away.payload, 0) == 7 && number_at(&away.payload, 4) == 0)
+    // Events end, a request that had not come whole may do so, and the
+    // handler that runs has its time.
+    let last = next_of(&mut peer, DATA)
+    assert(last.stream == 3 && last.flags == END_STREAM && string_len(&last.payload) == 0)
     assert(!net.post(&live, string_from("x")))
+    send(&mut peer, DATA, END_STREAM, 5, &string_from("whole"))
+    assert(has(&answer(&mut peer, 5).body, "half whole"))
     time.sleep(200 * time.MILLISECOND)
     sync.store(&server.hall.gate, 1)
     assert(is(&answer(&mut peer, 1).body, "waited\n"))
+    assert(next(&mut peer).kind == CLOSED)
+    finish(server)
+}
+
+// What has no end of its own is cut when the time of an answer is over.
+fn test_a_stop_cuts_what_does_not_end() {
+    let mut limits = early_limits()
+    limits.each.write_time = 300 * time.MILLISECOND
+    let server = start(limits)
+    let mut peer = agreed(&server)
+    post(&mut peer, 1, "/early/keep")
+    let mut body = body_of(&server)
+    let to = sender_of(&server)
+    http.body_within(&mut body, 0)
+    next_of(&mut peer, HEADERS)
+    net.stop()
+    time.sleep(150 * time.MILLISECOND)
+    assert(net.post(&to, string_from("goes on")))
+    assert(is(&hear(&mut peer, 1, 7), "goes on"))
+    assert(end_of_body(&mut body) == 2)
+    assert(number_at(&next_of(&mut peer, RST_STREAM).payload, 0) == 8)
     assert(next(&mut peer).kind == CLOSED)
     finish(server)
 }
@@ -1869,6 +1916,8 @@ fn body_waits(body: &mut http.Body) {
 fn test_early_bodies_have_a_limit_together() {
     let mut limits = early_limits()
     limits.bodies = 1024 * 1024
+    // At the end two bodies are still not whole, which a stop waits for.
+    limits.each.write_time = 2 * time.SECOND
     let server = start(limits)
     let mut peer = agreed(&server)
     // That of the whole connection comes with the settings.
@@ -1949,15 +1998,6 @@ fn test_a_body_that_does_not_end() {
     let mut peer = agreed(&server)
     post(&mut peer, 1, "/early/count")
     assert(answer(&mut peer, 1).status == 408)
-    // The server stops: what is not whole is cut.
-    post(&mut peer, 3, "/early/keep")
-    let mut body = body_of(&server)
-    sender_of(&server)
-    http.body_within(&mut body, 0)
-    next_of(&mut peer, HEADERS)
-    net.stop()
-    assert(end_of_body(&mut body) == 2)
-    assert(number_at(&next_of(&mut peer, RST_STREAM).payload, 0) == 8)
     finish(server)
 }
 

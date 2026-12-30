@@ -1,4 +1,4 @@
-<!-- source: b4c11cb796ef6395 -->
+<!-- source: 60b5fdc4eb1a9e12 -->
 # 11 — ไลบรารีมาตรฐาน
 
 **สถานะ:** ข้อเสนอเรื่อง module ต่างๆ หลายส่วนสร้างแล้วใน `std/` ตามที่หัวข้อที่ 2 ระบุ บันทึกตามที่สร้างจริงคือ `std/README.md`
@@ -43,7 +43,7 @@
 | `encoding` | `std/encoding/hex`, `base64`, `json` |
 | `process` | `std/os`: argument, environment, ไฟล์ `.env`, การจบโปรแกรม ไม่มี child process |
 | `testing` | `nexus test` รัน `fn test_...` ยังไม่มี module ของ assertion |
-| ไม่อยู่ในรายการ | `std/log`, `std/database/sql` คือ interface ของฐานข้อมูล SQL พร้อม driver สำหรับ SQLite และ PostgreSQL ใน `packages/`, `std/database/mysql`, `std/database/redis` และ `std/aws`; `std/inspect` และ `std/trace` |
+| ไม่อยู่ในรายการ | `std/log`, `std/database/sql` คือ interface ของฐานข้อมูล SQL พร้อม driver สำหรับ SQLite และ PostgreSQL ใน `packages/`, `std/database/mysql`, `std/database/redis` และ `std/aws`; `std/inspect`, `std/trace` และ `std/service` |
 
 ยังไม่เริ่ม: `string` ส่วนที่นอกเหนือจากที่ compiler มี, `math`, `actor`, `reflect`
 

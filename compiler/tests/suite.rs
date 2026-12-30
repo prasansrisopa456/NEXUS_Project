@@ -1107,6 +1107,279 @@ fn a_listener_passed_on_by_the_parent_is_served() {
     let _ = std::fs::remove_file(&exe);
 }
 
+/// `std/service`: a server is replaced by a new version of itself while it
+/// is asked, and goes on when that version is no good; `SIGTERM` ends it
+/// with its requests answered; and a socket and the notices of systemd go
+/// from one version to the next. `scripts/test-replace.py` does the first
+/// many times under load.
+#[cfg(unix)]
+#[test]
+fn a_service_is_replaced_by_its_next_version() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let work = std::env::temp_dir().join(format!("nexus-service-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let exe = work.join("server");
+    let status = Command::new(env!("CARGO_BIN_EXE_nexus"))
+        .args(["build", "tests/service/server.nx", "-o"])
+        .arg(&exe)
+        .current_dir(root)
+        .status()
+        .unwrap();
+    assert!(status.success(), "the server did not build");
+    std::thread::scope(|scope| {
+        for tasks in [None, Some("0")] {
+            for (part, check) in [("replaced", service_replaced as fn(&Service)), ("ended", service_ended), ("passed", service_passed)] {
+                let service = Service { exe: &exe, dir: work.join(format!("{part}{}", tasks.unwrap_or_default())), tasks, begun: Default::default() };
+                scope.spawn(move || {
+                    std::fs::create_dir_all(&service.dir).unwrap();
+                    check(&service);
+                });
+            }
+        }
+    });
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[cfg(unix)]
+struct Service<'a> {
+    exe: &'a Path,
+    dir: PathBuf,
+    tasks: Option<&'a str>,
+    begun: std::cell::RefCell<Vec<u32>>,
+}
+
+/// A check that failed leaves no server behind.
+#[cfg(unix)]
+impl Drop for Service<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let log = self.log();
+            let started = log.split("the new version is started pid=").skip(1);
+            let started = started.filter_map(|rest| rest.split_whitespace().next()?.parse().ok());
+            for process in started.chain(self.begun.take()) {
+                send_signal("-KILL", process);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Service<'_> {
+    fn start(&self, command: &mut Command) -> std::process::Child {
+        let child = command.spawn().unwrap();
+        self.begun.borrow_mut().push(child.id());
+        child
+    }
+
+    fn version(&self, version: &str) {
+        std::fs::write(self.dir.join("version"), version).unwrap();
+    }
+
+    fn command(&self, program: &std::ffi::OsStr) -> Command {
+        let mut command = Command::new(program);
+        let log = std::fs::File::options().create(true).append(true).open(self.dir.join("log")).unwrap();
+        command.current_dir(&self.dir).env("NEXUS_LEAK_CHECK", "1").stdout(std::process::Stdio::piped()).stderr(log);
+        if let Some(tasks) = self.tasks {
+            command.env("NEXUS_TASKS", tasks);
+        }
+        command
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("log")).unwrap()
+    }
+
+    /// Waits until the log says `what`.
+    fn says(&self, what: &str) {
+        self.until(what, || self.log().contains(what));
+    }
+
+    fn until(&self, what: &str, holds: impl Fn() -> bool) {
+        let begun = std::time::Instant::now();
+        while !holds() {
+            assert!(begun.elapsed().as_secs() < 20, "not in time: {what}\n{}", self.log());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// The process of the version that was started last.
+    fn newest(&self) -> u32 {
+        let log = self.log();
+        let last = log.rsplit("the new version is started pid=").next().unwrap();
+        last.split_whitespace().next().unwrap().parse().unwrap()
+    }
+}
+
+#[cfg(unix)]
+fn send_signal(signal: &str, process: u32) -> bool {
+    Command::new("kill").args([signal, &process.to_string()]).stderr(std::process::Stdio::null()).status().unwrap().success()
+}
+
+/// The port that a service says it listens on.
+#[cfg(unix)]
+fn port_said(out: &mut impl std::io::BufRead) -> u16 {
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    line.trim().strip_prefix("listening on ").unwrap_or_else(|| panic!("the service said `{line}`")).parse().unwrap()
+}
+
+#[cfg(unix)]
+fn ask_service(port: u16, path: &str) -> std::net::TcpStream {
+    use std::io::Write;
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("a connection");
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    write!(stream, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    stream
+}
+
+#[cfg(unix)]
+fn version_of(mut stream: std::net::TcpStream) -> String {
+    let answer = read_answer(&mut stream, true).expect("an answer");
+    String::from_utf8_lossy(&answer.body).into_owned()
+}
+
+#[cfg(unix)]
+fn service_replaced(service: &Service) {
+    use std::io::BufReader;
+    service.version("one");
+    let mut first = service.start(service.command(service.exe.as_os_str()).env("READY_MS", "1000").env("DRAIN_MS", "20000"));
+    let mut out = BufReader::new(first.stdout.take().unwrap());
+    let port = port_said(&mut out);
+    let look = service.dir.join("look");
+    service.until("the look", || look.exists());
+    assert_eq!(version_of(ask_service(port, "/")), "one");
+
+    // One that ends before it is ready, and one that is never ready.
+    for (version, says) in [("broken", "ended before it was ready; this one goes on"), ("slow", "was not ready in time and was ended; this one goes on")] {
+        service.version(version);
+        assert!(send_signal("-USR2", first.id()));
+        service.says(says);
+        assert_eq!(version_of(ask_service(port, "/")), "one", "after a version that is {version}");
+        assert!(!send_signal("-0", service.newest()), "the version that is {version} still runs");
+    }
+
+    // The next is good. What the old one was asked it answers itself.
+    let slow = ask_service(port, "/nap");
+    let mut kept = ask_service(port, "/");
+    assert_eq!(String::from_utf8_lossy(&read_answer(&mut kept, true).unwrap().body), "one");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    service.version("two");
+    assert!(send_signal("-USR2", first.id()));
+    assert_eq!(port_said(&mut out), port);
+    service.says("the new version is ready; this one ends");
+    // For a moment both may take who connects.
+    service.until("an answer of the second", || version_of(ask_service(port, "/")) == "two");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    // One more request on a connection that was kept, and its last.
+    std::io::Write::write_all(&mut kept, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let answer = read_answer(&mut kept, true).expect("an answer at the end");
+    assert!(answer.body == b"one" && answer.head.contains("Connection: close"), "{}", answer.head);
+    assert_eq!(version_of(slow), "one");
+    assert!(first.wait().unwrap().success(), "the old version failed:\n{}", service.log());
+
+    // The new one is a service as the old one was.
+    let second = service.newest();
+    assert_ne!(second, first.id());
+    assert!(look.exists(), "the file of the look went with the old version");
+    service.version("three");
+    assert!(send_signal("-USR2", second));
+    assert_eq!(port_said(&mut out), port);
+    service.until("the second to end", || !send_signal("-0", second));
+    assert_eq!(version_of(ask_service(port, "/")), "three");
+    let third = service.newest();
+    assert!(send_signal("-TERM", third));
+    service.until("the third to end", || !send_signal("-0", third));
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "somebody still listens");
+    assert!(!look.exists(), "the file of the look was left");
+    let log = service.log();
+    assert!(log.contains("result=7") && !log.contains("leak"), "{log}");
+}
+
+#[cfg(unix)]
+fn service_ended(service: &Service) {
+    use std::io::BufReader;
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::{Duration, Instant};
+    service.version("one");
+    let start = |end_time: &str| {
+        let mut server = service.start(service.command(service.exe.as_os_str()).env("END_MS", end_time));
+        let port = port_said(&mut BufReader::new(server.stdout.take().unwrap()));
+        let slow = ask_service(port, "/nap");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(send_signal("-TERM", server.id()));
+        (server, port, slow)
+    };
+    // The request that runs is answered, and nobody else is served.
+    let (mut server, port, slow) = start("20000");
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "it listens on after SIGTERM");
+    assert_eq!(version_of(slow), "one");
+    assert!(server.wait().unwrap().success());
+    // A second signal does not wait for it.
+    let (mut server, _, _slow) = start("20000");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(send_signal("-TERM", server.id()));
+    assert_eq!(server.wait().unwrap().signal(), Some(15));
+    // Nor does a service whose time to end is over.
+    let begun = Instant::now();
+    let (mut server, _, _slow) = start("200");
+    assert_eq!(server.wait().unwrap().code(), Some(1));
+    assert!(begun.elapsed() < Duration::from_millis(1100));
+    service.says("not all was done in the time to end; the rest is cut");
+}
+
+/// With a socket that the parent holds, as systemd does, and the notices
+/// that it asks for.
+#[cfg(unix)]
+fn service_passed(service: &Service) {
+    use std::io::BufReader;
+    use std::os::fd::OwnedFd;
+    use std::process::Stdio;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let path = std::env::temp_dir().join(format!("nexus-notify-{}{}", std::process::id(), service.tasks.unwrap_or_default()));
+    let _ = std::fs::remove_file(&path);
+    let notices = std::os::unix::net::UnixDatagram::bind(&path).unwrap();
+    notices.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+    let notice = || {
+        let mut bytes = [0u8; 200];
+        let count = notices.recv(&mut bytes).expect("a notice");
+        String::from_utf8_lossy(&bytes[..count]).into_owned()
+    };
+    service.version("one");
+    let start = |notify: &Path| {
+        let socket = OwnedFd::from(listener.try_clone().unwrap());
+        let line = "LISTEN_PID=$$ LISTEN_FDS=1 exec \"$0\" 3<&0 0</dev/null";
+        let mut command = service.command("sh".as_ref());
+        command.args(["-c", line]).arg(service.exe).env("PORT", port.to_string()).env("NOTIFY_SOCKET", notify);
+        service.start(command.stdin(Stdio::from(socket)))
+    };
+    let mut first = start(&path);
+    let mut out = BufReader::new(first.stdout.take().unwrap());
+    assert_eq!(port_said(&mut out), port);
+    assert_eq!(notice(), format!("READY=1\nMAINPID={}", first.id()));
+    assert_eq!(version_of(ask_service(port, "/")), "one");
+    service.version("two");
+    assert!(send_signal("-USR2", first.id()));
+    assert_eq!(port_said(&mut out), port);
+    let second = service.newest();
+    assert_eq!(notice(), format!("READY=1\nMAINPID={second}"));
+    assert!(first.wait().unwrap().success());
+    assert_eq!(version_of(ask_service(port, "/")), "two");
+    assert!(send_signal("-TERM", second));
+    assert_eq!(notice(), "STOPPING=1");
+    service.until("the second to end", || !send_signal("-0", second));
+    // The socket is the parent's: who connects waits for the next one.
+    let waits = ask_service(port, "/");
+    // And one that nobody hears is told of all the same.
+    let mut next = start(Path::new("/nowhere"));
+    assert_eq!(version_of(waits), "two");
+    assert!(send_signal("-TERM", next.id()));
+    assert!(next.wait().unwrap().success());
+    let _ = std::fs::remove_file(&path);
+}
+
 /// The chat server of `examples/chat`, which is `std/net/websocket` and `std/net/pubsub`: two
 /// users sign in, talk in rooms over real connections, and one signs out.
 #[test]

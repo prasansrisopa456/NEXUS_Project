@@ -1,4 +1,4 @@
-<!-- source: 5c2061681a30cbbc -->
+<!-- source: dab3c90cfedd67e8 -->
 # NEXUS — การส่งข้อมูลไปยัง connection ที่กำลังรอ
 
 สถานะ: เสนอเมื่อ 2026-12-28 และเจ้าของโปรเจกต์ตัดสินประเด็นทั้งสามข้อในหัวข้อที่ 9 ในวันเดียวกัน ขั้นทั้งสี่ของหัวข้อที่ 7 สร้างแล้ว (หัวข้อที่ 11 ถึง 14) เอกสารนี้คือการออกแบบของ M9 ใน `24-production-plan.md`
@@ -51,7 +51,7 @@ turn ของ `serve_turns` จะ attach mailbox แล้วมอบ sender 
 | stream ที่เงียบ | จะไม่ถูกปิดเพราะ idle และ `http.events` จะส่งบรรทัด comment หลังจากเงียบไป `beat_time` (30 s) เพื่อให้พบ client ที่ตายไปแล้ว และให้ proxy คง connection ไว้ |
 | client ที่ปิด connection | การอ่านจะได้จุดสิ้นสุด หรือการเขียนจะ fail แล้ว connection กับ mailbox ของมันก็ปิด |
 | request ที่ส่งมาขณะ stream กำลังทำงาน | จะรออยู่ใน buffer ถ้าเกินขีดจำกัดของส่วนหัว connection จะถูกปิด |
-| `net.stop` | stream ถูกปิดโดยไม่มี chunk สุดท้าย client จึงเห็นว่าถูกตัดและอาจเชื่อมต่อใหม่ |
+| `net.stop` | `http.events` จบด้วย chunk สุดท้าย แล้ว client ถามใหม่; stream อื่นมีเวลา `write_time` ให้ไปถึงจุดจบ แล้วจึงถูกปิดโดยไม่มี chunk สุดท้าย client จึงเห็นว่าถูกตัด (ตั้งแต่ M12 ขั้นที่ 3; ก่อนหน้านั้นทั้งสองแบบถูกตัดทันที) |
 | HTTP/1.0 | ไม่มี chunk การจบของ connection คือการจบของ body |
 | `HEAD` | ส่งเฉพาะส่วนหัว ส่วน mailbox ถูกทำลาย |
 | Middleware | streamed response ก็คือ `Response` จึงเพิ่ม header ได้ ขีดจำกัดเวลาครอบคลุม handler ไม่ใช่ stream และ access log จะได้บรรทัดของมันตอนที่ handler return |

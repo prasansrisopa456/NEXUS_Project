@@ -46,6 +46,16 @@ curl -s -X DELETE localhost:8080/notes/1 -H "Authorization: Bearer <token>"
 | `GET /notes/:id` | yes | one note; 404 if the user has none with that number, whoever else may |
 | `DELETE /notes/:id` | yes | removes it; 204, or 404 |
 
+## End it and replace it
+
+`SIGTERM` or Ctrl-C ends the service when it has answered what it was asked. `SIGUSR2` puts the program that is now in its file into its place, while clients go on asking (`std/service`):
+
+```sh
+nexus build -o service.new && mv service.new service && kill -USR2 <process>
+```
+
+The new one reads `.env` again. If it does not get as far as to listen, because a setting is missing or the database is not there, the old one goes on, and the log says so.
+
 ## Settings
 
 | Name | Meaning |
@@ -62,7 +72,7 @@ curl -s -X DELETE localhost:8080/notes/1 -H "Authorization: Bearer <token>"
 | `JWT_KEY` | the key for HS256, at least 32 bytes |
 | `JWT_SEED` | in place of `JWT_KEY`: 64 digits of base 16, and tokens are signed with ML-DSA-65 |
 | `CORS_ORIGIN` | a site whose pages may call the service from a browser |
-| `LOOK` | a file on which the running service tells what its tasks do and wait for (`std/inspect`): `curl --unix-socket <file> http://service/`. Not made if not set |
+| `LOOK` | a file on which the running service tells what its tasks do and wait for (`std/inspect`): `curl --unix-socket <file> http://service/`. Not made if not set. A file that cannot be made costs a line in the log and not the service |
 | `TRACES` | a collector of traces that takes OTLP over HTTP, such as `http://127.0.0.1:4318` for Jaeger: each request goes there with its statements (`std/trace`). Nothing is traced if not set |
 | `LOG` | `text` for lines a person reads; anything else gives JSON lines |
 

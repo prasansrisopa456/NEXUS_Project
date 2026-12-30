@@ -125,10 +125,16 @@ struct nxh2 {
     bool telling;
     // It was told to stop: no answer gets more time.
     bool stopping;
+    // The client has answered the `PING` that went out behind the notice
+    // of a stop, so it knows of it.
+    bool noticed;
     // The last frame, if it did not fit into what was given for it.
     struct bytes left;
     size_t left_at;
 };
+
+// What the `PING` behind the notice of a stop has in it.
+static const uint8_t STOP_PING[8] = {'g', 'o', 'i', 'n', 'g', 'n', 'o', 'w'};
 
 // ---- streams ----
 
@@ -323,6 +329,10 @@ static int on_frame(nghttp2_session *session, const nghttp2_frame *frame, void *
         h->start_by = 0;
         return 0;
     }
+    if (frame->hd.type == NGHTTP2_PING) {
+        if ((frame->hd.flags & NGHTTP2_FLAG_ACK) != 0 && memcmp(frame->ping.opaque_data, STOP_PING, 8) == 0) h->noticed = true;
+        return 0;
+    }
     if (frame->hd.type == NGHTTP2_HEADERS) h->head_by = 0;
     else if (frame->hd.type != NGHTTP2_DATA) return 0;
     struct stream *s = nghttp2_session_get_stream_user_data(session, frame->hd.stream_id);
@@ -406,7 +416,12 @@ static int on_close(nghttp2_session *session, int32_t id, uint32_t code, void *u
 
 static int on_sent(nghttp2_session *session, const nghttp2_frame *frame, void *user) {
     struct nxh2 *h = user;
-    if (frame->hd.type == NGHTTP2_GOAWAY) h->telling = false;
+    if (frame->hd.type == NGHTTP2_GOAWAY) {
+        // Not with the notice: nghttp2 sends a `PING` before all else, and
+        // the client would answer it before it knows.
+        if (!h->stopping && !h->ending) nghttp2_submit_ping(session, NGHTTP2_FLAG_NONE, STOP_PING);
+        h->telling = false;
+    }
     if (frame->hd.type != NGHTTP2_DATA && frame->hd.type != NGHTTP2_HEADERS) return 0;
     h->useful += (int64_t)frame->hd.length;
     if ((frame->hd.flags & NGHTTP2_FLAG_END_STREAM) == 0) return 0;
@@ -662,7 +677,8 @@ int64_t nxh2_look(struct nxh2 *h, int64_t now) {
     for (struct stream *s = h->open; s != NULL; s = s->after) {
         if (s->body_by != 0 && now >= s->body_by) refuse(h, s, 408);
         sooner(&next, s->body_by);
-        if (s->out.length == 0) continue;
+        // The end of an answer waits for room as well, with no bytes left.
+        if (s->out.length == 0 && !s->out_ended) continue;
         // nghttp2 was asked for all it can send, so what is left waits
         // for the client.
         bool well = !h->stopping && h->gave - s->gave >= TAKES_WELL;
@@ -688,21 +704,29 @@ int64_t nxh2_look(struct nxh2 *h, int64_t now) {
     return cut || h->ready != NULL ? 0 : next;
 }
 
-// The server stops: the client is told which of its requests are being
-// answered, and those that have not come whole are refused, which lets it
-// send them to another.
+// The server is to stop: the client is told to send no more requests here.
+// Those that it has sent before it knew are on their way, so all are
+// taken until it has answered the `PING` (RFC 9113, 6.8).
+void nxh2_notice(struct nxh2 *h) {
+    if (h->ending) return;
+    nghttp2_submit_shutdown_notice(h->session);
+}
+
+int32_t nxh2_noticed(struct nxh2 *h) { return h->noticed || h->ending; }
+
+// The server stops: the client is told the last of its requests that is
+// answered. All that have come are, also those that are not whole yet.
 void nxh2_stop(struct nxh2 *h) {
     h->stopping = true;
     // One that is ending has its `GOAWAY`, and hears nothing.
     if (!h->ending) h->telling = nghttp2_submit_goaway(h->session, NGHTTP2_FLAG_NONE, nghttp2_session_get_last_proc_stream_id(h->session), NGHTTP2_NO_ERROR, NULL, 0) == 0;
+}
+
+// The time of a server that stops is over: requests whose body a handler
+// still reads as it comes are cut.
+void nxh2_cut(struct nxh2 *h) {
     for (struct stream *s = h->open; s != NULL; s = s->after) {
         if (s->early && !s->whole) nghttp2_submit_rst_stream(h->session, NGHTTP2_FLAG_NONE, s->id, NGHTTP2_CANCEL);
-        if (s->given) continue;
-        not_ready(h, s);
-        s->given = true;
-        s->body_by = 0;
-        drop_body(h, s);
-        nghttp2_submit_rst_stream(h->session, NGHTTP2_FLAG_NONE, s->id, NGHTTP2_REFUSED_STREAM);
     }
 }
 

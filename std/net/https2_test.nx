@@ -117,6 +117,7 @@ fn limits() -> http2.Limits {
     let mut limits = http2.limits()
     limits.handlers = 16
     limits.each.connections = 32
+    limits.each.drain_time = 100 * time.MILLISECOND
     limits
 }
 

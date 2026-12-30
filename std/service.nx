@@ -1,0 +1,287 @@
+// A program that runs as a service: it ends when the system asks it to,
+// with what it has begun finished, and gives its place to a new version of
+// itself without a client that notices.
+//
+//     let running = service.open()?
+//     let listener = service.listen(&running, &string_from("0.0.0.0"), 8080)?
+//     ... what the program needs before it can answer ...
+//     service.ready(&running)
+//     http.run(listener, handler, http.limits())
+//
+// `SIGTERM`, which every system sends to end a service, and `SIGINT`
+// (Ctrl-C) are `net.stop`: `http.run` returns when the requests are
+// answered. A second one ends the program at once.
+//
+// `SIGUSR2` starts the program that is now where this one was started
+// from, with the listeners of this one. When that says `ready`, this one
+// stops as above, and all who connect are the new one's. If it ends
+// before, or is not ready in time, this one goes on as if nothing had
+// been.
+
+import "std/io"
+import "std/log"
+import "std/net"
+import "std/sync"
+import "std/task"
+import "std/time"
+
+extern "service.c" "pthread" fn nxservice_open() -> bool
+extern "service.c" "pthread" fn nxservice_close()
+extern "service.c" "pthread" fn nxservice_asked(wait: i64) -> i32
+extern "service.c" "pthread" fn nxservice_start(sockets: Ptr, count: i32, told: Ptr) -> i32
+extern "service.c" "pthread" fn nxservice_child() -> i64
+extern "service.c" "pthread" fn nxservice_is_ready() -> i32
+extern "service.c" "pthread" fn nxservice_give_up(gently: bool) -> i32
+extern "service.c" "pthread" fn nxservice_ready()
+extern "service.c" "pthread" fn nxservice_stopping()
+extern "service.c" "pthread" fn nxservice_cut()
+extern "net.c" "pthread" fn nxnet_handed(name: Ptr) -> i32
+extern "net.c" "pthread" fn nxnet_handed_rest()
+extern "net.c" "pthread" fn nxnet_hand_on()
+extern "net.c" "pthread" fn nxnet_replaces() -> bool
+extern "net.c" "pthread" fn nxnet_port(fd: i32) -> i32
+
+/// The times of a service, in nanoseconds.
+pub struct Options {
+    /// How long a new version may take until it is `ready`. After that it
+    /// is ended, and the old one goes on.
+    ready_time: i64,
+    /// How long the program may take to end once it was asked to. What is
+    /// not done then is cut, with a line in the log. 0 or less is no
+    /// limit: a handler that never returns then keeps an old version for
+    /// ever.
+    end_time: i64,
+}
+
+/// A minute to be ready, and five to end.
+pub fn options() -> Options {
+    Options { ready_time: time.MINUTE, end_time: 5 * time.MINUTE }
+}
+
+// A listener as the next program asks for it: a line of `NEXUS_SERVICE`,
+// without its end, and the number of the socket with the port it has.
+struct Named {
+    name: String,
+    fd: i32,
+    port: i32,
+}
+
+struct State {
+    named: sync.Mutex<List<Named>>,
+    ending: sync.Mutex<bool>,
+    options: Options,
+}
+
+/// While its owner holds it, the program hears the signals that are sent
+/// to it. After that they end it at once, as they end any other.
+pub struct Service {
+    private state: Shared<State>,
+    private group: task.Group,
+}
+
+impl Drop for Service {
+    fn drop(self: &mut Service) {
+        unsafe { nxservice_close() }
+        task.stop(&self.group)
+    }
+}
+
+/// Listens to the signals. An error if the program does already.
+pub fn open() -> Result<Service, io.Error> {
+    open_with(options())
+}
+
+/// `open`, with times of the program's own.
+pub fn open_with(options: Options) -> Result<Service, io.Error> {
+    if !unsafe { nxservice_open() } {
+        return Result.Err(io.Error { code: 0, message: string_from("the program is a service already") })
+    }
+    let state = shared_new(State { named: sync.mutex(list_new()), ending: sync.mutex(false), options: options })
+    let group = task.group()
+    if !task.start_with(&group, clone(&state), hear) {
+        unsafe { nxservice_close() }
+        return Result.Err(io.Error { code: 0, message: string_from("the system gave no room for a task") })
+    }
+    Result.Ok(Service { state: state, group: group })
+}
+
+/// `net.listen`, for a listener that goes on to the next version: the one
+/// that the version before had for the same host and port, or the socket
+/// that systemd holds for this port, or else a new one. At most 16.
+pub fn listen(service: &Service, host: &String, port: i32) -> Result<net.Listener, io.Error> {
+    // Which kind it is belongs to the name: a socket that a parent holds
+    // is the parent's for the next version too.
+    for passed in 0..2 {
+        let name = name_of(passed == 1, host, port)
+        let fd = unsafe { nxnet_handed(string_cstr(&name)) }
+        if fd >= 0 {
+            return Result.Ok(noted(service, net.listener_of(fd, passed == 1), host, port))
+        }
+    }
+    if port != 0 {
+        match net.inherited_on(port) {
+            Option.Some(listener) => return Result.Ok(noted(service, listener, host, port)),
+            Option.None => {},
+        }
+    }
+    Result.Ok(noted(service, net.listen(host, port)?, host, port))
+}
+
+fn name_of(passed: bool, host: &String, port: i32) -> String {
+    let mut name = string_from(if passed { "passed " } else { "own " })
+    string_append(&mut name, host)
+    string_push(&mut name, ' ')
+    string_push_int(&mut name, port as i64)
+    name
+}
+
+fn noted(service: &Service, listener: net.Listener, host: &String, port: i32) -> net.Listener {
+    let named = Named { name: name_of(net.is_passed(&listener), host, port), fd: net.listener_number(&listener), port: net.port(&listener) }
+    sync.with(&service.state.named, named, note)
+    listener
+}
+
+fn note(all: &mut List<Named>, named: Named) {
+    // Its number was of one that has been closed since.
+    for at in 0..list_len(all) {
+        if all[at].fd == named.fd {
+            all[at] = named
+            return
+        }
+    }
+    list_push(all, named)
+}
+
+/// Says that the program can answer: the version before, if there is one,
+/// stops, and systemd is told, if it asked for that (`Type=notify`). What
+/// the version before listened on and this one has not asked for is
+/// closed. Before this the program can still end, and nothing was lost.
+pub fn ready(service: &Service) {
+    unsafe {
+        nxnet_handed_rest()
+        nxservice_ready()
+    }
+}
+
+/// Whether the program takes the place of one that runs.
+pub fn replaces() -> bool {
+    unsafe { nxnet_replaces() }
+}
+
+fn is_ending(ending: &bool) -> bool {
+    ending
+}
+
+fn never(ending: &bool) -> bool {
+    false
+}
+
+fn seen(ending: &mut bool, unused: i32) -> bool {
+    ending
+}
+
+fn end(ending: &mut bool, unused: i32) {
+    ending = true
+}
+
+/// Waits until the program is to end, for one that runs no server: it then
+/// stops its tasks (`task.stop`) and returns from `main`.
+pub fn wait(service: &Service) {
+    sync.when(&service.state.ending, is_ending, 0, seen)
+}
+
+// ---- the task that hears ----
+
+fn say(message: str, fields: &log.Fields) {
+    log.info_with(&log.new(), message, fields)
+}
+
+fn hear(state: Shared<State>) {
+    task.label(&string_from("hears signals"))
+    loop {
+        let asked = unsafe { nxservice_asked(-1) }
+        if asked < 0 {
+            return
+        }
+        if asked == 1 {
+            unsafe { nxservice_stopping() }
+            break
+        }
+        if asked == 2 && replace(&*state) {
+            // Who connects from now on is the new one's.
+            unsafe { nxnet_hand_on() }
+            break
+        }
+    }
+    net.stop()
+    sync.with(&state.ending, 0, end)
+    let most = state.options.end_time
+    if most <= 0 {
+        return
+    }
+    // Ends early when the program does, which asks this task to stop.
+    sync.when_within(&state.ending, never, most, 0, seen)
+    if task.stopped() {
+        return
+    }
+    log.error(&log.new(), "not all was done in the time to end; the rest is cut")
+    unsafe { nxservice_cut() }
+}
+
+fn take_named(all: &mut List<Named>, unused: i32) -> List<Named> {
+    // Those that were closed since are not handed on. A number may have
+    // gone to another socket, which has another port or none.
+    let mut open: List<Named> = list_new()
+    for named in &all {
+        if unsafe { nxnet_port(named.fd) } == named.port {
+            list_push(&mut open, clone(named))
+        }
+    }
+    open
+}
+
+// Starts the new version and waits until it is ready. False if it did not
+// come to that, or if this one is to end now.
+fn replace(state: &State) -> bool {
+    let named = sync.with(&state.named, 0, take_named)
+    let mut told = string_new()
+    let mut sockets: List<i32> = list_new()
+    for one in &named {
+        string_append(&mut told, &one.name)
+        string_push(&mut told, '\n')
+        list_push(&mut sockets, one.fd)
+    }
+    let mut fields = log.fields()
+    let code = unsafe { nxservice_start(list_ptr(&sockets), list_len(&sockets), string_cstr(&told)) }
+    if code < 0 {
+        log.text(&mut fields, "reason", &net.error_of(code).message)
+        log.error_with(&log.new(), "the new version could not be started; this one goes on", &fields)
+        return false
+    }
+    log.int(&mut fields, "pid", unsafe { nxservice_child() })
+    say("the new version is started", &fields)
+    let by = time.steady() + state.options.ready_time
+    loop {
+        let ready = unsafe { nxservice_is_ready() }
+        if ready == 1 {
+            say("the new version is ready; this one ends", &fields)
+            return true
+        }
+        if ready < 0 {
+            log.int(&mut fields, "result", unsafe { nxservice_give_up(false) } as i64)
+            log.error_with(&log.new(), "the new version ended before it was ready; this one goes on", &fields)
+            return false
+        }
+        if time.steady() >= by {
+            unsafe { nxservice_give_up(false) }
+            log.error_with(&log.new(), "the new version was not ready in time and was ended; this one goes on", &fields)
+            return false
+        }
+        // One that is asked to end meanwhile takes the new one with it.
+        let asked = unsafe { nxservice_asked(20 * time.MILLISECOND) }
+        if asked == 1 || asked < 0 {
+            unsafe { nxservice_give_up(true) }
+            return false
+        }
+    }
+}

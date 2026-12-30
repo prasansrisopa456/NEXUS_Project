@@ -250,6 +250,7 @@ fn limits() -> http2.Limits {
     limits.each.body = 16 * 1024 * 1024
     limits.bodies = 32 * 1024 * 1024
     limits.early = Option.Some(bound(is_early))
+    limits.each.drain_time = 100 * time.MILLISECOND
     limits
 }
 

@@ -1,4 +1,4 @@
-<!-- source: 1bc28a8166fb5c68 -->
+<!-- source: 6f4645c3dab6384e -->
 # ไลบรารีมาตรฐาน
 
 `std` มาพร้อมกับ compiler โปรแกรม import module ด้วย path ของมัน และไม่ต้องมีทั้ง `require` และ `nexus.mod`:
@@ -13,7 +13,7 @@ compiler หาไลบรารีใน directory ที่ `NEXUS_STD` ร�
 
 - **ข้อมูลแบบ byte คือ `String`** `String` เก็บ byte อะไรก็ได้ เหมือน string ใน Go; ข้อความเป็น UTF-8 ตามข้อตกลง `string_byte` อ่านหนึ่ง byte และ `string_push` เพิ่มหนึ่ง byte
 - **สิ่งที่ fail ได้จะคืน `Option` หรือ `Result`** และ `?` ส่งความผิดพลาดต่อขึ้นไป ไม่มีอะไรในนี้ทำให้โปรแกรมหยุดเพราะ input ที่ไม่ดีจากภายนอก function จะหยุดโปรแกรมเฉพาะเมื่อผู้เรียกทำผิดเท่านั้น และ comment ของ function นั้นบอกไว้
-- **`unsafe` มีเฉพาะจุดที่ module ต่อกับ C**: `fs`, `os`, `time`, `net`, `net/http2`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `inspect`, `trace`, `task` และ `sync` ในจำนวนนี้มีสองตัวที่มีมากกว่านั้น: `sync` เป็นจุดที่ lock ซึ่งถืออยู่คือสิ่งที่ทำให้การยืมแบบ `&mut` ถูกต้อง และ `task` ส่งงานของมัน รวมถึง element ของ list ใน `each` ไปให้ thread อื่นด้วย address ส่วน `database/sql`, `net/http` และ middleware ของมัน, `net/websocket` และ `net/pubsub` ใช้ `unsafe` เพื่อเรียก task runtime เท่านั้น: เพื่อรายงานหรือส่งต่อความผิดพลาด และเพื่อจำกัดเวลาของ handler ที่เหลือทั้งหมดเป็น NEXUS ที่ compiler ตรวจ
+- **`unsafe` มีเฉพาะจุดที่ module ต่อกับ C**: `fs`, `os`, `time`, `net`, `net/http2`, `compress/gzip`, `crypto/rand`, `crypto/tls`, `crypto/pkey`, `inspect`, `trace`, `service`, `task` และ `sync` ในจำนวนนี้มีสองตัวที่มีมากกว่านั้น: `sync` เป็นจุดที่ lock ซึ่งถืออยู่คือสิ่งที่ทำให้การยืมแบบ `&mut` ถูกต้อง และ `task` ส่งงานของมัน รวมถึง element ของ list ใน `each` ไปให้ thread อื่นด้วย address ส่วน `database/sql`, `net/http` และ middleware ของมัน, `net/websocket` และ `net/pubsub` ใช้ `unsafe` เพื่อเรียก task runtime เท่านั้น: เพื่อรายงานหรือส่งต่อความผิดพลาด และเพื่อจำกัดเวลาของ handler ที่เหลือทั้งหมดเป็น NEXUS ที่ compiler ตรวจ
 - **มีแค่ TLS, public key, gzip และ HTTP/2 ที่ต้องใช้ library ของระบบ** สองอย่างแรกต้องใช้ OpenSSL 3.0 ขึ้นไป พร้อม header และ `pkg-config`: โปรแกรมที่ไม่ได้ import ทั้ง `crypto/tls`, `crypto/pkey` และสิ่งที่สร้างบนสองตัวนี้ (`net/https`, `net/https2`, `rsa`, `ecdsa`, `ed25519`, `x509`, `database/mysql`, `database/redis`, `aws`) จะถูก build โดยไม่ใช้ OpenSSL ส่วน `compress/gzip` และ `net/http/compress` ต้องใช้ zlib พร้อม header ของมัน (`zlib1g-dev` บน Debian) และ `net/http2` กับ `net/https2` ต้องใช้ nghttp2 พร้อม header และ `pkg-config` (`libnghttp2-dev`)
 - **สิ่งที่ถือของของระบบอยู่จะคืนให้เอง** file, connection และ listener ถูกปิดเมื่อเจ้าของจบ ในทุกทางที่ออกจาก function นี่คือ trait `Drop` ของภาษา ซึ่งโปรแกรมใช้กับชนิดข้อมูลของตัวเองได้ (ดู `docs/20-v0.1-scope.md`)
 
@@ -46,6 +46,7 @@ compiler หาไลบรารีใน directory ที่ `NEXUS_STD` ร�
 | [`std/inspect`](#stdinspect) | การมองเข้าไปในโปรแกรมที่กำลังรัน: task ของมัน และแต่ละตัวรออะไร |
 | [`std/trace`](#stdtrace) | ตาม request หนึ่งตัวผ่าน task ของมัน และต่อไปยังโปรแกรมอื่น |
 | [`std/trace/otlp`](#stdtraceotlp) | ส่งสิ่งนั้นไปยังตัวรวบรวม trace: Jaeger, Tempo, OpenTelemetry |
+| [`std/service`](#stdservice) | โปรแกรมที่จบเมื่อระบบสั่ง และส่งต่อหน้าที่ให้ version ใหม่โดยไม่มี request หลุด |
 | [`std/database/sql`](#stddatabasesql) | statement, parameter, แถว และ transaction สำหรับฐานข้อมูล SQL ทุกตัว |
 | [`std/database/mysql`](#stddatabasemysql) | MySQL: มี TLS, pool และ prepared statement |
 | [`std/database/redis`](#stddatabaseredis) | Redis และ Valkey: key, hash, list, set, ข้อความ, pool |
@@ -426,6 +427,37 @@ span หนึ่งมาก่อนตัวที่มันเป็นส
 
 `sender(service, &url)` คือสิ่งที่ `trace.open` รับ: มันส่งแต่ละ batch ไปที่ `/v1/traces` ที่ `url` และรอไม่เกิน 5 วินาที batch ที่ส่งไม่ได้จะหายไป และมีหนึ่งบรรทัดบน standard error บอกไว้ มันไม่พูด TLS และไม่ส่ง token ซึ่ง collector ที่อยู่ข้างโปรแกรมไม่ต้องใช้ทั้งสองอย่าง สำหรับตัวอื่น `encode(service, &batch)` ให้ JSON แล้ว function ของโปรแกรมส่งมันด้วย `std/net/https`
 
+## `std/service`
+
+โปรแกรมที่รันยาวนานถูกสั่งจบและถูกแทนที่จากภายนอก เมื่อใช้ module นี้ มันจะทำสิ่งที่เริ่มไว้ให้เสร็จเมื่อถูกขอให้จบ และ version ใหม่จะเข้ามาแทนได้ขณะที่ client ยังถามอยู่ต่อเนื่อง:
+
+@@code@@
+
+| Signal | สิ่งที่เกิดขึ้น |
+|---|---|
+| `SIGTERM`, `SIGINT` (Ctrl-C) | `net.stop`: server ทุกตัวของโปรแกรมตอบสิ่งที่ถูกถามไว้แล้ว return และ `service.wait` ก็ return ถ้าส่งมาอีกครั้งโปรแกรมจบทันที |
+| `SIGUSR2` | โปรแกรมที่ตอนนี้อยู่ในตำแหน่งที่ตัวนี้ถูกเริ่มมา จะถูกเริ่มพร้อม listener ของตัวนี้ เมื่อมันบอกว่า `ready` ตัวนี้จะหยุดเหมือนข้างต้น และผู้ที่เชื่อมต่อเข้ามาเป็นของตัวใหม่ |
+
+ดังนั้นเมื่อจะติดตั้ง version ใหม่ ให้ build ไว้ข้างไฟล์เดิม ย้ายไปทับ แล้วส่ง signal `mv` วางไฟล์ใหม่ไว้ใต้ชื่อเดิม; ห้ามเขียนทับลงในไฟล์ของโปรแกรมที่กำลังรันอยู่
+
+@@code@@
+
+**ถ้า version ใหม่ใช้ไม่ได้ ตัวเก่าทำงานต่อ** ตัวที่จบก่อนถึง `ready` หรือไม่พร้อมภายใน `ready_time` (หนึ่งนาที) เสียแค่หนึ่งบรรทัดใน log ดังนั้นให้เรียก `ready` เมื่อทำทุกอย่างที่อาจ fail ไปแล้ว: อ่านค่าตั้งแล้ว ฐานข้อมูลพร้อมแล้ว สิ่งที่ fail หลังจากนั้นย้อนกลับไม่ได้
+
+**โปรแกรมใหม่** ได้ argument, environment และ directory เดียวกับที่ตัวเก่าถูกเริ่มมา; สิ่งที่ตัวเก่าอ่านจากไฟล์ `.env` ไม่อยู่ในนั้น ตัวใหม่จึงอ่านไฟล์ตามที่เป็นอยู่ตอนนี้ `service.listen` ให้ listener ที่ตัวเก่ามีสำหรับ host และพอร์ตเดียวกัน อย่างมาก 16 ตัว และสร้างใหม่สำหรับตัวอื่น โปรแกรมใหม่มีหมายเลข process ใหม่: `replaces()` บอกว่ามีโปรแกรมก่อนหน้าหรือไม่ และ log มีหมายเลขทั้งสอง ไฟล์และ connection อื่นของโปรแกรมเก่าไม่เปิดอยู่ในตัวใหม่ จนกว่าตัวเก่าจะจบ ทั้งสองตัวรันพร้อมกัน: ทั้งคู่อาจเขียนฐานข้อมูล การเปลี่ยนตารางจึงต้องเป็นแบบที่ version เก่าอยู่ร่วมได้ และสิ่งที่ตัวหนึ่งถือไว้ในหน่วยความจำ เช่นห้องหรือ rate limit อีกตัวไม่มี
+
+**ตัวเก่าใช้เวลานานแค่ไหน** ขึ้นกับ client และ handler ของมัน: connection ที่ไม่มี request ได้เวลา `drain_time` จากขีดจำกัดของ server (หนึ่งวินาที) สำหรับอีกหนึ่ง request, request ที่เริ่มแล้วมีเวลาตามปกติ และ WebSocket ถูกปิดด้วย 1001 ให้ client เชื่อมต่อใหม่ หลัง `end_time` (ห้านาที) สิ่งที่ยังไม่เสร็จจะถูกตัด `open_with(options)` ตั้งเวลาทั้งสองได้
+
+**เมื่อใช้กับ `std/inspect`** ให้เปิดการมองหลัง `ready`: โปรแกรมเก่ายกไฟล์ของมันให้ตัวใหม่ แต่ไม่ใช่ก่อนที่ตัวใหม่จะพร้อม
+
+**เมื่อใช้กับ systemd** `service.listen` รับ socket ของ socket unit ถ้ามีสำหรับพอร์ตนั้น และบอก systemd ว่าโปรแกรมพร้อมเมื่อไรและ process ไหนคือ service เรื่องนี้ทดสอบกับตัวแทนของ systemd ไม่ใช่กับ systemd จริง:
+
+@@code@@
+
+**ใน container** process แรกคือตัว container: เมื่อมันจบ ทุกอย่างก็จบ `SIGUSR2` จึงไม่มีประโยชน์ที่นั่น และ platform เป็นผู้เริ่ม version ใหม่ใน container ข้างตัวเก่า สิ่งที่ช่วยได้คือ `SIGTERM` โปรแกรมไม่ listen อีกตั้งแต่วินาทีนั้น ผู้ที่ส่ง request ให้มันจึงต้องรู้ก่อน: ใน Kubernetes `preStop` ที่ sleep สักสองสามวินาทีให้เวลานั้นได้ Kubernetes จะ kill สิ่งที่ยังไม่จบภายใน 30 วินาทีหลังจากที่มันเริ่มหยุด โดยนับเวลาของ `preStop` ด้วย และคำตอบที่ยังส่งไม่จบอาจถ่วงการจบไว้ได้นานเท่า `write_time` ซึ่งก็คือ 30 วินาทีเช่นกัน server ที่มีการดาวน์โหลดนานๆ จึงต้องตั้ง `terminationGracePeriodSeconds` ให้มากขึ้น หรือตั้ง `write_time` ให้น้อยลง
+
+โปรแกรมที่ไม่ได้รัน server รอด้วย `service.wait(&running)` จบ task ของมัน แล้ว return จาก `main` ขณะที่ `running` ยังอยู่ signal ทั้งสามถูก block ในทุก thread ของโปรแกรม; process ที่โค้ด C ในโปรแกรมเริ่มจะรับสภาพนี้ไปด้วย เว้นแต่จะสั่งไว้เป็นอย่างอื่น
+
 ## `std/database/sql`
 
 สิ่งที่โปรแกรมต้องการจากฐานข้อมูล SQL ไม่ว่าจะเป็นตัวไหน driver ให้ชนิดข้อมูลที่มี trait `Connection`; ตัวที่มีอยู่คือ [`std/database/mysql`](#stddatabasemysql), `packages/sqlite` และ `packages/postgres`
@@ -597,7 +629,7 @@ item ของ DynamoDB คือ `json.Value` ในรูปแบบที่
 
 การอ่านและเขียนรอได้ไม่มีสิ้นสุด เว้นแต่จะตั้งเวลาไว้: `read_within(conn, length)` ให้เวลารวมเท่านั้นกับการอ่านทั้งหมดนับจากนี้ หลังจากนั้นการอ่านจะ fail ด้วย error ที่ `timed_out(error)` เป็นจริง; `write_within(conn, length)` ทำแบบเดียวกันกับการเขียน ค่าที่น้อยกว่าหนึ่ง microsecond ถือว่าไม่มีเวลาเลย: `read_within(conn, 1)` ทำให้การอ่านรับสิ่งที่มีอยู่แล้วโดยไม่รอ server ต้องตั้งค่าเหล่านี้ ไม่อย่างนั้น client ที่ไม่ส่งอะไรมาจะถือ thread ไว้ตลอดไป
 
-`inherited_listener()` คือ `Listener` บน socket ที่โปรแกรมแม่เปิดไว้และส่งต่อมาให้ อย่างที่ systemd ทำกับ socket unit: การเรียกแต่ละครั้งได้หนึ่งตัว ตามลำดับที่ `LISTEN_FDS` นับไว้ ถ้า `LISTEN_PID` ระบุ process นี้; descriptor ที่ไม่ใช่ TCP socket ที่กำลัง listen ถูกข้ามไป และดูอย่างมาก 16 ตัว ได้ `Option.None` ถ้าไม่มี และเมื่อให้ครบทุกตัวแล้ว โปรแกรมแม่ถือ socket เหล่านั้นไว้ระหว่างที่โปรแกรมถูก restart ดังนั้นคนที่เชื่อมต่อเข้ามาในช่วงนั้นจะรอ ไม่ถูกปฏิเสธ; `serve_turns` และ `net/http` ที่ทำงานบน socket นี้จะไม่รับ connection ใหม่เมื่อมีการเรียก `stop` แล้ว และปล่อยไว้ให้โปรแกรมตัวถัดไป
+`inherited_listener()` คือ `Listener` บน socket ที่โปรแกรมแม่เปิดไว้และส่งต่อมาให้ อย่างที่ systemd ทำกับ socket unit: การเรียกแต่ละครั้งได้หนึ่งตัว ตามลำดับที่ `LISTEN_FDS` นับไว้ ถ้า `LISTEN_PID` ระบุ process นี้; descriptor ที่ไม่ใช่ TCP socket ที่กำลัง listen ถูกข้ามไป และดูอย่างมาก 16 ตัว ได้ `Option.None` ถ้าไม่มี และเมื่อให้ครบทุกตัวแล้ว โปรแกรมแม่ถือ socket เหล่านั้นไว้ระหว่างที่โปรแกรมถูก restart ดังนั้นคนที่เชื่อมต่อเข้ามาในช่วงนั้นจะรอ ไม่ถูกปฏิเสธ; `serve_turns` และ `net/http` ที่ทำงานบน socket นี้จะไม่รับ connection ใหม่เมื่อมีการเรียก `stop` แล้ว และปล่อยไว้ให้โปรแกรมตัวถัดไป `inherited_on(port)` ให้ตัวถัดไปบนพอร์ตนั้น โปรแกรมที่ต้องถูกแทนที่โดยไม่มีโปรแกรมแม่แบบนี้ใช้ [`std/service`](#stdservice)
 
 @@code@@
 
@@ -614,7 +646,7 @@ item ของ DynamoDB คือ `json.Value` ในรูปแบบที่
 - `On.Loop`: บน thread ที่เฝ้า socket ทั้งหมด (สำหรับ mail ที่ connection จำนวนมากมีพร้อมกัน จะรันบนหนึ่งใน thread จำนวนไม่กี่ตัวที่อยู่ข้าง ๆ) เมื่อมี byte เข้ามา มีที่ว่างให้เขียน ถึงเวลาที่ connection นั้นตั้งไว้ หรือมีข้อความถูก post ถึงมัน turn แบบนี้ต้องไม่รอ และต้องไม่รันอะไรที่อาจทำให้ต้องรอ เพราะ connection อื่นรอมันอยู่ระหว่างนั้น ให้อ่านเท่าที่มีอยู่ หรือเขียนเท่าที่ใส่ได้
 - `On.Thread`: บน thread ของตัวเอง ซึ่ง connection ใหม่ได้ทันที และ connection อื่นได้เมื่อ turn บน loop คืน `Turn.Thread`
 
-สิ่งที่ turn คืนบอกว่า connection จะเป็นอย่างไรต่อ: `Turn.Wait` ให้มันรอโดยไม่ใช้ thread จนกว่าจะมีอะไรให้อ่าน นานไม่เกิน `idle` nanosecond (0 หรือน้อยกว่า: ไม่มีสิ้นสุด); `Turn.WaitUntil(time)` สำหรับสิ่งที่ต้องมาภายในเวลาหนึ่งของ `time.steady` ซึ่งเมื่อถึงเวลานั้นมันจะได้ turn แม้ไม่มีอะไรเข้ามา; `Turn.WaitOrStop(time)` คือ `WaitUntil` สำหรับ connection ที่มีงานต้องทำให้จบเมื่อ server หยุด; `Turn.WaitToWrite(time)` รอจนกว่ามันจะรับ byte เพิ่มได้ หรือจนถึงเวลานั้น; `Turn.Thread` ซึ่งคืนจาก loop ให้ thread กับมัน; `Turn.Beside(work)` ซึ่งคืนจาก thread ทำ `work` ซึ่งเป็น `Bound<fn()>` บน thread นั้นขณะที่ connection ว่างอยู่ แล้วให้ turn ถัดไปกับมันที่นั่น หรือถ้างานใช้เวลาเกินหนึ่งหรือสอง millisecond ก็ให้ loop เป็นตัวให้ turn กับมันไประหว่างนั้น; `Turn.Close` ปิดมัน turn ที่ fail หรือ `fresh` ที่ fail จะปิด connection ของตัวเอง พร้อมบรรทัด `turn failed: ...` บน stderr แล้ว server ทำงานต่อ `open_connections()` นับ connection ที่เปิดอยู่ และ `busy_connections()` นับตัวที่มี thread อยู่ตอนนี้; `queued_requests()` นับ request ที่รอ handler อยู่ในคิวของ `net/http2` เมื่อ `serve_turns` ถูกหยุด connection ที่รออ่านอยู่จะถูกปิด รวมถึงตัวที่มี request มาครึ่งเดียว; turn ที่กำลังรันจะทำจนจบ และตัวที่รอเขียนจะได้รับบริการจนถึงเวลาของมัน ส่วนตัวที่รอด้วย `Turn.WaitOrStop` จะไม่ถูกปิด: มันจะได้ turn ซึ่งใน turn นั้น `stopping()` เป็นจริง ไปจนกว่า turn หนึ่งจะคืน `Turn.Close` และ server จะ return หลังจากนั้นเท่านั้น
+สิ่งที่ turn คืนบอกว่า connection จะเป็นอย่างไรต่อ: `Turn.Wait` ให้มันรอโดยไม่ใช้ thread จนกว่าจะมีอะไรให้อ่าน นานไม่เกิน `idle` nanosecond (0 หรือน้อยกว่า: ไม่มีสิ้นสุด); `Turn.WaitUntil(time)` สำหรับสิ่งที่ต้องมาภายในเวลาหนึ่งของ `time.steady` ซึ่งเมื่อถึงเวลานั้นมันจะได้ turn แม้ไม่มีอะไรเข้ามา; `Turn.WaitOrStop(time)` คือ `WaitUntil` สำหรับ connection ที่มีงานต้องทำให้จบเมื่อ server หยุด; `Turn.WaitToWrite(time)` รอจนกว่ามันจะรับ byte เพิ่มได้ หรือจนถึงเวลานั้น; `Turn.Thread` ซึ่งคืนจาก loop ให้ thread กับมัน; `Turn.Beside(work)` ซึ่งคืนจาก thread ทำ `work` ซึ่งเป็น `Bound<fn()>` บน thread นั้นขณะที่ connection ว่างอยู่ แล้วให้ turn ถัดไปกับมันที่นั่น หรือถ้างานใช้เวลาเกินหนึ่งหรือสอง millisecond ก็ให้ loop เป็นตัวให้ turn กับมันไประหว่างนั้น; `Turn.Close` ปิดมัน turn ที่ fail หรือ `fresh` ที่ fail จะปิด connection ของตัวเอง พร้อมบรรทัด `turn failed: ...` บน stderr แล้ว server ทำงานต่อ `open_connections()` นับ connection ที่เปิดอยู่ และ `busy_connections()` นับตัวที่มี thread อยู่ตอนนี้; `queued_requests()` นับ request ที่รอ handler อยู่ในคิวของ `net/http2` `stop()` มีผลกับ server ทุกตัวของโปรแกรม และตัวถัดไปที่เริ่มหลังจากทุกตัว return แล้วจะรันตามปกติ เมื่อ `serve_turns` ถูกหยุด ผู้ที่เชื่อมต่อเข้ามาแล้วยังได้ turn และผู้ที่มาทีหลังถูกปฏิเสธ; connection ที่รออ่านอยู่จะถูกปิด; turn ที่กำลังรันจะทำจนจบ และตัวที่รอเขียนจะได้รับบริการจนถึงเวลาของมัน ส่วนตัวที่รอด้วย `Turn.WaitOrStop` จะไม่ถูกปิด: มันจะได้ turn ซึ่งใน turn นั้น `stopping()` เป็นจริง ไปจนกว่า turn หนึ่งจะคืน `Turn.Close` และ server จะ return หลังจากนั้นเท่านั้น
 
 @@code@@
 
@@ -651,7 +683,7 @@ router เก็บ handler ตาม method และ path ใน pattern น�
         Result.Err(error) => print(&error.message),
     }
 
-`run` return เมื่อ handler ตัวหนึ่งเรียก `net.stop()` แล้ว และ connection ที่เปิดอยู่จบหมดแล้ว connection ที่ไม่ส่งอะไรมาเป็นเวลา 5 millisecond หลังได้คำตอบ จะถูกพักไว้โดยไม่ใช้ thread จนกว่าจะส่งมาอีก (`park_after`) ดังนั้น connection เงียบจำนวนมากเสียแค่หน่วยความจำ ไม่เสีย thread request ที่มาถึงแค่บางส่วนก็รอแบบเดียวกัน รวมถึงคำตอบที่ client ไม่รับไปในทันที ดังนั้น client ที่ส่งหรืออ่านช้าก็ไม่ถือ thread เช่นกัน thread ที่เฝ้า socket เป็นคนอ่าน request แบบนี้และเขียนคำตอบแบบนี้เอง และจะใช้ thread ก็ต่อเมื่อ request มาครบแล้ว สำหรับ handler ของมัน เวลาของ header และของ body ของ request และเวลาของการเขียนคำตอบ นับจากตอนที่แต่ละอย่างเริ่ม และค่า 0 หรือน้อยกว่าคือไม่จำกัด body แบบ chunk มีบรรทัดต่อจาก chunk สุดท้ายได้ 8 KiB และมี framing ได้ 16 KiB บวก 8 byte ต่อทุก byte ของ body `limits()` ให้ 8 KiB สำหรับ header ของ request, 1 MiB สำหรับ body, 10 วินาทีสำหรับให้ header มาครบ, 30 สำหรับ body, 60 สำหรับ connection ที่ไม่มี request, 30 สำหรับเขียนคำตอบ และ 1024 connection พร้อมกัน; แต่ละค่าเป็น field ที่ตั้งได้ `batch` ซึ่งเป็น 0 ถ้าไม่ตั้ง มีไว้สำหรับ client ที่ส่ง request ถัดไปก่อนได้คำตอบของอันก่อน: server เก็บคำตอบไว้ได้ไม่เกินจำนวน byte นี้แล้วส่งพร้อมกัน ตราบที่ request ถัดไปมาครบอยู่แล้ว ซึ่งใช้งานระบบน้อยลงหลายเท่า คำตอบจึงต้องรอ handler ของ request ที่ตามหลัง เป็นเวลาหนึ่ง millisecond บวก handler ที่กำลังรันอยู่ตอนนั้น ดังนั้นปล่อยไว้ที่ 0 ถ้า client ส่ง request ที่เร็วไว้หน้า request ที่ช้าและต้องการคำตอบแรกก่อน request ที่เกินขีดจำกัดข้อใดข้อหนึ่งได้ 431, 413 หรือ 408 และ connection ถูกปิด; connection ที่เกินจำนวน connection จะถูกปิดโดยไม่มีคำตอบ target ที่ยาวเกิน 4096 byte ได้ 414 ไม่ว่าขีดจำกัดจะตั้งไว้เท่าไร `examples/http/server.nx` เป็น server ทั้งตัว และ `examples/service` เป็น server ที่มี token
+`run` return เมื่อมีการเรียก `net.stop()` ไม่ว่าจาก handler หรือจาก `std/service` และ connection ที่เปิดอยู่จบหมดแล้ว สิ่งที่ถูกถามไว้ก่อนหน้านั้นได้รับคำตอบ connection ที่ไม่มี request ถูกเก็บไว้เป็นเวลา `drain_time` ของขีดจำกัด คือหนึ่งวินาที เพราะ client อาจส่ง request ถัดไปมาในวินาทีนั้นพอดี; คำตอบของ request สุดท้ายบอก `Connection: close` และ client ที่ได้ยินจะไปถามบน connection อื่น client ที่ส่งมาพอดีตอนที่เวลานั้นหมดจะเสีย request ไป เหมือนกับ server ของ HTTP/1.1 ทุกตัวที่ปิด connection ที่เงียบ `drain_time` เป็น 0 จะปิด connection แบบนี้ทันที connection ที่ไม่ส่งอะไรมาเป็นเวลา 5 millisecond หลังได้คำตอบ จะถูกพักไว้โดยไม่ใช้ thread จนกว่าจะส่งมาอีก (`park_after`) ดังนั้น connection เงียบจำนวนมากเสียแค่หน่วยความจำ ไม่เสีย thread request ที่มาถึงแค่บางส่วนก็รอแบบเดียวกัน รวมถึงคำตอบที่ client ไม่รับไปในทันที ดังนั้น client ที่ส่งหรืออ่านช้าก็ไม่ถือ thread เช่นกัน thread ที่เฝ้า socket เป็นคนอ่าน request แบบนี้และเขียนคำตอบแบบนี้เอง และจะใช้ thread ก็ต่อเมื่อ request มาครบแล้ว สำหรับ handler ของมัน เวลาของ header และของ body ของ request และเวลาของการเขียนคำตอบ นับจากตอนที่แต่ละอย่างเริ่ม และค่า 0 หรือน้อยกว่าคือไม่จำกัด body แบบ chunk มีบรรทัดต่อจาก chunk สุดท้ายได้ 8 KiB และมี framing ได้ 16 KiB บวก 8 byte ต่อทุก byte ของ body `limits()` ให้ 8 KiB สำหรับ header ของ request, 1 MiB สำหรับ body, 10 วินาทีสำหรับให้ header มาครบ, 30 สำหรับ body, 60 สำหรับ connection ที่ไม่มี request, 30 สำหรับเขียนคำตอบ และ 1024 connection พร้อมกัน; แต่ละค่าเป็น field ที่ตั้งได้ `batch` ซึ่งเป็น 0 ถ้าไม่ตั้ง มีไว้สำหรับ client ที่ส่ง request ถัดไปก่อนได้คำตอบของอันก่อน: server เก็บคำตอบไว้ได้ไม่เกินจำนวน byte นี้แล้วส่งพร้อมกัน ตราบที่ request ถัดไปมาครบอยู่แล้ว ซึ่งใช้งานระบบน้อยลงหลายเท่า คำตอบจึงต้องรอ handler ของ request ที่ตามหลัง เป็นเวลาหนึ่ง millisecond บวก handler ที่กำลังรันอยู่ตอนนั้น ดังนั้นปล่อยไว้ที่ 0 ถ้า client ส่ง request ที่เร็วไว้หน้า request ที่ช้าและต้องการคำตอบแรกก่อน request ที่เกินขีดจำกัดข้อใดข้อหนึ่งได้ 431, 413 หรือ 408 และ connection ถูกปิด; connection ที่เกินจำนวน connection จะถูกปิดโดยไม่มีคำตอบ target ที่ยาวเกิน 4096 byte ได้ 414 ไม่ว่าขีดจำกัดจะตั้งไว้เท่าไร `examples/http/server.nx` เป็น server ทั้งตัว และ `examples/service` เป็น server ที่มี token
 
 server อ่าน body ได้ทั้งแบบระบุความยาวและแบบ chunk, ตอบ `Expect: 100-continue`, เปิด connection ค้างไว้ และรับ request ที่ถูกส่งมาก่อนได้คำตอบของ request ก่อนหน้า request ที่มีทั้งความยาวและ chunk, ที่มีความยาวสองค่าไม่ตรงกัน หรือที่มีการจบบรรทัดที่ไม่ใช่ `\r\n` จะถูกปฏิเสธ: สิ่งเหล่านี้คือวิธีทำให้ผู้อ่านตัวหนึ่งเห็น request ถัดไปต่างจากอีกตัว สิ่งที่ handler ใส่ลงใน header จะเริ่ม header ตัวที่สองไม่ได้
 
@@ -667,7 +699,7 @@ server อ่าน body ได้ทั้งแบบระบุความ�
 
 @@code@@
 
-client ที่ไม่อ่านจะถูกคุมด้วย `write_time` เหมือนคำตอบทั่วไป stream ที่เงียบไม่ถูกปิดเพราะว่าง; stream ของ `events` จะได้บรรทัด comment หลังจากเงียบไป `beat_time` (30 วินาที) เพื่อให้ตรวจพบ client ที่ไปแล้ว และให้ proxy รักษา connection ไว้ `net.stop` ตัด stream ทิ้งโดยไม่มี chunk สุดท้าย client จึงเห็นว่ามันยังไม่จบ client แบบ HTTP/1.0 ได้ body แบบไม่มี chunk ซึ่งจบด้วยการจบของ connection และ `HEAD` ได้เฉพาะส่วนหัว ขีดจำกัดเวลาของ middleware ครอบคลุม handler ไม่ครอบคลุม stream และ access log มีบรรทัดของมันเมื่อ handler return มีแค่ `run` และ `run_over` ที่ส่งคำตอบแบบนี้ได้; `serve` ซึ่งไม่มี loop จะตอบ 500 stream นับเป็น connection เหมือนตัวอื่นต่อค่า `connections` ของขีดจำกัด ซึ่งคือ 1024
+client ที่ไม่อ่านจะถูกคุมด้วย `write_time` เหมือนคำตอบทั่วไป stream ที่เงียบไม่ถูกปิดเพราะว่าง; stream ของ `events` จะได้บรรทัด comment หลังจากเงียบไป `beat_time` (30 วินาที) เพื่อให้ตรวจพบ client ที่ไปแล้ว และให้ proxy รักษา connection ไว้ `net.stop` จบ stream ของ `events` ด้วย chunk สุดท้าย และ `EventSource` เชื่อมต่อใหม่ได้เอง; คำตอบอื่นที่ถูกส่งตามที่ถูก post มีเวลา `write_time` ให้ไปถึงจุดจบ แล้วจึงถูกตัดโดยไม่มี chunk สุดท้าย client จึงเห็นว่ามันยังไม่จบ client แบบ HTTP/1.0 ได้ body แบบไม่มี chunk ซึ่งจบด้วยการจบของ connection และ `HEAD` ได้เฉพาะส่วนหัว ขีดจำกัดเวลาของ middleware ครอบคลุม handler ไม่ครอบคลุม stream และ access log มีบรรทัดของมันเมื่อ handler return มีแค่ `run` และ `run_over` ที่ส่งคำตอบแบบนี้ได้; `serve` ซึ่งไม่มี loop จะตอบ 500 stream นับเป็น connection เหมือนตัวอื่นต่อค่า `connections` ของขีดจำกัด ซึ่งคือ 1024
 
 protocol อื่นที่ไม่ใช่ HTTP รับ connection ไปดูแลต่อได้ด้วย `switch_protocols(response, turn)`: server ส่งส่วนหัวของ `response` พร้อม status 101 และนับจากนั้นทุก turn ของ connection คือการเรียก `turn` ซึ่งเป็น `Bound<fn(&mut net.Conn, &mut String, net.On) -> net.Turn>` พร้อม byte ที่มาถึงแล้วและยังไม่ถูกใช้ ซึ่ง `turn` เอาออกเมื่อใช้ไป และพร้อมข้อมูลว่ามันรันที่ไหน เหมือนใน `net.serve_turns` การเรียกครั้งแรกอยู่บน thread `std/net/websocket` สร้างอยู่บนสิ่งนี้ `secure(request)` บอกว่า request มาทาง TLS หรือไม่
 
@@ -709,7 +741,7 @@ request ของ connection เดียวกันได้รับคำต
 
 คำตอบถูกเก็บไว้จนกว่า client จะรับไป นานไม่เกิน `write_time` หรือนานกว่านั้นตราบที่ connection รับไปอย่างน้อย 1 MiB ในแต่ละ `write_time` ดังนั้น client ตัวเดียวที่ขอมากและอ่านน้อย ทำให้มีคำตอบค้างในหน่วยความจำได้ถึง `streams` ชุด server ที่มีคำตอบขนาดใหญ่ให้ส่งด้วย `http.streamed` หรือลด `streams` ลง
 
-`net.stop` บอก client ทุกตัวว่า request ไหนเป็นตัวสุดท้าย ปล่อยให้ handler ที่กำลังทำงานทำจนจบ และส่งคำตอบของมันออกไป; request ที่ยังมาไม่ครบจะถูกปฏิเสธ เพื่อให้ client รู้ว่าส่งใหม่ได้
+`net.stop` บอก client ทุกตัวไม่ให้ถามเพิ่มบน connection นี้ และตอบสิ่งที่ยังเข้ามาจนกว่า client จะแสดงว่ารู้แล้ว หรือเป็นเวลา `each.drain_time` (หนึ่งวินาที) จากนั้นบอก client ว่า request ไหนเป็นตัวสุดท้าย ปล่อยให้ handler ที่กำลังทำงานทำจนจบ และส่งคำตอบของมันออกไป; request ที่เริ่มมาแล้วมาต่อจนจบได้ stream ของ `events` จบลง สิ่งที่ดำเนินไปโดยไม่มีจุดจบของตัวเอง คือคำตอบอื่นที่ถูกส่งตามที่ถูก post และ body ที่ handler อ่านตามที่มันมา ถูกตัดหลัง `each.write_time`
 
 **body ที่อ่านไปพร้อมกับที่มันเข้ามา** `early` คือ function ที่ถูกถามเมื่อ header ของ request มาถึงแล้วแต่ body ยังไม่มา ตัวที่มันตอบว่าใช่ handler ถูกเรียกทันทีใน task ของตัวเอง และอ่าน body ด้วย `http.body(request)` ซึ่งเป็น `io.Reader` ระหว่างที่ client ส่ง โดย client ส่งได้เร็วเท่าที่มันถูกอ่านเท่านั้น:
 
@@ -796,7 +828,7 @@ WebSocket (RFC 6455) บน server ของ `std/net/http` handler ตอบ re
 
 มันให้บริการด้วย `http.run` หรือด้วย `https.run` สำหรับ `wss://` `examples/chat` เป็น chat server ทั้งตัวที่มีห้อง
 
-**สิ่งที่โปรแกรมทำ** `sockets(options, authenticate)` สร้างครั้งเดียว `accept(sockets, request, state, on)` ตอบหนึ่ง request `on` ถูกเรียกด้วย `Event.Open` แล้วตามด้วย `Event.Text` (ซึ่งเป็น UTF-8) และ `Event.Binary` แต่ละตัว ภายใน `on` นั้น `send` นำข้อความเข้าคิวให้ client ตัวนี้, `close(socket, code, reason)` จบ socket, `user` บอกว่าเป็นใคร และ `sender` ให้ค่าที่ task ใดก็ใช้ส่งถึงมันได้ (`post`, `shut`) ไม่มี event สำหรับการจบ: connection จบได้โดยไม่มี turn เช่นตอนที่ server หยุด สิ่งที่รันไม่ว่าจะจบแบบไหนคือ `Drop` ของ `state`
+**สิ่งที่โปรแกรมทำ** `sockets(options, authenticate)` สร้างครั้งเดียว `accept(sockets, request, state, on)` ตอบหนึ่ง request `on` ถูกเรียกด้วย `Event.Open` แล้วตามด้วย `Event.Text` (ซึ่งเป็น UTF-8) และ `Event.Binary` แต่ละตัว ภายใน `on` นั้น `send` นำข้อความเข้าคิวให้ client ตัวนี้, `close(socket, code, reason)` จบ socket, `user` บอกว่าเป็นใคร และ `sender` ให้ค่าที่ task ใดก็ใช้ส่งถึงมันได้ (`post`, `shut`) เมื่อ server หยุด client แต่ละตัวได้รับแจ้งด้วย close code 1001 และมีเวลาสองวินาทีให้จบฝั่งของตัวเอง; มันอาจเชื่อมต่อใหม่ ไปยัง server อื่นหรือ version ถัดไปของตัวนี้ ไม่มี event สำหรับการจบ: connection จบได้โดยไม่มี turn สิ่งที่รันไม่ว่าจะจบแบบไหนคือ `Drop` ของ `state`
 
 `text` และ `binary` สร้าง `Message` และ socket ไม่รับอย่างอื่น ดังนั้นจะไม่มี string ของผู้ใช้คนหนึ่งหลุดไปถึง client อื่นในรูป byte ของ protocol เพราะความผิดพลาด message หนึ่งตัวใช้กับ socket กี่ตัวก็ได้ ข้อความของ `text` ต้องเป็น UTF-8
 
@@ -903,4 +935,4 @@ middleware รับ handler แล้วให้ handler ที่ทำบา
 
 ## สิ่งที่ไม่มีในนี้
 
-แผนใน `docs/24-production-plan.md` บอกว่าอะไรจะมาต่อไป: version ใหม่ของ server โดยไม่มี connection หลุด, หลายเครื่อง (M12) และ HTTP/3 (M7) ในบรรดาสิ่งที่ผู้อ่านอาจมองหาในวันนี้: ไม่มีการพิมพ์แบบจัดรูปแบบนอกเหนือจาก `print` และ function กลุ่ม `string_push_...`, ไม่มี time zone แบบเรียกตามชื่อ, ไม่มีการ sort, ไม่มีวิธีจบ task ที่ไม่ดูว่าตัวเองถูกขอให้หยุดหรือไม่ ไม่มีวิธีเริ่มโปรแกรมอื่น ไม่มี gzip แบบทีละส่วน และไม่มี zstd หรือ brotli
+แผนใน `docs/24-production-plan.md` บอกว่าอะไรจะมาต่อไป: HTTP/3 (M7) และหลายเครื่อง (M12) ทั้งสองอย่างเมื่อมีคนต้องการ ในบรรดาสิ่งที่ผู้อ่านอาจมองหาในวันนี้: ไม่มีการพิมพ์แบบจัดรูปแบบนอกเหนือจาก `print` และ function กลุ่ม `string_push_...`, ไม่มี time zone แบบเรียกตามชื่อ, ไม่มีการ sort, ไม่มีวิธีจบ task ที่ไม่ดูว่าตัวเองถูกขอให้หยุดหรือไม่ ไม่มีวิธีเริ่มโปรแกรมอื่นนอกจาก version ถัดไปของตัวเอง ไม่มี gzip แบบทีละส่วน และไม่มี zstd หรือ brotli

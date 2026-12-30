@@ -70,7 +70,7 @@ net.post(&subscriber, http.event("price", &string_from("101.5")))
 | A quiet stream | it is not closed for being idle; `http.events` sends a comment line after `beat_time` of silence (30 s), so that a dead client is found and a proxy keeps the connection |
 | A client that closes | the read gives the end, or the write fails; the connection and its mailbox close |
 | A request sent while the stream runs | it waits in the buffer; beyond the limit of a head the connection is closed |
-| `net.stop` | the stream is closed without a last chunk, so the client sees that it was cut and may connect again |
+| `net.stop` | `http.events` ends with its last chunk, and the client asks again; any other stream has `write_time` to come to its end and is then closed without a last chunk, so the client sees that it was cut (since M12, stage 3; before, both were cut at once) |
 | HTTP/1.0 | no chunks; the end of the connection is the end of the body |
 | `HEAD` | the head only; the mailbox is dropped |
 | Middleware | a streamed response is a `Response`: headers can be added. A time limit covers the handler, not the stream; the access log has its line when the handler returns |
