@@ -220,12 +220,12 @@ HTTP/2, beside `net/http` and the gRPC library of Go, on Linux in Docker with 16
 
 | | NEXUS | NEXUS, a thread for each task (`NEXUS_TASKS=0`) | Go |
 |---|---:|---:|---:|
-| 256 connections, one request at a time | 633,400 | 704,100 | 311,900 |
-| 256 connections, 32 at once on each | 1,820,900 | 1,718,400 | 515,100 |
-| gRPC, 512 calls at once on 8 connections | 420,000 | 81,000 | 298,600 |
-| gRPC, messages in 512 open calls on 8 connections | 644,700 | 223,300 | 1,395,400 |
+| 256 connections, one request at a time | 886,200 | 700,300 | 309,700 |
+| 256 connections, 32 at once on each | 1,742,400 | 1,752,800 | 519,800 |
+| gRPC, 512 calls at once on 8 connections | 421,600 | 80,500 | 300,400 |
+| gRPC, messages in 512 open calls on 8 connections | 1,399,500 | 212,800 | 1,359,500 |
 
-For small requests the server is ahead of Go in every case measured, by 1.4 to 8 times. For gRPC it is behind in most, and with a thread for each task by far. With those, a server on 4 processors also let some of 1,000 connections that opened together wait for 1.5 seconds, where Go and tasks that share threads had no wait above 0.03. All numbers are in `benchmarks/results/linux-arm64-docker/http2.md`, what they mean in `docs/33-http2.md`, section 8, and `python3 benchmarks/http2.py` repeats them.
+For small requests the server is ahead of Go in every case measured, by 1.4 to 8 times. A gRPC server answers 0.9 to 1.4 times as much as that of Go, and with a thread for each task and many calls far less. The client makes 0.7 to 0.9 times as many gRPC calls as that of Go. With a thread for each task, a server on 4 processors also let some of 1,000 connections that opened together wait for 1.4 seconds, where Go and tasks that share threads had no wait above 0.03. All numbers are in `benchmarks/results/linux-arm64-docker/http2.md`, what they mean in `docs/33-http2.md`, section 8, and `python3 benchmarks/http2.py` repeats them.
 
 ### Time to compile
 

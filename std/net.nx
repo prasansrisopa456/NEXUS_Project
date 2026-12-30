@@ -54,6 +54,10 @@ extern "net.c" "pthread" fn nxnet_woken_code() -> i32
 extern "net.c" "pthread" fn nxnet_waker_new(poller: i32) -> i32
 extern "net.c" "pthread" fn nxnet_wake(waker: i32)
 extern "net.c" "pthread" fn nxnet_waker_free(waker: i32)
+extern "net.c" "pthread" fn nxnet_task() -> Ptr
+extern "net.c" "pthread" fn nxnet_linger(fd: i32, wait: i64) -> bool
+extern "net.c" "pthread" fn nxnet_rouse_begin(task: Ptr) -> bool
+extern "net.c" "pthread" fn nxnet_rouse_end(task: Ptr)
 extern "net.c" "pthread" fn nxnet_stopping() -> bool
 extern "net.c" "pthread" fn nxnet_busy(by: i32)
 extern "net.c" "pthread" fn nxnet_busy_now() -> i32
@@ -441,6 +445,11 @@ struct Mail {
     // The mail of the connection that `also_wake` tied this mailbox to:
     // it is told, and wakes its connection.
     first: Option<Shared<sync.Mutex<Mail>>>,
+    // The task that has the connection and is woken in place of the loop,
+    // or null.
+    task: Ptr,
+    // Something has come since the connection last went to the loop.
+    lively: bool,
 }
 
 /// The end of a mailbox that a connection holds. One that is dropped,
@@ -466,9 +475,11 @@ struct Call {
     at: i32,
 }
 
-// Whom to tell that something has come: the bell of the loop, or the
-// mail of the connection, which knows the bell.
+// Whom to tell that something has come: the task that has the connection,
+// which is to run and is in no queue yet; the bell of the loop; or the mail
+// of the connection, which knows the two.
 enum Tell {
+    Task(Ptr),
     Bell(Call),
     Mail(Shared<sync.Mutex<Mail>>),
 }
@@ -499,6 +510,11 @@ fn news(mail: &mut Mail) -> Option<Tell> {
         return Option.None
     }
     mail.arrived = true
+    mail.lively = true
+    if !ptr_is_null(mail.task) {
+        // One that runs looks again before it waits.
+        return if unsafe { nxnet_rouse_begin(mail.task) } { Option.Some(Tell.Task(mail.task)) } else { Option.None }
+    }
     call_of(mail)
 }
 
@@ -526,6 +542,7 @@ fn news_beside(mail: &mut Mail, unused: i32) -> Option<Tell> {
 fn ring(tell: Option<Tell>) {
     match tell {
         Option.Some(tell) => match tell {
+            Tell.Task(task) => unsafe { nxnet_rouse_end(task) },
             Tell.Bell(call) => sync.with(&*call.bell, call.at, add_ring),
             Tell.Mail(first) => ring(sync.with(&*first, 0, news_beside)),
         },
@@ -537,7 +554,7 @@ fn ring(tell: Option<Tell>) {
 /// connection of `serve_turns` takes it with `attach`; any task posts
 /// to it through a `sender`.
 pub fn mailbox(most: i32) -> Mailbox {
-    Mailbox { mail: shared_new(sync.mutex(Mail { queue: list_new(), bytes: 0, most: most as i64, closed: false, finished: false, arrived: false, bell: Option.None, at: -1, first: Option.None })) }
+    Mailbox { mail: shared_new(sync.mutex(Mail { queue: list_new(), bytes: 0, most: most as i64, closed: false, finished: false, arrived: false, bell: Option.None, at: -1, first: Option.None, task: ptr_null(), lively: false })) }
 }
 
 /// A sender of the mailbox.
@@ -725,6 +742,30 @@ fn missed(mail: &mut Mail, unused: i32) -> Option<Tell> {
         return Option.None
     }
     call_of(mail)
+}
+
+// The task that asks is to be woken from now on. Whether it may wait:
+// nothing has come since its turn looked.
+fn wake_task(mail: &mut Mail, task: Ptr) -> bool {
+    mail.task = task
+    !mail.arrived
+}
+
+// The task lets go of the connection. `rests` if that goes to the loop to
+// wait there.
+fn wake_loop(mail: &mut Mail, rests: bool) {
+    mail.task = ptr_null()
+    if rests {
+        mail.lively = false
+    }
+}
+
+fn has_arrived(mail: &mut Mail, unused: i32) -> bool {
+    mail.arrived
+}
+
+fn is_lively(mail: &mut Mail, unused: i32) -> bool {
+    mail.lively
 }
 
 // The mail of the connection, to reach it when the connection has gone
@@ -1513,6 +1554,46 @@ fn look_at_lenders<S>(lenders: &mut List<Lender<S>>, looking: Shared<sync.Atomic
 // while other tasks wait for the same thread.
 const HOLD: i64 = time.MILLISECOND
 
+// How long a task keeps a connection whose mail comes from other tasks, for
+// what comes next.
+const LINGER: i64 = 5 * time.MILLISECOND
+
+// After a turn that waits: the task waits for the connection and its mail
+// itself, for a moment, if there has been mail. With everything on the
+// loop, one thread read and wrote for all connections with calls that stay
+// open. Whether there is to be another turn. A thread cannot wait for
+// both, and what a turn has left unread is found by the loop.
+fn linger<S>(waiting: &Parked<S>) -> bool {
+    let task = unsafe { nxnet_task() }
+    if waiting.writing || ptr_is_null(task) || unsafe { nxnet_stopping() || nxnet_wants_write(waiting.conn.fd) != 0 } {
+        return false
+    }
+    let mail = match mail_of(&waiting.conn) {
+        Option.Some(mail) => mail,
+        Option.None => return false,
+    }
+    if !sync.with(&*mail, 0, is_lively) {
+        return false
+    }
+    let left = waiting.until - waiting.since
+    let due = waiting.until != 0 && left <= LINGER
+    if !sync.with(&*mail, task, wake_task) || due && left <= 0 {
+        return true
+    }
+    if unsafe { nxnet_linger(waiting.conn.fd, if due { left } else { LINGER }) } || due {
+        return true
+    }
+    sync.with(&*mail, 0, has_arrived)
+}
+
+// Whoever posts to the connection wakes this task no more.
+fn let_go_of_mail<S>(waiting: &Parked<S>, rests: bool) {
+    match mail_of(&waiting.conn) {
+        Option.Some(mail) => sync.with(&*mail, rests, wake_loop),
+        Option.None => {},
+    }
+}
+
 // The turns of a connection on this thread, and the work between them.
 fn give_turns<S>(turns: &Turns<S>, first: Parked<S>) {
     let mut taken = first
@@ -1526,10 +1607,20 @@ fn give_turns<S>(turns: &Turns<S>, first: Parked<S>) {
         let work = match exchange(&mut waiting.beside, Option.None) {
             Option.Some(work) => work,
             Option.None => {
+                if linger(&waiting) {
+                    if waiting.since - begun > HOLD {
+                        begun = waiting.since
+                        unsafe { nxnet_let_others() }
+                    }
+                    taken = waiting
+                    continue
+                }
+                let_go_of_mail(&waiting, true)
                 let_wait(turns, waiting)
                 return
             },
         }
+        let_go_of_mail(&waiting, false)
         let loan = match exchange(&mut own, Option.None) {
             Option.Some(loan) => loan,
             Option.None => lender(turns),

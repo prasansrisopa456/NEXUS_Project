@@ -30,7 +30,7 @@ ${table([t('Step', 'ขั้น'), t('Contents', 'เนื้อหา'), t('S
   ['M3', t('SQL interface and SQLite', 'ส่วนต่อประสาน SQL และ SQLite'), done, t('A repository of its own for the SQLite driver', 'แยกไดรเวอร์ SQLite ไปอยู่ repository ของตัวเอง')],
   ['M4', t('Concurrency', 'การทำงานพร้อมกัน'), done, t('A borrow held by any task of a group', 'ให้ task ใด ๆ ใน group ถือการยืมได้')],
   ['M5', t('TLS, PostgreSQL, MySQL', 'TLS, PostgreSQL, MySQL'), done, t('A review from outside the project; a repository of its own for the PostgreSQL driver', 'ให้คนนอกโครงการตรวจทาน และแยกไดรเวอร์ PostgreSQL ไปอยู่ repository ของตัวเอง')],
-  ['M6', 'HTTP/2', done, t(`A review from outside; the speed of gRPC, which <a href="${href(lang, 'docs/33-http2/')}">the measurement beside Go</a> found behind`, `ให้คนนอกโครงการตรวจทาน และความเร็วของ gRPC ซึ่ง<a href="${href(lang, 'docs/33-http2/')}">การวัดเทียบกับ Go</a> พบว่ายังตามหลัง`)],
+  ['M6', 'HTTP/2', done, t(`A review from outside; the speed of gRPC calls by the client, which <a href="${href(lang, 'docs/33-http2/')}">the measurement beside Go</a> found behind`, `ให้คนนอกโครงการตรวจทาน และความเร็วของการเรียก gRPC จาก client ซึ่ง<a href="${href(lang, 'docs/33-http2/')}">การวัดเทียบกับ Go</a> พบว่ายังตามหลัง`)],
   ['M7', 'HTTP/3', no, t('All of it, only if a user needs it', 'ทั้งหมด ทำเมื่อมีผู้ใช้ต้องการ')],
   ['M8', t('A failure that does not end the program', 'ความผิดพลาดที่ไม่ทำให้โปรแกรมหยุดทั้งตัว'), done, t('A review from outside the project; injecting failures on Linux x86-64 and in the other cases the design lists', 'ให้คนนอกโครงการตรวจทาน และการจำลองความผิดพลาดบน Linux x86-64 รวมถึงกรณีอื่นที่เอกสารออกแบบระบุไว้')],
   ['M9', t('A connection another task can write to', 'การเชื่อมต่อที่ task อื่นเขียนได้'), done, t('A review from outside', 'ให้คนนอกโครงการตรวจทาน')],
@@ -41,7 +41,7 @@ ${table([t('Step', 'ขั้น'), t('Contents', 'เนื้อหา'), t('S
 <p><a href="${href(lang, 'docs/24-production-plan/')}">${t('The full plan', 'อ่านแผนฉบับเต็ม')}</a></p>
 <h2 id="next">${t('What comes next', 'งานถัดไป')}</h2>
 <ol>
-<li>${t('Speed: the server with its default settings is done first, and gRPC is next.', 'ความเร็ว: ปรับ server ที่ใช้ค่าเริ่มต้นแล้ว ต่อไปคือ gRPC')}</li>
+<li>${t('Speed: small requests and the gRPC server are done. Loops that compute, where the checks for overflow cost most, are left to look at.', 'ความเร็ว: ปรับการตอบ request เล็กและ server gRPC แล้ว ที่ยังเหลือให้ดูคือ loop ที่คำนวณ ซึ่งการตรวจ overflow มีต้นทุนมากที่สุด')}</li>
 <li>${t('M12: several machines, after 1.0.', 'M12: การทำงานหลายเครื่อง ทำหลัง 1.0')}</li>
 <li>${t('M7: HTTP/3, once a user needs it.', 'M7: HTTP/3 เมื่อมีผู้ใช้ต้องการ')}</li>
 </ol>

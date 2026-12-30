@@ -46,6 +46,8 @@ net.post(&subscriber, http.event("price", &string_from("101.5")))
 
 **A post** appends the message and, if nothing had arrived yet, rings: it puts the number of the connection on the bell and wakes the loop. Posts that follow before the turn ring nothing. A mailbox that has mail when it is attached rings when the turn that attached it has ended, unless that turn took the mail.
 
+**A task that has the connection may wait for it itself.** Since 2026-12-30 a task whose connection has had mail waits for the socket and for more mail for up to 5 ms after its turn, before the loop has the connection again. A post then wakes that task and rings nothing (`31-light-tasks.md`, section 7.6). With `NEXUS_TASKS=0` it is always the loop that waits.
+
 **A turn** starts by marking the mail as seen, inside the lock, and then runs. After the connection is parked again, the loop or the thread looks once more: if something arrived meanwhile, it rings. Both the append and the mark happen under one lock, so a message is either there when the turn takes the mail or rings after it. A turn that does not take its mail gets no further turn for it until another post, so there is no spinning.
 
 **The ring does not take a connection that waits for its thread.** Such a connection is in the table and is marked `handed`; the turn its thread is about to get takes the mail.

@@ -164,6 +164,9 @@ static int64_t now_nanos(void) {
 int32_t nxrt_wait_fd(int32_t fd, int32_t events, int64_t wait);
 void *nxrt_task_self(void);
 int32_t nxrt_task_park(int32_t fd, int32_t events, int64_t wait);
+int32_t nxrt_tasks(void);
+bool nxrt_task_wake_begin(void *task);
+void nxrt_task_wake_behind(void *task);
 void nxrt_descriptor_keep(int32_t fd);
 void nxrt_descriptor_rest(int32_t fd);
 void nxrt_descriptor_drop(int32_t fd);
@@ -909,6 +912,30 @@ int32_t nxnet_poller_next(int32_t poller, int64_t wait) {
         nxrt_waits_no_more();
     }
 }
+
+// ---- a task that waits for its connection and for its mail ----
+
+// The task that asks, or NULL for a thread, which cannot be woken so.
+void *nxnet_task(void) { return nxrt_task_self(); }
+
+// Whether those that serve connections are tasks, and can wait so.
+int32_t nxnet_lingers(void) { return nxrt_tasks(); }
+
+// Puts the task that asks down until its connection has something to
+// read, `wait` nanoseconds have passed, or it is woken. Whether there is
+// something to read; one that cannot be watched is left to the loop.
+int32_t nxnet_linger(int32_t fd, int64_t wait) {
+    nxrt_waits(WAITS_SOCKETS, 0);
+    int32_t came = nxrt_task_park(fd, POLLIN, wait);
+    nxrt_waits_no_more();
+    return came > 0;
+}
+
+// Wakes it, in two steps: the first with the lock held under which the task
+// says that it can be woken, the second, if the first says so, without.
+int32_t nxnet_rouse_begin(void *task) { return nxrt_task_wake_begin(task); }
+
+void nxnet_rouse_end(void *task) { nxrt_task_wake_behind(task); }
 
 // ---- what `serve` keeps for the whole program ----
 

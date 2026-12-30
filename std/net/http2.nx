@@ -51,6 +51,7 @@ extern "../task.c" "pthread" fn nxtask_report(what: Ptr, message: Ptr)
 extern "../net.c" "pthread" fn nxnet_let_others()
 extern "../net.c" "pthread" fn nxnet_queue(by: i32)
 extern "../net.c" "pthread" fn nxnet_arrived(fd: i32) -> i32
+extern "../net.c" "pthread" fn nxnet_lingers() -> bool
 extern "../net.c" "pthread" fn nxnet_timeout_code() -> i32
 extern "../net.c" "pthread" fn nxnet_stopped_code() -> i32
 extern "../net.c" "pthread" fn nxnet_reset_code() -> i32
@@ -992,8 +993,9 @@ fn session_turn(server: &Server, conn: &mut net.Conn, session: &mut Session, on:
         let mut full = false
         if session.sent == string_len(&session.out) && unsafe { nxh2_hears(session.handle) } {
             // Requests need a thread in any case, unless their handlers are
-            // slow. The parts of a body do not.
-            if on_loop && session.slow == 0 && unsafe { nxnet_arrived(net.number(conn)) >= LOOP_READS && !nxh2_has_part(session.handle) } {
+            // slow. The parts of a body need one only where it stays with the
+            // connection for what comes next, as a task does.
+            if on_loop && session.slow == 0 && unsafe { nxnet_arrived(net.number(conn)) >= LOOP_READS && (nxnet_lingers() || !nxh2_has_part(session.handle)) } {
                 return net.Turn.Thread
             }
             // After something was sent, the rest of it comes first.

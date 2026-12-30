@@ -4,6 +4,7 @@
 import "std/net"
 import "std/fs"
 import "std/io"
+import "std/os"
 import "std/sync"
 import "std/task"
 import "std/time"
@@ -846,6 +847,100 @@ fn test_a_post_during_a_turn_is_not_lost() {
     let mut got = string_new()
     read_count(&mut one.conn, &mut got, 5)
     assert(is(&got, "late\n"))
+    stop_relay(&posting)
+}
+
+struct Pest {
+    to: net.Sender,
+    done: Shared<sync.Atomic>,
+}
+
+// Posts to a connection until its mailbox is closed, with a rest now and
+// then in which the task of the connection comes to wait.
+fn pester(pest: Pest) {
+    let mut count = 0
+    while net.post_within(&pest.to, string_from("p"), 0) {
+        count += 1
+        if count % 8 == 0 {
+            time.sleep(100 * time.MICROSECOND)
+        }
+    }
+    sync.add(&*pest.done, 1)
+}
+
+// A task that has had mail for its connection waits for more of it, and for
+// the client, itself for 5 milliseconds before the loop does.
+fn test_a_task_keeps_a_connection_that_has_mail() {
+    let posting = start_relay(1000, 0)
+    let mut one = join(&posting)
+    say(&mut one.conn, "thread")
+    time.sleep(50 * time.MILLISECOND)
+    let before = sync.load(&*posting.turns)
+    for _ in 0..300 {
+        assert(net.post(&one.sender, string_from("a")))
+        let mut got = string_new()
+        read_count(&mut one.conn, &mut got, 1)
+        assert(is(&got, "a"))
+    }
+    // On the loop, each would have had a turn there and one on a thread.
+    let tasks = !is(&os.env_or("NEXUS_TASKS", ""), "0")
+    if tasks {
+        assert(sync.load(&*posting.turns) - before < 600)
+    }
+    // About when the task gives the connection to the loop, by its mail and
+    // by its client in turns: none is lost between the two.
+    for i in 0..100 {
+        time.sleep(4500 * time.MICROSECOND + i as i64 * 10 * time.MICROSECOND)
+        if i % 2 == 0 {
+            say(&mut one.conn, "word")
+        }
+        assert(net.post(&one.sender, string_from("b")))
+        let mut got = string_new()
+        read_count(&mut one.conn, &mut got, 1)
+        assert(is(&got, "b"))
+    }
+    assert(net.post(&one.sender, string_from("end")))
+    net.finish(&one.sender)
+    let mut got = string_new()
+    read_count(&mut one.conn, &mut got, 3)
+    read_end(&mut one.conn)
+    assert(refused(&one.sender))
+    stop_relay(&posting)
+}
+
+// Those who post go on while the connection ends, by its client or by a
+// turn that fails, and never wake a task that is no more.
+fn test_posts_to_a_task_whose_connection_ends() {
+    let posting = start_relay(1000, 0)
+    let done = shared_new(sync.atomic(0))
+    let group = task.group()
+    for i in 0..60 {
+        let mut one = join(&posting)
+        say(&mut one.conn, "thread")
+        for _ in 0..3 {
+            assert(task.start_with(&group, Pest { to: net.same(&one.sender), done: clone(&done) }, pester))
+        }
+        let mut got = string_new()
+        read_count(&mut one.conn, &mut got, 20)
+        if i % 2 == 0 {
+            drop_conn(one.conn)
+        } else {
+            say(&mut one.conn, "break")
+            drop_conn(one.conn)
+        }
+    }
+    task.wait(&group)
+    assert(sync.load(&*done) == 180)
+    match task.failed(&group) {
+        Option.Some(_) => assert(false),
+        Option.None => {},
+    }
+    // The server goes on.
+    let mut last = join(&posting)
+    assert(net.post(&last.sender, string_from("still here")))
+    let mut got = string_new()
+    read_count(&mut last.conn, &mut got, 10)
+    assert(is(&got, "still here"))
     stop_relay(&posting)
 }
 

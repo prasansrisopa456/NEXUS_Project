@@ -1709,6 +1709,19 @@ void nxrt_task_wake_end(void *task) {
     rouse();
 }
 
+// The second step for a task that is in no hurry: it goes behind those
+// that can run here, and has what each of them leaves for it when its turn
+// comes. Another worker takes it only if that is late.
+void nxrt_task_wake_behind(void *handle) {
+    Task *task = handle;
+    task->queued = FRESH;
+    Chain one = {0};
+    add(&one, task);
+    append(near_queue(), &one);
+    if (this_seat() != NULL) offer();
+    else rouse();
+}
+
 // ---- for who looks (`std/inspect`) ----
 
 // 0 if the task runs, and since when; 1 if it waits; 2 if it can run and
@@ -1813,6 +1826,8 @@ void nxrt_place_wake(void *handle) {
         Waiter *waiter = place->tasks;
         Task *task = waiter->task;
         take_out(place, waiter);
-        nxrt_task_wake(task);
+        // Who wakes it mostly waits soon, for its answer or for the next
+        // piece of work, and then the two pass one processor to each other.
+        if (take_up(task)) nxrt_task_wake_behind(task);
     }
 }

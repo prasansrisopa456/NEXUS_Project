@@ -206,7 +206,7 @@ The first tuning of speed, begun 2026-12-30, after the milestones. It started fr
 **What changed**, all in `compiler/src/tasks.c`:
 
 - **A connection is watched once**, from its first wait to its end, and the poller tells of whatever is new (`EPOLLET`, `EV_CLEAR`). This is right only because every read and write of a connection, also under TLS, is tried before it waits. A listener and a UDP socket wait first, and are asked about each time as before. While `serve_turns` watches a quiet connection, the poller of the tasks does not.
-- **A task whose socket is ready stays in the queue where it was found.** Another worker takes it only once it has waited for 0.1 ms. A task that was started, or woken by a lock or a channel, can be taken at once, as before, so a program that computes in many tasks spreads as fast as it did.
+- **A task whose socket is ready stays in the queue where it was found.** Another worker takes it only once it has waited for 0.1 ms. A task that was started, or woken by a lock or a channel, can be taken at once, as before (section 7.6 changed this for channels), so a program that computes in many tasks spreads as fast as it did.
 - **One idle worker looks at the queues of the others** every 0.1 ms, as long as there is something in them.
 - **A worker that was idle for 0.1 ms in all, while others had tasks waiting, takes over a connection for good.** Without this, 16 connections on 16 workers stayed as they had fallen, two or three on some and none on others, and there were 30% fewer requests than before the change.
 - **A worker whose task goes on for more than a millisecond** does not come to its sockets. Another one that is at work looks at them, and the thread that watches the workers does so every millisecond instead of every five.
@@ -236,9 +236,40 @@ The first tuning of speed, begun 2026-12-30, after the milestones. It started fr
 
 With 4 processors the server had them to itself; with 16 it shared them with `h2load`. The rows that are 1 to 3% lower are within the spread of the runs. The longest wait among 1,000 connections stayed between 5 and 13 ms; with threads and 4 processors it is over a second. 1,000 connections that ask 20 times a second each cost 5 to 8% less processor time. Quick requests beside three connections whose handlers compute for 2 or 20 ms: the slowest 1% took 1.8 and 1.4 ms, against 2.2 and 3.3 before. `task.map` over 64 pieces of 2 µs to 1 ms takes as long as it did.
 
-**What it leaves:** 64 connections on 16 processors are 5 to 8% behind threads. gRPC did not change: there the one thread of `serve_turns` is busy all the time (`33-http2.md`, section 8).
+**What it leaves:** 64 connections on 16 processors are 5 to 8% behind threads. gRPC did not change (section 7.6).
 
 **Checked:** the whole suite both ways on macOS arm64, Debian 13, and Ubuntu 26.04; a new test for the numbers of closed connections, which fails if a close is not told to the poller; the tests of tasks and of the network under AddressSanitizer and ThreadSanitizer. ThreadSanitizer found one flag of a task that two sides wrote; it is atomic now, and 56 runs of the test that showed it reported nothing.
+
+### 7.6 Tuning: a task waits for its connection and its mail
+
+The second tuning, 2026-12-30, for what section 7.5 left: messages in gRPC calls that stay open. With 512 of them on 8 connections the server answered 0.46 times as many as Go.
+
+**The cause.** A message comes on the connection, goes to the task of its call, and the answer comes back as mail for the connection (`29-waiting-connections.md`). Only the loop of `serve_turns` could wait for both the socket and the mail, so its one thread read and wrote for every connection with open calls. It was busy 96% of the time, and the other processors waited for it.
+
+**What changed:**
+
+- **A task that has a connection with mail keeps it** (`std/net.nx`). After its turn it waits itself, for the socket and for mail, for up to 5 ms, and only then gives the connection to the loop. Who posts wakes the task and not the loop. A connection without mail goes to the loop at once, as before, and so does every connection with `NEXUS_TASKS=0`: a thread cannot wait for both.
+- **The loop hands parts of bodies over too** (`std/net/http2.nx`), from 256 bytes on, as it did with requests. It read them itself before, since a task would have given the connection back at once.
+- **A task that a channel or a change under a lock wakes goes behind those that can run on the same worker** (`compiler/src/tasks.c`). Another worker takes it only once it has waited for 0.1 ms. Who sends mostly waits soon for the answer, and then the two pass one processor to each other in place of waking a second one.
+
+**Measured**, Linux arm64 in Docker with 16 processors, `examples/http2/grpc.nx` asked by the gRPC library of Go, medians of 4 runs of a second that take turns:
+
+| | before | now | Go |
+|---|---:|---:|---:|
+| messages in 512 open calls on 8 connections, thousands a second | 650 | 1,462 | 1,394 |
+| the 99th of 100 (ms) | 3.9 | 0.8 | 2.4 |
+| messages in 64 open calls on 1 connection, thousands a second | 508 | 540 | 583 |
+| processor time of the server for each (µs) | 3.8 | 1.4 | 2.1 |
+| calls, 512 at once on 8, thousands a second | 426 | 434 | 298 |
+| calls, 64 at once on 1, thousands a second | 132 | 131 | 128 |
+
+Two tasks that send a value to and fro over two channels take 0.46 µs for the way there and back, and took 1.1. What has no mail did not change: HTTP/1.1 and HTTP/2 with 16 to 256 connections, on 4 and on 16 processors, are within 3% of before, and so is a message to 10,000 streams or WebSockets, within 5%.
+
+In the whole benchmark (`33-http2.md`, section 8), which ran after it, the first row is 1,400 against 1,360 of Go.
+
+**What it leaves:** 64 open calls on one connection are 7 to 9% behind Go. The client of `std/net/http2` with 64 open calls on one connection sends 10% fewer messages than in the benchmark before the tuning (488,000 a second against 545,000), for half the processor time (1.6 µs against 3.4): the task that reads and the tasks of the calls now share one processor. A task that keeps its connection holds its stack for up to 5 ms after the last message.
+
+**Checked:** the whole suite both ways on Debian 13, Ubuntu 26.04, and macOS arm64; h2spec and gRPC, both ways; the tests of tasks and of the network under AddressSanitizer and ThreadSanitizer, 96 runs without a report. Two new tests in `std/net_test.nx`: one posts and writes about when the task gives its connection to the loop, and one ends 60 connections while 180 tasks go on posting to them. The first fails if the task never keeps its connection, and if it is not forgotten when it lets go.
 
 ## 8. When to give it up
 

@@ -291,44 +291,45 @@ What the tests found in this code, among others: a turn that ended while there w
 
 ## 8. Its speed, and where the time goes
 
-**Beside Go**, stage 5, measured 2026-12-30 by `benchmarks/http2.py`: Go 1.27.5 with `net/http` and version 1.86 of the gRPC library, everything with the settings it has when nobody sets any, in one container on Linux arm64 (Apple M4 Max, 16 processors). Each number is the median of 5 runs of a second that take turns, after half a second to warm up. Who asks runs on the same machine. All numbers, with TLS, the slowest and fastest runs, and memory, are in `benchmarks/results/linux-arm64-docker/http2.md`.
+**Beside Go**, stage 5, measured again on 2026-12-30 after the tuning of tasks (`31-light-tasks.md`, sections 7.5 and 7.6) by `benchmarks/http2.py`: Go 1.27.5 with `net/http` and version 1.86 of the gRPC library, everything with the settings it has when nobody sets any, in one container on Linux arm64 (Apple M4 Max, 16 processors). Each number is the median of 5 runs of a second that take turns, after half a second to warm up. Who asks runs on the same machine. All numbers, with TLS, the slowest and fastest runs, and memory, are in `benchmarks/results/linux-arm64-docker/http2.md`.
 
 The server without TLS, asked by `h2load`:
 
-| Connections × at once on each | Threads, a second | `NEXUS_TASKS` | Go | Processor time for each: threads, Go (µs) | 99th of 100: threads, Go (ms) |
+| Connections × at once on each | Threads, a second | Tasks, the default | Go | Processor time for each: threads, tasks, Go (µs) | 99th of 100: threads, tasks, Go (ms) |
 |---|---:|---:|---:|---:|---:|
-| 1 × 1 | 57,000 | 58,000 | 36,000 | 9.1, 22 | 0.03, 0.07 |
-| 16 × 1 | 292,000 | 327,000 | 74,000 | 17, 53 | 0.17, 1.7 |
-| 256 × 1 | 704,000 | 633,000 | 312,000 | 13, 27 | 0.86, 4.8 |
-| 1,000 × 1 | 653,000 | 656,000 | 404,000 | 14, 25 | 2.1, 11 |
-| 16 × 32 | 1,539,000 | 1,669,000 | 261,000 | 3.3, 30 | 0.52, 10 |
-| 256 × 32 | 1,718,000 | 1,821,000 | 515,000 | 3.5, 23 | 4.2, 209 |
-| 16 × 1, 100 kB there and back | 113,000 | 111,000 | 7,400 | 56, 347 | 0.44, 6.0 |
+| 1 × 1 | 59,000 | 59,000 | 39,000 | 8.9, 8.9, 21 | 0.03, 0.03, 0.06 |
+| 16 × 1 | 329,000 | 419,000 | 73,000 | 16, 15, 53 | 0.14, 0.10, 1.7 |
+| 256 × 1 | 700,000 | 886,000 | 310,000 | 13, 12, 27 | 0.84, 1.7, 4.9 |
+| 1,000 × 1 | 644,000 | 849,000 | 408,000 | 15, 11, 25 | 2.0, 4.9, 11 |
+| 16 × 32 | 1,559,000 | 1,673,000 | 264,000 | 3.2, 3.3, 31 | 0.49, 0.46, 9.9 |
+| 256 × 32 | 1,753,000 | 1,742,000 | 520,000 | 3.5, 3.5, 23 | 4.0, 4.0, 203 |
+| 16 × 1, 100 kB there and back | 116,000 | 115,000 | 7,300 | 56, 61, 351 | 0.43, 0.34, 5.8 |
 
-So it answers 1.6 to 6.4 times as many small requests as Go. Over TLS 1.3 it is 1.4 to 6.5 times, and with the server on 4 processors 1.5 to 8.3 times. With bodies of 100 kB it is 15 times without TLS, and 7 times over it. Why Go is that far behind there was not looked for.
+So it answers 1.5 to 6.3 times as many small requests as Go. Over TLS 1.3 it is 1.4 to 6.3 times, and with the server on 4 processors 1.5 to 8.3 times. With bodies of 100 kB it is 16 times without TLS, and 7 times over it. Why Go is that far behind there was not looked for.
 
-gRPC is another matter. The server of `examples/http2/grpc.nx`, asked by the client of the Go library, and the client of `std/net/http2`, asking the servers of Go, beside what Go does in its place:
+gRPC is closer. The server of `examples/http2/grpc.nx`, asked by the client of the Go library, and the client of `std/net/http2`, asking the servers of Go, beside what Go does in its place:
 
-| Against Go (1.00x) | Server, threads | Server, `NEXUS_TASKS` | Client, threads | Client, `NEXUS_TASKS` |
+| Against Go (1.00x) | Server, threads | Server, tasks | Client, threads | Client, tasks |
 |---|---:|---:|---:|---:|
-| `GET`, 1 at once | | | 0.86x | 1.06x |
-| `GET`, 64 on 1 connection | | | 0.81x | 0.97x |
-| `GET`, 512 on 8 | | | 0.80x | 0.99x |
-| a gRPC call, 1 at once | 0.92x | 0.90x | 0.87x | 0.77x |
-| a gRPC call, 64 on 1 | 0.59x | 1.11x | 0.48x | 0.68x |
-| a gRPC call, 512 on 8 | 0.27x | 1.41x | 0.59x | 0.68x |
-| a message in an open call, 1 at once | 1.00x | 0.98x | 1.09x | 1.06x |
-| a message in an open call, 64 on 1 | 0.27x | 0.85x | 0.29x | 0.95x |
-| a message in an open call, 512 on 8 | 0.16x | 0.46x | 0.58x | 0.93x |
+| `GET`, 1 at once | | | 0.85x | 1.25x |
+| `GET`, 64 on 1 connection | | | 0.82x | 0.97x |
+| `GET`, 512 on 8 | | | 0.81x | 1.02x |
+| a gRPC call, 1 at once | 0.88x | 0.91x | 0.82x | 0.94x |
+| a gRPC call, 64 on 1 | 0.57x | 1.02x | 0.46x | 0.82x |
+| a gRPC call, 512 on 8 | 0.27x | 1.40x | 0.61x | 0.70x |
+| a message in an open call, 1 at once | 1.03x | 0.99x | 1.09x | 1.10x |
+| a message in an open call, 64 on 1 | 0.27x | 0.91x | 0.29x | 0.83x |
+| a message in an open call, 512 on 8 | 0.16x | 1.03x | 0.60x | 0.92x |
 
 The work is not the same: the library of Go reads and writes protobuf, and NEXUS, which has none, gives the bytes back as they came. That is in favour of NEXUS.
 
-**What the measurement names.** The numbers of this section are from before the tuning that began on 2026-12-30. Its first part (`31-light-tasks.md`, section 7.5) gives 14 to 52% more small requests with tasks, one at a time on 16 connections or more, and leaves gRPC as it was.
+**What the measurement names.**
 
-- *gRPC with threads.* Every open call is a thread, and at 512 calls the server does 16 to 27% of what Go does. With `NEXUS_TASKS` it is 46 to 141%.
-- *gRPC messages at 512 calls* are the one place where the server with tasks is far behind, at 0.46x, although it takes less processor time for a message than Go (3.7 and 4.4 µs). What holds it up is the one thread of `serve_turns`: it reads every message and writes every answer of all connections, and is busy 96% of the time.
-- *A gRPC call by the client* takes 23 to 33 µs of processor time with tasks and 7.6 to 22 in Go.
-- *Few processors and many connections at once, with threads.* With the server on 4 processors and 1,000 connections that open together, the longest wait was 1.5 s, and 0.5 s with 256 connections of 32 requests; Go had 21 and 186 ms, and `NEXUS_TASKS` 7 and 9. HTTP/1.1 has it too (0.9 to 1.4 s). It does not come with 16 processors (19 ms). The slowest requests are those from the time when the connections open: 600 to 1,000 threads, each with a connection whose client goes on asking, share the processors with the one thread that takes new connections. That is the likely cause. Threads that do not wait for the next request once there are many of them were tried: with 4 of them for each processor the longest wait was 19 to 31 ms, but the 99th of 100 went from 5 to 17 to 28 ms and there were 9 to 20% fewer requests, and with 16 the 99th was 65 to 125 ms. So it was not taken. Tasks have become the default since, with stage 4 of `31-light-tasks.md`, and with them this does not come.
+- *gRPC with threads.* Every open call is a thread, and at 512 calls the server does 16 to 27% of what Go does. With tasks it is 103 to 140%.
+- *gRPC messages at 512 calls* were the one place where the server with tasks was far behind, at 0.46x: the one thread of `serve_turns` read every message and wrote every answer of all connections. Since then a task that has a connection waits for its messages itself (`31-light-tasks.md`, section 7.6), and it is 1.03x.
+- *Many calls on one connection* have one task that reads and writes for all of them. There the server is at 0.91x with messages and the client at 0.83x, with less processor time for each than Go (1.5 and 1.6 µs against 2.1 and 2.2). The client had 0.95x before the tuning, for twice the processor time.
+- *A gRPC call by the client* is at 0.70x to 0.94x with tasks. Its processor time is that of Go or less with up to 64 calls at once, and 20 µs against 13 with 512 on 8 connections. What holds it up was not looked for.
+- *Few processors and many connections at once, with threads.* With the server on 4 processors and 1,000 connections that open together, the longest wait was 1.4 s, and 0.6 s with 256 connections of 32 requests; Go had 22 and 172 ms, and tasks 7 and 12. HTTP/1.1 has it too (0.9 to 1.4 s). It does not come with 16 processors (18 ms). The slowest requests are those from the time when the connections open: 600 to 1,000 threads, each with a connection whose client goes on asking, share the processors with the one thread that takes new connections. That is the likely cause. Threads that do not wait for the next request once there are many of them were tried: with 4 of them for each processor the longest wait was 19 to 31 ms, but the 99th of 100 went from 5 to 17 to 28 ms and there were 9 to 20% fewer requests, and with 16 the 99th was 65 to 125 ms. So it was not taken. Tasks have become the default since, with stage 4 of `31-light-tasks.md`, and with them this does not come.
 
 **Beside HTTP/1.1**, stages 1 to 4. `h2load` and the servers of `examples/http` and `examples/http2` in one container, Linux arm64 on an Apple M4 Max with 16 processors, `GET /hello?name=NEXUS`, on a desktop with other programs open. Each number is the median of 12 runs (HTTP/2) or 8 (HTTP/1.1) of 2 seconds, each with a server of its own. "32" is 32 requests at once on a connection: streams of HTTP/2, and for HTTP/1.1 pipelining (`h2load --h1 -m 32`), which browsers do not use.
 
@@ -420,7 +421,7 @@ One call carried 100 MB each way at 304 to 321 MB a second. The server has a par
 | 2 | Over TLS with ALPN, one server that speaks HTTP/1.1 or HTTP/2 as the client asks; without TLS, the two told apart by the first bytes | built |
 | 3 | What gRPC needs of a server: header fields after the body of an answer, and a body that a handler reads as it comes | built |
 | 4 | The client: requests of many tasks on one connection, over TLS and without it, with the calls of gRPC | built |
-| 5 | The measurement, beside Go (section 8) | built; the tuning that it names is left for after the milestones |
+| 5 | The measurement, beside Go (section 8) | built; the first two parts of the tuning that it names are done too (`31-light-tasks.md`, sections 7.5 and 7.6) |
 
 Stage 3 was not in the plan by name. The plan has "gRPC becomes possible" as part of being done, and a `http.Response` had no place for the status of a gRPC answer, which comes after its body. With stage 3 that part is met for a server, and with stage 4 for a client.
 

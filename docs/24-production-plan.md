@@ -16,7 +16,7 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 | M3 | SQL interface and SQLite | built | `sqlite` in a repository of its own |
 | M4 | Concurrency | built, three stages | a borrow held by any task of a group (sketched in `31-light-tasks.md`, section 10, not checked); tasks that are not threads are M11 |
 | M5 | TLS, PostgreSQL, MySQL | built | a review of the two protocols and of the use of OpenSSL by someone outside; `postgres` in a repository of its own |
-| M6 | HTTP/2 | built, five stages, the measurement among them: a server on nghttp2 that speaks HTTP/1.1 too, and a client, both with and without TLS and with what gRPC needs (`33-http2.md`) | a review from outside; the speed of gRPC (section 8 there) |
+| M6 | HTTP/2 | built, five stages, the measurement among them: a server on nghttp2 that speaks HTTP/1.1 too, and a client, both with and without TLS and with what gRPC needs (`33-http2.md`) | a review from outside; the speed of a gRPC call by the client (section 8 there) |
 | M7 | HTTP/3 | not started | all of it, and only if a user needs it |
 | M8 | A failure that does not end the program | built, reviewed inside the project | a review from outside; what `26-failure-isolation.md`, section 17, still lists as not covered, x86-64 among it |
 | M9 | A connection another task can write to | built, four stages, the measurement among them (`29-waiting-connections.md`) | a review from outside |
@@ -26,7 +26,7 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 
 **Next, in the order that the owner gave on 2026-12-30:**
 
-1. The speed of what is there. The first part is done: tasks stay with their workers, and a server answers up to 52% more small requests than before (`31-light-tasks.md`, section 7.5). Next is gRPC.
+1. The speed of what is there. The first part is done: tasks stay with their workers, and a server answers up to 52% more small requests than before (`31-light-tasks.md`, section 7.5). So is the second: a gRPC server answers 2.2 times as many messages in 512 open calls, which is what Go does (section 7.6 there). What is left to look at: loops that compute, where the checks for overflow cost most beside Rust.
 2. After 1.0: stage 4 of M12, several machines, as `08-distributed-systems.md` says. The owner decided this on 2026-12-30.
 3. M7, once a user needs it. The owner confirmed this on the same day.
 
@@ -199,7 +199,7 @@ Needs M4, because one connection carries many requests at once, and M5, because 
 
 Write or wrap: either. Writing it is about 5,000 lines and has a public conformance tool (`h2spec`) to test against. Wrapping `nghttp2` is quicker and adds a C library to every server. (The owner chose to wrap it; only a program that imports `std/net/http2` needs the library.)
 
-Built, five stages. First a server without TLS and with it (`33-http2.md`), which answers HTTP/1.1 on the same port, and what gRPC needs of it: a body that a handler reads as it comes, and header fields after the body of an answer. The gRPC library of Go gets what it expects from `examples/http2/grpc.nx`. Of the 146 cases of `h2spec`, 144 or 145 pass over TLS, by the version of nghttp2, and one fewer without it; the document says why the others do not. Then a client that sends the requests of many tasks on one connection, and that the gRPC library and `net/http` of Go answer as they answer their own. Last the measurement beside Go: the server answers 1.4 to 8.3 times as many small requests, and is behind the gRPC library of Go in most of its measurements, with threads by far.
+Built, five stages. First a server without TLS and with it (`33-http2.md`), which answers HTTP/1.1 on the same port, and what gRPC needs of it: a body that a handler reads as it comes, and header fields after the body of an answer. The gRPC library of Go gets what it expects from `examples/http2/grpc.nx`. Of the 146 cases of `h2spec`, 144 or 145 pass over TLS, by the version of nghttp2, and one fewer without it; the document says why the others do not. Then a client that sends the requests of many tasks on one connection, and that the gRPC library and `net/http` of Go answer as they answer their own. Last the measurement beside Go: the server answers 1.4 to 8.3 times as many small requests, and with tasks 0.9 to 1.4 times as many gRPC calls and messages as the library of Go. The client makes 0.7 to 0.9 times as many gRPC calls.
 
 Done when: `h2spec` passes, and gRPC becomes possible (section 7).
 
