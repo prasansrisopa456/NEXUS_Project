@@ -8,7 +8,8 @@
 //
 // A server gets a thread for every connection from `serve`, which is
 // written on `std/task`: the threads share the handler, whose state
-// they only read.
+// they only read. A thread is here that of a task: tasks share a few
+// threads of the system unless `NEXUS_TASKS` is 0 (`std/task`).
 
 import "std/io"
 import "std/sync"

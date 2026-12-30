@@ -110,7 +110,7 @@ ${timeChart(ctx, t)}
 </div>
 <ul class="plain-list">
 <li>${t('Nothing stops a handler that only computes; a time limit ends its waits.', 'หยุด handler ที่คำนวณอย่างเดียวไม่ได้ การจำกัดเวลาทำได้แค่ให้เลิกรอ')}</li>
-<li>${t('A task is a system thread. There are no green threads.', 'task คือ thread ของระบบ ยังไม่มี green thread')}</li>
+<li>${t('A long task that never waits cannot be stopped from outside.', 'task ที่คำนวณนานโดยไม่รออะไรเลย สั่งหยุดจากภายนอกไม่ได้')}</li>
 <li>${t('There is no HTTP/3, and a server does not get or renew its certificate by itself. A reverse proxy in front does both.', 'ยังไม่มี HTTP/3 และ server ยังขอหรือต่ออายุ certificate เองไม่ได้ ถ้าต้องการให้วาง reverse proxy ไว้ข้างหน้า')}</li>
 <li>${t('No formatter, language server, debugger support, or Windows build.', 'ยังไม่มี formatter, language server, การรองรับ debugger และรุ่น Windows')}</li>
 <li>${t('Nobody outside the project has reviewed the code.', 'ยังไม่มีคนนอกโครงการตรวจทานโค้ด')}</li>

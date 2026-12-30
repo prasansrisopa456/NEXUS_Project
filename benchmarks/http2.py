@@ -16,7 +16,9 @@ The parts, each of two to four minutes:
 
 Without a part all are measured, and the result goes to
 `benchmarks/results/linux-arm64-docker/http2.md`; with one or more it is
-only printed. NEXUS is measured with threads and with `NEXUS_TASKS`.
+only printed. NEXUS is measured with a thread for each task
+("nexus", `NEXUS_TASKS=0`) and with tasks that share threads ("nexus,
+tasks", the default since 2026-12-30).
 Everything has the settings that it has when nobody sets any.
 
 What is compared takes turns: every number is the median of ROUNDS runs
@@ -80,8 +82,7 @@ class Server:
     def __init__(self, who, kind, processors=""):
         self.port = free_port()
         env = dict(os.environ, PORT=str(self.port), CERT="/tmp/cert.pem", KEY="/tmp/key.pem")
-        if who == "nexus, tasks":
-            env["NEXUS_TASKS"] = "1"
+        env["NEXUS_TASKS"] = "0" if who == "nexus" else "1"
         command = ["/bench/go-bench", kind] if who == "go" else ["/bench/nexus-" + kind]
         if processors:
             command = ["taskset", "-c", processors] + command
@@ -233,8 +234,7 @@ def clients():
 
                     def run(who):
                         command = ["/bench/go-bench", "ask"] if who == "go" else ["/bench/nexus-client"]
-                        if who == "nexus, tasks":
-                            command = ["env", "NEXUS_TASKS=1"] + command
+                        command = ["env", "NEXUS_TASKS=" + ("0" if who == "nexus" else "1")] + command
                         rate, spent, late, longest = ask(command + [kind, url, str(connections), str(tasks), "1"])
                         return rate, spent / rate, late, longest
 

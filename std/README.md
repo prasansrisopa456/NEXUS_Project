@@ -50,7 +50,7 @@ Every example on this page that has its output under it is run by the test suite
 | [`std/time`](#stdtime) | clocks, lengths of time, dates as text |
 | [`std/log`](#stdlog) | log lines as text or JSON |
 | [`std/sync`](#stdsync) | a mutex that owns what it guards, an atomic number, a channel |
-| [`std/task`](#stdtask) | work on other threads, owned by a group that waits for it |
+| [`std/task`](#stdtask) | tasks that run beside each other, owned by a group that waits for them |
 | [`std/database/sql`](#stddatabasesql) | statements, parameters, rows, and transactions, for any SQL database |
 | [`std/database/mysql`](#stddatabasemysql) | MySQL: TLS, a pool, prepared statements |
 | [`std/database/redis`](#stddatabaseredis) | Redis and Valkey: keys, hashes, lists, sets, messages, a pool |
@@ -904,17 +904,17 @@ fn main() {
 
 ## `std/task`
 
-Work on other threads. A task is a function with state, made with `bind`, that runs on a thread of its own. Every task belongs to a `Group`, and the group waits for its tasks when it ends, at the end of the block that holds it. So no task outlives the function that started it, and what a task owned has been released when the group has waited.
+Work beside other work. A task is a function with state, made with `bind`, that runs beside the one that started it. Every task belongs to a `Group`, and the group waits for its tasks when it ends, at the end of the block that holds it. So no task outlives the function that started it, and what a task owned has been released when the group has waited.
 
 | Function | What it does |
 |---|---|
 | `group()` | a `Group` with no tasks |
-| `start(&group, work)` | runs `work`, a `Bound<fn()>`, on a thread of its own; false if the system gave no thread |
-| `start_with(&group, value, work)` | runs `work(value)` on a thread of its own; the task owns `value` and can change and end it |
-| `spawn(&group, value, work)` | the same for a `work` that returns a result (one that returns nothing goes to `start_with`); a `Task<R>`, or nothing if the system gave no thread |
+| `start(&group, work)` | runs `work`, a `Bound<fn()>`, as a task; false if the system gave no room for one |
+| `start_with(&group, value, work)` | runs `work(value)` as a task; the task owns `value` and can change and end it |
+| `spawn(&group, value, work)` | the same for a `work` that returns a result (one that returns nothing goes to `start_with`); a `Task<R>`, or nothing if the system gave no room for a task |
 | `join(task)` | waits for the task and gives its result; if the task failed, fails with the same reason |
 | `join_or_stopped(task)` | the same, but `Option.None` if the caller was asked to stop before the task was done; the task goes on |
-| `map(items, tasks, state, work)` | calls `work(&state, item)` for each item of a list on up to `tasks` threads, the calling one among them, and gives the results in the order of the items |
+| `map(items, tasks, state, work)` | calls `work(&state, item)` for each item of a list in up to `tasks` tasks, the caller counted as one, and gives the results in the order of the items |
 | `each(&mut items, tasks, state, work)` | the same for a list that is borrowed and not moved: calls `work(&state, &mut item)` for each element, which it can change where it is |
 | `wait(&group)` | waits until every task of the group is done |
 | `running(&group)` | how many tasks of the group are running now |
@@ -970,7 +970,7 @@ fn main() {
             task.stop_after(&group, 10 * time.MILLISECOND)
             print(task.join(waiting))
         },
-        Option.None => print("no thread"),
+        Option.None => print("no task"),
     }
 }
 ```
@@ -987,7 +987,7 @@ true
 
 A task is asked to stop, never made to. `stop` sets a flag that every wait which can answer "nothing" observes: a read or a write of `std/net` fails with an error for which `net.stopped` is true, `accept` gives an error, `sync.receive` gives nothing, `time.sleep` returns at once. The task then leaves by its ordinary ways out, so its files and connections are closed as always. A task that works long without waiting asks `task.stopped()` now and then. The flag cannot be cleared: a task started in the group after `stop` is asked from its start.
 
-What a task can reach is what was moved into its state, and that state is only read. A borrow cannot be put into the state of a bound function, so a task never holds a borrow of a value that belongs to another thread. What tasks change together goes through `std/sync`, as in the two examples above.
+What a task can reach is what was moved into its state, and that state is only read. A borrow cannot be put into the state of a bound function, so a task never holds a borrow of a value that belongs to another task. What tasks change together goes through `std/sync`, as in the two examples above.
 
 ### A failure that does not end the program
 
@@ -1025,7 +1025,7 @@ list index out of range (line 6)
 
 Every task has the same boundary around it. A task that fails ends alone: what it held is released, a line `task failed: ...` with the reason is written to stderr, and its group keeps the first such failure, which `task.failed(&group)` gives as an `Option` of a `Failure`, the same as `attempt` gives. After `task.wait` it speaks for every task started before.
 
-`task.supervise` starts a task that is run again when it fails, on the same thread and from its beginning, until a run returns. Once it has failed more than `most` times within `within` nanoseconds (at 0 or less, more than `most` times at all), or when the group was asked to stop, it is not run again: the task has failed, and `failed` gives the last reason. A failure that is followed by another run writes `supervised task failed: ...` to stderr and is not kept by the group. Every run reads the same state, and what the runs share is as the failed one left it: a mutex that it held is marked, so work that locks one begins with `sync.repair`. A program that is to stop the other tasks when one is given up asks `failed` while they run, and calls `stop`.
+`task.supervise` starts a task that is run again when it fails, in the same task and from its beginning, until a run returns. Once it has failed more than `most` times within `within` nanoseconds (at 0 or less, more than `most` times at all), or when the group was asked to stop, it is not run again: the task has failed, and `failed` gives the last reason. A failure that is followed by another run writes `supervised task failed: ...` to stderr and is not kept by the group. Every run reads the same state, and what the runs share is as the failed one left it: a mutex that it held is marked, so work that locks one begins with `sync.repair`. A program that is to stop the other tasks when one is given up asks `failed` while they run, and calls `stop`.
 
 Who needs the result of a task fails with it: `join` of a failed task, and `map` and `each` with a failed call, fail in the caller, with the same reason, after every call that was started has ended. No further value is taken from the list once a call has failed, so `map` never gives a shorter list. Nothing else fails: a receiver of a channel, or a `when`, that counts on a task that failed waits until the channel is closed or it is asked to stop.
 
@@ -1033,7 +1033,11 @@ A group that ends because the call that owns it failed asks its tasks to stop be
 
 What still ends the program: out of memory, a stack that overflows, a failure inside a `Drop`, a failure in a function that C called, and a failure in `main` outside every `attempt`. `work` is given its state to read only, so what it changes and leaves behind is behind a `sync.Mutex`, an `Atomic`, or a `Channel`. A mutex whose `work` failed is marked, so that the next to lock it is told (`std/sync`, `repair`). A handle of C that is held as a bare `Ptr`, with no struct with a `Drop` around it, is not released. A handler of `std/net/http` that fails is answered with 500, and its connection goes on. A route of the router that fails is answered inside the middleware around the router, so its 500 is logged and has their headers. A value behind a `Shared` is ended only after the `Drop` of the value that holds it has returned, so a `Drop` that waits, as that of a group does, cannot count on one inside the same `Shared` to run first.
 
-A task runs on a thread of the system, which runs no other task meanwhile. A thread that has done its task waits a second for the next one, and at most 64 wait; a task never waits for a thread, since a new one is started if none waits. Starting a task and waiting for it takes about 6 microseconds on an Apple M4 Max when a thread is waiting, against 8 nanoseconds for a `with` on a mutex that nobody else wants and 1 for `add` on an atomic. A server on `net.serve_turns`, as that of `std/net/http` is, holds a thread for a connection only while there is work for it; `net.serve` holds one for as long as the connection is open. A task ends when its function returns or fails (above); no other thread ends it, and `stop` is what tells it to return.
+**What runs a task.** A task has a stack of its own, and all tasks share a few threads of the system, about one for each processor. A task that waits, for a socket, a time, a lock, a channel, or another task, is put down, and its thread goes on with another one. So 100,000 tasks can wait at once (on Linux before 6.13 about 30,000), and one that waits holds about 9 KB on Linux and 16 KB on macOS, where a thread holds 29 to 40 KB on Linux. After a wait a task may go on on another thread. A task that computes for long, or that waits inside C or for a file, keeps its thread; after 10 to 15 milliseconds another thread takes over the tasks that wait behind it, up to 256 threads. So an `extern` C library that keeps something for each thread must not be left in the middle by a wait, or is used from `main`, which always runs on the first thread. Where this guide says of a server that a connection has, or holds, a thread, it is a task that it has.
+
+Two variables of the environment change this when a program starts. `NEXUS_TASKS=0` gives each task a thread for itself, as it was until 2026-12-30; that is worth a try for a program that uses such a C library, or for a server of HTTP/2 on few processors with few connections, which answers up to 40% more small requests that way. `NEXUS_TASK_WORKERS=<n>` sets how many threads share the tasks. The design and all measurements are in `docs/31-light-tasks.md`.
+
+Starting a task and waiting for it takes about 1.2 microseconds from another task and 6 from `main`, on an Apple M4 Max, against 8 nanoseconds for a `with` on a mutex that nobody else wants and 1 for `add` on an atomic. A server on `net.serve_turns`, as that of `std/net/http` is, holds a task for a connection only while there is work for it; `net.serve` holds one for as long as the connection is open. A task ends when its function returns or fails (above); nothing else ends it, and `stop` is what tells it to return.
 
 ## `std/database/sql`
 

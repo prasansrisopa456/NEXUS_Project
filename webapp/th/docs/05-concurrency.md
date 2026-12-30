@@ -1,7 +1,7 @@
-<!-- source: 9982b6bb5c559c9a -->
+<!-- source: 8a5094009be3dd42 -->
 # 05 — การทำงานพร้อมกันและการรันแบบขนาน
 
-> เอกสารนี้คือข้อเสนอ สิ่งที่สร้างแล้วอยู่ใน `25-concurrency-threads.md`: thread ที่ group เป็นเจ้าของและสั่งให้หยุดได้, deadline, mutex ที่เป็นเจ้าของค่าของมัน, ตัวเลขแบบ atomic, channel, connection ที่รอได้โดยไม่ต้องใช้ thread และ `task.each` ซึ่งให้หลาย thread ยืม element ของ list ได้ ส่วนที่เพิ่มเข้ามาภายหลังคือ task ที่ fail จบไปเพียงตัวเดียวและรันใหม่ได้ (`26-failure-isolation.md`) และ task ใดก็ส่งข้อความไปหา connection ที่รออยู่ได้ โดยมี WebSocket กับ publish และ subscribe สร้างอยู่บนความสามารถนั้น (`29-waiting-connections.md`, `30-websocket-pubsub.md`) ส่วน syntax ของหัวข้อที่ 3 ข้างล่าง, `async`, scheduler ของ green thread และ actor ยังไม่ได้สร้าง
+> เอกสารนี้คือข้อเสนอ สิ่งที่สร้างแล้วอยู่ใน `25-concurrency-threads.md`: task ที่ group เป็นเจ้าของและสั่งให้หยุดได้, deadline, mutex ที่เป็นเจ้าของค่าของมัน, ตัวเลขแบบ atomic, channel, connection ที่รอได้โดยไม่ต้องใช้ thread และ `task.each` ซึ่งให้หลาย thread ยืม element ของ list ได้ ส่วนที่เพิ่มเข้ามาภายหลังคือ task ที่ fail จบไปเพียงตัวเดียวและรันใหม่ได้ (`26-failure-isolation.md`) และ task ใดก็ส่งข้อความไปหา connection ที่รออยู่ได้ โดยมี WebSocket กับ publish และ subscribe สร้างอยู่บนความสามารถนั้น (`29-waiting-connections.md`, `30-websocket-pubsub.md`) ส่วน syntax ของหัวข้อที่ 3 ข้างล่าง, `async` และ actor ยังไม่ได้สร้าง task ใช้ thread ของระบบร่วมกันไม่กี่ตัว (`31-light-tasks.md`) โดยไม่ต้องมี `async`
 
 ## 1. โมเดล
 

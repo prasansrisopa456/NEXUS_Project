@@ -1,6 +1,6 @@
 # 25 — Concurrency: threads, stopping, and connections without a thread
 
-Status: built in three stages. This is the design of milestone M4 of `24-production-plan.md` as far as it went, what was checked, and what is left. `05-concurrency.md` is the proposal it started from.
+Status: built in three stages. Since 2026-12-30 a task is no longer a thread unless `NEXUS_TASKS=0` is set (`31-light-tasks.md`); what this document says of threads is how it was built and measured, and the rules for what crosses from one to another are the same for tasks. This is the design of milestone M4 of `24-production-plan.md` as far as it went, what was checked, and what is left. `05-concurrency.md` is the proposal it started from.
 
 ## 1. What this stage is, and what it is not
 
@@ -159,7 +159,7 @@ A turn says what is to become of the connection: `Wait`, `WaitUntil(time)`, `Wai
 
 **Since M9 and M10.** A message posted to the mailbox of a connection also gives it a turn, and HTTP can send an answer in parts without a thread (`29-waiting-connections.md`). HTTP can hand a connection to another protocol, such as WebSocket. A connection that the loop closes, for its time or for `net.stop`, is dropped on a thread, and after `net.stop` one that comes to wait to read is closed (`30-websocket-pubsub.md`, sections 3 and 5).
 
-This is not a scheduler of green threads. A handler that waits, for a database or another server, holds its thread while it does. What is taken away is the cost of the connections that say nothing, or say or take it slowly.
+This is not a scheduler of green threads, which came later (`31-light-tasks.md`). In this stage a handler that waits, for a database or another server, holds its thread while it does. What is taken away is the cost of the connections that say nothing, or say or take it slowly.
 
 **What the first shape cost, and what changed.** In the second stage the loop did nothing but start a task for every arrival, and a thread wrote its answer until the client had taken it. Measured on an Apple M4 Max, one run each:
 
@@ -257,7 +257,7 @@ A second, softer criterion: if a server written this way is slower than the one 
 ## 10. What is left, and why it waits
 
 - **More than one element for each borrower.** `each` lends elements one by one. Two tasks that each work on a half of one list, as two slices, still cannot be written: a part of a list can only be read, not lent with `&mut`, and `start` takes owned values. A borrow held by any task of a group, as `std::thread::scope` of Rust allows, needs the checker to know that a group ends before a borrow does.
-- **Tasks that are not threads.** A handler that waits holds its thread. Ending that needs a task that can be put down and taken up again in the middle of a function, which changes how the compiler builds every function that waits.
+- **Tasks that are not threads.** Done since, with M11: `31-light-tasks.md`.
 - **Closures.** `work` gets what it needs from outside as one argument, moved in. Three values need a struct. This is the cost of having no closures, and it is paid at every `with`.
 - **Deadlock.** Two mutexes taken in two orders wait for ever, and nothing checks it. Go and Rust do not either.
 - **A wait that a failed task was to end.** A task that fails ends alone (`26-failure-isolation.md`). A receiver of a channel, or a `when`, that counts on it waits until the channel is closed or it is asked to stop.

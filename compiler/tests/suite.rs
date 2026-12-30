@@ -170,8 +170,8 @@ fn a_large_file_is_compiled_in_parts() {
     std::fs::remove_dir_all(&work).unwrap();
 }
 
-/// With NEXUS_TASKS set, tasks have stacks of their own and share as many
-/// threads as there are processors (`tasks.c`). A program that waits in every way the library has
+/// Tasks have stacks of their own and share as many threads as there are
+/// processors (`tasks.c`), unless NEXUS_TASKS is 0. A program that waits in every way the library has
 /// prints what it prints with threads, and many tasks that wait are not
 /// many threads.
 #[test]
@@ -181,7 +181,7 @@ fn tasks_that_share_threads_wait_as_threads_do() {
     let expected: String = directives(&std::fs::read_to_string(&file).unwrap(), "expect").iter().map(|line| format!("{line}\n")).collect();
     // One worker, two, and one for each processor.
     for workers in ["1", "2", ""] {
-        let output = Command::new(env!("CARGO_BIN_EXE_nexus")).arg("run").arg(&file).env("NEXUS_LEAK_CHECK", "1").env("NEXUS_TASKS", "1").env("NEXUS_TASK_WORKERS", workers).output().unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_nexus")).arg("run").arg(&file).env("NEXUS_LEAK_CHECK", "1").env_remove("NEXUS_TASKS").env("NEXUS_TASK_WORKERS", workers).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{}", String::from_utf8_lossy(&output.stderr));
         assert!(output.status.success());
     }
@@ -191,17 +191,29 @@ fn tasks_that_share_threads_wait_as_threads_do() {
     let scratch = std::env::temp_dir().join(format!("nexus-tasks-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
-    let program = "import \"std/task\"\nimport \"std/time\"\n\nfn nap(n: i32) {\n    time.sleep(3 * time.SECOND)\n}\n\nfn main() {\n    let group = task.group()\n    for i in 0..500 { assert(task.start_with(&group, i, nap)) }\n    task.wait(&group)\n}\n";
+    let program = "import \"std/os\"\nimport \"std/task\"\nimport \"std/time\"\n\nfn nap(n: i32) {\n    time.sleep(3 * time.SECOND)\n}\n\nfn main() {\n    let group = task.group()\n    let count = match string_to_int(&os.env_or(\"NAPS\", \"\")) {\n        Option.Some(count) => count as i32,\n        Option.None => 0,\n    }\n    for i in 0..count { assert(task.start_with(&group, i, nap)) }\n    task.wait(&group)\n}\n";
     std::fs::write(scratch.join("many.nx"), program).unwrap();
     let built = Command::new(env!("CARGO_BIN_EXE_nexus")).args(["build", "many.nx", "-o", "many"]).current_dir(&scratch).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    let mut child = Command::new(scratch.join("many")).env("NEXUS_TASKS", "1").env("NEXUS_TASK_WORKERS", "4").spawn().unwrap();
-    // All are asleep long before this, and awake again long after.
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-    let threads = threads_of(child.id());
-    assert!(child.wait().unwrap().success());
+    let napping = |tasks: Option<&str>, naps: &str| {
+        let mut command = Command::new(scratch.join("many"));
+        match tasks {
+            Some(tasks) => command.env("NEXUS_TASKS", tasks),
+            None => command.env_remove("NEXUS_TASKS"),
+        };
+        let mut child = command.env("NEXUS_TASK_WORKERS", "4").env("NAPS", naps).spawn().unwrap();
+        // All are asleep long before this, and awake again long after.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let threads = threads_of(child.id());
+        assert!(child.wait().unwrap().success());
+        threads
+    };
     // The first thread, the one that watches, and the workers.
+    let threads = napping(None, "500");
     assert!((2..10).contains(&threads), "500 tasks that wait run on {threads} threads");
+    // And the way back: each task a thread, and the first.
+    let threads = napping(Some("0"), "20");
+    assert_eq!(threads, 21, "with NEXUS_TASKS=0, 20 tasks run on {threads} threads");
 
     // Tasks that compute, or block in C, do not stop the others, and none
     // of many that ask for one lock is forgotten in the line.
@@ -211,7 +223,7 @@ fn tasks_that_share_threads_wait_as_threads_do() {
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
         let expected: String = directives(&std::fs::read_to_string(&file).unwrap(), "expect").iter().map(|line| format!("{line}\n")).collect();
         for workers in ["2", ""] {
-            let output = Command::new(scratch.join(name)).env("NEXUS_LEAK_CHECK", "1").env("NEXUS_TASKS", "1").env("NEXUS_TASK_WORKERS", workers).output().unwrap();
+            let output = Command::new(scratch.join(name)).env("NEXUS_LEAK_CHECK", "1").env_remove("NEXUS_TASKS").env("NEXUS_TASK_WORKERS", workers).output().unwrap();
             assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{}", String::from_utf8_lossy(&output.stderr));
             assert!(output.status.success());
         }
@@ -227,7 +239,7 @@ fn tasks_that_share_threads_wait_as_threads_do() {
     // a lock, or wake, only if they share one thread.
     let ordered = |line: &&str| !line.contains("order");
     for workers in ["1", "2", ""] {
-        let output = Command::new("sh").args(["-c", "ulimit -n 64 && exec ./turns"]).current_dir(&scratch).env("NEXUS_LEAK_CHECK", "1").env("NEXUS_TASKS", "1").env("NEXUS_TASK_WORKERS", workers).output().unwrap();
+        let output = Command::new("sh").args(["-c", "ulimit -n 64 && exec ./turns"]).current_dir(&scratch).env("NEXUS_LEAK_CHECK", "1").env_remove("NEXUS_TASKS").env("NEXUS_TASK_WORKERS", workers).output().unwrap();
         let (printed, errors) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
         if workers == "1" {
             assert_eq!(printed, expected, "{errors}");
@@ -246,7 +258,7 @@ fn tasks_that_share_threads_wait_as_threads_do() {
         let file = root.join("tests/tasks/long_line.nx");
         let built = Command::new(env!("CARGO_BIN_EXE_nexus")).arg("build").arg(&file).args(["-o", "line"]).current_dir(&scratch).output().unwrap();
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-        let output = Command::new(scratch.join("line")).env("NEXUS_TASKS", "1").output().unwrap();
+        let output = Command::new(scratch.join("line")).env_remove("NEXUS_TASKS").output().unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout), "the line for the lock emptied at once\n", "{}", String::from_utf8_lossy(&output.stderr));
     }
     std::fs::remove_dir_all(&scratch).unwrap();
@@ -1350,7 +1362,7 @@ fn grpc_example_says_its_status_after_the_answer() {
     let _ = std::fs::remove_file(&exe);
 }
 
-/// With NEXUS_TASKS all handlers share a few threads. Clients that ask again
+/// All handlers share a few threads. Clients that ask again
 /// as soon as they are answered keep it busy without end, and still no
 /// connection takes the turns of the others: a task that went on as long
 /// as there was something to do once left most of them without a single
@@ -1399,7 +1411,7 @@ fn connections_get_their_turn_when_handlers_share_a_thread() {
     // and wait in the queue of the server; and many at a time, whose
     // handlers are called by the thread that has read them.
     for (path, connections, at_once) in [("/long", 64, 1), ("/short", 200, 10)] {
-        let mut server = Stopped(Command::new(&exe).env("NEXUS_TASKS", "1").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
+        let mut server = Stopped(Command::new(&exe).env_remove("NEXUS_TASKS").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
         let mut line = String::new();
         BufReader::new(server.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
         let port: u16 = line.trim().parse().unwrap();

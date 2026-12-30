@@ -6,10 +6,10 @@
 #
 #   scripts/test-h2spec.sh       build, serve, test, stop
 #
-# It runs four times: without TLS and with it, with threads and with
-# `NEXUS_TASKS` set. `NEXUS` names
-# the compiler; without it, `target/release/nexus` of this repository is
-# built. What h2spec found is left in target/h2spec.
+# It runs four times: without TLS and with it, with tasks that share
+# threads and, with `NEXUS_TASKS=0`, with a thread for each task. `NEXUS`
+# names the compiler; without it, `target/release/nexus` of this
+# repository is built. What h2spec found is left in target/h2spec.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -68,7 +68,7 @@ test_server() {
     local scheme=$1 tasks=$2 url="$1://localhost:$port"
     local log="$out/h2spec-$scheme$tasks.log"
     echo "== h2spec, $scheme, NEXUS_TASKS='$tasks'"
-    if [ -n "$tasks" ]; then export NEXUS_TASKS=1; else unset NEXUS_TASKS; fi
+    if [ -n "$tasks" ]; then export NEXUS_TASKS="$tasks"; else unset NEXUS_TASKS; fi
     if [ "$scheme" = https ]; then
         two=(--cacert "$CERT" --http2)
         one=(--cacert "$CERT" --http1.1)
@@ -112,6 +112,6 @@ test_server() {
     server=""
 }
 for scheme in http https; do
-    for tasks in "" 1; do test_server "$scheme" "$tasks"; done
+    for tasks in "" 0; do test_server "$scheme" "$tasks"; done
 done
 exit "$failed"

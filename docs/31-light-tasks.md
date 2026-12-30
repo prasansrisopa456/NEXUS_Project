@@ -1,6 +1,6 @@
 # 31 — Tasks that cost little
 
-**Status:** stages 1 to 3 of section 7 are built (2026-12-28 to 30) and are not the default: a task is a thread unless the environment variable `NEXUS_TASKS` is set. The kill criterion (section 8) was measured after stage 3 and is met. Whether the tasks stay, and whether they become the default (stage 4), is for the owner to decide. The design was written on the first of these days and rests on a prototype (section 2); what the stages are as built is in sections 7.1 to 7.3. This is the second item of milestone M11 of `24-production-plan.md`; the first, threads that are kept, is built (`25-concurrency-threads.md`, section 3).
+**Status:** built, all four stages of section 7 (2026-12-28 to 30), and the default: tasks share a few threads unless the environment variable `NEXUS_TASKS` is `0`, which gives each a thread of its own, as before. The kill criterion (section 8) was measured after stage 3 and is met. The design was written on the first of these days and rests on a prototype (section 2); what the stages are as built is in sections 7.1 to 7.4. Sections 1 to 7.3 were written while threads were the default; "with `NEXUS_TASKS`" means there what is the default now. This is the second item of milestone M11 of `24-production-plan.md`; the first, threads that are kept, is built (`25-concurrency-threads.md`, section 3).
 
 ## 1. What there is with threads
 
@@ -89,7 +89,7 @@ Each ends with the whole suite, the address and thread sanitizers, and on both L
 1. **Built.** The switch for arm64 and x86-64, stacks with guards, what a thread keeps moved into a task, one worker, and every wait of the library putting its task down: sockets, time, locks, conditions, groups, channels. Threads stay the default; an environment variable runs the tests with tasks. The first form of this section had the waits in stage 2. With one worker, a task that waits for what a queued task is to do would then never go on, and the tests could not have been run with tasks.
 2. **Built.** What the waits cost with many tasks: the poller of the system (`kqueue` or `epoll`) in place of `poll`, times that are not searched one by one, and waking only the tasks that a request to stop or a change is for.
 3. **Built.** Several workers and the thread that watches them. The measurement of section 8 was made after it.
-4. Tasks become the default, and `serve_turns` uses them for its loop too. The measurement of HTTP/2 (`33-http2.md`, section 8) speaks for it: with threads, a server on 4 processors let some of 1,000 connections that opened together wait for 1.5 s, and with tasks for no more than 7 ms; and a gRPC server with 512 open calls answers 3 to 5 times as much with tasks. Against it: with small requests on 4 processors, tasks answered 13 to 27% fewer in most cases.
+4. **Built**, but for the loop, which was measured and stays where it was (section 7.4). Tasks become the default, and `serve_turns` uses them for its loop too. The measurement of HTTP/2 (`33-http2.md`, section 8) speaks for it: with threads, a server on 4 processors let some of 1,000 connections that opened together wait for 1.5 s, and with tasks for no more than 7 ms; and a gRPC server with 512 open calls answers 3 to 5 times as much with tasks. Against it: with small requests on 4 processors, tasks answered 13 to 27% fewer in most cases.
 
 ### 7.1 Stage 1 as built
 
@@ -171,6 +171,32 @@ ThreadSanitizer is told that a worker and its tasks are not in order with each o
 
 **What stage 3 leaves:** a change to a channel still wakes every task that waits for it; a name lookup, a file, and SQLite hold a worker for as long as they take, and get the others another after 10 ms; the loop of `serve_turns` is a thread of its own if `main` calls it. A program that starts more tasks that compute than there are processors gets as many threads, up to 256.
 
+### 7.4 Stage 4 as built
+
+- **The default.** A program uses tasks when `NEXUS_TASKS` is unset or anything but `0`. With `0` each task is a thread, by the code that was there before stage 1. On a system or a processor other than macOS and Linux on arm64 and x86-64, tasks are threads whatever the variable says.
+- **What a program may notice.** After a wait a task may be on another thread, so a C library that keeps something for each thread must not be left in the middle by a wait. `main` stays on the first thread. This is in `std/README.md`, with the way back.
+- **The checks have changed sides.** `cargo test` runs with tasks, and CI runs it a second time with `NEXUS_TASKS=0`. The scripts for h2spec and gRPC run both ways too.
+
+**The loop of `serve_turns` stays on the thread that calls it.** The plan was to put it on a task. Measured on Linux arm64 in Docker, `examples/http` and `examples/http2`, `h2load`, one request at a time on each connection, 3 runs, thousands of requests a second:
+
+| | threads | tasks, loop on `main` | tasks, loop on a task |
+|---|---:|---:|---:|
+| 4 processors, HTTP/2, 16 connections | 342 to 348 | 250 | 246 to 255 |
+| 4 processors, HTTP/2, 256 connections | 323 | 282 | 282 |
+| 4 processors, HTTP/2, 1,000 connections | 325 | 283 | 283 |
+| the same, the longest wait | 1,067 to 1,246 ms | 6 to 7 ms | 36 to 46 ms |
+| 4 processors, HTTP/1.1, 256 connections | 452 | 442 | 430 |
+| 16 processors, HTTP/2, 16 connections | 281 to 310 | 344 to 364 | 329 to 355 |
+| 16 processors, HTTP/2, 256 connections | 705 | 612 | 608 |
+
+On a task it answers no more, and among 1,000 connections the longest wait is six times as long.
+
+**What the new default costs.** Small requests over HTTP/2 on few processors: up to 28% fewer than with threads (first row; 15.2 µs of processor time for each against 11.5). The cause was not looked for. The owner's order is features first and speed after them.
+
+**What it gives**, beside the table and the gRPC numbers of `33-http2.md`: to start a task from another and wait for it takes 1.2 µs on macOS (Apple M4 Max; threads 5.6), and from `main` 6.0 to 6.4 (threads 5.6 to 5.8). `task.map` over 2,000 times 4 short tasks took 48.6 ms on Linux (threads 54.6 to 66), and computing in it is as fast as before. The HTTP server and the service with SQLite of `benchmarks/http.py` and `service.py`, asked from 16 connections on macOS, answer as many requests as with threads, within 4% on connections kept open (2 runs each way, in turns).
+
+**Checked**, with the default and with `NEXUS_TASKS=0`: the whole suite on macOS arm64, Debian 13, and Ubuntu 26.04 (Linux arm64); h2spec and gRPC, with the results of before; the tests of the packages `jwt` and `sqlite`. With the default: the tests against PostgreSQL, MySQL, Redis, and a stand-in for AWS, and the service of `examples/service` while its database restarts. The tests of `task`, `sync`, `net`, HTTP, HTTP/2, WebSocket, and publish and subscribe under AddressSanitizer and ThreadSanitizer, both ways: nothing but the report from inside OpenSSL that section 7.3 describes. With threads it now comes in most runs of the tests of HTTP/2 over TLS (9 of 12, and 8 of 12 before stage 4), and never with what OpenSSL itself does left out (0 of 12).
+
 ## 8. When to give it up
 
 Decided before stage 1, measured after stage 3 on Linux arm64 in Docker, against the threads of the same build:
@@ -204,6 +230,8 @@ On 2026-12-28:
 2. **No checks in the code** (section 4), against the design that Go has, for the numbers of section 2.
 3. **Linux before 6.13:** about 30,000 tasks and no more.
 4. **Stage 1, then look again** before the others.
+
+On 2026-12-30, with the measurements of sections 7.3 and 8 at hand: **stage 4**, tasks as the default.
 
 ## 10. Beside it: a borrow that the tasks of a group hold
 

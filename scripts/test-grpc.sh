@@ -7,7 +7,8 @@
 #
 #   scripts/test-grpc.sh       build, serve, ask, stop
 #
-# It runs with threads and with `NEXUS_TASKS` set. `NEXUS` names the
+# It runs with tasks that share threads and, with `NEXUS_TASKS=0`, with a
+# thread for each task. `NEXUS` names the
 # compiler; without it, `target/release/nexus` of this repository is built.
 set -euo pipefail
 
@@ -40,9 +41,9 @@ docker run --rm --name "$name" -v "$root/tests/grpc:/src:ro" -v "$out:/out" -w /
 timeout=(perl -e 'alarm shift; exec { $ARGV[0] } @ARGV or die')
 
 failed=0
-for tasks in "" 1; do
+for tasks in "" 0; do
     echo "== gRPC, NEXUS_TASKS='$tasks'"
-    if [ -n "$tasks" ]; then export NEXUS_TASKS=1; else unset NEXUS_TASKS; fi
+    if [ -n "$tasks" ]; then export NEXUS_TASKS="$tasks"; else unset NEXUS_TASKS; fi
     PORT="$port" NEXUS_HTTP_CAN_STOP=1 NEXUS_LEAK_CHECK=1 "${timeout[@]}" 200 "$out/server" >"$out/server.log" 2>&1 &
     server=$!
     for _ in $(seq 1 50); do

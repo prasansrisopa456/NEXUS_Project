@@ -1,6 +1,6 @@
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M6 and M8 to M10 are built; of M11 the first item is built, and stages 1 to 3 of 4 of tasks that are not threads, which are off by default; M7 and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M6 and M8 to M11 are built; M7 and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -21,7 +21,7 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 | M8 | A failure that does not end the program | built, reviewed inside the project | a review from outside; what `26-failure-isolation.md`, section 17, still lists as not covered, x86-64 among it |
 | M9 | A connection another task can write to | built, four stages, the measurement among them (`29-waiting-connections.md`) | a review from outside |
 | M10 | WebSocket, publish and subscribe | built, four stages, the measurement among them (`30-websocket-pubsub.md`) | a review from outside |
-| M11 | Tasks that cost little | threads are kept; tasks that are not threads: stages 1 to 3 of 4 built, off unless `NEXUS_TASKS` is set (`31-light-tasks.md`); the kill criterion is met | the owner's decision to keep them, and stage 4, in which they become the default |
+| M11 | Tasks that cost little | built: tasks that share threads are the default, in four stages, and the kill criterion is met; `NEXUS_TASKS=0` gives each task a thread again (`31-light-tasks.md`) | a review from outside; a borrow held by any task of a group, and closures |
 | M12 | Running it, several machines | not started | all of it |
 
 **Next, in the order that the owner gave on 2026-12-30:**
@@ -29,7 +29,7 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 1. M7.
 2. M12.
 
-What is left of M11 waits for the owner's decision. Until M7 is there, a proxy in front speaks HTTP/3 to browsers. The owner put the milestones before the tuning of speed.
+Until M7 is there, a proxy in front speaks HTTP/3 to browsers. The owner put the milestones before the tuning of speed.
 
 **Open beside the milestones.** None of these is code of a milestone, and several can change what the milestones should be.
 
@@ -265,7 +265,7 @@ Done when: a chat server passes the Autobahn test suite, and holds 10,000 client
 
 ### M11 — Tasks that cost little
 
-Today a task is a thread of the system with 8 MB of stack reserved, and every turn of `serve_turns` that has work takes one. An Erlang process is a few kilobytes, and its scheduler takes the processor from one that runs long.
+When this was planned a task was a thread of the system with 8 MB of stack reserved, and every turn of `serve_turns` that had work took one. An Erlang process is a few kilobytes, and its scheduler takes the processor from one that runs long.
 
 - **first, threads that are kept.** Done 2026-12-27: a thread that has done a task waits a second for the next (`25-concurrency-threads.md`, section 3). On Linux in Docker, starting a thread cost 18 microseconds and waking one 10. A connection of its own for each request is now answered 7.5% faster with 21% less processor, which leaves it behind Elixir still; what is left is mostly the system waking threads;
 - **then, tasks that are not threads**: a task that is put down where it waits and taken up again, worker threads with their queues, and a scheduler that no task can hold for ever. This was expected to change how the compiler builds every function that waits; the design gave each task a stack of its own, so it does not. What `extern` C that blocks does to a worker stays a question;
@@ -274,7 +274,7 @@ Today a task is a thread of the system with 8 MB of stack reserved, and every tu
 
 Size: the pool is small. The rest is the largest item of this plan after M7, may fail, and needs its own design document and kill criterion.
 
-The design is `31-light-tasks.md`, 2026-12-28, with measurements of a prototype and a kill criterion. Stages 1 to 3 of its four are built (2026-12-28 to 30) and are off unless `NEXUS_TASKS` is set. The kill criterion was measured after the third and is met (section 8 there).
+The design is `31-light-tasks.md`, 2026-12-28, with measurements of a prototype and a kill criterion. Its four stages are built (2026-12-28 to 30). The kill criterion was measured after the third and is met (section 8 there), and with the fourth, which the owner ordered, tasks are the default.
 
 Done when: 100,000 tasks that each wait on a connection run in one program, and one that computes without waiting does not stop the others.
 

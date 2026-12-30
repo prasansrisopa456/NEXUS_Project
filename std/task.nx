@@ -1,11 +1,12 @@
-// Work on other threads, owned by a group that waits for it.
+// Work beside other work, owned by a group that waits for it.
 //
-// A task is a function with state, made with `bind`, that runs on a
-// thread that runs no other task meanwhile. A thread that has done a
-// task is kept a short while for the next one. Every task belongs to a `Group`, and the group
-// waits for its tasks when it ends, so a task never outlives the
-// function that holds its group: there is no thread that somebody
-// forgot.
+// A task is a function with state, made with `bind`. It has a stack of
+// its own and runs beside the others on a few threads, about one for
+// each processor: while it waits, its thread runs another task. With the
+// environment variable NEXUS_TASKS set to 0, each task has a thread for
+// itself. Every task belongs to a `Group`, and the group waits for its
+// tasks when it ends, so a task never outlives the function that holds
+// its group: there is no task that somebody forgot.
 //
 // What a task can reach is what was moved into its state. The state
 // of a bound function is only read, so two tasks that share state
@@ -207,9 +208,8 @@ fn enter(context: Ptr) {
     sync.with(&core.tally, -1, change)
 }
 
-/// Runs `work` on a thread of its own: one that is kept from a task
-/// before it, or a new one. False if the system gave no thread; `work`
-/// is then not called. It never waits for a thread.
+/// Runs `work` as a task: beside the caller, which goes on at once. False
+/// if the system gave no room for one; `work` is then not called.
 ///
 /// A failed `assert`, an index that names nothing, or any other failure
 /// that `attempt` catches ends the task and not the program; `failed`
@@ -260,8 +260,8 @@ fn keep_running(supervised: &Supervised) {
     }
 }
 
-/// `start`, for work that is run again when it fails: on the same
-/// thread, from its beginning, until a run returns. It is not run again
+/// `start`, for work that is run again when it fails: in the same
+/// task, from its beginning, until a run returns. It is not run again
 /// once it has failed more than `most` times within `within` nanoseconds
 /// (at 0 or less, more than `most` times at all), nor when the group was
 /// asked to stop. The task has then failed, as one of `start` does, and
@@ -307,9 +307,9 @@ fn run_given<S>(given: &Given<S>) {
     work(value)
 }
 
-/// `start`, for work that owns what it is given: `work` is called on
-/// the thread of the task with `value`, which it can change and end. False if
-/// the system gave no thread; `value` is then ended.
+/// `start`, for work that owns what it is given: the task calls `work`
+/// with `value`, which it can change and end. False if the system gave no
+/// room for a task; `value` is then ended.
 pub fn start_with<S>(group: &Group, value: S, work: fn(S)) -> bool {
     start(group, bind(Given { value: holding(value), work: work }, run_given))
 }
@@ -375,8 +375,8 @@ fn run_promise<S, R>(promise: &Promise<S, R>) {
     sync.with(&promise.result, outcome, push_one)
 }
 
-/// Calls `work` with `value` on a thread of its own and keeps what it
-/// returns for `join`. Nothing if the system gave no thread.
+/// Calls `work` with `value` in a task and keeps what it returns for
+/// `join`. Nothing if the system gave no room for a task.
 pub fn spawn<S, R>(group: &Group, value: S, work: fn(S) -> R) -> Option<Task<R>> {
     let none: List<Result<R, Failure>> = list_new()
     let result = shared_new(sync.mutex(none))
@@ -496,9 +496,9 @@ fn work_through<T, S, R>(mapping: &Shared<Mapping<T, S, R>>) {
     alarm.armed = false
 }
 
-/// Calls `work` with `state` and each value of `items`, on up to
-/// `tasks` threads at once, the calling one among them, and gives the
-/// results in the order of the values. It returns when all are done.
+/// Calls `work` with `state` and each value of `items`, in up to `tasks`
+/// tasks at once, the caller counted as one, and gives the results in the
+/// order of the values. It returns when all are done.
 /// `state` is what every call reads; a `work` that must change
 /// something shared finds a `sync.Mutex` or an `Atomic` in it.
 ///
@@ -599,8 +599,8 @@ fn lend_each<T>(lending: &Shared<Lending<T>>) {
 }
 
 /// `map` for a list that stays where it is: calls `work` with `state`
-/// and each element of `items`, which it can change, on up to `tasks`
-/// threads at once, the calling one among them. The list is borrowed
+/// and each element of `items`, which it can change, in up to `tasks`
+/// tasks at once, the caller counted as one. The list is borrowed
 /// and not moved, and it returns when every call has.
 ///
 /// Every element is worked on, also after a request to stop, as in

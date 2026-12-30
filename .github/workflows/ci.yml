@@ -34,10 +34,10 @@ jobs:
           echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig" >> "$GITHUB_ENV"
       - name: Build and test
         run: cargo test
-      # The same tests with tasks that have stacks of their own, which
-      # is not the default yet (docs/31-light-tasks.md).
-      - name: Test with tasks that share threads
-        run: NEXUS_TASKS=1 cargo test
+      # The same tests with a thread for each task, the way back from
+      # tasks that share threads (docs/31-light-tasks.md).
+      - name: Test with a thread for each task
+        run: NEXUS_TASKS=0 cargo test
       # What reads bytes from outside, for a short time: the inputs that
       # failed once are among the first it is given.
       - name: Fuzz

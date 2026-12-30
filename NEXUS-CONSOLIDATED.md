@@ -500,7 +500,7 @@ Post-1.0. The region mechanism is intended to cover these cases as libraries, wi
 
 # 05 — Concurrency and Parallel Execution
 
-> This document is the proposal. What is built is in `25-concurrency-threads.md`: threads owned by a group and asked to stop by it, deadlines, a mutex that owns its value, an atomic number, a channel, connections that wait without a thread, and `task.each`, which lends the elements of a list to several threads. Added since: a task that fails ends alone and can be run again (`26-failure-isolation.md`), and any task can send to a waiting connection, with WebSocket and publish and subscribe on that (`29-waiting-connections.md`, `30-websocket-pubsub.md`). The syntax of section 3 below, `async`, a scheduler of green threads, and actors are not built.
+> This document is the proposal. What is built is in `25-concurrency-threads.md`: tasks owned by a group and asked to stop by it, deadlines, a mutex that owns its value, an atomic number, a channel, connections that wait without a thread, and `task.each`, which lends the elements of a list to several threads. Added since: a task that fails ends alone and can be run again (`26-failure-isolation.md`), and any task can send to a waiting connection, with WebSocket and publish and subscribe on that (`29-waiting-connections.md`, `30-websocket-pubsub.md`). The syntax of section 3 below, `async`, and actors are not built. Tasks share a few threads of the system (`31-light-tasks.md`), without `async`.
 
 ## 1. Model
 
@@ -2309,7 +2309,7 @@ What the first stage left, except the borrow that crosses into a scope. The desi
 **What it showed.**
 
 - **A benchmark found what the tests did not.** One pipe for all the tasks of a group cost 12% of the requests of the server. On macOS, `poll` costs more for every socket that the process holds, so 10,000 parked connections halved the rate until each thread had a `kqueue`.
-- **Not made: a scheduler of green threads.** A handler that waits holds its thread.
+- **Not made: a scheduler of green threads.** A handler that waits holds its thread. (Made since: `31-light-tasks.md`.)
 - **A slow client costs CPU instead of a thread.** A thread is started for every arrival of its bytes. Keeping threads waiting for the next turn was tried, measured, and taken out. (Since then: the third stage.)
 - **Linux found a race that macOS had not:** a socket was watched after the lock under which it was stored had been let go.
 - **A second review found six faults**, the worst a stop time that a sleeping task never learned of. All are fixed; `25-concurrency-threads.md`, section 8, lists them.
@@ -2331,7 +2331,7 @@ Three limits that the second stage recorded. The design and the measurements are
 - **The cost of slow clients was in starting threads.** 1,000 of them cost 6.6 seconds of CPU in 5 before, and 0.3 now.
 - **A review found two faults**: requests that waited for a thread were closed by a stop, and a full read was taken to mean more was behind it.
 - **A test can pass for the wrong reason.** "No connection has a thread" was also true before the threads had started, and an answer of 4 MB could be swallowed whole by the buffers of a connection.
-- **Still not built:** a borrow held by a task of its own, and green threads.
+- **Still not built:** a borrow held by a task of its own. Tasks that share threads were built later (`31-light-tasks.md`).
 
 - Tests: 160 in `std/`, 13 in `packages/jwt`, 23 in `packages/sqlite`. The suite has 266, 553, and 70 programs, and 20 and 15 tests.
 
@@ -2685,7 +2685,7 @@ It prints `Ann is 31`, `4`, and `not a number`.
 | `interface` | `trait`, with `impl Trait for Type`. The methods of a trait are called with a dot, and there are no other methods |
 | `s[a:b]` | `&s[a..b]` |
 
-There is no `go` statement: `std/task` runs a function on another thread, owned by a group that waits for it, and `std/sync` has a mutex, an atomic number, and a channel. Where this text says that the program stops, it speaks of `main`: inside such a task, the failure ends the task and not the program. Packages are named in `nexus.mod` and fetched with `nexus get`. None of that is needed here, and it is not what is being tested.
+There is no `go` statement: `std/task` runs a function beside the others, much as a goroutine, owned by a group that waits for it, and `std/sync` has a mutex, an atomic number, and a channel. Where this text says that the program stops, it speaks of `main`: inside such a task, the failure ends the task and not the program. Packages are named in `nexus.mod` and fetched with `nexus get`. None of that is needed here, and it is not what is being tested.
 
 ## 3. One owner
 
@@ -2964,7 +2964,7 @@ While you work, please write down every point where you stopped for more than a 
 
 # 24 — Plan: the packages a production service needs
 
-**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M6 and M8 to M10 are built; of M11 the first item is built, and stages 1 to 3 of 4 of tasks that are not threads, which are off by default; M7 and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
+**Status:** a plan, written 2026-12-26 at the request of the project owner. M0 to M6 and M8 to M11 are built; M7 and M12 are not started. M8 to M12 were added 2026-12-27, from a comparison with Erlang/Elixir. It names what is missing between the language as it stands and a service that someone could run in production, and the order to build it in. The sizes are estimates by the hand that wrote the compiler, not measurements.
 
 It does not replace `16-roadmap-and-team.md`. It fills in Phases 4 to 6 of that document with the packages by name.
 
@@ -2985,7 +2985,7 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 | M8 | A failure that does not end the program | built, reviewed inside the project | a review from outside; what `26-failure-isolation.md`, section 17, still lists as not covered, x86-64 among it |
 | M9 | A connection another task can write to | built, four stages, the measurement among them (`29-waiting-connections.md`) | a review from outside |
 | M10 | WebSocket, publish and subscribe | built, four stages, the measurement among them (`30-websocket-pubsub.md`) | a review from outside |
-| M11 | Tasks that cost little | threads are kept; tasks that are not threads: stages 1 to 3 of 4 built, off unless `NEXUS_TASKS` is set (`31-light-tasks.md`); the kill criterion is met | the owner's decision to keep them, and stage 4, in which they become the default |
+| M11 | Tasks that cost little | built: tasks that share threads are the default, in four stages, and the kill criterion is met; `NEXUS_TASKS=0` gives each task a thread again (`31-light-tasks.md`) | a review from outside; a borrow held by any task of a group, and closures |
 | M12 | Running it, several machines | not started | all of it |
 
 **Next, in the order that the owner gave on 2026-12-30:**
@@ -2993,7 +2993,7 @@ As of 2026-12-28. "Built" means the code is in this repository and its tests pas
 1. M7.
 2. M12.
 
-What is left of M11 waits for the owner's decision. Until M7 is there, a proxy in front speaks HTTP/3 to browsers. The owner put the milestones before the tuning of speed.
+Until M7 is there, a proxy in front speaks HTTP/3 to browsers. The owner put the milestones before the tuning of speed.
 
 **Open beside the milestones.** None of these is code of a milestone, and several can change what the milestones should be.
 
@@ -3229,7 +3229,7 @@ Done when: a chat server passes the Autobahn test suite, and holds 10,000 client
 
 ### M11 — Tasks that cost little
 
-Today a task is a thread of the system with 8 MB of stack reserved, and every turn of `serve_turns` that has work takes one. An Erlang process is a few kilobytes, and its scheduler takes the processor from one that runs long.
+When this was planned a task was a thread of the system with 8 MB of stack reserved, and every turn of `serve_turns` that had work took one. An Erlang process is a few kilobytes, and its scheduler takes the processor from one that runs long.
 
 - **first, threads that are kept.** Done 2026-12-27: a thread that has done a task waits a second for the next (`25-concurrency-threads.md`, section 3). On Linux in Docker, starting a thread cost 18 microseconds and waking one 10. A connection of its own for each request is now answered 7.5% faster with 21% less processor, which leaves it behind Elixir still; what is left is mostly the system waking threads;
 - **then, tasks that are not threads**: a task that is put down where it waits and taken up again, worker threads with their queues, and a scheduler that no task can hold for ever. This was expected to change how the compiler builds every function that waits; the design gave each task a stack of its own, so it does not. What `extern` C that blocks does to a worker stays a question;
@@ -3238,7 +3238,7 @@ Today a task is a thread of the system with 8 MB of stack reserved, and every tu
 
 Size: the pool is small. The rest is the largest item of this plan after M7, may fail, and needs its own design document and kill criterion.
 
-The design is `31-light-tasks.md`, 2026-12-28, with measurements of a prototype and a kill criterion. Stages 1 to 3 of its four are built (2026-12-28 to 30) and are off unless `NEXUS_TASKS` is set. The kill criterion was measured after the third and is met (section 8 there).
+The design is `31-light-tasks.md`, 2026-12-28, with measurements of a prototype and a kill criterion. Its four stages are built (2026-12-28 to 30). The kill criterion was measured after the third and is met (section 8 there), and with the fourth, which the owner ordered, tasks are the default.
 
 Done when: 100,000 tasks that each wait on a connection run in one program, and one that computes without waiting does not stop the others.
 
@@ -3343,7 +3343,7 @@ M0 to M3 are work for one person: on the order of 10,000 lines of NEXUS, most of
 
 # 25 — Concurrency: threads, stopping, and connections without a thread
 
-Status: built in three stages. This is the design of milestone M4 of `24-production-plan.md` as far as it went, what was checked, and what is left. `05-concurrency.md` is the proposal it started from.
+Status: built in three stages. Since 2026-12-30 a task is no longer a thread unless `NEXUS_TASKS=0` is set (`31-light-tasks.md`); what this document says of threads is how it was built and measured, and the rules for what crosses from one to another are the same for tasks. This is the design of milestone M4 of `24-production-plan.md` as far as it went, what was checked, and what is left. `05-concurrency.md` is the proposal it started from.
 
 ## 1. What this stage is, and what it is not
 
@@ -3502,7 +3502,7 @@ A turn says what is to become of the connection: `Wait`, `WaitUntil(time)`, `Wai
 
 **Since M9 and M10.** A message posted to the mailbox of a connection also gives it a turn, and HTTP can send an answer in parts without a thread (`29-waiting-connections.md`). HTTP can hand a connection to another protocol, such as WebSocket. A connection that the loop closes, for its time or for `net.stop`, is dropped on a thread, and after `net.stop` one that comes to wait to read is closed (`30-websocket-pubsub.md`, sections 3 and 5).
 
-This is not a scheduler of green threads. A handler that waits, for a database or another server, holds its thread while it does. What is taken away is the cost of the connections that say nothing, or say or take it slowly.
+This is not a scheduler of green threads, which came later (`31-light-tasks.md`). In this stage a handler that waits, for a database or another server, holds its thread while it does. What is taken away is the cost of the connections that say nothing, or say or take it slowly.
 
 **What the first shape cost, and what changed.** In the second stage the loop did nothing but start a task for every arrival, and a thread wrote its answer until the client had taken it. Measured on an Apple M4 Max, one run each:
 
@@ -3600,7 +3600,7 @@ A second, softer criterion: if a server written this way is slower than the one 
 ## 10. What is left, and why it waits
 
 - **More than one element for each borrower.** `each` lends elements one by one. Two tasks that each work on a half of one list, as two slices, still cannot be written: a part of a list can only be read, not lent with `&mut`, and `start` takes owned values. A borrow held by any task of a group, as `std::thread::scope` of Rust allows, needs the checker to know that a group ends before a borrow does.
-- **Tasks that are not threads.** A handler that waits holds its thread. Ending that needs a task that can be put down and taken up again in the middle of a function, which changes how the compiler builds every function that waits.
+- **Tasks that are not threads.** Done since, with M11: `31-light-tasks.md`.
 - **Closures.** `work` gets what it needs from outside as one argument, moved in. Three values need a struct. This is the cost of having no closures, and it is paid at every `with`.
 - **Deadlock.** Two mutexes taken in two orders wait for ever, and nothing checks it. Go and Rust do not either.
 - **A wait that a failed task was to end.** A task that fails ends alone (`26-failure-isolation.md`). A receiver of a channel, or a `when`, that counts on it waits until the channel is closed or it is asked to stop.
@@ -4095,7 +4095,7 @@ Each ends with something that runs, and each is removed by deleting what it adde
 
 ## 10. Order against the plan, and open questions
 
-This work is not in `24-production-plan.md`. When this was written, M8 was part built. Today M6 and M8 to M10 are built, M11 has its first item and three of the four stages of its second, and M7 and M12 are not started. Proposed: N0 to N2 next, which are small beside M11 and give the language a user that does numeric work.
+This work is not in `24-production-plan.md`. When this was written, M8 was part built. Today M6 and M8 to M11 are built, and M7 and M12 are not started. Proposed: N0 to N2 next, which are small beside M11 and give the language a user that does numeric work.
 
 1. Is the order above accepted, or does NCI come before or after the whole plan?
 2. Is the first learner to stay small and written in NEXUS (proposed), or is a neural network trained outside needed from the start?
@@ -4705,7 +4705,7 @@ Added 2026-12-28, so that a NEXUS program can connect to another server this way
 
 # 31 — Tasks that cost little
 
-**Status:** stages 1 to 3 of section 7 are built (2026-12-28 to 30) and are not the default: a task is a thread unless the environment variable `NEXUS_TASKS` is set. The kill criterion (section 8) was measured after stage 3 and is met. Whether the tasks stay, and whether they become the default (stage 4), is for the owner to decide. The design was written on the first of these days and rests on a prototype (section 2); what the stages are as built is in sections 7.1 to 7.3. This is the second item of milestone M11 of `24-production-plan.md`; the first, threads that are kept, is built (`25-concurrency-threads.md`, section 3).
+**Status:** built, all four stages of section 7 (2026-12-28 to 30), and the default: tasks share a few threads unless the environment variable `NEXUS_TASKS` is `0`, which gives each a thread of its own, as before. The kill criterion (section 8) was measured after stage 3 and is met. The design was written on the first of these days and rests on a prototype (section 2); what the stages are as built is in sections 7.1 to 7.4. Sections 1 to 7.3 were written while threads were the default; "with `NEXUS_TASKS`" means there what is the default now. This is the second item of milestone M11 of `24-production-plan.md`; the first, threads that are kept, is built (`25-concurrency-threads.md`, section 3).
 
 ## 1. What there is with threads
 
@@ -4794,7 +4794,7 @@ Each ends with the whole suite, the address and thread sanitizers, and on both L
 1. **Built.** The switch for arm64 and x86-64, stacks with guards, what a thread keeps moved into a task, one worker, and every wait of the library putting its task down: sockets, time, locks, conditions, groups, channels. Threads stay the default; an environment variable runs the tests with tasks. The first form of this section had the waits in stage 2. With one worker, a task that waits for what a queued task is to do would then never go on, and the tests could not have been run with tasks.
 2. **Built.** What the waits cost with many tasks: the poller of the system (`kqueue` or `epoll`) in place of `poll`, times that are not searched one by one, and waking only the tasks that a request to stop or a change is for.
 3. **Built.** Several workers and the thread that watches them. The measurement of section 8 was made after it.
-4. Tasks become the default, and `serve_turns` uses them for its loop too. The measurement of HTTP/2 (`33-http2.md`, section 8) speaks for it: with threads, a server on 4 processors let some of 1,000 connections that opened together wait for 1.5 s, and with tasks for no more than 7 ms; and a gRPC server with 512 open calls answers 3 to 5 times as much with tasks. Against it: with small requests on 4 processors, tasks answered 13 to 27% fewer in most cases.
+4. **Built**, but for the loop, which was measured and stays where it was (section 7.4). Tasks become the default, and `serve_turns` uses them for its loop too. The measurement of HTTP/2 (`33-http2.md`, section 8) speaks for it: with threads, a server on 4 processors let some of 1,000 connections that opened together wait for 1.5 s, and with tasks for no more than 7 ms; and a gRPC server with 512 open calls answers 3 to 5 times as much with tasks. Against it: with small requests on 4 processors, tasks answered 13 to 27% fewer in most cases.
 
 ### 7.1 Stage 1 as built
 
@@ -4876,6 +4876,32 @@ ThreadSanitizer is told that a worker and its tasks are not in order with each o
 
 **What stage 3 leaves:** a change to a channel still wakes every task that waits for it; a name lookup, a file, and SQLite hold a worker for as long as they take, and get the others another after 10 ms; the loop of `serve_turns` is a thread of its own if `main` calls it. A program that starts more tasks that compute than there are processors gets as many threads, up to 256.
 
+### 7.4 Stage 4 as built
+
+- **The default.** A program uses tasks when `NEXUS_TASKS` is unset or anything but `0`. With `0` each task is a thread, by the code that was there before stage 1. On a system or a processor other than macOS and Linux on arm64 and x86-64, tasks are threads whatever the variable says.
+- **What a program may notice.** After a wait a task may be on another thread, so a C library that keeps something for each thread must not be left in the middle by a wait. `main` stays on the first thread. This is in `std/README.md`, with the way back.
+- **The checks have changed sides.** `cargo test` runs with tasks, and CI runs it a second time with `NEXUS_TASKS=0`. The scripts for h2spec and gRPC run both ways too.
+
+**The loop of `serve_turns` stays on the thread that calls it.** The plan was to put it on a task. Measured on Linux arm64 in Docker, `examples/http` and `examples/http2`, `h2load`, one request at a time on each connection, 3 runs, thousands of requests a second:
+
+| | threads | tasks, loop on `main` | tasks, loop on a task |
+|---|---:|---:|---:|
+| 4 processors, HTTP/2, 16 connections | 342 to 348 | 250 | 246 to 255 |
+| 4 processors, HTTP/2, 256 connections | 323 | 282 | 282 |
+| 4 processors, HTTP/2, 1,000 connections | 325 | 283 | 283 |
+| the same, the longest wait | 1,067 to 1,246 ms | 6 to 7 ms | 36 to 46 ms |
+| 4 processors, HTTP/1.1, 256 connections | 452 | 442 | 430 |
+| 16 processors, HTTP/2, 16 connections | 281 to 310 | 344 to 364 | 329 to 355 |
+| 16 processors, HTTP/2, 256 connections | 705 | 612 | 608 |
+
+On a task it answers no more, and among 1,000 connections the longest wait is six times as long.
+
+**What the new default costs.** Small requests over HTTP/2 on few processors: up to 28% fewer than with threads (first row; 15.2 µs of processor time for each against 11.5). The cause was not looked for. The owner's order is features first and speed after them.
+
+**What it gives**, beside the table and the gRPC numbers of `33-http2.md`: to start a task from another and wait for it takes 1.2 µs on macOS (Apple M4 Max; threads 5.6), and from `main` 6.0 to 6.4 (threads 5.6 to 5.8). `task.map` over 2,000 times 4 short tasks took 48.6 ms on Linux (threads 54.6 to 66), and computing in it is as fast as before. The HTTP server and the service with SQLite of `benchmarks/http.py` and `service.py`, asked from 16 connections on macOS, answer as many requests as with threads, within 4% on connections kept open (2 runs each way, in turns).
+
+**Checked**, with the default and with `NEXUS_TASKS=0`: the whole suite on macOS arm64, Debian 13, and Ubuntu 26.04 (Linux arm64); h2spec and gRPC, with the results of before; the tests of the packages `jwt` and `sqlite`. With the default: the tests against PostgreSQL, MySQL, Redis, and a stand-in for AWS, and the service of `examples/service` while its database restarts. The tests of `task`, `sync`, `net`, HTTP, HTTP/2, WebSocket, and publish and subscribe under AddressSanitizer and ThreadSanitizer, both ways: nothing but the report from inside OpenSSL that section 7.3 describes. With threads it now comes in most runs of the tests of HTTP/2 over TLS (9 of 12, and 8 of 12 before stage 4), and never with what OpenSSL itself does left out (0 of 12).
+
 ## 8. When to give it up
 
 Decided before stage 1, measured after stage 3 on Linux arm64 in Docker, against the threads of the same build:
@@ -4910,6 +4936,8 @@ On 2026-12-28:
 3. **Linux before 6.13:** about 30,000 tasks and no more.
 4. **Stage 1, then look again** before the others.
 
+On 2026-12-30, with the measurements of sections 7.3 and 8 at hand: **stage 4**, tasks as the default.
+
 ## 10. Beside it: a borrow that the tasks of a group hold
 
 M4 left open that `task.start` takes owned values only (`25-concurrency-threads.md`, section 10). This does not need light tasks and is not part of the stages above.
@@ -4924,7 +4952,7 @@ A real handler on a task, and how much stack it uses: the 5.2 KB are for 2 KB of
 
 # NEXUS — HTTP/2
 
-Status: built, five stages, 2026-12-29 and 2026-12-30: `std/net/http2`, a server that takes the handlers of `std/net/http` and answers HTTP/2 and HTTP/1.1 on one port; `std/net/https2`, the same over TLS, which browsers speak; what gRPC needs of a server, a body that is read as it comes and header fields after the body of an answer; and a client, over TLS and without it. This is M6 in `24-production-plan.md`. The frames are read and written by the C library nghttp2, which the owner chose over writing the protocol. Sections 1 to 6 say what it is and why; section 7 what was checked, with the result of h2spec; section 8 its speed beside Go and beside HTTP/1.1, and where the time goes; section 9 the stages; section 10 what it does not do.
+Status: built, five stages, 2026-12-29 and 2026-12-30: `std/net/http2`, a server that takes the handlers of `std/net/http` and answers HTTP/2 and HTTP/1.1 on one port; `std/net/https2`, the same over TLS, which browsers speak; what gRPC needs of a server, a body that is read as it comes and header fields after the body of an answer; and a client, over TLS and without it. This is M6 in `24-production-plan.md`. The frames are read and written by the C library nghttp2, which the owner chose over writing the protocol. Sections 1 to 6 say what it is and why; section 7 what was checked, with the result of h2spec; section 8 its speed beside Go and beside HTTP/1.1, and where the time goes; section 9 the stages; section 10 what it does not do. The measurements were made while a task was a thread unless `NEXUS_TASKS` was set. Since then tasks that share threads are the default (`31-light-tasks.md`): what is said here of `NEXUS_TASKS` is what a program does now, and what is said of threads is what it does with `NEXUS_TASKS=0`.
 
 ## 1. What is missing without it
 
@@ -5045,7 +5073,7 @@ An error says whether the server has done nothing with the request (`http2.untou
 
 nghttp2 is the library that curl and the HTTP/2 of Apache use. It keeps the states of the streams, HPACK, and flow control, which is where a first version of our own would have its faults. What it costs is a library to install: a program that imports `std/net/http2` needs nghttp2 with its header and `pkg-config` to build, and no other program does.
 
-It is used in memory: bytes go in (`nghttp2_session_mem_recv`) and bytes come out (`nghttp2_session_mem_send`). It never sees a socket, never waits, and starts no thread. So the waits are those of `std/net`, a connection waits as one of HTTP/1.1 does, and all of it works the same with `NEXUS_TASKS` set, where a C call that blocks holds the thread of other tasks.
+It is used in memory: bytes go in (`nghttp2_session_mem_recv`) and bytes come out (`nghttp2_session_mem_send`). It never sees a socket, never waits, and starts no thread. So the waits are those of `std/net`, a connection waits as one of HTTP/1.1 does, and all of it works the same with tasks that share threads, where a C call that blocks holds the thread of other tasks.
 
 | Where | What |
 |---|---|
@@ -5078,7 +5106,7 @@ What comes of an early body goes into a buffer between the connection and the re
 
 **Quick handlers cost no second thread.** The thread that has read requests lets go of the connection (`Turn.Beside` of `std/net`), calls their handlers one after the other, takes the connection back, and writes all the answers at once. If it is not back within a millisecond or two, the loop takes the connection: each request that no handler has yet gets a task of its own, and the connection reads and writes on. So a slow handler delays the other requests of its connection by a millisecond or two, and those of other connections not at all: a quick request that came 300 times right behind one of 10 ms was answered after 0.3 ms (median), 1 ms (99 of 100), and 4.3 ms at worst. While most handlers of a connection take longer than a millisecond, the thread is not tried first, and each request has a task at once.
 
-**The queue.** There are never more handlers at once than `handlers`, those on the threads of connections among them. What goes beyond that waits in one queue for the whole server, and whoever has answered takes the next request from it. With `NEXUS_TASKS`, where tasks share a few threads, one that has called handlers for a millisecond lets the others run before the next. A request whose client goes, or resets it, before its turn came leaves the queue with its body at that moment.
+**The queue.** There are never more handlers at once than `handlers`, those on the threads of connections among them. What goes beyond that waits in one queue for the whole server, and whoever has answered takes the next request from it. Where tasks share a few threads, one that has called handlers for a millisecond lets the others run before the next. A request whose client goes, or resets it, before its turn came leaves the queue with its body at that moment.
 
 **An answer** goes into a list of the connection. If the connection has gone on without the thread, an empty message to its mailbox wakes it. No thread waits for a handler.
 
@@ -5169,7 +5197,7 @@ The server of HTTP/1.1 does what it did, and its speed did not change: 306,000 r
 
 ## 7. What was checked
 
-**h2spec** 2.6.0 (`scripts/test-h2spec.sh`, which CI runs on Linux, without TLS and with it, with threads and with `NEXUS_TASKS`) has 146 cases. Over TLS, and in stage 1 also without it:
+**h2spec** 2.6.0 (`scripts/test-h2spec.sh`, which CI runs on Linux, without TLS and with it, with tasks that share threads and with `NEXUS_TASKS=0`) has 146 cases. Over TLS, and in stage 1 also without it:
 
 | nghttp2 | Where | Passed | Failed |
 |---|---|---:|---|
@@ -5193,7 +5221,7 @@ The first run had 9 failures; the other 7 were frames after the end of a stream,
 
 Over TLS (`std/net/https2_test.nx`, 5): each list of protocols that a client may offer, and none; three ciphers of TLS 1.2, one of them ruled out; bodies longer than a record in both versions; a WebSocket on the same port; the time of a handshake, quiet connections without a thread, and a stop.
 
-One more test is in `cargo test` (`connections_get_their_turn_when_handlers_share_a_thread`): clients that never stop asking a server with `NEXUS_TASKS`, where a task that did not let go of its thread once left 62 of 64 connections without an answer.
+One more test is in `cargo test` (`connections_get_their_turn_when_handlers_share_a_thread`): clients that never stop asking a server whose tasks share a thread, where a task that did not let go of its thread once left 62 of 64 connections without an answer.
 
 **The tests of the client** (`std/net/http2_client_test.nx`, 24) ask the server of this module and one that is written there frame by frame, so that it can be a bad one. With the first: whole answers and what a request has in it; bodies of 5 MB both ways; 1,000 requests of 40 tasks on one connection that takes 8 at once; a call where both sides talk; times; a connection that goes quiet, a server that stops and starts again, and a client that ends while calls wait. With the second: requests that are refused, reset, or cut, and which of them are sent again; `GOAWAY` with a request before and one after the last; header fields that are too long; floods; seven answers that break the protocol; `103`; an answer before the body is sent; a server that says nothing; `PING`; calls that are let go; and the windows in both directions. Three more are over TLS (`https2_test.nx`): one connection for all, a certificate that nobody has signed, and a server that has only HTTP/1.1.
 
@@ -5201,7 +5229,7 @@ They found three faults: requests that waited to the end of their time after the
 
 They pass with the leak check, with AddressSanitizer, and with ThreadSanitizer, each with threads and with `NEXUS_TASKS`, on Linux arm64 (with TLS, ThreadSanitizer reports a race inside `libcrypto`, which is not built with it, when two threads make TLS contexts at the same time; with what OpenSSL itself does left out it reported nothing in 8 runs of 8); on macOS arm64 the sanitizers ran for stage 1, and the leak check for both. nghttp2 itself is not built with the sanitizers. On x86-64 they had not run when this was written; CI does.
 
-**gRPC** (`scripts/test-grpc.sh`, which CI runs on Linux, with threads and with `NEXUS_TASKS`): `examples/http2/grpc.nx` against version 1.86.0 of the gRPC library of Go, which nobody of this project wrote. The four kinds of calls, empty messages and one of 3 MB; one of 5 MB, which is refused with its status; a method that is not there; 10,000 messages one way, 100 MB each way in one call, 360 calls at once on 4 connections; calls that are given up and calls with a deadline; a call that is not read beside others that are; and a server that stops while calls run. All of it is as the library expects. h2spec has the same result with every request early as with none.
+**gRPC** (`scripts/test-grpc.sh`, which CI runs on Linux, with tasks that share threads and with `NEXUS_TASKS=0`): `examples/http2/grpc.nx` against version 1.86.0 of the gRPC library of Go, which nobody of this project wrote. The four kinds of calls, empty messages and one of 3 MB; one of 5 MB, which is refused with its status; a method that is not there; 10,000 messages one way, 100 MB each way in one call, 360 calls at once on 4 connections; calls that are given up and calls with a deadline; a call that is not read beside others that are; and a server that stops while calls run. All of it is as the library expects. h2spec has the same result with every request early as with none.
 
 **The client against servers of Go** (the same script; `tests/grpc/client.nx` and `tests/grpc/server`): the gRPC library, with the four kinds of calls and what is said above of the server, 300 calls at once on one connection, 200 that are let go, and one that is not read beside others; and `net/http` over TLS and without it, with bodies of 5 and 10 MB, header fields after a body, `HEAD`, an answer before the body is sent, `103`, an answer that is cut, 400 requests at once where Go takes 250, and 400 to a server that ends its connection after every answer. In that last one, with 20 tasks at once, one request of 8,000 used up its ten tries and got the error that says that it may be sent again; the script has 8 tasks. Four sites of the web, with OpenSSL and the roots of the system, answered over HTTP/2 too.
 
@@ -5252,7 +5280,7 @@ The work is not the same: the library of Go reads and writes protobuf, and NEXUS
 - *gRPC with threads.* Every open call is a thread, and at 512 calls the server does 16 to 27% of what Go does. With `NEXUS_TASKS` it is 46 to 141%.
 - *gRPC messages at 512 calls* are the one place where the server with tasks is far behind, at 0.46x, although it takes less processor time for a message than Go (3.7 and 4.4 µs). So it is held up by something else, which was not looked for.
 - *A gRPC call by the client* takes 23 to 33 µs of processor time with tasks and 7.6 to 22 in Go.
-- *Few processors and many connections at once, with threads.* With the server on 4 processors and 1,000 connections that open together, the longest wait was 1.5 s, and 0.5 s with 256 connections of 32 requests; Go had 21 and 186 ms, and `NEXUS_TASKS` 7 and 9. HTTP/1.1 has it too (0.9 to 1.4 s). It does not come with 16 processors (19 ms). The slowest requests are those from the time when the connections open: 600 to 1,000 threads, each with a connection whose client goes on asking, share the processors with the one thread that takes new connections. That is the likely cause. Threads that do not wait for the next request once there are many of them were tried: with 4 of them for each processor the longest wait was 19 to 31 ms, but the 99th of 100 went from 5 to 17 to 28 ms and there were 9 to 20% fewer requests, and with 16 the 99th was 65 to 125 ms. So it was not taken. Tasks as the default, stage 4 of `31-light-tasks.md`, would end this.
+- *Few processors and many connections at once, with threads.* With the server on 4 processors and 1,000 connections that open together, the longest wait was 1.5 s, and 0.5 s with 256 connections of 32 requests; Go had 21 and 186 ms, and `NEXUS_TASKS` 7 and 9. HTTP/1.1 has it too (0.9 to 1.4 s). It does not come with 16 processors (19 ms). The slowest requests are those from the time when the connections open: 600 to 1,000 threads, each with a connection whose client goes on asking, share the processors with the one thread that takes new connections. That is the likely cause. Threads that do not wait for the next request once there are many of them were tried: with 4 of them for each processor the longest wait was 19 to 31 ms, but the 99th of 100 went from 5 to 17 to 28 ms and there were 9 to 20% fewer requests, and with 16 the 99th was 65 to 125 ms. So it was not taken. Tasks have become the default since, with stage 4 of `31-light-tasks.md`, and with them this does not come.
 
 **Beside HTTP/1.1**, stages 1 to 4. `h2load` and the servers of `examples/http` and `examples/http2` in one container, Linux arm64 on an Apple M4 Max with 16 processors, `GET /hello?name=NEXUS`, on a desktop with other programs open. Each number is the median of 12 runs (HTTP/2) or 8 (HTTP/1.1) of 2 seconds, each with a server of its own. "32" is 32 requests at once on a connection: streams of HTTP/2, and for HTTP/1.1 pipelining (`h2load --h1 -m 32`), which browsers do not use.
 

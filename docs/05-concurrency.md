@@ -1,6 +1,6 @@
 # 05 — Concurrency and Parallel Execution
 
-> This document is the proposal. What is built is in `25-concurrency-threads.md`: threads owned by a group and asked to stop by it, deadlines, a mutex that owns its value, an atomic number, a channel, connections that wait without a thread, and `task.each`, which lends the elements of a list to several threads. Added since: a task that fails ends alone and can be run again (`26-failure-isolation.md`), and any task can send to a waiting connection, with WebSocket and publish and subscribe on that (`29-waiting-connections.md`, `30-websocket-pubsub.md`). The syntax of section 3 below, `async`, a scheduler of green threads, and actors are not built.
+> This document is the proposal. What is built is in `25-concurrency-threads.md`: tasks owned by a group and asked to stop by it, deadlines, a mutex that owns its value, an atomic number, a channel, connections that wait without a thread, and `task.each`, which lends the elements of a list to several threads. Added since: a task that fails ends alone and can be run again (`26-failure-isolation.md`), and any task can send to a waiting connection, with WebSocket and publish and subscribe on that (`29-waiting-connections.md`, `30-websocket-pubsub.md`). The syntax of section 3 below, `async`, and actors are not built. Tasks share a few threads of the system (`31-light-tasks.md`), without `async`.
 
 ## 1. Model
 

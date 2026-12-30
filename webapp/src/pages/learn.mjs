@@ -53,7 +53,7 @@ ${ex('shared')}
 ${ex('traits')}
 
 <h2 id="tasks">${t('Tasks', 'การทำงานพร้อมกัน')}</h2>
-<p>${t('There is no <code>go</code> statement. A task is a thread owned by a group, and the group waits for its tasks when its block ends. What tasks change together sits in a mutex, an atomic number, or a channel.', 'ไม่มีคำสั่งแบบ <code>go</code> task คือ thread ที่มี group เป็นเจ้าของ และ group จะรอทุก task เมื่อจบบล็อก ข้อมูลที่หลาย task แก้ร่วมกันต้องอยู่ใน mutex, atomic หรือ channel')}</p>
+<p>${t('There is no <code>go</code> statement. A task is owned by a group, and the group waits for its tasks when its block ends. What tasks change together sits in a mutex, an atomic number, or a channel.', 'ไม่มีคำสั่งแบบ <code>go</code> task มี group เป็นเจ้าของ และ group จะรอทุก task เมื่อจบบล็อก ข้อมูลที่หลาย task แก้ร่วมกันต้องอยู่ใน mutex, atomic หรือ channel')}</p>
 ${ex('tasks')}
 
 <h2 id="tests">${t('Tests', 'การทดสอบ')}</h2>

@@ -1,6 +1,7 @@
 // Tasks that cost little (docs/31-light-tasks.md): each has a stack of
-// its own and is put down and taken up here, not by the system. Off
-// unless the environment variable NEXUS_TASKS is set.
+// its own and is put down and taken up here, not by the system. With the
+// environment variable NEXUS_TASKS set to 0 a task is a thread instead,
+// as it is on a processor or system that this file does not know.
 //
 // There is a seat for each processor, with a queue of tasks that can
 // run and a poller for the sockets of tasks that wait, and a worker at
@@ -377,7 +378,8 @@ static bool enabled;
 
 __attribute__((constructor)) static void read_choice(void) {
 #ifdef NX_TASKS
-    enabled = getenv("NEXUS_TASKS") != NULL;
+    const char *asked = getenv("NEXUS_TASKS");
+    enabled = asked == NULL || strcmp(asked, "0") != 0;
 #endif
     for (int i = 0; i < STRIPES; i++) pthread_mutex_init(&stripes[i].lock, NULL);
     for (int i = 0; i < MOST_WORKERS; i++) {
